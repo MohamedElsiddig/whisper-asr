@@ -25,6 +25,7 @@ the mounted HuggingFace cache under `./models`).
 | DELETE | `/text/model`             | Delete a downloaded GGUF (409 while loaded/downloading)       |
 | POST   | `/tts/speak`              | Text-to-speech (LFM3-Audio): streamed 24 kHz mono s16le PCM (stage MT) |
 | GET    | `/tts/models`             | TTS rows, download state, child state · `/tts/download`, `/tts/load`, `/tts/unload`, `DELETE /tts/model` |
+| POST   | `/config`                 | Idle unload per kind (MI): `whisper_/text_/tts_idle_unload_min` 1–1440 or `"never"`, transient `whisper_floor_min`, legacy `idle_unload_min`; saved in `$DATA_DIR/idle.json` — see "Idle unload per kind" |
 
 `response_format`: `json` (default), `text`, `srt`, `vtt`, `verbose_json`.
 
@@ -360,6 +361,44 @@ docker compose up -d --build             # rebuild after Dockerfile.api change
 
 Model cache lives in `./models` (3.1 GB, gitignored) so recreates don't re-download.
 
+## Idle unload per kind (MI, #64n–p, built 2026-10-31)
+
+Each kind of model has its own **Unload when idle** timer, set from the console (S2) through `POST /config` and
+**saved** in `$DATA_DIR/idle.json` (`./data/idle.json` here, git-ignored, survives a recreate):
+
+| kind | covers | key | default |
+|---|---|---|---|
+| `whisper` | every speech-to-text model (Whisper **and** Parakeet, one timer) | `whisper_idle_unload_min` | `WHISPER_IDLE_UNLOAD_MIN`, else 5 |
+| `text` | the built-in text model (llama.cpp) | `text_idle_unload_min` | `TEXT_IDLE_UNLOAD_MIN`, else 5 |
+| `tts` | the voice model (LFM3-Audio `llama-server` child) | `tts_idle_unload_min` | `TTS_IDLE_UNLOAD_MIN`, else 30 |
+
+```bash
+# set two timers (all-or-nothing: one bad value = 400 invalid_idle and nothing changes)
+curl -s -X POST localhost:9000/config -H "X-Worker-Token: $WORKER_TOKEN" -H 'content-type: application/json' \
+  -d '{"whisper_idle_unload_min": 60, "tts_idle_unload_min": "never"}'
+# what is in force, per kind, with the countdown
+curl -s localhost:9000/health -H "X-Worker-Token: $WORKER_TOKEN" | jq .idle
+```
+
+- Values: an integer **1–1440** minutes or `"never"`. Booleans, floats, 0, negatives and null are refused.
+- **"never" only switches the timer off** (owner Q1 = A). When Whisper, the text model or LM Studio needs the card,
+  an idle model is still unloaded — a sentence being spoken never is.
+- The saved value beats the env; `/health` → `idle` shows `saved` and each kind's `default` (env or code).
+  A corrupt `idle.json` is logged and read as "nothing saved"; a failed write answers `500 idle_not_saved` and
+  changes nothing.
+- `whisper_floor_min` (Live's keep-warm floor, 0–1440) is **transient**: never written, gone after a restart.
+  While it is > 0 the whisper timer in force is `max(floor, setting)`.
+- The legacy `{"idle_unload_min": n}` still works (0–1440, `0` = unload after every request) and is saved as the
+  whisper value.
+- Idle time counts from the **end** of the last request (a long file is no longer "idle" the moment it ends) on
+  a monotonic clock, and a new value applies at once against the time already idle (the idle loop runs every 10 s).
+- `POST /tts/unload?if_idle=1` stops the voice child only when it is idle: never waits, `409 {"error":"speaking"}`
+  while a sentence is spoken.
+- Full wire format: `docs/API-CONTRACT.md` → "Idle unload per kind (MI, #64n–p)".
+- **Deploy:** `idletimers.py` is a new module. `server.py` imports it, so the container must be **recreated**
+  (`docker compose up -d --force-recreate`) or rebuilt so it gets the new bind mount. A plain `docker restart`
+  keeps the old mount list, and the worker then fails to start with `ModuleNotFoundError: idletimers`.
+
 ## Gotchas
 
 - **`stt.language` at the top level overrides every provider.** With `language: en`
@@ -491,7 +530,7 @@ ffmpeg -f s16le -ar 24000 -ac 1 -i out.pcm out.wav
 | `POST /tts/download/cancel` | the state · 409 when nothing runs |
 | `DELETE /tts/model {model_id, unload?}` (or `?unload=1`) | 200 · 409 `loaded` (without unload), `downloading`, `busy` (a sentence is playing) · 404 not on disk |
 | `POST /tts/load {model_id?}` | 200 · 404 `model_missing` · 503 `not_supported` · 507 `{need_mb, free_mb}` · 502 `child_failed` · 504 `timeout` |
-| `POST /tts/unload` | `{ok, loaded:false, was_loaded}` (also clears a `failed` child) |
+| `POST /tts/unload` | `{ok, loaded:false, was_loaded}` (also clears a `failed` child) · `?if_idle=1`: never waits, 409 `speaking` while a sentence plays, keeps the failure history |
 | `POST /tts/speak {text, voice, lang, seed?, model_id?}` | 200 streamed `application/octet-stream`, `X-Sample-Rate: 24000`, `X-Evicted-Text-Model: 0/1` (this request); auto-loads · 413 `text_too_long` (> 600 chars, `TTS_MAX_CHARS`) · 422 `unknown_voice`/`unknown_lang`/`empty_text`/`invalid_seed`/`invalid_text` (an unpaired surrogate) · 409 `model_missing`/`busy` · 507 · 502 (also a child that dies inside the WAV header) · 504 · 503 |
 
 - **Validation is ours.** llama-server silently speaks an unknown voice as `female`; the worker answers 422 first.
@@ -512,7 +551,7 @@ ffmpeg -f s16le -ar 24000 -ac 1 -i out.pcm out.wav
   cut off — the clean-up answers 507 instead. While the child runs, every 507 (text and Whisper) lists it in
   `holders` as `{"name": "tts:<id>", "mb": 3300}`, and the clean-up's message names it ("Whisper holds … and the
   TTS model holds … of this card's …") instead of blaming Whisper alone.
-- **Idle unload** after `TTS_IDLE_UNLOAD_MIN` (30) minutes; startup deletes `*.part` under `TTS_MODELS_DIR`;
+- **Idle unload** after the saved `tts` timer, else `TTS_IDLE_UNLOAD_MIN` (30) minutes, or never (see "Idle unload per kind"); startup deletes `*.part` under `TTS_MODELS_DIR`;
   shutdown stops the child.
 - **Privacy.** The text goes to the child and nowhere else: never logged (errors by type only), the child's output
   is dropped after ready, and a test sends a sentinel through every path and greps every log record for it.
@@ -590,7 +629,7 @@ text model are never running together):
   or downloading (and 500, never a fake `ok`, on a read-only volume). The 7B is refused below 16 GB with
   `7B needs 16 GB VRAM — this card has 8.0 GB.` One download at a time; nothing is fetched from the network
   unless that route is called.
-- Idle unload after `TEXT_IDLE_UNLOAD_MIN` (5) minutes; `TEXT_MODEL` picks the default row.
+- Idle unload after the saved `text` timer, else `TEXT_IDLE_UNLOAD_MIN` (5) minutes, or never (see "Idle unload per kind"); `TEXT_MODEL` picks the default row.
 
 ### Custom models from Hugging Face (#49, owner-approved 2026-10-26)
 
@@ -678,6 +717,7 @@ docker stop text-stage2-check
 - `docker-compose.yaml` — service definition (GPU, port 9000, healthcheck)
 - `Dockerfile.api` — derived image: base `whisper-asr:cuda` + fastapi/uvicorn + the llama.cpp wheel + the `llama-server` binary (TTS)
 - `server.py` — the API (bind-mounted read-only into the container)
+- `idletimers.py` — idle unload per kind (MI): value validation, defaults (saved → env → code), `idle.json`, the `/health` rows
 - `models.py`, `modelcache.py`, `downloader.py` — the model registry (engine, languages, licence, file sets),
   the LRU cache + VRAM pre-flight (and the CPU-only slot for Parakeet), and downloads
 - `parakeet.py` — the Parakeet engine (onnx-asr): load/unload, VAD + segments, the empty-decode retry (P11)

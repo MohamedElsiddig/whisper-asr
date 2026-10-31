@@ -182,6 +182,14 @@ def safe_input_chars(system: str = "", n_ctx: int = DEFAULT_N_CTX,
     return chars
 
 
+def _minutes(value) -> float | None:
+    """None or <= 0 → None ("never"); otherwise the minutes as a float."""
+    if value is None:
+        return None
+    value = float(value)
+    return None if value <= 0 else value
+
+
 class TextRuntime:
     """Holds the loaded GGUF. `gpu` is the *same* lock `ModelCache` uses: one GPU, one model at a time.
 
@@ -189,10 +197,16 @@ class TextRuntime:
     `/health` stays answerable while a model loads (same split as `modelcache.ModelCache`).
     """
 
-    def __init__(self, gpu_lock: threading.Lock, idle_unload_min: float = 5.0, loader=None,
+    def __init__(self, gpu_lock: threading.Lock, idle_unload_min: float | None = 5.0, loader=None,
                  generator=None, n_ctx: int | None = None):
         self.gpu = gpu_lock
-        self.idle_unload_min = float(idle_unload_min)
+        # Minutes, or None for "never" (MI): no idle timer, but a transcription or the TTS child may still drop
+        # an idle model when it needs the card (owner Q1 = A). A value <= 0 is read as never (the old env rule).
+        self.idle_unload_min = _minutes(idle_unload_min)
+        self._clock = time.monotonic        # idle comparisons; a test may swap in a fake clock
+        self._wall = time.time              # display only (`last_used_at`)
+        self._used_wall: float | None = None
+        self._generating = 0                # generations in flight (`busy` in /health → idle)
         # The active context: `TEXT_N_CTX` when nothing is passed. Everything context-dependent (the 413
         # bounds, the `max_tokens` ceiling, the VRAM pre-flight, the published `n_ctx`/KV costs) reads this,
         # so a per-model setting only has to set it — there is no second copy of the numbers.
@@ -286,7 +300,7 @@ class TextRuntime:
         """The loaded model, loading it first. Caller must hold `self.gpu`."""
         with self._meta:
             if self._model is not None and self._model_id == model_id:
-                self._used = time.time()
+                self._stamp()
                 self._note_resident()
                 return self._model
             other = self._model_id if self._model is not None else None
@@ -303,7 +317,8 @@ class TextRuntime:
                 self._error = f"{type(exc).__name__}: {exc}"[:300]
             raise
         with self._meta:
-            self._model, self._model_id, self._used, self._error = model, model_id, time.time(), None
+            self._model, self._model_id, self._error = model, model_id, None
+            self._stamp()
             self._note_resident()
         return model
 
@@ -313,7 +328,7 @@ class TextRuntime:
             if self._model is None:
                 return False
             model_id = self._model_id
-            self._model = self._model_id = self._used = None
+            self._model = self._model_id = self._used = self._used_wall = None
         gc.collect()                       # llama.cpp frees the CUDA buffers on destruction
         try:
             import llama_cpp
@@ -345,26 +360,44 @@ class TextRuntime:
         t0 = time.time()
         model = self.load(model_id)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        with self._meta:
+            self._generating += 1
         try:
             text = self._generator(model, messages, max_tokens)
         except Exception as exc:  # noqa: BLE001 - recorded for /health, then reported to the caller
             with self._meta:
                 self._error = f"{type(exc).__name__}: {exc}"[:300]
             raise
+        finally:
+            with self._meta:
+                self._generating -= 1
+                if self._model is not None:
+                    self._stamp()              # the idle time counts from the end of the generation
         with self._meta:
-            self._used = time.time()
             self._error = None
         return text, round(time.time() - t0, 3)
 
+    def _stamp(self) -> None:
+        """Record a use now. Caller holds `_meta`."""
+        self._used = self._clock()
+        self._used_wall = self._wall()
+
+    def set_idle_minutes(self, minutes: float | None) -> None:
+        """Apply an already validated setting (None = never). The idle clock is **not** reset."""
+        self.idle_unload_min = _minutes(minutes)
+        log.info("text idle unload set to %s", "never" if self.idle_unload_min is None
+                 else f"{self.idle_unload_min:g} min")
+
     def maybe_idle_unload(self) -> bool:
-        """Unload after `idle_unload_min` without a generation; skipped while a request holds the GPU."""
-        if self.idle_unload_min <= 0:
+        """Unload after `idle_unload_min` without a generation; skipped while a request holds the GPU, or never."""
+        minutes = self.idle_unload_min
+        if minutes is None or minutes <= 0:
             return False
         with self._meta:
             if self._model is None or self._used is None:
                 return False
-            idle_s = time.time() - self._used
-        if idle_s < self.idle_unload_min * 60:
+            idle_s = self._clock() - self._used
+        if idle_s < minutes * 60:
             return False
         if not self.gpu.acquire(blocking=False):
             return False
@@ -372,12 +405,26 @@ class TextRuntime:
             with self._meta:                       # a request may have run while we waited for the lock
                 if self._model is None or self._used is None:
                     return False
-                idle_s = time.time() - self._used
-                if idle_s < self.idle_unload_min * 60:
+                idle_s = self._clock() - self._used
+                if idle_s < minutes * 60:
                     return False
             return self.unload(f"idle {idle_s / 60:.1f} min")
         finally:
             self.gpu.release()
+
+    def idle_state(self) -> dict:
+        """The text kind's facts for `/health` → `idle` (`_meta` only; never waits for the GPU)."""
+        now = self._clock()
+        with self._meta:
+            model_id, used, wall, busy = self._model_id, self._used, self._used_wall, self._generating > 0
+        loaded = model_id is not None
+        return {
+            "models": [model_id] if loaded else [],
+            "loaded": loaded,
+            "busy": busy,
+            "idle_for_s": (now - used) if loaded and used is not None else None,
+            "last_used_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wall)) if loaded and wall else None,
+        }
 
     # ---------------------------------------------------------------- info
     @property
@@ -388,7 +435,7 @@ class TextRuntime:
     def stats(self) -> dict:
         with self._meta:
             model_id = self._model_id
-            used = self._used
+            used = self._used_wall
             error = self._error
         return {
             "loaded": model_id is not None,

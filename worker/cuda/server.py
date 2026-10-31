@@ -15,7 +15,9 @@ answers `400 language_unsupported` / `400 task_unsupported` before the upload is
 Model management (this worker's own, at the origin):
   POST /download                    -> {"model_id": id} start a Hugging Face snapshot download
   POST /download/cancel             -> stop it and remove the partial files
-  POST /config                      -> {"idle_unload_min": n}
+  POST /config                      -> idle unload per kind (MI): {"whisper_idle_unload_min"|"text_idle_unload_min"|
+                                       "tts_idle_unload_min": 1-1440|"never", "whisper_floor_min": 0-1440,
+                                       legacy "idle_unload_min": 0-1440}; saved in $DATA_DIR/idle.json
   POST /models/{model_id}/unload    -> drop a resident model from VRAM (files untouched, 409 while busy)
   DELETE /models/{model_id}         -> remove that model's own cache folder (#48; 409 in VRAM/downloading/busy)
 
@@ -88,7 +90,9 @@ Two models (decision 24 semantics): `large-v3-turbo` serves live transcription, 
 transcripts, picked per request by the `model` form field. Unknown names such as `whisper-1` are served
 by the default (Hermes never sees an error); a known model whose files are missing is 404
 `model_not_installed`. Up to WHISPER_MAX_LOADED models stay in VRAM (LRU), each unloaded after
-WHISPER_IDLE_UNLOAD_MIN idle minutes.
+WHISPER_IDLE_UNLOAD_MIN idle minutes — or the owner's saved value (`idletimers`, `$DATA_DIR/idle.json`, MI #64n–p),
+which also covers the text model and the TTS child and can be "never" (the timer off; memory pressure may still
+unload an idle model, owner Q1 = A). `/health` → `idle` reports each kind's timer and countdown.
 
 A model whose **CUDA context has died** is not a VRAM problem and does not heal by freeing memory: the live
 failure is `RuntimeError: parallel_for failed: cudaErrorInvalidDevice: invalid device ordinal` raised from
@@ -133,6 +137,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import unquote
 
 import uvicorn
@@ -142,6 +147,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTe
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
+import idletimers
 import modelcache
 import models
 import parakeet
@@ -164,9 +170,6 @@ BEAM = int(os.environ.get("WHISPER_BEAM", "5"))
 PRELOAD = os.environ.get("WHISPER_PRELOAD", "1") != "0"
 MAX_LOADED = int(os.environ.get("WHISPER_MAX_LOADED", "1"))   # 1 = never two CUDA models resident; >=2 is
                                                              # opt-in and needs the free VRAM for both
-IDLE_UNLOAD_MIN = float(os.environ.get("WHISPER_IDLE_UNLOAD_MIN", "5"))
-TEXT_IDLE_UNLOAD_MIN = float(os.environ.get("TEXT_IDLE_UNLOAD_MIN", "5"))
-TTS_IDLE_UNLOAD_MIN = float(os.environ.get("TTS_IDLE_UNLOAD_MIN", "30"))
 # `DELETE /tts/model` and `/tts/unload` wait this long for a sentence that is still being spoken, then 409.
 TTS_HOLD_WAIT_S = 5.0
 # How long /text/generate waits for the GPU before answering 409 (`busy: a transcription is running`):
@@ -216,6 +219,14 @@ _parakeet_lock = threading.Lock()
 # Serialises "delete a model folder" against "start a download of it" (#48): the downloader writes into the
 # very folder a DELETE removes, and neither route should see the other's half-finished work.
 _models_fs_lock = threading.Lock()
+# Idle unload per kind (MI, #64n–p): the owner's saved timers are read **before** the runtimes are built, so a
+# saved "never" or 60 min is in force from the first second (saved beats the env; see `idletimers`).
+IDLE = idletimers.IdleSettings(DATA_DIR).load()
+IDLE_UNLOAD_MIN = IDLE.value("whisper")
+TEXT_IDLE_UNLOAD_MIN = IDLE.value("text")
+TTS_IDLE_UNLOAD_MIN = IDLE.value("tts")
+# One `/config` at a time: validate → save → apply must not interleave with another request's.
+_idle_config_lock = threading.Lock()
 # Built-in clean-up model (#44): shares `_model_lock` with Whisper, so the two are never running at once.
 TEXT_RUNTIME = textruntime.TextRuntime(_model_lock, idle_unload_min=TEXT_IDLE_UNLOAD_MIN)
 
@@ -926,6 +937,8 @@ def _transcribing() -> bool:
 
 def _remove_in_use_reason() -> str:
     """#48b copy, with this worker's own idle window (the default 5 reads exactly like the sheet)."""
+    if CACHE.idle_unload_min is None:
+        return "In use — idle unload is off (Never), so unload it first."
     return f"In use — it unloads after {CACHE.idle_unload_min:g} minutes idle."
 
 
@@ -1189,27 +1202,32 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
                     "t0": t0, "started_at": started_at}
             live = _in_flight(**meta)       # the dashboard shows "loading model" until segments arrive
             wm, evicted_text = _acquire(DEFAULT_MODEL)
-            temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
-            segments_iter, info = wm.transcribe(
-                path,
-                language=(language or None),
-                task=kind,
-                beam_size=BEAM,
-                **temp_kwargs,
-                initial_prompt=(prompt or None),
-                vad_filter=VAD,
-                vad_parameters={"min_silence_duration_ms": 500},
-                condition_on_previous_text=False,
-                compression_ratio_threshold=2.4,
-                log_prob_threshold=-1.0,
-                no_speech_threshold=0.6,
-            )
-            segments = [
-                {"id": i, "start": round(s.start, 3), "end": round(s.end, 3), "text": s.text.strip()}
-                for i, s in enumerate(_track(segments_iter, audio_s=info.duration, **meta))
-            ]
-            elapsed = time.time() - t0
-            if CACHE.idle_unload_min == 0:
+            try:
+                temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
+                segments_iter, info = wm.transcribe(
+                    path,
+                    language=(language or None),
+                    task=kind,
+                    beam_size=BEAM,
+                    **temp_kwargs,
+                    initial_prompt=(prompt or None),
+                    vad_filter=VAD,
+                    vad_parameters={"min_silence_duration_ms": 500},
+                    condition_on_previous_text=False,
+                    compression_ratio_threshold=2.4,
+                    log_prob_threshold=-1.0,
+                    no_speech_threshold=0.6,
+                )
+                segments = [
+                    {"id": i, "start": round(s.start, 3), "end": round(s.end, 3), "text": s.text.strip()}
+                    for i, s in enumerate(_track(segments_iter, audio_s=info.duration, **meta))
+                ]
+                elapsed = time.time() - t0
+            finally:
+                # The idle time counts from the end of the job (MI), a failed one too: otherwise a long job
+                # that raises looks idle since its start and the timer unloads the model at once (W2).
+                CACHE.touch(DEFAULT_MODEL)
+            if CACHE.effective_idle_min() == 0:
                 CACHE.unload(DEFAULT_MODEL, "idle_unload_min=0")
 
         text = " ".join(s["text"] for s in segments).strip()
@@ -1625,26 +1643,31 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
                     "t0": t0, "started_at": _now()}
             live = _in_flight(**meta)       # the dashboard shows "loading model" until segments arrive
             wm, evicted_text = _acquire(served, audio_s=audio_s)
-            for attempt in (0, 1):
-                try:
-                    segments_iter, info = _transcribe_call(
-                        wm, engine, path, language, kind, temp_val, prompt
-                    )
-                    segments = list(_track(segments_iter, audio_s=info.duration, **meta))
-                    break
-                except Exception as exc:  # noqa: BLE001 - anything that is not a dead context is re-raised
-                    # One retry per request: a dead context is not a VRAM problem, and it does not heal by
-                    # freeing memory — the model is dropped and loaded again so the retry gets a fresh one.
-                    if attempt or not _is_dead_cuda_context(exc):
-                        raise
-                    reason = f"{type(exc).__name__}: {exc}"[:300]
-                    live = _in_flight(**meta)     # the dashboard shows "loading model" through the reload
-                    wm = None                    # our own reference would keep the dead context's buffers alive
-                    recovered = _recover_dead_context(served, reason, audio_s, evicted_text)
-                    if recovered is None:         # a model this process did not load is never touched
-                        raise
-                    wm, evicted_text = recovered
-            if CACHE.idle_unload_min == 0:
+            try:
+                for attempt in (0, 1):
+                    try:
+                        segments_iter, info = _transcribe_call(
+                            wm, engine, path, language, kind, temp_val, prompt
+                        )
+                        segments = list(_track(segments_iter, audio_s=info.duration, **meta))
+                        break
+                    except Exception as exc:  # noqa: BLE001 - anything that is not a dead context is re-raised
+                        # One retry per request: a dead context is not a VRAM problem, and it does not heal by
+                        # freeing memory — the model is dropped and loaded again so the retry gets a fresh one.
+                        if attempt or not _is_dead_cuda_context(exc):
+                            raise
+                        reason = f"{type(exc).__name__}: {exc}"[:300]
+                        live = _in_flight(**meta)     # the dashboard shows "loading model" through the reload
+                        wm = None                # our own reference would keep the dead context's buffers alive
+                        recovered = _recover_dead_context(served, reason, audio_s, evicted_text)
+                        if recovered is None:     # a model this process did not load is never touched
+                            raise
+                        wm, evicted_text = recovered
+            finally:
+                # The idle time counts from the end of the request (MI), a failed one too (W2). A model that is
+                # no longer resident (dropped by the dead-context recovery) is ignored by `touch`.
+                CACHE.touch(served)
+            if CACHE.effective_idle_min() == 0:
                 CACHE.unload(served, "idle_unload_min=0")
         elapsed = time.time() - t0
     finally:
@@ -1801,6 +1824,8 @@ def health(fresh: int = 0):
         "text_model": _text_model(),
         # stage MT: the TTS child (additive)
         "tts": _tts_health(),
+        # MI (#64n–p, additive): each kind's idle timer, whether it is saved, and the countdown
+        "idle": _idle_block_safe(),
         # 2026-10-30 (additive): how many times a transcription found a dead CUDA context, dropped that model
         # and loaded it again. A rising count means the card is being reset under us; it is not an error by
         # itself (the request was retried and usually succeeded).
@@ -1848,16 +1873,92 @@ def download_cancel():
         return JSONResponse({"error": str(exc)}, status_code=409)
 
 
-@app.post("/config")
-def set_config(body: dict | None = Body(default=None)):
-    value = (body or {}).get("idle_unload_min")
-    if value is None:
-        return JSONResponse({"error": 'expected {"idle_unload_min": number}'}, status_code=400)
+def _idle_block() -> dict:
+    """`/health` → `idle` (MI, #64n–p): each kind's timer, default, state and countdown. Plain JSON only.
+
+    Reads each runtime's own `_meta`-guarded facts, never `_model_lock`, so it answers while the GPU is busy.
+    """
+    w = CACHE.idle_state()
+    t = TEXT_RUNTIME.idle_state()
+    tts = TTS_RUNTIME.idle_state()
+    text_vram = None
+    if t["loaded"]:
+        try:
+            text_vram = textmodels.need_mb(t["models"][0], TEXT_RUNTIME.n_ctx)
+        except Exception:  # noqa: BLE001 - a model no longer in the registry: size unknown, not a 500
+            log.warning("idle block: no VRAM figure for text model %s", t["models"][0], exc_info=True)
+    tts_ok, _reason = TTS_RUNTIME.supported()
+    floor = CACHE.floor_min
+    kinds = {
+        "whisper": idletimers.kind_view(
+            supported=True, reason=None, minutes=CACHE.idle_unload_min, default=IDLE.defaults["whisper"],
+            floor=floor, loaded=w["loaded"],
+            # `_active` is published for every transcription (`_run` and `_infer`, GPU and CPU) and cleared
+            # on every exit, so it is exactly "a speech-to-text request is running".
+            busy=_active is not None, models=w["models"], vram_mb=w["vram_mb"],
+            last_used_at=w["last_used_at"], idle_for_s=w["idle_for_s"], effective_min=CACHE.effective_idle_min()),
+        "text": idletimers.kind_view(
+            supported=TEXT_RUNTIME.ready(), reason=None if TEXT_RUNTIME.ready() else "runtime_missing",
+            minutes=TEXT_RUNTIME.idle_unload_min, default=IDLE.defaults["text"], loaded=t["loaded"],
+            busy=t["busy"], models=t["models"], vram_mb=text_vram, last_used_at=t["last_used_at"],
+            idle_for_s=t["idle_for_s"], effective_min=TEXT_RUNTIME.idle_unload_min),
+        "tts": idletimers.kind_view(
+            supported=tts_ok, reason=None if tts_ok else "runtime_missing",
+            minutes=TTS_RUNTIME.idle_unload_min, default=IDLE.defaults["tts"], loaded=tts["loaded"],
+            busy=tts["busy"], models=tts["models"], vram_mb=tts["vram_mb"], last_used_at=tts["last_used_at"],
+            idle_for_s=tts["idle_for_s"], effective_min=TTS_RUNTIME.idle_unload_min),
+    }
+    return {"version": idletimers.VERSION, "saved": IDLE.saved, "kinds": kinds}
+
+
+def _idle_block_safe() -> dict | None:
+    """`_idle_block` for `/health`: the app's liveness probe must never fail over an additive block. A failure
+    is logged with its traceback and the block reads `null` (the app then treats the worker as legacy)."""
     try:
-        idle = CACHE.set_idle_unload_min(value)
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    return {"ok": True, "idle_unload_min": idle, **CACHE.stats()}
+        return _idle_block()
+    except Exception:  # noqa: BLE001 - logged, and visible as `idle: null`
+        log.exception("idle block failed; /health reports idle: null")
+        return None
+
+
+def _apply_idle(changes: dict, floor: int | None) -> None:
+    """Hand validated values to the runtimes. The idle clocks are not reset: a lower value applies at once."""
+    if "whisper" in changes:
+        CACHE.set_idle_minutes(changes["whisper"])
+    if "text" in changes:
+        TEXT_RUNTIME.set_idle_minutes(changes["text"])
+    if "tts" in changes:
+        TTS_RUNTIME.set_idle_minutes(changes["tts"])
+    if floor is not None:
+        CACHE.set_floor(floor)
+
+
+@app.post("/config")
+def set_config(body: Any = Body(default=None)):
+    """Idle unload per kind (MI, #64n–p; the table is in docs/API-CONTRACT.md → "Idle unload per kind").
+
+    All or nothing: every key is validated first (400 `invalid_idle`), the persisted kinds are written to
+    `$DATA_DIR/idle.json` (500 `idle_not_saved` when that fails), and only then is anything applied. The legacy
+    `{idle_unload_min}` is an alias of the whisper timer and keeps its 0 ("unload after every request").
+
+    The body is typed `Any` so a JSON array, string or `null` reaches `parse_config` and gets the contract's
+    400 `invalid_idle`, not FastAPI's 422 (S2).
+    """
+    with _idle_config_lock:
+        try:
+            changes, floor, ignored = idletimers.parse_config(body)
+        except idletimers.InvalidIdle as exc:
+            return JSONResponse(exc.payload(), status_code=400)
+        if changes:
+            try:
+                IDLE.save(changes)
+            except idletimers.NotSaved as exc:
+                log.error("idle settings could not be saved to %s: %s", IDLE.path, exc)
+                return JSONResponse({"error": "idle_not_saved", "detail": str(exc)}, status_code=500)
+        _apply_idle(changes, floor)
+    stats = CACHE.stats()
+    return {"ok": True, **stats, "idle": _idle_block_safe(), "ignored": ignored,
+            "idle_unload_min": stats["idle_unload_min"]}
 
 
 @app.delete("/models/{model_id:path}")
@@ -1902,8 +2003,10 @@ def model_delete(model_id: str):
                                           "job finishes", "busy": True, "reason": "transcribing",
                                  "message": REMOVE_JOB_RUNNING}, status_code=409)
         if CACHE.is_loaded(known):
-            return JSONResponse({"error": f"model_loaded: {known} is in VRAM; it unloads after "
-                                          f"{CACHE.idle_unload_min:g} minutes idle, then remove it",
+            return JSONResponse({"error": f"model_loaded: {known} is in VRAM; " + (
+                                     "idle unload is off (never); unload it, then remove it"
+                                     if CACHE.idle_unload_min is None else
+                                     f"it unloads after {CACHE.idle_unload_min:g} minutes idle, then remove it"),
                                  "model_loaded": True, "model_id": known, "reason": "in_use",
                                  "idle_unload_min": CACHE.idle_unload_min,
                                  "message": _remove_in_use_reason()}, status_code=409)
@@ -2556,6 +2659,8 @@ def _tts_health() -> dict:
         "supported": supported,
         "installed": ttsmodels.installed(ttsmodels.DEFAULT_ID),
         "loaded": TTS_RUNTIME.loaded_model() is not None or bool(orphans),
+        # MI (additive): a sentence is streaming right now — a hint; the runtime's lock is the guarantee
+        "speaking": bool(TTS_RUNTIME.speaking),
         "state": stats["state"],
         "vram_mb": ttsmodels.get(model_id).vram_mb,
         # additive (2026-10-30): the supervised child's pid, and any llama-server holding the card that this
@@ -2704,7 +2809,14 @@ def tts_load(body: dict | None = Body(default=None)):
 
 
 @app.post("/tts/unload")
-def tts_unload():
+def tts_unload(if_idle: str = ""):
+    """Stop the TTS child. `?if_idle=1` (MI): never waits — 409 `speaking` while a sentence is spoken."""
+    if _truthy(if_idle):
+        was_loaded = TTS_RUNTIME.unload_if_idle("requested (POST /tts/unload?if_idle=1)")
+        if was_loaded is None:
+            return JSONResponse({"error": "speaking", "detail": "the voice model is speaking right now"},
+                                status_code=409)
+        return {"ok": True, "loaded": False, "was_loaded": was_loaded}
     try:
         was_loaded = TTS_RUNTIME.unload("requested (POST /tts/unload)", timeout=TTS_HOLD_WAIT_S)
     except ttsruntime.TtsBusy as exc:
@@ -3018,16 +3130,18 @@ def _startup() -> None:
     except Exception:  # noqa: BLE001 - a messy volume must not stop the worker from starting
         log.warning("could not sweep the partial tts-model files", exc_info=True)
     supported, reason = TTS_RUNTIME.supported()
-    log.info("tts: supported=%s installed=%s port=%d idle_unload_min=%g%s", supported,
+    log.info("tts: supported=%s installed=%s port=%d idle_unload_min=%s%s", supported,
              ttsmodels.installed(ttsmodels.DEFAULT_ID), TTS_RUNTIME.port, TTS_RUNTIME.idle_unload_min,
              "" if supported else f" ({reason})")
+    log.info("idle unload: whisper=%s text=%s tts=%s (saved=%s, %s)",
+             *(idletimers.to_wire(IDLE.value(kind)) for kind in idletimers.KINDS), IDLE.saved, IDLE.path)
     if PRELOAD:
         threading.Thread(target=_preload, daemon=True, name="preload").start()
     if models.resolve(DEFAULT_MODEL) is None:
         log.warning("WHISPER_MODEL=%s is not a known model; known: %s", DEFAULT_MODEL,
                     ", ".join(models.KNOWN))
     log.info("models_root=%s default=%s max_loaded=%d idle_unload_min=%s models=%s",
-             models.MODELS_ROOT, DEFAULT_MODEL, MAX_LOADED, IDLE_UNLOAD_MIN,
+             models.MODELS_ROOT, DEFAULT_MODEL, MAX_LOADED, idletimers.to_wire(IDLE_UNLOAD_MIN),
              [m["id"] for m in _models_info()])
 
 

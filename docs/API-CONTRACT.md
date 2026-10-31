@@ -324,7 +324,7 @@ Backend-neutral: the planned `cuda`/`cpu` Docker workers implement the same cont
 - `POST /api/jobs/{id}/refilter` → `{job_id, before:{kept, filtered}, after:{kept, filtered, by_reason}, removed:[{idx, start, end, speaker, text, filter_reason}],
   restored:[…], rms_used}`. It re-applies the current rules and settings to the stored segments: no re-transcription, and text and times never change.
   It uses the stored audio for RMS when that is still available. 404 unknown job; 409 if not done.
-- `POST /config {idle_unload_min}` → sets the idle-unload window (0..1440; 0 = unload after every job); returns `/health`. The app pushes the DB setting on start, on change and whenever the worker reports a different value.
+- **Legacy (superseded by MI, 2026-10-31 — see "Idle unload per kind" under Model-managing workers):** `POST /config {idle_unload_min}` → sets the idle-unload window (0..1440; 0 = unload after every job); returns `/health`. The app pushes the DB setting on start, on change and whenever the worker reports a different value. The key stays accepted as an alias of `whisper_idle_unload_min` (no `"never"`).
 
 ## Document-generation providers (added 2026-10-21, owner request; UI = design change 10, pending approval)
 
@@ -572,8 +572,10 @@ names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_r
     `DELETE /models/{id}`, repo id and percent-encoded `%2F` included). `/health` and `/api/system` reflect it
     immediately (`loaded`/`loaded_models`). Proxied by `POST /api/workers/{id}/models/{model_id}/unload`; the
     native Mac worker has no per-model route yet, so it answers `409` there.
-  - `POST /config {idle_unload_min}` (0–1440 minutes, applied to every loaded model) → `{ok, idle_unload_min, …stats}`. The app
+  - **Legacy (MI, 2026-10-31):** `POST /config {idle_unload_min}` (0–1440 minutes, applied to every loaded model) → `{ok, idle_unload_min, …stats}`. The app
     pushes `model_idle_unload_min` on start and on change, and holds it at ≥ 3 min while a live session is open (native and CUDA).
+    Still accepted as an alias of `whisper_idle_unload_min`; new callers use the per-kind keys and `whisper_floor_min` in
+    "Idle unload per kind" below.
   - **Bidirectional swap (2026-10-26):** a transcription drops a resident built-in text model **before** Whisper
     loads (`_acquire_whisper`, with `ModelCache`'s VRAM pre-flight as the fallback), so the clean-up model can never
     starve a transcription on an 8 GB card. `/health`'s `text_model` adds `evicted_for_transcription` (bool) and
@@ -596,6 +598,134 @@ names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_r
   the port was published on all interfaces. Every API route now requires `X-Worker-Token` when
   `WORKER_TOKEN` is set (the token, not the bind, is what protects the port) — see "Worker auth" below. The
   app-level LAN password (design change 31) is a separate, still-pending item.
+
+### Idle unload per kind (MI, #64n–p; worker half built 2026-10-31 on CUDA, app half = S2)
+
+The owner sets **Unload when idle** per worker and per *kind* of model (design #64n, option A). Owner Q1 = A (31 Oct):
+**"never" only switches the idle timer off.** When Whisper, the text model or LM Studio needs room, an idle model is
+still unloaded as before (a sentence being spoken is never cut off). GPU sharing "Off" frees nothing extra. The app's
+hidden `model_idle_unload_min` setting stays: it is LM Studio's `ttl` safety net and the value for legacy workers.
+
+```ts
+type IdleValue = number /* integer minutes 1–1440 */ | "never";
+// Refused everywhere: booleans, floats (5.0 too), 0, negatives, null, any other string.
+```
+
+Kinds: **`whisper`** = every speech-to-text model on the worker (Whisper **and** Parakeet, one timer); **`text`** =
+the built-in text model (llama.cpp); **`tts`** = the voice model (the LFM3-Audio `llama-server` child).
+
+#### Worker `POST /config` (CUDA worker now; the Mac native worker matches it)
+
+A JSON object; every key is optional, but at least one known key must be present.
+
+| key | type | persisted | meaning |
+|---|---|---|---|
+| `whisper_idle_unload_min` | IdleValue | yes | every speech-to-text model (Whisper + Parakeet) |
+| `text_idle_unload_min` | IdleValue | yes | the built-in text model |
+| `tts_idle_unload_min` | IdleValue | yes | the voice model (LFM3-Audio child) |
+| `whisper_floor_min` | integer 0–1440 | **no** (transient) | Live keep-warm floor. While > 0 the whisper timer in force is `max(floor, setting)`; no effect when the setting is `"never"`; `0` clears it. Lost on restart, never written to disk. |
+| `idle_unload_min` | number 0–1440 | yes | **legacy** alias of `whisper_idle_unload_min`; `0` keeps "unload after every request"; no `"never"`. Sending it together with `whisper_idle_unload_min` is refused. |
+
+- **All or nothing:** every key is validated before anything changes. A bad value →
+  `400 {"error":"invalid_idle","field":"<key>","detail":"…"}` and nothing changes. No known key (or a body that is
+  not an object) → `400 {"error":"invalid_idle","detail":"expected one of …"}`.
+- Unknown keys are ignored and listed in `ignored: [...]`.
+- A kind this worker does not have at all (`reason: "not_on_this_worker"`, e.g. `tts` on the Mac) refuses its key with
+  `400 {"error":"invalid_idle","field":"tts_idle_unload_min","detail":"not_on_this_worker"}`. A kind that is only
+  `runtime_missing` still accepts and saves its timer (it applies once the runtime is there).
+- **Persisted before the 200:** the persisted kinds go to `$DATA_DIR/idle.json` (on the CUDA worker:
+  `worker/cuda/data/idle.json`, git-ignored, survives a recreate). The write is atomic (temp file, fsync,
+  `os.replace`). If the write fails → `500 {"error":"idle_not_saved","detail":"…"}` and nothing changes. A request
+  with only `whisper_floor_min` writes nothing.
+- A new value applies at once, measured against the time already idle (the idle clock is **not** reset). Lowering a
+  value can unload a model within ~10 s (the idle loop's period).
+- `200 {"ok": true, "idle": <the /health idle block>, "ignored": [...], "idle_unload_min": <whisper number | null>, …stats}`.
+  The legacy keys (`idle_unload_min`, `loaded_models`, `max_loaded`, `loaded_bytes`, `last_used_at`) stay, because the
+  app's `HealthMonitor` stores this response as its last health.
+- `idle.json`: `{"version": 1, "whisper"?: IdleValue | number, "text"?: IdleValue, "tts"?: IdleValue}`. Only the kinds the
+  owner has set are in it; the others follow the env/code default. An unreadable or corrupt file is logged and read as
+  "nothing saved" (the worker still starts); one bad value falls back to that kind's default.
+- Defaults, in order: the saved file → the env (`WHISPER_IDLE_UNLOAD_MIN`, `TEXT_IDLE_UNLOAD_MIN`,
+  `TTS_IDLE_UNLOAD_MIN`; for text/tts an env value ≤ 0 means `"never"`, as before) → the code defaults 5 / 5 / 30.
+
+#### Worker `GET /health` — new `idle` block (every other key unchanged)
+
+```jsonc
+"idle": {
+  "version": 1,
+  "saved": true,                      // false = running on env/code defaults (no idle.json yet, or unreadable)
+  "kinds": {
+    "whisper": {"supported": true, "reason": null, "minutes": 5, "default": 5, "floor": 0,
+                "loaded": true, "busy": false, "models": ["large-v3-turbo"], "vram_mb": 2200,
+                "last_used_at": "2026-10-31T10:00:00Z", "idle_for_s": 61, "unloads_in_s": 239},
+    "text":    {"supported": true, "reason": null, "minutes": "never", "default": 5,
+                "loaded": false, "busy": false, "models": [], "vram_mb": null,
+                "last_used_at": null, "idle_for_s": null, "unloads_in_s": null},
+    "tts":     {"supported": true, "reason": null, "minutes": 30, "default": 30, "...": "same keys as text"}
+  }
+}
+```
+
+- `idle: null` means the worker could not build the block this time (logged with its traceback); `/health` itself
+  never fails over it. The app treats that read like a legacy worker.
+- `minutes`: the setting (a number, or `"never"`). `default`: what the worker would use with nothing saved (env, else
+  5 / 5 / 30). `floor` (whisper only): the transient Live floor, `0` when none. A **legacy** `idle_unload_min` write
+  can leave whisper `minutes` as `0` (unload after every request) or a fraction (e.g. `0.5`), and that is saved too;
+  the new keys never produce either.
+- `supported: false` carries `reason`: `"not_on_this_worker"` (the Mac's `tts`) or `"runtime_missing"` (no
+  `llama-server` binary / no usable llama.cpp wheel). A model that is not downloaded is still `supported: true`.
+- `busy`: whisper = a transcription is running; text = a generation is running; tts = the voice slot is held (a
+  sentence is being spoken, or the child is being started/stopped).
+- `models`: the resident model ids of that kind; `vram_mb`: what they hold (`null` when nothing is loaded; a CPU
+  Parakeet counts 0).
+- `last_used_at`: the end of the last request (ISO UTC, display only). `idle_for_s`: whole seconds since then.
+  `unloads_in_s`: whole seconds until the idle unload, counted against the most recently used model of the kind;
+  `null` when nothing is loaded, when busy, or when `"never"`; `0` when due. These are **relative** seconds, so the
+  app needs no clock agreement with the worker. Whisper's timer counts from the **end** of the last request (until
+  2026-10-31 it counted from the start, so a long file could be unloaded the moment it finished).
+- Legacy keys: top-level `idle_unload_min` becomes `null` when whisper is `"never"` (an older app then stops pushing
+  its value); `text_model.idle_unload_min` and the TTS runtime's `idle_unload_min` (`/tts/models` → `runtime`) likewise. The `tts` block gains
+  `speaking: bool` (a hint for the UI; the worker's lock is what guarantees a sentence is never cut).
+- The remove/in-use sentence (`DELETE /models/{id}` → `reason: "in_use"`) reads "In use — idle unload is off
+  (Never), so unload it first." when whisper is `"never"`.
+
+#### Worker `POST /tts/unload?if_idle=1` (new mode of the existing route)
+
+Never waits. `200 {"ok": true, "loaded": false, "was_loaded": bool}` when the child was idle (stopped, or nothing
+to stop); `409 {"error":"speaking"}` while a sentence is being spoken (or the child is starting). It does not clear the
+child's failure history (only the owner's unload does). Without `if_idle` the route is unchanged (waits up to 5 s; the
+LM Studio proxy uses that form).
+
+#### App `GET /api/workers/{id}/idle` (S2 — contract only, not built yet)
+
+```jsonc
+200 {"worker_id": "…", "worker_name": "…", "mode": "worker" | "legacy", "saved": bool,
+     "options": [1, 2, 5, 10, 15, 30, 60, 120, 480, 1440, "never"],
+     "kinds": {"whisper": {…the worker's fields…}, "text": {…}, "tts": {…}},
+     "read_at": "<ISO UTC>"}
+```
+
+- `mode: "worker"`: the worker's `/health` has the `idle` block; `kinds` is forwarded from it.
+- `mode: "legacy"`: a worker without the `idle` block but with a top-level `idle_unload_min` (an older CUDA worker, or
+  the Mac's native worker before it matches). `whisper.minutes` comes from that number; `text` and `tts` are
+  `{"supported": false, "reason": "worker_update_needed"}`; the app's `model_idle_unload_min` stays the source of truth
+  for that worker.
+- Errors: `404` unknown worker; `409 {"error":"idle_unsupported"}` a plain OpenAI-compatible server;
+  `503 {"error":"worker_offline"}`.
+
+#### App `PUT /api/workers/{id}/idle` (S2 — contract only, not built yet)
+
+Body `{"whisper"?: IdleValue, "text"?: IdleValue, "tts"?: IdleValue}`, at least one key.
+
+- `422` a bad value or an unknown key; `404` unknown worker; `409 {"error":"idle_unsupported"}` plain server;
+  `409 {"error":"kind_unsupported","kind":"tts"}` when the worker reports that kind unsupported (text/tts on a legacy
+  worker included); `409 {"error":"never_unsupported"}` for `"never"` on a legacy worker; `503 worker_offline`;
+  `502` when the worker refuses (its error in `detail`).
+- Worker mode: the app posts the per-kind keys to the worker's `POST /config`. Legacy mode (whisper only): the app
+  writes `model_idle_unload_min` and pushes the legacy `{idle_unload_min}`.
+- `200` = the GET shape, re-read after the POST.
+- S2 also stops `HealthMonitor.sync_idle_setting` from overwriting a worker-mode value, and moves Live's keep-warm to
+  `whisper_floor_min` (until then an older app's Live push of `idle_unload_min: 3` is persisted like any legacy write).
 
 ### Worker auth (`X-Worker-Token`, #50 S0, built 2026-10-27)
 

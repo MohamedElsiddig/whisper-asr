@@ -91,21 +91,32 @@ is_cuda_error = _is_cuda_error
 
 class ModelCache:
     """Up to `max_loaded` GPU models (LRU), each unloaded after `idle_unload_min` idle minutes, plus one
-    CPU model in `_cpu_cache` (see the module docstring)."""
+    CPU model in `_cpu_cache` (see the module docstring).
+
+    Idle unload (MI, #64n–p): `idle_unload_min` is the owner's whisper setting — minutes, `0` (legacy: unload
+    after every request) or `None` ("never": no idle timer; the VRAM pre-flight may still drop an idle model,
+    owner Q1 = A). `floor_min` is Live's transient keep-warm floor: while > 0 the timer in force is
+    `max(floor, setting)` (`effective_idle_min`). Idle time is measured on `time.monotonic()` from the **end** of
+    the last request (`touch`); the wall clock is kept only for `last_used_at`.
+    """
 
     def __init__(self, gpu_lock: threading.Lock, device: str, compute_type: str,
-                 max_loaded: int = 1, idle_unload_min: float = 5.0,
+                 max_loaded: int = 1, idle_unload_min: float | None = 5.0,
                  loader=None, free_mb=None, sibling_unload=None,
                  cpu_lock=None, parakeet_loader=None, extra_holders=None):
         self.gpu = gpu_lock
         self.device = device
         self.compute_type = compute_type
         self.max_loaded = max(1, int(max_loaded))
-        self.idle_unload_min = float(idle_unload_min)
+        self.idle_unload_min = None if idle_unload_min is None else float(idle_unload_min)
+        self.floor_min = 0                      # transient (never persisted): Live's keep-warm floor
+        self._clock = time.monotonic            # idle comparisons; a test may swap in a fake clock
+        self._wall = time.time                  # display only (`last_used_at`)
         self._meta = threading.Lock()
         self._cache: "OrderedDict[str, object]" = OrderedDict()        # VRAM, least recently used first
         self._cpu_cache: "OrderedDict[str, object]" = OrderedDict()    # RAM, one slot, never a victim
-        self._used: dict[str, float] = {}
+        self._used: dict[str, float] = {}       # model id → `_clock()` at its last use
+        self._used_wall: dict[str, float] = {}  # model id → `_wall()` at its last use (display)
         self._load_ms: dict[str, int] = {}     # GS-2: each model's last load time (GPU sharing's reload hint)
         self._loader = loader or self._load
         self._parakeet_loader = parakeet_loader or self._load_parakeet
@@ -266,7 +277,7 @@ class ModelCache:
             wm = self._cache.get(model_id)
             if wm is not None:
                 self._cache.move_to_end(model_id)
-                self._used[model_id] = time.time()
+                self._stamp(model_id)
             else:
                 wm = None
         if wm is not None:
@@ -300,7 +311,7 @@ class ModelCache:
             self._load_ms[model_id] = int((time.time() - t0) * 1000)
             self._cache[model_id] = wm
             self._cache.move_to_end(model_id)
-            self._used[model_id] = time.time()
+            self._stamp(model_id)
         return wm
 
     def _loader_for(self, model_id: str):
@@ -321,7 +332,7 @@ class ModelCache:
             model = self._cpu_cache.get(model_id)
             if model is not None:
                 self._cpu_cache.move_to_end(model_id)
-                self._used[model_id] = time.time()
+                self._stamp(model_id)
                 return model
 
         path = models.snapshot(model_id)
@@ -338,7 +349,7 @@ class ModelCache:
             self._load_ms[model_id] = int(elapsed * 1000)
             self._cpu_cache[model_id] = model
             self._cpu_cache.move_to_end(model_id)
-            self._used[model_id] = time.time()
+            self._stamp(model_id)
         log.info("loaded %s (CPU, no VRAM) from %s in %.1fs", model_id, path, elapsed)
         return model
 
@@ -356,6 +367,7 @@ class ModelCache:
             dropped += [self._cpu_cache.pop(mid) for mid in cpu_ids]
             for mid in [*ids, *cpu_ids]:
                 self._used.pop(mid, None)
+                self._used_wall.pop(mid, None)
         ids += cpu_ids
         if not ids:
             return False
@@ -370,15 +382,39 @@ class ModelCache:
         log.info("unloaded %s (%s)", ", ".join(ids), reason)
         return True
 
+    def _stamp(self, model_id: str) -> None:
+        """Record a use of `model_id` now. Caller holds `_meta`."""
+        self._used[model_id] = self._clock()
+        self._used_wall[model_id] = self._wall()
+
+    def touch(self, model_id: str) -> None:
+        """A request on `model_id` just **ended**: its idle time starts now (MI fix).
+
+        `acquire` stamps at the start, so before this a 20-minute file looked idle the moment it finished and
+        a 5-minute timer unloaded the model between two chunks. A model that is no longer resident is ignored.
+        """
+        with self._meta:
+            if model_id in self._cache or model_id in self._cpu_cache:
+                self._stamp(model_id)
+
+    def effective_idle_min(self) -> float | None:
+        """The timer in force: None for "never", else `max(floor, setting)` while Live's floor is set."""
+        if self.idle_unload_min is None:
+            return None
+        return max(float(self.floor_min), self.idle_unload_min) if self.floor_min else self.idle_unload_min
+
     def maybe_idle_unload(self) -> list[str]:
-        """Unload models idle for `idle_unload_min`; skipped while a request holds their lock."""
+        """Unload models idle for the timer in force; skipped while a request holds their lock, or for never."""
         done = self._idle_unload(self._cache, self.gpu)
         done += self._idle_unload(self._cpu_cache, self.cpu)
         return done
 
     def _idle_unload(self, cache: dict, lock: threading.Lock) -> list[str]:
-        idle_s = self.idle_unload_min * 60
-        now = time.time()
+        minutes = self.effective_idle_min()
+        if minutes is None:                         # "never": no idle timer (pressure may still evict)
+            return []
+        idle_s = minutes * 60
+        now = self._clock()
         with self._meta:
             due = [mid for mid in cache if now - self._used.get(mid, now) >= idle_s]
         if not due:
@@ -387,18 +423,49 @@ class ModelCache:
             return []
         done = []
         try:
-            now = time.time()
+            now = self._clock()
             with self._meta:                       # a request may have run while we waited for the lock
-                due = [mid for mid in due if now - self._used.get(mid, now) >= idle_s]
+                due = [mid for mid in due if mid in cache and now - self._used.get(mid, now) >= idle_s]
+                idle = {mid: now - self._used.get(mid, now) for mid in due}
             for mid in due:
-                if self.unload(mid, f"idle {(now - self._used.get(mid, now)) / 60:.1f} min"):
+                if self.unload(mid, f"idle {idle[mid] / 60:.1f} min"):
                     done.append(mid)
         finally:
             lock.release()
         return done
 
+    def idle_state(self) -> dict:
+        """The whisper kind's facts for `/health` → `idle` (no lock beyond `_meta`, so it never waits for the GPU).
+
+        Counted on the most recently used resident model: with `max_loaded=1` there is only one, and with more it
+        says when the last of them goes. `vram_mb` is the card's share (a CPU Parakeet holds RAM, so it counts 0).
+        """
+        now = self._clock()
+        with self._meta:
+            ids = [*self._cache, *self._cpu_cache]
+            vram_ids = list(self._cache)
+            stamps = [(self._used[mid], self._used_wall.get(mid)) for mid in ids if mid in self._used]
+        latest = max(stamps, key=lambda p: p[0]) if stamps else None
+        return {
+            "models": ids,
+            "loaded": bool(ids),
+            "vram_mb": sum(self.need_mb(mid) for mid in vram_ids),
+            "idle_for_s": (now - latest[0]) if latest else None,
+            "last_used_at": _iso(latest[1]) if latest and latest[1] else None,
+        }
+
     # ---------------------------------------------------------------- info
+    def set_idle_minutes(self, minutes: float | None) -> None:
+        """Apply an already validated whisper setting (None = never). The idle clock is **not** reset."""
+        self.idle_unload_min = None if minutes is None else float(minutes)
+        log.info("whisper idle unload set to %s", "never" if minutes is None else f"{minutes:g} min")
+
+    def set_floor(self, minutes: int) -> None:
+        """Live's transient keep-warm floor (0 clears it). Never persisted."""
+        self.floor_min = max(0, int(minutes))
+
     def set_idle_unload_min(self, value) -> float:
+        """Legacy setter (`POST /config {idle_unload_min}`): any number 0–1440."""
         if isinstance(value, bool):
             raise ValueError("idle_unload_min must be a number")
         try:
@@ -415,7 +482,7 @@ class ModelCache:
         """The card's models (`loaded_models`/`loaded_bytes` are VRAM only: see `loaded_ids()`)."""
         with self._meta:
             loaded = list(self._cache)
-            last = max(self._used.values()) if self._used else None
+            last = max(self._used_wall.values()) if self._used_wall else None
         loaded_bytes = sum(models.weights_bytes(mid) or 0 for mid in loaded)
         return {
             "loaded_models": loaded,
@@ -425,3 +492,8 @@ class ModelCache:
             "last_used_at": datetime.fromtimestamp(last, timezone.utc).isoformat(timespec="seconds")
             if last else None,
         }
+
+
+def _iso(wall: float) -> str:
+    """Epoch seconds → `2026-10-31T10:00:00Z` (display only)."""
+    return datetime.fromtimestamp(wall, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

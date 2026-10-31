@@ -34,7 +34,12 @@
   Arabic engine search (ARABIC-TTS-EVAL) picks a replacement; the English LFM3 audio check is dropped with it.
 - **BUG-9 — presets fill out-of-range ports.** `wyoming_listeners.PRESETS` still use 10310–10316, but since the 30 Oct
   port move the range is 10200–10302, so a preset fills a port that save rejects (`port_out_of_range`). The script's
-  default 10315 hits it; run with `PORT_EN_LFM3=10202`. Fix: move the presets into the range (and the script default).
+  default 10315 hits it; run with `PORT_EN_LFM3=10202`. **Fix built (uncommitted, not deployed):** `presets()` now
+  reports each preset's port inside `WYOMING_PORTS` (`wyoming_listeners.preset_ports`: default kept when in range,
+  free and not reserved, else the lowest free port, distinct per preset; none left → `available: false, reason:
+  "no_free_port"`); defaults and range unchanged, web already reads `preset.port` (no web change). `verify-dr1.sh`
+  takes `PORT_EN_LFM3` from an existing lfm3/en listener, else the `speak_en_lfm3` preset; `verify-mw2.sh` takes
+  `EN_PORT`/`AR_PORT` from the `assist_en`/`assist_ar` presets (both still overridable). Owed: deploy + live check.
 
 ### Dictation card shows the shortcut **in force** (Linux single key) — 2026-10-31, app `5913eb4dd257`
 Owner: *"the shortcut of the Mini app does not reflect on the webui"* — the shortcut itself worked (Right Ctrl
@@ -2707,6 +2712,13 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
+### ⚑ 31 Oct (latest, owner): **two sessions only — LAPTOP-B and the Mac (split A)**
+Owner: *"from now on its you and the mac will handle the development"* → split **A**: **LAPTOP-B** builds all
+platform-neutral work (app/, web/, worker/cuda/, docs, tests) plus every laptop deploy, GPU/LAN/HA/KDE/GTK task and RV
+check; **the Mac** builds only macOS work (Swift `dictate/mac/`, native MLX `worker/worker.py`, macOS helper/launchd
+branches, Mac-only checks). Coordinate with LOCK lines in this section; the Mac's open items are its "Mac task" entries
+(e.g. MI's native-worker half). No other laptop session exists.
+
 ### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
 Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:
 (a) everything LAPTOP-A did — LAPTOP REQUIRED work (CUDA worker image/deploys, GPU spikes, real LAN/HA, KDE/GTK
@@ -2740,6 +2752,12 @@ on things that can work on both Mac and Linux."* So there are now three sessions
 5. **P11 Parakeet routing + screens** — app side (`MR`): English → Parakeet v2, not-English/unsure (<0.8) or >6 s →
    Whisper Turbo fallback, `fallback_reason` in Last requests; UI per the **approved** #64i–m and #57a–k
    (`design/whisper-ui/decisions.md`, mockups `p57-*`, `p58-proxy-parakeet-ha.*`). Then RV for LAPTOP-A.
+6. **Old laptop session's leftovers (owner, 31 Oct: "you will take over the old laptop session as well")** — the
+   "For the Mac — still yours" items were platform-neutral, so LAPTOP-B owns them, after P11: **L11** `qa/wyoming_e2e.py`;
+   **L13** text model on the `llama-server` child (worker image 7.25 → ≈5.5 GB); the stale "Network access arrives with
+   the next app update" banner; `design/whisper-ui/p55-gtk-rounded.css` missing the #62 block; LAPTOP-A's proxy
+   fine-tune items 1–5 (folded into item 3) and the "please review my edits" request (folded into item 2). Presets on
+   103xx ports = BUG-9 (in progress). Nothing is left on the Mac from these.
 **Update, owner 31 Oct (later): "he will handle the things on the laptop from now on with that agent; you [Mac] focus
 on the Mac-related details that can't be done on Linux."** So **LAPTOP-B also owns MI (Unload when idle, #64n–p)**
 — CUDA worker per-kind timers + persistence + /health, app API `GET/PUT /api/workers/{id}/idle`, the #64n–p screen,
@@ -2750,6 +2768,19 @@ per-kind timer API (`POST /config {whisper_idle_unload_min, text_idle_unload_min
 /health) so the console screen works for "This Mac" too — LAPTOP-B: agree the wire format in API-CONTRACT first and
 the Mac matches it; the Swift app `dictate/mac/` (P8/P8.1 Mac side); macOS launchd/helper branches; Mac-only checks.
 Not for LAPTOP-B: `dictate/mac/`, `worker/worker.py`, the macOS branches of `worker/host-helper.sh`.
+
+**Mac task (MI) — 31 Oct, from LAPTOP-B:** the wire format is now in `docs/API-CONTRACT.md` → "Idle unload per kind
+(MI, #64n–p)" (under Model-managing workers); the CUDA worker implements it (S1). Make the native worker
+(`worker/worker.py`) match the **worker half** of that contract so the console's #64n screen works for "This Mac":
+`POST /config` takes `whisper_idle_unload_min` and `text_idle_unload_min` (integer 1–1440 or `"never"`; bools, floats,
+0, null refused; all-or-nothing `400 invalid_idle`; unknown keys echoed in `ignored`), the transient
+`whisper_floor_min` (never saved), and keeps the legacy `idle_unload_min` alias (0 = unload after every job); the
+`tts` kind is reported as `{"supported": false, "reason": "not_on_this_worker"}` and `tts_idle_unload_min` is refused
+for it; the two timers are **persisted** (`idle.json` in the worker's data folder, atomic write, `500 idle_not_saved`
+when it cannot be written, corrupt file = defaults) and `GET /health` gains the same `idle` block (`version`, `saved`,
+per-kind `minutes`/`default`/`floor`/`loaded`/`busy`/`models`/`vram_mb`/`last_used_at`/`idle_for_s`/`unloads_in_s`,
+relative seconds). "Never" only switches the timer off — memory pressure may still unload an idle model (owner Q1 = A).
+Until the Mac matches, the app treats This Mac as `mode: "legacy"` (whisper only).
 
 **Rules (same as the Mac):** Docker only (never install on the host); per feature: plan → build → independent QA →
 code review → fixes → commit (one per stage, docs + `docs/whisper-asr-checklist.md` included) → redeploy on the laptop
@@ -3001,8 +3032,8 @@ Blocks: nothing on the laptop — RV-MT already proves both engines; this is an 
 
 
 ## Laptop fixes (Mac-owned files, announced first)
-- **LOCK app/src/whisper_app/gpu_share.py, app/src/whisper_app/runner.py, app/src/whisper_app/services.py, app/src/whisper_app/live.py, app/src/whisper_app/utterance.py — laptop — BUG-7 — since 2026-10-30 17:10 +04**
-- **LOCK app/src/whisper_app/lm_proxy.py — laptop — DR-3 — since 2026-10-30 19:05 +04** (owner: "why cant you fix the proxy then?" — the proxy half of the pipeline: free the speech model before a chat, release the chat model when the answer ends)
+- **LOCK app/src/whisper_app/wyoming_listeners.py (presets), qa/laptop/verify-*.sh — LAPTOP-B — BUG-9 preset ports — since 2026-10-31 15:30 +04**
+- **LOCK docs/API-CONTRACT.md (idle section), worker/cuda/{idletimers,server,modelcache,textruntime,ttsruntime}.py, worker/cuda/{docker-compose.yaml,Dockerfile.api} — LAPTOP-B — MI S1 — since 2026-10-31 16:05 +04** (owner Q1 = A: "Never" only switches the timer off; an idle model is still freed when another needs the room, never mid-sentence)
 - **Laptop fix — BUG-7 (built 2026-10-30, uncommitted at the time of writing):** the owner asked for the transcription path to free an LM Studio chat model when the speech model does not fit ("HA does not has this unload model call … the smart gpu sharing should handle this as well", 30 Oct) and then authorised the laptop to make the fix ("if you can fix it then proceed with the fix"). The change is **additive**:
   - `gpu_share.py`: `prepare_speech(worker_id, model_id, task, audio_s)` + a pure `speech_need(health, model_id)` (the worker's own `models[].need_mb`, never a table); `plan(..., worker_frees_mb=)` so the Whisper the worker swaps out itself counts as room (it must not evict a chat model the swap alone made unnecessary); `snapshot(..., health=)` reuses the one `/health` read; the event gained `kind: text|speech` and a speech wording for `didnt-fit`. The plan's order is unchanged (our idle instances first, then `may_unload` ones, by instance id) and the text path is byte-identical.
   - `runner.py` (queued/chunked jobs) and `live.py` (a session opening on a worker) call it before the worker loads the model; `services.py` wires both. Nothing happens when the policy is off, `worker` is `none`, `may_unload` is empty, the model is resident or fits, the domain is not shared, or LM Studio's list fails (logged once).
@@ -3028,7 +3059,7 @@ Blocks: the owner's "seamless" experience for HA voice + chat + Arabic TTS in on
 
 ## Bugs for the Mac
 
-### BUG-7 — GPU sharing never frees LM Studio's model for a transcription — **fixed on the laptop, uncommitted (2026-10-30); live proof owed**
+### BUG-7 — GPU sharing never frees LM Studio's model for a transcription — **RESOLVED: shipped with DR-3 (e1434ca), live proof 30 Oct 17:50/18:25 (see "BUG-7 live proof")**
 Seen: with HA's chat model resident (`llama-server` 5,442 MiB) and the worker's own Whisper unloaded, `POST /v1/audio/transcriptions` (app `:8010`, `model=large-v3`) → **500** "not enough GPU memory … need 3844 MB, 2192 MB free"; the worker log shows it unloaded its own `large-v3-turbo` and then refused with **507**. The LM Studio model was **never touched**, even with `gpu_share_may_unload: ["qwen3.8-4b"]` set and `policy: always`, `domain.shared: true`.
 Cause: GPU sharing (`gpu_share.prepare`) is wired to the **text-model / clean-up** path, not to transcription — so a transcription cannot free a chat model that HA loaded through the proxy.
 Expected: a transcription whose speech model does not fit should unload an LM Studio model on `gpu_share_may_unload` first (the same decision the clean-up path already makes), then load.
@@ -3038,30 +3069,30 @@ Blocks: the owner's "seamless" requirement — HA chat and dictation cannot both
 **Acceptance test:** with an LM Studio chat model resident (5.4 GB) and no Whisper loaded, `POST /v1/audio/transcriptions` must **unload that model by instance id** (only if it is on `gpu_share_may_unload`), load the speech model, answer **200**, and leave both usable — no manual step, no 507/500. Coexistence is already proven for a small model: `home-3b-v3` (3,312 MiB) + Whisper large-v3 (3,890 MiB) = 7,321/8,188 MiB, transcription **200 in 1.5 s** and chat **200 in 0.27 s**, both resident.
 **Fix (laptop, 30 Oct, uncommitted):** `gpu_share.prepare_speech` is called by the job runner before the worker loads the model (and by a Live session opening on a worker). It reads `/health` once, takes that model's own `need_mb`, counts the resident Whisper the worker swaps out itself, and only when the model still does not fit runs the LM Studio part of the plan (our idle instances, then `may_unload` ones, by `instance_id`; answering/claimed/recent ones kept), re-reads free VRAM and records one `task: transcription`, `kind: speech` event the Connections card shows. Nothing is decided when the policy is off, `worker` is `none`, `may_unload` is empty, the model is resident or fits, or LM Studio's list fails (logged once). Files: `gpu_share.py`, `runner.py`, `services.py`, `live.py`; tests `app/tests/test_gpu_share_speech.py` (22, fakes only). **Not verified live yet** — the owner runs the real LM Studio proof (the brief: do not deploy or restart).
 
-### BUG-4 — the console never shows a worker-side TTS model download as "downloading" — **fixed on the Mac** (30 Oct; QA + review passed) — laptop: re-run `DOWNLOAD_LFM3=1 bash qa/laptop/verify-mt.sh` with the LAN bind (RV-MT)
+### BUG-4 — the console never shows a worker-side TTS model download as "downloading" — **RESOLVED: fixed on the Mac, RV-MT re-run PASS on the laptop 30 Oct 10:45**
 Seen: `POST /api/tts/models/lfm3-audio-2b-q8/download` → 202, then `GET /api/tts/models` for the next 84 s reports `state=absent` with `download.status=running` while `bytes` climbs (observed 1.60 GB, 2.09 GB); the download itself finished `done` at 2,417,083,104 / 2,417,083,104 B.
 Cause (read from source): `app/src/whisper_app/voice_models.py` `row()` compares `dl.get("status") == "downloading"`, but the CUDA worker's own contract is `idle | running | done | failed | cancelled`. The app test's fake returns `"downloading"`, a value the worker never emits (test-double divergence).
 Expected: `state=downloading` while the worker reports `running`.
 Live state: still live, harmless (no console UI reads these rows yet).
 Blocks: RV-MT's `lfm3 not present` line; `wait_present` treats `absent` as terminal.
-### BUG-5 — `verify-mt.sh` creates its QA listeners with no allowlist, which the live LAN bind refuses — **fixed on the Mac** (30 Oct; QA + review passed) — laptop: re-run `DOWNLOAD_LFM3=1 bash qa/laptop/verify-mt.sh` with the LAN bind (RV-MT)
+### BUG-5 — `verify-mt.sh` creates its QA listeners with no allowlist, which the live LAN bind refuses — **RESOLVED: fixed on the Mac, RV-MT re-run PASS on the laptop 30 Oct 10:45**
 Seen: with `WYOMING_BIND` set to the LAN address, the script's `QA MT EN`/`QA MT AR` listeners come back `state=error, reason=needs_allowlist` (the POST returns **201**, not 422), so nothing binds, the in-container TTS client gets `ECONNREFUSED` on 10318 and three further lines fail.
 Expected: the script should add `allow: ["127.0.0.1"]` (or the host's own address) to the listeners it creates, and assert `state=listening`.
 Live state: still live; the same listeners with `allow: ["127.0.0.1"]` pass every line.
 Blocks: RV-MT as written when the app is LAN-bound (the owner's real configuration).
-### BUG-6 — `verify-mt.sh`'s host-side `info` check dials `127.0.0.1` while the bind is the LAN address — **fixed on the Mac** (30 Oct; QA + review passed) — laptop: re-run `DOWNLOAD_LFM3=1 bash qa/laptop/verify-mt.sh` with the LAN bind (RV-MT)
+### BUG-6 — `verify-mt.sh`'s host-side `info` check dials `127.0.0.1` while the bind is the LAN address — **RESOLVED: fixed on the Mac, RV-MT re-run PASS on the laptop 30 Oct 10:45**
 Seen: `FAIL info from the host on 10318 (WYOMING publish?)` + `Connection refused` — the range is published only on the LAN address, so host `127.0.0.1:<port>` has no listener.
 Expected: use the value of `WYOMING_BIND` (the LAN address) when it is set, or skip with a clear SKIP.
 Live state: still live.
 Blocks: same stage.
 
-### BUG-1 — translate pass-through runs before the English guard — fixed on the Mac, laptop re-test pending (2026-10-30 01:05 +04, laptop)
+### BUG-1 — translate pass-through runs before the English guard — **RESOLVED: laptop re-test PASS 30 Oct 08:55** (only the real-voice `شكرا` case unproven) (2026-10-30 01:05 +04, laptop)
 Seen: Arabic clip (5.6 s) → `POST /v1/audio/translations` → 200, detected `en` p=1.00, 62 chars out, 0 Arabic-script chars (Latin transliteration); `audio_translate.translate_audio` short-circuits on `job["language"] == "en"` before `english_guard`.
 Expected: a take whose source is not English must be translated (text model → Large-v3), or at least pass the guard before the "already English" return.
 Live state: still live, harmless (nothing destructive) — but the translate chord can paste transliteration instead of English.
 Blocks: the laptop's `Meta+Alt+T` acceptance for non-English speech.
 Fix (Mac, 30 Oct, round 2 after QA-1/2/3): `en` is distrusted only on **positive evidence** of Arabic (`audio_translate.transliterated`: Arabizi words, `3`/`7` letters, `al-` prefixes outweighing English function words; or mostly Arabic script). Terse English ("Open Spotify") passes through as before. A distrusted take goes to the text model (an unchanged Latin echo = "already English"), and its Large-v3 backup runs with the source fixed to `ar` (the laptop showed Large-v3 auto-detects this clip as `en` too). QA-3: the backup's English is no longer lost to the filler filter on a short take, and an empty backup answer is 200 "", not 502. Tests: `app/tests/test_translate_laptop_bugs.py`, `app/tests/test_translate_laptop_bugs_qa.py`.
-### BUG-2 — the translate text-model branch never serves while Whisper is resident — fixed on the Mac, laptop re-test pending (2026-10-30 01:05 +04, laptop)
+### BUG-2 — the translate text-model branch never serves while Whisper is resident — **RESOLVED: laptop re-test PASS 30 Oct 08:55** (2026-10-30 01:05 +04, laptop)
 Seen: Arabic TTS samples → 200 via `translated by Whisper large-v3 (text model unavailable)`; LM Studio log `model_load_failed / Failed to initialize the context: failed to allocate buffer for kv cache` for `lfm3-1.7b-BF16` with the GPU at 3,939 MiB (worker Large-v3 from the same take). `unload_whisper: true` and `/api/textmodel` `ready: true`, but neither app nor worker log shows an eviction before the load.
 Expected: the translate path should free Whisper (as #54 does for clean-ups) before asking LM Studio to load, or report the fallback with a reason rather than a silent "text model unavailable".
 Live state: still live; every non-English take on this 8 GB card uses Large-v3.

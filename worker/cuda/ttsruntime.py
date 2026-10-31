@@ -264,14 +264,31 @@ class TtsStream:
         on_close()
 
 
+_FROM_ENV = object()                      # `idle_unload_min` not given: read TTS_IDLE_UNLOAD_MIN (None = never)
+
+
+def _minutes(value) -> float | None:
+    """None or <= 0 → None ("never"); otherwise the minutes as a float."""
+    if value is None:
+        return None
+    value = float(value)
+    return None if value <= 0 else value
+
+
 class TtsRuntime:
-    def __init__(self, gpu_lock: threading.Lock, idle_unload_min: float | None = None, binary: str | None = None,
+    def __init__(self, gpu_lock: threading.Lock, idle_unload_min=_FROM_ENV, binary: str | None = None,
                  port: int | None = None, free_mb=None, evict_text=None, evict_speech=None, holders=None,
                  ready_timeout_s: float | None = None, wait_s: float | None = None,
                  server_factory=None):
         self.gpu = gpu_lock
-        self.idle_unload_min = float(idle_unload_min if idle_unload_min is not None
-                                     else _env_float("TTS_IDLE_UNLOAD_MIN", 30.0))
+        # Minutes, or None for "never" (MI): no idle timer, but Whisper, the text model or LM Studio may still stop
+        # an idle child when they need the card (owner Q1 = A) — never one that is speaking.
+        self.idle_unload_min = _minutes(_env_float("TTS_IDLE_UNLOAD_MIN", 30.0) if idle_unload_min is _FROM_ENV
+                                        else idle_unload_min)
+        self._clock = time.monotonic              # idle comparisons; a test may swap in a fake clock
+        self._wall = time.time                    # display only (`last_used_at`)
+        self._used_wall: float | None = None
+        self.speaking = False                     # a sentence is streaming (hint for /health; `_speak` guarantees)
         self.binary = binary or os.environ.get("LLAMA_SERVER_BIN") or DEFAULT_BINARY
         self.port = int(port or _env_int("LLAMA_TTS_PORT", DEFAULT_PORT))
         self._free_mb = free_mb or (lambda: None)
@@ -318,7 +335,7 @@ class TtsRuntime:
             return False
         stopped = server.stop(reason)
         with self._meta:
-            self._server, self._model_id, self._used = None, None, None
+            self._server, self._model_id, self._used, self._used_wall = None, None, None, None
         if stopped:
             log.info("tts model unloaded (%s)", reason)
         return stopped
@@ -348,7 +365,7 @@ class TtsRuntime:
             server, current = self._server, self._model_id
         if server is not None and current == model_id and server.running():
             with self._meta:
-                self._used = time.time()
+                self._stamp()
             return False
         if self._closed:
             raise ChildFailed("the worker is shutting down")
@@ -386,10 +403,11 @@ class TtsRuntime:
                 # Installed (and `_used` stamped) before it starts, so a failed start is neither invisible
                 # nor mistaken for "idle since 1970" by the idle reaper (W5).
                 with self._meta:
-                    self._server, self._model_id, self._used = target, model_id, time.time()
+                    self._server, self._model_id = target, model_id
+                    self._stamp()
             target.ensure_running()              # crash check + start, or ChildFailed/Timeout
             with self._meta:
-                self._used = time.time()
+                self._stamp()
         finally:
             self.gpu.release()
         return evicted
@@ -420,6 +438,22 @@ class TtsRuntime:
         killed = self.kill_orphans(reason)
         return stopped or bool(killed)
 
+    def unload_if_idle(self, reason: str) -> bool | None:
+        """`POST /tts/unload?if_idle=1`: stop the child unless the slot is held. Never waits.
+
+        Returns None while a sentence is being spoken (or the child is starting/stopping) — the route answers
+        409 `speaking` — else whether something was stopped. Unlike the owner's plain unload it keeps the crash
+        history: this is a "make room" request, not "forget the failures".
+        """
+        if not self._speak.acquire(blocking=False):
+            return None
+        try:
+            stopped = self._stop_locked(reason)
+            killed = self.kill_orphans(reason)
+            return stopped or bool(killed)
+        finally:
+            self._speak.release()
+
     def evict_if_idle(self, reason: str) -> bool:
         """Stop the child only when nothing is speaking; never waits (callers may hold the GPU lock).
 
@@ -441,23 +475,39 @@ class TtsRuntime:
             return None
         return {"name": f"tts:{model_id}", "mb": ttsmodels.get(model_id).vram_mb}
 
+    def _stamp(self) -> None:
+        """Record a use now. Caller holds `_meta`."""
+        self._used = self._clock()
+        self._used_wall = self._wall()
+
+    def set_idle_minutes(self, minutes: float | None) -> None:
+        """Apply an already validated setting (None = never). The idle clock is **not** reset."""
+        self.idle_unload_min = _minutes(minutes)
+        log.info("tts idle unload set to %s", "never" if self.idle_unload_min is None
+                 else f"{self.idle_unload_min:g} min")
+
+    def _idle_s(self) -> float | None:
+        """Seconds since the last use, or None when no child is tracked. Caller holds `_meta`."""
+        if self._server is None:
+            return None
+        if self._used is None:                   # never stamped: count it as just used, not "idle since boot"
+            self._used = self._clock()
+        return self._clock() - self._used
+
     def maybe_idle_unload(self) -> bool:
-        if self.idle_unload_min <= 0:
+        minutes = self.idle_unload_min
+        if minutes is None or minutes <= 0:
             return False
         with self._meta:
-            if self._server is None:
-                return False
-            idle_s = time.time() - (self._used or 0)
-        if idle_s < self.idle_unload_min * 60:
+            idle_s = self._idle_s()
+        if idle_s is None or idle_s < minutes * 60:
             return False
         if not self._speak.acquire(blocking=False):
             return False
         try:
             with self._meta:
-                if self._server is None:
-                    return False
-                idle_s = time.time() - (self._used or 0)
-            if idle_s < self.idle_unload_min * 60:
+                idle_s = self._idle_s()
+            if idle_s is None or idle_s < minutes * 60:
                 return False
             return self._stop_locked(f"idle {idle_s / 60:.1f} min")
         finally:
@@ -487,6 +537,7 @@ class TtsRuntime:
             raise TtsBusy("busy: the TTS model is speaking right now")
         released = False
         t0 = time.time()
+        self.speaking = True
 
         def done():
             nonlocal released
@@ -494,7 +545,9 @@ class TtsRuntime:
                 return
             released = True
             with self._meta:
-                self._used = time.time()
+                if self._server is not None:
+                    self._stamp()              # the idle time counts from the end of the sentence
+            self.speaking = False
             log.info("tts: %d chars, voice=%s lang=%s, %.2fs", len(text), voice, lang, time.time() - t0)
             self._speak.release()
 
@@ -599,10 +652,26 @@ class TtsRuntime:
         self._orphans, self._orphans_at = [], time.monotonic()
         return pids
 
+    def idle_state(self) -> dict:
+        """The tts kind's facts for `/health` → `idle` (`_meta` only). `busy` = the slot is held right now."""
+        model_id = self.loaded_model()
+        now = self._clock()
+        with self._meta:
+            used, wall = self._used, self._used_wall
+        loaded = model_id is not None
+        return {
+            "models": [model_id] if loaded else [],
+            "loaded": loaded,
+            "busy": self.speaking or self._speak.locked(),
+            "vram_mb": ttsmodels.get(model_id).vram_mb if loaded else None,
+            "idle_for_s": (now - used) if loaded and used is not None else None,
+            "last_used_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wall)) if loaded and wall else None,
+        }
+
     def stats(self) -> dict:
         ok, reason = self.supported()
         with self._meta:
-            server, model_id, used = self._server, self._model_id, self._used
+            server, model_id, used = self._server, self._model_id, self._used_wall
         if not ok:
             st = {"state": "not_supported", "since": None, "reason": reason, "restarts": 0}
         elif server is None:

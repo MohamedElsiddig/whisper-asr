@@ -96,6 +96,12 @@ class GatedCache:
     def loaded_ids(self):
         return ["large-v3-turbo"]
 
+    def touch(self, model_id):                    # MI: the request path stamps the end of a request
+        pass
+
+    def effective_idle_min(self):
+        return self.idle_unload_min
+
     def stats(self):
         return {"loaded_models": ["large-v3-turbo"], "max_loaded": 1, "idle_unload_min": 5.0}
 
@@ -138,6 +144,12 @@ class QueueCache:
         if gate is not None and not gate.wait(5):
             raise AssertionError("the test never opened the model-load gate")
         return whisper
+
+    def touch(self, model_id):                    # MI: the request path stamps the end of a request
+        pass
+
+    def effective_idle_min(self):
+        return self.idle_unload_min
 
     def stats(self):
         return {"loaded_models": ["large-v3-turbo"], "max_loaded": 1, "idle_unload_min": 5.0}

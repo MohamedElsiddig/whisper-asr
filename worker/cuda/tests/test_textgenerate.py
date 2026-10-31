@@ -57,6 +57,16 @@ class FakeCache:
     def loaded_ids(self):                           # P11: a row's `loaded` is any resident model
         return list(self.loaded_models)
 
+    idle_unload_min = 5.0                           # MI: /health → idle reads the whisper kind from here
+    floor_min = 0
+
+    def effective_idle_min(self):
+        return self.idle_unload_min
+
+    def idle_state(self):
+        return {"models": list(self.loaded_models), "loaded": bool(self.loaded_models),
+                "vram_mb": 1000 * len(self.loaded_models), "idle_for_s": None, "last_used_at": None}
+
     def need_mb(self, model_id):                    # GS-2: /health rows publish these two (additive)
         return 1000
 

@@ -760,11 +760,14 @@ class HealthTest(TtsRouteTestBase):
         self.assertTrue(OLD_HEALTH_KEYS <= set(health), OLD_HEALTH_KEYS - set(health))
         # `vram_sampled_at` is additive (2026-10-30): the age of `vram_free_mb`, so a caller can tell a cached
         # figure from a fresh one (see tests/test_health_fresh.py).
-        self.assertEqual(set(health), OLD_HEALTH_KEYS | {"tts", "vram_sampled_at"})
+        # `idle` is additive too (MI, 2026-10-31): the per-kind idle timers (tests/test_idle_timers.py).
+        self.assertEqual(set(health), OLD_HEALTH_KEYS | {"tts", "vram_sampled_at", "idle"})
         self.assertEqual(health["tts"], {"supported": True, "installed": False, "loaded": False,
                                          "state": "stopped", "vram_mb": 3300,
                                          # additive 2026-10-30: no supervised child, no untracked one
-                                         "pid": None, "orphans": []})
+                                         "pid": None, "orphans": [],
+                                         # additive 2026-10-31 (MI): no sentence is streaming
+                                         "speaking": False})
         install()
         self.assertEqual(self.unpack(server.tts_load({}))[0], 200)
         block = server.health()["tts"]

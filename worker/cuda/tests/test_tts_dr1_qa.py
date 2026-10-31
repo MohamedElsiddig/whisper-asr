@@ -42,7 +42,7 @@ class NoDownloadLifecycleTest(TtsRouteTestBase):
         self.assertEqual(self.speak_status()[0], 200)
         self.assertIsNotNone(self.tts.loaded_model())
         with self.tts._meta:
-            self.tts._used = time.time() - 3600                       # idle well past 30 min
+            self.tts._used = time.monotonic() - 3600                  # idle well past 30 min (MI: monotonic)
         self.assertTrue(self.tts.maybe_idle_unload())
         self.assertIsNone(self.tts.loaded_model())
         self.assertEqual(self.speak_status("male", "en")[0], 200)       # reloads from disk, no fetch
