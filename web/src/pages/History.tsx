@@ -7,6 +7,7 @@ import { IndexCallout, LocalIndex, useLocalIndex } from "../components/LocalInde
 import { Snippet, SNIPPETS_PER_GROUP } from "../components/Snippet";
 import { audioDeletedNote, fmtAudio, fmtDate, fmtSpeed, jobLanguage } from "../lib/format";
 import { fetchPct } from "../lib/link";
+import { canRerun, rerunLabel, rerunOrder } from "../lib/rerun";
 import {
   DEFAULT_HISTORY,
   MODEL_OPTIONS,
@@ -73,6 +74,7 @@ function StatusCell({ j }: { j: Job }) {
 
 function RowMenu({ j, onDeleted }: { j: Job; onDeleted: () => void }) {
   const [open, setOpen] = useState(false);
+  const defaultLang = useStore((s) => s.settings?.default_language ?? null);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -98,6 +100,28 @@ function RowMenu({ j, onDeleted }: { j: Job; onDeleted: () => void }) {
               <a key={f} role="menuitem" href={urls.exportFile(j.id, f)} download onClick={() => setOpen(false)}>
                 <Icon name="dl" />Download .{f}
               </a>
+            ))}
+          {/* BUG-10: re-run a finished job in a fixed language (a new job; the other language than its own first) */}
+          {canRerun(j) &&
+            rerunOrder(j, defaultLang).map((l) => (
+              <button
+                key={l}
+                type="button"
+                role="menuitem"
+                className="rr"
+                onClick={async () => {
+                  setOpen(false);
+                  try {
+                    const n = await api.retry(j.id, l);
+                    upsertJob(n);
+                    navigate(hrefFor.job(n.id));
+                  } catch (e) {
+                    alert(`Couldn't start the re-run. ${e instanceof Error ? e.message : String(e)}`);
+                  }
+                }}
+              >
+                <Icon name="restart" />{rerunLabel(l)}
+              </button>
             ))}
           <button
             type="button"

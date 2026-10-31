@@ -131,6 +131,8 @@ class Services:
         self.health.setup_file = settings.worker_setup_file
         self.health.setup_mode = (settings.setup_mode or "").strip().lower()
         self.pool.setup_state_fn = lambda: self.health.setup()["status"]
+        self.pool.platform_fn = lambda: (self.host.platform() if getattr(self, "host", None) is not None
+                                         else self.platform) or "unknown"
         self.health.process_fn = lambda h: self.pool.restarts.note_process(self.workers.default()["id"], h) \
             if h.get("backend") == "mlx" else None
         self.runner = JobRunner(self.store, self.pool, self.broker, self.health, self.tmp,
@@ -139,6 +141,7 @@ class Services:
                                 call_rule_on=lambda: self.runtime_settings()["filler_call_rule"],
                                 prompt_fn=self.vocabulary.compose_for_job,
                                 quiet_opts=lambda: boost.options(self.runtime_settings()),
+                                default_language=lambda: self.runtime_settings()["default_language"],
                                 on_complete=self._job_complete)
         self.providers = ProviderStore(self.db)
         self.providers.seed_from_env(settings)
@@ -782,8 +785,12 @@ class Services:
             return self.fetch.cancel(job_id)
         return self.runner.cancel(job_id)
 
-    async def retry(self, job_id: str) -> dict:
+    async def retry(self, job_id: str, language: str | None = None) -> dict:
+        """A new job from the same audio. `language` ("ar" | "en" | "auto", BUG-10) overrides the original's
+        language request — "Re-run as Arabic" after a wrong Auto detection; omitted = the original's."""
         self._assert_can_ingest()              # change 43: a retry creates a new job, so it waits for the clear
+        if language is not None and language not in LANGS:
+            raise IngestError(422, "language must be one of ar, en, auto")
         r = self.store.row(job_id)
         if r is None:
             raise IngestError(404, "job not found")
@@ -792,7 +799,7 @@ class Services:
         if not r["audio_available"] or not r["audio_path"] or not os.path.exists(r["audio_path"]):
             # P3.8 S4: a link job that never got its audio is fetched again from its URL.
             if r["source"] == "link" and r["source_url"]:
-                return await self.create_link_job(url=r["source_url"], language=r["language_req"],
+                return await self.create_link_job(url=r["source_url"], language=language or r["language_req"],
                                                   prompt=r["prompt"], model=r["model"] or r["model_req"],
                                                   worker_id=r["worker_req"])
             raise IngestError(409, "audio is no longer available (deleted by retention)")
@@ -804,7 +811,7 @@ class Services:
         except OSError:
             shutil.copyfile(r["audio_path"], dest)
         self.store.create(job_id=new_id, filename=r["filename"], source=r["source"], size_bytes=r["size_bytes"],
-                          audio_sec=r["audio_sec"], language_req=r["language_req"], prompt=r["prompt"],
+                          audio_sec=r["audio_sec"], language_req=language or r["language_req"], prompt=r["prompt"],
                           audio_path=dest, audio_mime=r["audio_mime"], recorded_at=r["recorded_at"],
                           worker_req=r["worker_req"] if self.workers.row(r["worker_req"]) else None,
                           channels=r["channels"] or 1, marks=self.store.marks(job_id),

@@ -17,6 +17,17 @@ import httpx
 log = logging.getLogger(__name__)
 
 
+def native_detect_probs(det: dict) -> dict:
+    """The native Mac worker answers `/detect` with `top: [{language, probability}]`; the runner and Live read
+    `probs: {code: p}` (the CUDA worker's shape). Map one onto the other so Arabic is never lost on the Mac."""
+    if isinstance(det, dict) and not det.get("probs") and isinstance(det.get("top"), list):
+        probs = {t["language"]: float(t.get("probability") or 0.0) for t in det["top"]
+                 if isinstance(t, dict) and t.get("language")}
+        if probs:
+            return {**det, "probs": probs}
+    return det
+
+
 class WorkerError(Exception):
     """The worker answered, but the request failed (job should fail)."""
 
@@ -39,6 +50,25 @@ class WorkerBusy(WorkerError):
 
 class WorkerAuthError(WorkerError):
     """X-Worker-Token rejected (401): app and worker .env disagree."""
+
+
+class WorkerVramInsufficient(WorkerError):
+    """The worker could not fit the model on its card (507 `vram_insufficient`). Carries the numbers the job note
+    and GPU sharing need: `need_mb`, `free_mb` and `holders` (`[{"name", "mb"}]`, largest first). A message of the
+    old shape ("not enough GPU memory on <url> for <model>: need N MB, F MB free") is kept for the job error."""
+
+    def __init__(self, message: str, need_mb: int | None = None, free_mb: int | None = None,
+                 holders: list | None = None):
+        super().__init__(message)
+        self.need_mb = need_mb
+        self.free_mb = free_mb
+        self.holders = holders or []
+
+    def holders_text(self) -> str:
+        """`name (N MB), ...` for the job note; never more than five."""
+        rows = [h for h in self.holders if isinstance(h, dict) and h.get("name")][:5]
+        return ", ".join(f"{h['name']} ({h['mb']} MB)" if h.get("mb") is not None else str(h["name"])
+                         for h in rows)
 
 
 class WorkerModelMissing(WorkerError):
@@ -339,8 +369,9 @@ class WorkerClient:
         headers = {"Content-Type": "application/octet-stream"}
         if model:
             headers["X-Options"] = json.dumps({"model": model})
-        return await self._request("POST", "/detect", content=body, timeout=httpx.Timeout(120.0, connect=5.0),
-                                   headers=headers)
+        det = await self._request("POST", "/detect", content=body, timeout=httpx.Timeout(120.0, connect=5.0),
+                                  headers=headers)
+        return native_detect_probs(det)
 
     async def text_generate(self, system: str, user: str, max_tokens: int = 1024,
                             timeout: float = 120.0, model: str | None = None,
@@ -1087,13 +1118,16 @@ class OpenAICompatWorker:
             raise WorkerOffline(f"connection to {self.base_url} lost: {type(e).__name__}") from e
 
     async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict:
-        """Transcribe the window with verbose_json and no prompt, and read `language` (no probability)."""
+        """Transcribe the window with verbose_json and no prompt: `language`, its real `probability` and the
+        worker's top-5 `probs` (`{code: p}`; `{}` for a worker that does not send them — then `probability` is
+        None, never a made-up 1.0, so the caller treats the guess as unverified)."""
         if not self.verbose_ok:
-            return {"language": None, "probability": None}
+            return {"language": None, "probability": None, "probs": {}}
         res = await self.transcribe(pcm_path, None, "", length / 4 / 16000, start_byte=start_byte, length=length,
                                     model=model)
         lang = res.get("language")
-        return {"language": lang, "probability": 1.0 if lang else None}
+        return {"language": lang, "probability": res.get("language_probability") if lang else None,
+                "probs": res.get("language_probs") or {}}
 
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
                          start_byte: int = 0, length: int | None = None, model: str | None = None,
@@ -1122,8 +1156,7 @@ class OpenAICompatWorker:
             if r.status_code == 404 and "model_not_installed" in err.lower():
                 raise WorkerModelNotInstalled(err)
             if r.status_code == 507:
-                raise WorkerError(f"not enough GPU memory on {self.base_url} for {data['model']}: "
-                                  f"{self._vram_detail(r, err)}")
+                raise self._vram_error(r, err, data["model"])
             if r.status_code == 400 and fmt == "verbose_json" and "format" in err.lower():
                 self.verbose_ok = False   # server doesn't do verbose_json: retry this chunk as json
                 continue
@@ -1131,6 +1164,19 @@ class OpenAICompatWorker:
                 raise WorkerError(f"{self.base_url} returned {r.status_code}: {err}")
             return self._parse(r, audio_sec, _time.monotonic() - t0)
         raise WorkerError(f"{self.base_url} rejected both verbose_json and json")
+
+    def _vram_error(self, r: httpx.Response, err: str, model: str) -> WorkerVramInsufficient:
+        try:
+            body = r.json()
+        except ValueError:
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        need, free = body.get("need_mb"), body.get("free_mb")
+        holders = body.get("holders") if isinstance(body.get("holders"), list) else []
+        return WorkerVramInsufficient(
+            f"not enough GPU memory on {self.base_url} for {model}: {self._vram_detail(r, err)}",
+            need if isinstance(need, (int, float)) else None, free if isinstance(free, (int, float)) else None,
+            holders)
 
     @staticmethod
     def _vram_detail(r: httpx.Response, fallback: str) -> str:
@@ -1157,5 +1203,13 @@ class OpenAICompatWorker:
         else:
             text = str(body.get("text", "")).strip()   # json / text only: one segment for the whole chunk
             segments = [{"start": 0.0, "end": round(audio_sec, 3), "text": text}] if text else []
-        return {"language": _lang_code(body.get("language")), "segments": segments,
-                "processing_sec": round(wall, 3), "audio_sec": round(audio_sec, 3)}
+        out = {"language": _lang_code(body.get("language")), "segments": segments,
+               "processing_sec": round(wall, 3), "audio_sec": round(audio_sec, 3)}
+        prob = body.get("language_probability")
+        if isinstance(prob, (int, float)) and not isinstance(prob, bool):
+            out["language_probability"] = float(prob)
+        probs = body.get("language_probs")
+        if isinstance(probs, dict):
+            out["language_probs"] = {_lang_code(k) or str(k): float(v) for k, v in probs.items()
+                                     if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        return out

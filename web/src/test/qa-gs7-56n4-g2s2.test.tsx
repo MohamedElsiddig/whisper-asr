@@ -86,17 +86,17 @@ describe("QA GS-7", () => {
     expect(force).toHaveFocus();
   });
 
-  it("a refused may-unload save puts the old choice back", async () => {
+  it("a refused protected save puts the old choice back", async () => {
     stub({
       "GET /api/gpu-share": () => json(share()),
       "GET /api/gpu-share/lmstudio": () => json(rows),
-      "PUT /api/gpu-share": () => json({ error: "may_unload: at most 50 keys" }, 422),
+      "PUT /api/gpu-share": () => json({ error: "protected must be a list of at most 50 exact model keys" }, 422),
     });
     render(<GpuSharing />);
-    const sel = (await screen.findByLabelText("Models we may unload")) as HTMLSelectElement;
-    fireEvent.change(sel, { target: { value: GEMMA } });
+    const box = await screen.findByRole("checkbox", { name: new RegExp(GEMMA) });
+    fireEvent.click(box);
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't save GPU sharing.");
-    await waitFor(() => expect((screen.getByLabelText("Models we may unload") as HTMLSelectElement).value).toBe(""));
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: new RegExp(GEMMA) })).not.toBeChecked());
   });
 });
 

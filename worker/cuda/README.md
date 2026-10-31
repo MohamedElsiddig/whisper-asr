@@ -27,7 +27,7 @@ the mounted HuggingFace cache under `./models`).
 | GET    | `/tts/models`             | TTS rows, download state, child state · `/tts/download`, `/tts/load`, `/tts/unload`, `DELETE /tts/model` |
 | POST   | `/config`                 | Idle unload per kind (MI): `whisper_/text_/tts_idle_unload_min` 1–1440 or `"never"`, transient `whisper_floor_min`, legacy `idle_unload_min`; saved in `$DATA_DIR/idle.json` — see "Idle unload per kind" |
 
-`response_format`: `json` (default), `text`, `srt`, `vtt`, `verbose_json`.
+`response_format`: `json` (default), `text`, `srt`, `vtt`, `verbose_json` (also `language_probability` and the top-5 `language_probs`; `WHISPER_CUDA_CONTEXT_MB` overrides the learned CUDA-context credit used by the VRAM pre-flight, capped at 900).
 
 **Auth (#50 S0, built 2026-10-27):** with `WORKER_TOKEN` set, every route above needs the token — as
 `X-Worker-Token: <token>` or as an OpenAI client's `Authorization: Bearer <token>` (same secret); without

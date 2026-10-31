@@ -348,8 +348,8 @@ def test_good_settings_are_saved(tmp_path):
     share, *_, st = build(tmp_path)
     share.update({"may_unload": ["hermes-4b", "hermes-4b", " qwen "], "margin_mb": 0, "min_resident_sec": 30,
                   "worker": "w1"})
-    assert share.settings() == {"policy": "smart", "may_unload": ["hermes-4b", "qwen"], "worker": "w1",
-                                "margin_mb": 0, "min_resident_sec": 30}
+    assert share.settings() == {"policy": "smart", "may_unload": ["hermes-4b", "qwen"], "rule": "allow_list",
+                                "protected": [], "worker": "w1", "margin_mb": 0, "min_resident_sec": 30}
 
 
 def test_the_wildcard_is_saved_and_read_back_raw(tmp_path):
@@ -500,6 +500,7 @@ async def test_never_unloads_an_instance_while_this_app_is_talking_to_it(tmp_pat
 async def test_a_foreign_model_is_never_evicted_unless_allowlisted(tmp_path):
     lm = FakeLm({"hermes-4b": 3_000_000_000, "qwen-4b": 2_500_000_000}, loaded={"hermes-4b": ["owner-1"]})
     share, tm, worker, lm, st = build(tmp_path, worker=FakeCuda(free=(500,), loaded=()), lm=lm)
+    st.data["gpu_share_rule"] = "allow_list"                  # the old rule: only what is on the list may go
     token = await tm.begin_run(tm.config())
     assert "owner-1" not in lm.unloads() and token["gpu"]["outcome"] == "kept:not-allowed"
     await tm.end_run(token)

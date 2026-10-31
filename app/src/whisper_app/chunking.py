@@ -63,3 +63,50 @@ def speech_window(pcm_path: str, window_sec: int = DETECT_SEC) -> tuple[int, int
     start = max(0, first * FRAME - SAMPLE_RATE // 2)          # keep 0.5 s before the onset
     start = min(start, max(0, total - window_sec * SAMPLE_RATE))
     return start, min(window_sec * SAMPLE_RATE, total - start)
+
+
+# Bug batch (BUG-10): Auto detection votes over several windows instead of trusting one.
+DETECT_WINDOWS = 3
+DETECT_REGION_SEC = 90     # look for speech this far from each later probe point
+MULTI_WINDOW_MIN_SEC = 2 * DETECT_SEC + 30   # a recording shorter than this gets one window only
+
+
+def _first_speech(f, lo: int, hi: int, threshold: float) -> int | None:
+    """Sample index of the first 100 ms frame in [lo, hi) at or above `threshold`, or None."""
+    f.seek(lo * 4)
+    a = array("f")
+    a.frombytes(f.read(max(0, hi - lo) * 4))
+    for i in range(0, len(a) - FRAME + 1, FRAME):
+        if math.sqrt(math.fsum(x * x for x in a[i:i + FRAME]) / FRAME) >= threshold:
+            return lo + i
+    return None
+
+
+def speech_windows(pcm_path: str, count: int = DETECT_WINDOWS,
+                   window_sec: int = DETECT_SEC) -> list[tuple[int, int]]:
+    """Up to `count` `(start_sample, n_samples)` windows of speech, spread over the recording: the first one is
+    `speech_window`'s (just before the first sound), the others start at the first speech found after ~1/3 and
+    ~2/3 of the file. Probe points with no speech nearby are skipped, windows never overlap, and a recording
+    shorter than ~90 s gets the single first window (what detection always did)."""
+    start, n = speech_window(pcm_path, window_sec)
+    total = os.path.getsize(pcm_path) // 4
+    wins = [(start, n)]
+    if count <= 1 or total < MULTI_WINDOW_MIN_SEC * SAMPLE_RATE:
+        return wins
+    with open(pcm_path, "rb") as f:
+        head = array("f")
+        head.frombytes(f.read(min(total, SCAN_SEC * SAMPLE_RATE) * 4))
+        rms = [math.sqrt(math.fsum(x * x for x in head[i:i + FRAME]) / FRAME)
+               for i in range(0, len(head) - FRAME + 1, FRAME)]
+        threshold = max(SPEECH_RMS_MIN, (sorted(rms)[len(rms) // 10] if rms else 0.0) * 4)
+        for k in range(1, count):
+            probe = max(start + n, total * k // count)
+            hit = _first_speech(f, probe, min(total, probe + DETECT_REGION_SEC * SAMPLE_RATE), threshold)
+            if hit is None:
+                continue
+            s = min(max(0, hit - SAMPLE_RATE // 2), max(0, total - window_sec * SAMPLE_RATE))
+            s = max(s, wins[-1][0] + wins[-1][1])        # never overlap the previous window
+            if total - s < SAMPLE_RATE:
+                continue
+            wins.append((s, min(window_sec * SAMPLE_RATE, total - s)))
+    return wins

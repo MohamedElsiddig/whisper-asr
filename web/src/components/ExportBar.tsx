@@ -38,7 +38,7 @@ export function CopyButton({ text, label, icon = true, className = "btn sm", ari
 }
 
 /** Open/close + keyboard handling shared by the Generate split menu and Regenerate (change 13). */
-function useProviderMenu() {
+export function useProviderMenu() {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLSpanElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -99,7 +99,7 @@ function ProviderMenu({ m, list, title, disabled, onPick, className = "menu up" 
  * Fixed-position portal under the trigger, so the sticky actions bar (and its sideways scroller on phone)
  * can't clip the menu. It follows the trigger while scrolling and closes once the trigger leaves the screen.
  */
-function PortalMenu({ anchor, onClose, children }: { anchor: React.RefObject<HTMLElement | null>; onClose: () => void; children: ReactNode }) {
+export function PortalMenu({ anchor, onClose, children }: { anchor: React.RefObject<HTMLElement | null>; onClose: () => void; children: ReactNode }) {
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   useLayoutEffect(() => {
     const place = () => {

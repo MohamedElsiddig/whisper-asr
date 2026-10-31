@@ -168,11 +168,12 @@ export function deletionSummary(w: { audio: number; transcripts: number; documen
 }
 
 /** Language for job meta and History (decision 2a): "Arabic (auto-detected)", "Arabic (ar)", "detecting language…". */
-export function jobLanguage(j: { language: string | null; language_source?: "detected" | "chosen" | null; language_req: string; status: string }): string {
+export function jobLanguage(j: { language: string | null; language_source?: "detected" | "chosen" | null; language_confidence?: "unsure" | null; language_req: string; status: string }): string {
   // Change 36: a link still downloading shows the language that was requested ("Auto"), not "—".
   if (j.status === "fetching" && !j.language) return j.language_req === "auto" ? "Auto" : langName(j.language_req);
   if (j.language) {
-    if (j.language_source === "detected") return `${LANGS[j.language] ?? j.language.toUpperCase()} (auto-detected)`;
+    // Bug batch: the backend marks an Auto vote that fell back (default language / ar-en lean) as "unsure".
+    if (j.language_source === "detected") return `${LANGS[j.language] ?? j.language.toUpperCase()} (auto-detected)${j.language_confidence === "unsure" ? " · unsure" : ""}`;
     return langName(j.language);
   }
   if (j.language_req === "auto") return j.status === "running" ? "detecting language…" : j.status === "queued" ? "auto language" : "—";

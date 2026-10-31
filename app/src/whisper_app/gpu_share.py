@@ -59,6 +59,14 @@ MARGIN_DEFAULT_MB, MARGIN_MAX_MB = 600, 4096
 MIN_RESIDENT_DEFAULT_SEC, MIN_RESIDENT_MAX_SEC = 10, 120
 MAY_UNLOAD_MAX, MODEL_KEY_MAX = 50, 200
 WILDCARD = "*"                              # `gpu_share_may_unload: ["*"]` = every model LM Studio has loaded
+# Bug batch (Q5): the rule replaces "models we may unload". `idle` (the default): any idle model may go except the
+# ones the owner PROTECTS (`gpu_share_protected`); `allow_list`: the old rule, kept for a list the owner wrote by
+# hand — only the models on `gpu_share_may_unload` (and ours) may go. Protected beats allowed in both.
+RULES = ("idle", "allow_list")
+DEFAULT_RULE = "idle"
+PROTECTED_MAX = 50
+TTS_SWAP_MARGIN_MB = 400                    # W7: the voice model's declared size reads ~230 MB above what it holds
+PROXY_LOAD_TTL_SEC = 3600                   # a proxy load nobody released stops counting as ours after an hour
 EVENTS_MAX = 50
 FOOTPRINTS_MAX = 20
 POLL_SEC, POLL_MAX_SEC = 0.5, 5.0
@@ -259,7 +267,8 @@ def _candidates(snap: MemorySnapshot, need: Need, allow: set[str]) -> list[tuple
 
 
 def _why_kept(src, unload: Unload, *, policy: str, snap: MemorySnapshot, allow: set[str],
-              claims: set[tuple[str, str]], now: float, min_resident_sec: float) -> str | None:
+              claims: set[tuple[str, str]], now: float, min_resident_sec: float,
+              protected: frozenset | set = frozenset(), idle_rule: bool = False) -> str | None:
     """None when this one may go; otherwise the reason it stays (the event's `kept:` words)."""
     if unload.target == "tts":
         if src.speaking:
@@ -276,7 +285,9 @@ def _why_kept(src, unload: Unload, *, policy: str, snap: MemorySnapshot, allow: 
             return "answering"
         if ("lm", unload.model) in claims:
             return "claimed"
-        if not src.ours and unload.model not in allow:
+        if unload.model in protected:
+            return "protected"                    # the owner keeps this one, idle or not: even one the proxy loaded
+        if not src.ours and not idle_rule and unload.model not in allow:
             return "not-allowed"
     if policy == "smart" and min_resident_sec > 0 and src.loaded_at and now - src.loaded_at < min_resident_sec:
         return "recent"
@@ -284,12 +295,12 @@ def _why_kept(src, unload: Unload, *, policy: str, snap: MemorySnapshot, allow: 
 
 
 KEPT_OUTCOME = {"answering": "kept:answering", "not-allowed": "kept:not-allowed", "worker-busy": "kept:worker-busy",
-                "speaking": "kept:speaking"}
+                "speaking": "kept:speaking", "protected": "kept:protected"}
 
 
 def plan(snap: MemorySnapshot, need: Need, policy: str, *, allow=(), claims=(), now: float,
          margin_mb: int = MARGIN_DEFAULT_MB, min_resident_sec: float = MIN_RESIDENT_DEFAULT_SEC,
-         worker_frees_mb: int = 0) -> Plan:
+         worker_frees_mb: int = 0, protected=(), idle_rule: bool = False) -> Plan:
     """What to unload before `need` runs. Pure: no I/O, no clock — every rule of §3.2–3.4 lives here.
 
     Text tasks free the worker's idle voice model first (MI, #64o), then our Whisper (cheap to reload), then
@@ -302,7 +313,8 @@ def plan(snap: MemorySnapshot, need: Need, policy: str, *, allow=(), claims=(), 
     `worker_frees_mb` is room the **worker itself** makes before it loads (BUG-7: the resident Whisper it swaps
     out for the requested speech model), so a speech task does not evict an LM Studio model when that swap alone
     is enough. Always 0 for a text task: there the plan frees Whisper itself."""
-    allow, claims = set(allow or ()), set(claims or ())
+    allow, claims, protected = set(allow or ()), set(claims or ()), set(protected or ())
+    idle_rule = idle_rule or WILDCARD in allow          # the wildcard is the old spelling of the idle rule
     if policy == "off":
         return Plan([], None, "off", "GPU sharing is off")
     if need.resident:
@@ -310,7 +322,7 @@ def plan(snap: MemorySnapshot, need: Need, policy: str, *, allow=(), claims=(), 
     eligible, kept = [], []
     for unload, src in _candidates(snap, need, allow):
         why = _why_kept(src, unload, policy=policy, snap=snap, allow=allow, claims=claims, now=now,
-                        min_resident_sec=min_resident_sec)
+                        min_resident_sec=min_resident_sec, protected=protected, idle_rule=idle_rule)
         if why is None:
             eligible.append(unload)
         elif why != "not-loaded":
@@ -405,7 +417,7 @@ def _freed_names(actions: list[dict]) -> list[str]:
 
 
 def _kept_outcome(kept: list[dict], default: str) -> str:
-    for why in ("answering", "not-allowed", "worker-busy", "speaking"):
+    for why in ("answering", "protected", "not-allowed", "worker-busy", "speaking"):
         if any(k["why"] == why for k in kept):
             return KEPT_OUTCOME[why]
     return default
@@ -596,6 +608,7 @@ def event_line(event: dict) -> str | None:
         return "; ".join(parts)
     return {"kept:answering": "kept: LM Studio was answering",
             "kept:not-allowed": "kept: not on the may-unload list",
+            "kept:protected": "kept: protected in the settings",
             "kept:worker-busy": "kept: Whisper was transcribing",
             "kept:speaking": "kept: the voice model was speaking",
             # a text model that does not fit still runs (LM Studio offloads to the CPU); a speech model does not —
@@ -695,6 +708,9 @@ class GpuShare:
         self._lm_failed: set[str] = set()
         # The wildcard `"*"` in `gpu_share_may_unload`: named once per domain in the log, never per decision.
         self._wildcard_said: set[str] = set()
+        # BUG-11: models the LM Studio proxy is making LM Studio load for Home Assistant: model key → (instance ids
+        # that were already resident before it, when it noted the load). Any other instance of that model is ours.
+        self._proxy_loads: dict[str, tuple[set[str], float]] = {}
 
     def attach(self, text_models) -> None:
         self.text_models = text_models
@@ -748,6 +764,60 @@ class GpuShare:
         raw = self._read("gpu_share_may_unload", [])
         return [k for k in raw if isinstance(k, str) and k.strip()][:MAY_UNLOAD_MAX] if isinstance(raw, list) else []
 
+    # --- Q5: the idle rule + the owner's protected list
+    def rule(self) -> str:
+        """`idle` (any idle model may go, except the protected ones) or `allow_list` (the old rule).
+
+        Migration, derived on every read and never written: a saved `gpu_share_rule` wins; with none saved, a
+        `may_unload` the owner wrote by hand (exact keys, no `"*"`) stays `allow_list` — everything not on it was
+        effectively protected, and that is kept — while `["*"]` and an empty list (the default, and the state the
+        live app drifted into: BUG-11) become `idle` with nothing protected."""
+        raw = self._read("gpu_share_rule", None)
+        if raw in RULES:
+            return raw
+        legacy = self.may_unload()
+        return "allow_list" if legacy and WILDCARD not in legacy else DEFAULT_RULE
+
+    def protected(self) -> list[str]:
+        raw = self._read("gpu_share_protected", [])
+        return [k for k in raw if isinstance(k, str) and k.strip()][:PROTECTED_MAX] if isinstance(raw, list) else []
+
+    def _allowance(self, override: list[str] | None = None) -> tuple[list[str], set[str], bool]:
+        """`(allow keys, protected keys, idle_rule)` for one decision. An `override` (a Wyoming listener's `allow`,
+        the proxy's) is the old explicit list — `["*"]` meaning "any idle model" — and the owner's protected list
+        still applies on top of it."""
+        protected = set(self.protected())
+        if override is None:
+            if self.rule() == "idle":
+                return [], protected, True
+            return self.may_unload(), protected, False
+        keys = [k for k in override if isinstance(k, str) and k]
+        if WILDCARD in keys:
+            return [], protected, True
+        return keys, protected, False
+
+    # --- BUG-11: models the proxy loaded are ours (freeable whatever the rule)
+    def note_proxy_load(self, model: str, loaded_before: set[str]) -> None:
+        self._proxy_loads[model] = (set(loaded_before), self.clock())
+
+    def note_proxy_release(self, model: str) -> None:
+        self._proxy_loads.pop(model, None)
+
+    def _ours_for(self, rows: list[dict] | None) -> set[str]:
+        """Instance ids we loaded: the clean-up scope's (`text_models`) plus, for each model the proxy noted, every
+        instance that was not resident before the proxy's request (older than an hour = not trusted any more)."""
+        ours = set(self._ours())
+        now = self.clock()
+        for model, (before, at) in list(self._proxy_loads.items()):
+            if now - at > PROXY_LOAD_TTL_SEC:
+                self._proxy_loads.pop(model, None)
+                continue
+            row = next((r for r in rows or [] if r.get("key") == model), None)
+            for inst in loaded_instances(row) if row else ():
+                if inst["id"] not in before:
+                    ours.add(inst["id"])
+        return ours
+
     def _note_wildcard(self, domain_key: str) -> None:
         """Say once per domain that the wildcard is in effect — never list every model it expanded to."""
         if domain_key in self._wildcard_said:
@@ -771,7 +841,8 @@ class GpuShare:
         return v if isinstance(v, str) and v.strip() else "auto"
 
     def settings(self) -> dict:
-        return {"policy": self.policy(), "may_unload": self.may_unload(), "worker": self.worker_setting(),
+        return {"policy": self.policy(), "may_unload": self.may_unload(), "rule": self.rule(),
+                "protected": self.protected(), "worker": self.worker_setting(),
                 "margin_mb": self.margin_mb(), "min_resident_sec": self.min_resident_sec()}
 
     def update(self, fields: dict) -> None:
@@ -790,6 +861,20 @@ class GpuShare:
                 raise GpuShareError(422, f'may_unload takes "{WILDCARD}" (any model) or exact model keys — '
                                          "no other patterns")
             writes.append(("gpu_share_may_unload", list(dict.fromkeys(k.strip() for k in keys))))
+            if fields.get("rule") is None:
+                # an older client writing the list: its meaning picks the rule (`["*"]`/empty = idle, keys = list)
+                clean = [k.strip() for k in keys]
+                writes.append(("gpu_share_rule", "allow_list" if clean and WILDCARD not in clean else "idle"))
+        if fields.get("rule") is not None:
+            if fields["rule"] not in RULES:
+                raise GpuShareError(422, f"rule must be one of {', '.join(RULES)}")
+            writes.append(("gpu_share_rule", fields["rule"]))
+        if fields.get("protected") is not None:
+            keys = fields["protected"]
+            if not isinstance(keys, list) or len(keys) > PROTECTED_MAX or not all(
+                    isinstance(k, str) and 0 < len(k.strip()) <= MODEL_KEY_MAX and WILDCARD not in k for k in keys):
+                raise GpuShareError(422, f"protected must be a list of at most {PROTECTED_MAX} exact model keys")
+            writes.append(("gpu_share_protected", list(dict.fromkeys(k.strip() for k in keys))))
         if fields.get("worker") is not None:
             w = fields["worker"]
             if not isinstance(w, str) or not w.strip():
@@ -797,6 +882,8 @@ class GpuShare:
             w = w.strip()
             if w not in WORKER_KEYS and self.workers.row(w) is None:
                 raise GpuShareError(422, f"unknown worker: {w}")
+            if w not in WORKER_KEYS and not getattr(self.pool, "available", lambda r: True)(self.workers.row(w)):
+                raise GpuShareError(422, f"worker {w} does not apply to this machine")
             writes.append(("gpu_share_worker", w))
         for key, hi, name in ((("margin_mb"), MARGIN_MAX_MB, "gpu_share_margin_mb"),
                               (("min_resident_sec"), MIN_RESIDENT_MAX_SEC, "gpu_share_min_resident_sec")):
@@ -812,6 +899,34 @@ class GpuShare:
                 self.write_setting(key, value)
         if writes:
             self._freed_helped.clear()           # review W1: a settings change re-opens the question
+
+    # ------------------------------------------------------------ the worker choices (BUG-12)
+    def _detected_same_machine(self, row, lm_base_url: str | None) -> bool:
+        """"Same machine" from the real detection (the URLs and the host's own addresses), never a fixed label."""
+        if not lm_base_url:
+            return False
+        return same_machine(row["url"], lm_base_url, self._local) or (
+            self._on_this_host(row["url"]) and self._on_this_host(lm_base_url))
+
+    async def worker_options(self) -> list[dict]:
+        """What "Share memory with" may offer: enabled workers that answer and apply to this host (never an offline
+        one, never the Mac-only builtin on Linux), each with whether it is detected on LM Studio's machine."""
+        base_url = self._lm_base_url()
+        await self.prime(None, base_url)
+        try:
+            rows = await self.pool.list_public()
+        except Exception:                                    # noqa: BLE001 - the card still opens without choices
+            log.warning("gpu share: could not list the workers", exc_info=True)
+            return []
+        out = []
+        for w in rows:
+            if not w.get("enabled") or w.get("available") is False or w.get("status") not in ("ready", "busy"):
+                continue
+            row = self.workers.row(w["id"])
+            if row is not None:
+                out.append({"id": w["id"], "name": w["name"], "default": bool(w.get("is_default")),
+                            "same_machine": self._detected_same_machine(row, base_url)})
+        return out
 
     # ------------------------------------------------------------ domain
     def domain_for(self, worker_id: str | None, lm_base_url: str | None) -> Domain | None:
@@ -962,9 +1077,10 @@ class GpuShare:
             # fresh (2026-10-30): this read feeds a **decision** ("does it fit", "what would freeing give back"),
             # and the worker's cached `vram_free_mb` is up to 3 s old — the stale figure is what made the proxy
             # skip freeing the speech child and LM Studio then fail the load.
-            h = await self.pool.client(row).health(fresh=True)
-        except TypeError:                            # an older/foreign client without the keyword
-            h = await self.pool.client(row).health()
+            try:
+                h = await self.pool.client(row).health(fresh=True)
+            except TypeError:                        # an older/foreign client without the keyword
+                h = await self.pool.client(row).health()
         except Exception as e:                       # an offline worker is "nothing known", never a failure
             log.info("gpu share: the worker's /health did not answer (%s: %s)", type(e).__name__, e)
             return None
@@ -986,7 +1102,7 @@ class GpuShare:
         now = self.clock()
         live: set = set()
         snap = build_snapshot(
-            health, rows, now=now, ours=self._ours(),
+            health, rows, now=now, ours=self._ours_for(rows),
             in_flight=lambda key: self.inflight.count(domain.lm_base_url, key),
             footprint=lambda key, ctx: self.footprint(domain.key, key),
             seen=lambda kind, ident: self._seen_at(domain.key, kind, ident, now, live))
@@ -1082,10 +1198,10 @@ class GpuShare:
             if pol == "smart" and snap.lm_rows is None:
                 # LM Studio did not answer its list: #54 will not load anything, so there is nothing to make room for
                 need = Need("text", model, None)
-            allow_raw = self.may_unload() if allow is None else allow
-            if WILDCARD in allow_raw:
+            keys, protected, idle_rule = self._allowance(allow)
+            if idle_rule:
                 self._note_wildcard(domain.key)
-            decided = plan(snap, need, pol, allow=expand_allow(allow_raw, snap),
+            decided = plan(snap, need, pol, allow=keys, protected=protected, idle_rule=idle_rule,
                            claims=self.claims_for(domain.key), now=t0, margin_mb=self.margin_mb(),
                            min_resident_sec=self.min_resident_sec())
             actions = await self._execute(domain, decided.actions)
@@ -1172,9 +1288,7 @@ class GpuShare:
         base_url = self._lm_base_url()
         if not base_url or not isinstance(need_mb, int) or need_mb <= 0:
             return None                      # no size to plan with: nothing is decided
-        allow_keys = self.may_unload() if allow is None else [k for k in allow if isinstance(k, str) and k]
-        if not allow_keys:
-            return None                      # the owner allowlisted nothing: no decision, never a guess
+        allowance = self._allowance(allow)       # an empty list still frees ours (BUG-11), never a foreign one
         await self.prime(worker_id, base_url)
         domain = self.domain_for(worker_id, base_url)
         if domain is None or not domain.shared or not domain.worker_id:
@@ -1187,7 +1301,7 @@ class GpuShare:
             return None
         try:
             return await self._decide_speech(domain, model_id=None, task=task, audio_s=None,
-                                             allow_keys=allow_keys, pol=pol,
+                                             allowance=allowance, pol=pol,
                                              need=Need("tts", model, int(need_mb)))
         finally:
             lock.release()
@@ -1199,9 +1313,7 @@ class GpuShare:
         base_url = self._lm_base_url()
         if not base_url:
             return None
-        allow_keys = self.may_unload() if allow is None else [k for k in allow if isinstance(k, str) and k]
-        if not allow_keys:
-            return None                      # the owner allowlisted nothing: no decision, never a guess
+        allowance = self._allowance(allow)       # an empty list still frees ours (BUG-11), never a foreign one
         await self.prime(worker_id, base_url)
         domain = self.domain_for(worker_id, base_url)
         if domain is None or not domain.shared or not domain.worker_id:
@@ -1216,11 +1328,11 @@ class GpuShare:
             return None
         try:
             return await self._decide_speech(domain, model_id=model_id, task=task, audio_s=audio_s,
-                                             allow_keys=allow_keys, pol=pol)
+                                             allowance=allowance, pol=pol)
         finally:
             lock.release()
 
-    async def _decide_speech(self, domain: Domain, *, model_id, task, audio_s, allow_keys, pol,
+    async def _decide_speech(self, domain: Domain, *, model_id, task, audio_s, allowance, pol,
                              need: Need | None = None) -> dict | None:
         """The decision itself, under the domain lock (review W1: bounded by the caller, never held across a load).
 
@@ -1245,7 +1357,9 @@ class GpuShare:
         if need.kind == "speech" and snap.tts is not None and not snap.tts.speaking:
             # MI (#64o): the worker stops its idle voice model itself before Whisper loads (`_acquire_whisper`),
             # so that room is counted too — an LM Studio model is not evicted for room the worker makes anyway
-            swap += snap.tts.mb or 0
+            # W7: its **declared** size reads ~230 MB above what the child really holds (3,300 vs 3,070 measured),
+            # so a margin comes off — an LM Studio model is not skipped for room that is not there
+            swap += max(0, (snap.tts.mb or 0) - TTS_SWAP_MARGIN_MB)
         if snap.free_mb is not None and snap.free_mb + swap - margin >= need.mb:
             return None                      # it fits: no LM Studio call at all
         snap = await self.snapshot(domain, read_lm=True, health=health)
@@ -1256,13 +1370,12 @@ class GpuShare:
                             type(snap.lm_error).__name__, snap.lm_error, need.model)
             return None
         self._lm_failed.discard(domain.key)
-        allow = expand_allow(allow_keys, snap)
-        if not allow:
-            return None                      # the wildcard with nothing loaded: nothing to free, as an empty list
-        if WILDCARD in allow_keys:
+        keys, protected, idle_rule = allowance
+        if idle_rule:
             self._note_wildcard(domain.key)
-        decided = plan(snap, need, pol, allow=allow, claims=self.claims_for(domain.key), now=t0,
-                       margin_mb=margin, min_resident_sec=self.min_resident_sec(), worker_frees_mb=swap)
+        decided = plan(snap, need, pol, allow=keys, protected=protected, idle_rule=idle_rule,
+                       claims=self.claims_for(domain.key), now=t0, margin_mb=margin,
+                       min_resident_sec=self.min_resident_sec(), worker_frees_mb=swap)
         actions = await self._execute(domain, decided.actions)
         free_after = await self._wait_for_room(domain, snap, need, actions, margin, worker_frees_mb=swap)
         event = self._event(task, domain, pol, need, snap, decided, actions, free_after)
@@ -1467,6 +1580,7 @@ class GpuShare:
             memory = {"kind": snap.kind, "total_mb": snap.total_mb, "free_mb": snap.free_mb}
         source = self.text_models.config()["source"] if self.text_models is not None else None
         return {**self.settings(), "source": source, "applies": source in ("lmstudio", "builtin"),
+                "worker_options": await self.worker_options(),
                 "domain": domain.public() if domain else None, "memory": memory,
                 "footprints": self._footprints(), "events": self.events(EVENTS_MAX)}
 
@@ -1482,7 +1596,7 @@ class GpuShare:
         except LmStudioError as e:
             raise GpuShareError(502, str(e), "lmstudio_unreachable") from e
         domain = self.domain_for(None, base_url)
-        ours, now, live = self._ours(), self.clock(), set()
+        ours, now, live = self._ours_for(rows), self.clock(), set()
         out = []
         for row in rows:
             key = row.get("key")

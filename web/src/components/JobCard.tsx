@@ -10,7 +10,8 @@ import { jumpQuery } from "../lib/search";
 import { cancelUpload, dismissUpload, type UploadState } from "../lib/upload";
 import { useNow } from "../lib/useNow";
 import { useCleanup } from "./Cleanup";
-import { ExportBar, UploadAnother, type NewAction } from "./ExportBar";
+import { ExportBar, PortalMenu, UploadAnother, useProviderMenu, type NewAction } from "./ExportBar";
+import { canRerun, rerunLabel, rerunOrder, type RerunLang } from "../lib/rerun";
 import { Icon } from "./Icons";
 import { AudioPlayerBar, useAudio } from "./Player";
 import { activeIndex, jumpIndex, markedOnly, SpeakerChip, TranscriptBody, useTranscriptView, ViewToggle } from "./Transcript";
@@ -253,6 +254,72 @@ function RetryButton({ job }: { job: Job }) {
         <Icon name="restart" />Retry
       </button>
     </>
+  );
+}
+
+/**
+ * BUG-10 (owner Q3 A, mockup waived): "Re-run as Arabic / English" on a finished job — a new job from the same
+ * audio with the language fixed, shown like Retry shows its new job. The language that differs from the job's
+ * own comes first; the other is one step away in the ▾ menu. On a phone it is its own full-width 44 px row.
+ */
+export function RerunButton({ job }: { job: Job }) {
+  const defaultLang = useStore((s) => s.settings?.default_language ?? null);
+  const m = useProviderMenu();
+  const [busy, setBusy] = useState<RerunLang | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  if (!canRerun(job)) return null;
+  const [first, second] = rerunOrder(job, defaultLang);
+  const run = async (l: RerunLang) => {
+    m.setOpen(false);
+    setBusy(l);
+    setErr(null);
+    try {
+      const n = await api.retry(job.id, l);
+      upsertJob(n);
+      navigate(hrefFor.job(n.id));
+    } catch (e) {
+      setErr(`Couldn't start the re-run. ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <span className="rerun">
+      {err && <span className="note rrerr" role="alert">{err}</span>}
+      <span className="split" ref={m.wrap}>
+        <button
+          type="button"
+          className="btn sm"
+          disabled={busy != null}
+          title="Transcribe this recording again in that language — a new job; this one is kept"
+          onClick={() => void run(first)}
+        >
+          {busy ? <span className="spin" aria-hidden="true" /> : <Icon name="restart" />}
+          <span className="rl">{busy ? "Starting…" : rerunLabel(first)}</span>
+        </button>
+        <button
+          ref={m.toggle}
+          type="button"
+          className="btn sm"
+          aria-label="More re-run languages"
+          aria-haspopup="menu"
+          aria-expanded={m.open}
+          disabled={busy != null}
+          onClick={() => m.setOpen((o) => !o)}
+        >
+          <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        </button>
+        {m.open && (
+          <PortalMenu anchor={m.toggle} onClose={() => m.setOpen(false)}>
+            <div className="menu pmenu rrmenu" role="menu" ref={m.menu} onKeyDown={m.onMenuKey} aria-label="Re-run in another language">
+              <button type="button" role="menuitem" onClick={() => void run(second)}>
+                <Icon name="restart" />{rerunLabel(second)}<span className="sub">new job</span>
+              </button>
+            </div>
+          </PortalMenu>
+        )}
+      </span>
+    </span>
   );
 }
 
@@ -651,6 +718,7 @@ function DoneCard({
     return (
       <section className="card job done hub" aria-labelledby={`h-job-${job.id}`}>
         <JobHeader job={job}>
+          <RerunButton job={job} />
           <UploadAnother onNew={onNew} />
         </JobHeader>
         {tabs}
@@ -664,6 +732,7 @@ function DoneCard({
   return (
     <section className="card job done" aria-labelledby={`h-job-${job.id}`}>
       <JobHeader job={job}>
+        <RerunButton job={job} />
         <UploadAnother onNew={onNew} />
       </JobHeader>
       {transcript}

@@ -389,15 +389,27 @@ async def test_an_utterance_frees_the_chat_model_before_the_worker_loads(make_ha
     assert ev["actions"][0]["model"] == CHAT
 
 
-async def test_an_utterance_without_an_allowlist_fails_like_today(make_harness, listen):
-    """No allowlist = nothing may be unloaded: no LM Studio call, no event, and the worker's own refusal surfaces
-    exactly as before (the listener answers its fixed `error`, HA says "speech-to-text failed")."""
+async def test_an_utterance_without_an_allowlist_follows_the_idle_rule(make_harness, listen):
+    """Bug batch (owner chose the idle rule): with no allow-list the default rule is `idle`, so an utterance frees an
+    idle foreign model like any other speech task and transcribes."""
     lm = lm_with_chat()
     h = await make_harness(worker=ChatAwareWorker(lm), text_transport=httpx.MockTransport(lm.handler))
     h.worker.segments = list(SAY)
     srv = await listen(h.svc.whisper_engine)
+    assert text_of(await one_request(srv.port, tone(1.0))) == "turn on the kitchen light"
+    assert lm.unloads() == ["chat-1"]
+
+
+async def test_a_protected_model_is_kept_and_the_utterance_fails_like_before(make_harness, listen):
+    """`protected` always wins: nothing is unloaded and the worker's own refusal surfaces (the listener's fixed
+    `error`, HA says "speech-to-text failed")."""
+    lm = lm_with_chat()
+    h = await make_harness(worker=ChatAwareWorker(lm), text_transport=httpx.MockTransport(lm.handler))
+    h.worker.segments = list(SAY)
+    h.svc.db.set_setting("gpu_share_protected", [CHAT])
+    srv = await listen(h.svc.whisper_engine)
     assert error_code(await one_request(srv.port, tone(1.0))) == "error"
-    assert lm.calls == [] and h.svc.gpu_share.events() == []
+    assert lm.unloads() == []
 
 
 async def test_a_failing_decision_never_fails_the_utterance(wh, listen, caplog):

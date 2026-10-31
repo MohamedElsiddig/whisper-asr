@@ -174,9 +174,9 @@ async def test_a_409_from_the_worker_maps_to_kept_speaking(tmp_path):
 # ---------------------------------------------------------------- the service: a transcription (BUG-7)
 @pytest.mark.parametrize("speaking", [False, True])
 async def test_prepare_speech_counts_the_idle_voice_model(tmp_path, speaking):
-    """1,400 MB free, large-v3 needs 3,844: the idle voice model's 3,300 MB (the worker stops it itself) is
+    """1,600 MB free, large-v3 needs 3,844: the idle voice model's declared 3,300 MB less the 400 MB W7 margin (the worker stops it itself) is
     enough with the margin, so the chat model stays. While it speaks it is not room, and the chat model goes."""
-    worker = CudaWithVoice(free=(1400, 6000), loaded=(), speaking=speaking, registry={LARGE: NEED_LARGE})
+    worker = CudaWithVoice(free=(1600, 6000), loaded=(), speaking=speaking, registry={LARGE: NEED_LARGE})
     share, tm, worker, lm, st = build(tmp_path, worker=worker, lm=lm_with_chat())
     st.data["gpu_share_may_unload"] = [CHAT]
     ev = await prepare(share)

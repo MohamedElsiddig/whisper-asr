@@ -72,6 +72,13 @@ def _job_or_404(svc: Services, job_id: str):
     return r
 
 
+class RetryBody(BaseModel):
+    """Optional body of `POST /api/jobs/{id}/retry` (BUG-10): "Re-run as Arabic/English" without re-uploading."""
+    model_config = ConfigDict(extra="forbid")
+
+    language: Literal["ar", "en", "auto"] | None = None
+
+
 class SettingsPatch(BaseModel):
     """Partial update. Retention windows accept null (= keep forever); the others must not be null."""
     audio_retention_days: int | None = Field(None, ge=0, le=36500)
@@ -284,9 +291,10 @@ def build_router() -> APIRouter:
         return job
 
     @r.post("/jobs/{job_id}/retry", status_code=201)
-    async def retry_job(request: Request, job_id: str):
+    async def retry_job(request: Request, job_id: str, body: RetryBody | None = None):
         try:
-            return JSONResponse(await _svc(request).retry(job_id), status_code=201)
+            language = body.language if body is not None else None
+            return JSONResponse(await _svc(request).retry(job_id, language=language), status_code=201)
         except LinkError as e:                  # retrying a failed link job re-fetches: 502/429/403 are normal
             return JSONResponse(e.payload(), status_code=e.status)
         except IngestError as e:                # 503 while the history is being cleared (change 43)

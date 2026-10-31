@@ -286,7 +286,8 @@ export function ListenerForm({
     (lfmWorkerId ? workers.find((w) => w.id === lfmWorkerId)?.name : null) ?? (lfmRow?.host && lfmRow.host !== "app" ? lfmRow.host : null) ?? "the GPU worker";
   const lfmGb = gbOf(lfmRow?.vram_mb ?? lfmEng?.vram_mb);
   const lanBind = isLan(ov.bind);
-  const enabledWorkers = workers.filter((w) => w.enabled);
+  // BUG-12: never offer a worker that can't run on this host (the builtin "This Mac" on Linux)
+  const enabledWorkers = workers.filter((w) => w.enabled && w.available !== false);
 
   const setLanguage = (l: string) => {
     if (l === lang) return;

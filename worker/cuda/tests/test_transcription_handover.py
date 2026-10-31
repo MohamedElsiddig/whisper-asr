@@ -215,7 +215,8 @@ class TtsHandoverTest(unittest.TestCase):
 
         self.assertEqual(res.status_code, 200)
         self.assertEqual(self.tts.evict_calls, [])
-        self.assertEqual(self.probes, 1)                         # only the VRAM pre-flight's own read
+        # the VRAM pre-flight's own read, plus the one "after" read of the first load (learns the CUDA context)
+        self.assertEqual(self.probes, 2)
 
 
 if __name__ == "__main__":

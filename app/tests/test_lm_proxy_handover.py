@@ -179,6 +179,7 @@ async def test_a_short_card_frees_the_whisper_before_forwarding():
     async with asgi_client(proxy) as c:
         r = await c.post("/v1/chat/completions", headers=AUTH, json=chat(stream=True))
     assert r.status_code == 200 and r.text                      # the answer still arrives, streamed
+    await settle(proxy)
     assert worker.unloads == [WHISPER]                          # only the resident Whisper, by its own id
     assert studio.log == ["list", "chat", "list", "unload"]     # read, answer, then release what it loaded
     assert studio.unloads == ["inst-jit"]
@@ -258,6 +259,7 @@ async def test_a_jit_loaded_model_is_unloaded_after_the_stream():
     async with asgi_client(proxy) as c:
         r = await c.post("/v1/chat/completions", headers=AUTH, json=chat(stream=True))
     assert r.status_code == 200 and r.text
+    await settle(proxy)
     assert studio.unloads == ["inst-jit"]                        # by instance id, after the stream
     assert studio.log == ["list", "chat", "list", "unload"]
 

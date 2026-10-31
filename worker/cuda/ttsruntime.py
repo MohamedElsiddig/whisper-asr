@@ -613,6 +613,23 @@ class TtsRuntime:
             server = self._server
         return server.pid() if server is not None else None
 
+    def _is_tts_child(self, argv: list[bytes], name: str) -> bool:
+        """A `llama-server` launched with **this runtime's port** (W6, bug batch).
+
+        The binary name alone also matches any other llama-server in the container (the built-in text
+        model's, L13), and the kill would SIGKILL it; the TTS child is the one started with `--port <ours>`.
+        """
+        args = [p.decode("utf-8", "replace") for p in argv if p]
+        if not any(os.path.basename(a) == name for a in args):
+            return False
+        port = str(self.port)
+        for i, a in enumerate(args):
+            if a == "--port" and i + 1 < len(args) and args[i + 1] == port:
+                return True
+            if a == f"--port={port}":
+                return True
+        return False
+
     def orphan_pids(self, max_age: float = 3.0) -> list[int]:
         """`llama-server` processes on this machine that this runtime is **not** tracking.
 
@@ -636,7 +653,7 @@ class TtsRuntime:
                         argv = fh.read(4096).split(b"\0")
                 except OSError:
                     continue
-                if any(os.path.basename(p.decode("utf-8", "replace")) == name for p in argv if p):
+                if self._is_tts_child(argv, name):
                     found.append(int(entry))
         self._orphans, self._orphans_at = sorted(found), now
         return list(self._orphans)

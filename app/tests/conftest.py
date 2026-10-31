@@ -50,6 +50,9 @@ class FakeWorker:
         self.detect_prob = 0.98
         self.detect_fail: str | None = None
         self.detect_calls: list[dict] = []
+        self.detect_probs: dict | None = None      # BUG-10: the worker's top-5 `language_probs`
+        self.detect_507 = 0                        # that many detect calls answer 507
+        self.transcribe_507 = 0                    # that many transcribe calls answer 507
         self.model_present = True
         # P3.8 S5: the built-in text model on this (native) worker
         self.text_calls: list[dict] = []
@@ -283,6 +286,13 @@ class FakeWorker:
         self.detect_calls.append({"start_byte": start_byte, "bytes": length, "pcm": pcm_path, "model": model})
         if self.detect_fail:
             raise WorkerError(self.detect_fail)
+        if self.detect_507:
+            self.detect_507 -= 1
+            from whisper_app.worker_client import WorkerVramInsufficient
+            raise WorkerVramInsufficient("507", 3844, 3689, [])
+        if self.detect_probs:
+            top = max(self.detect_probs, key=self.detect_probs.get)
+            return {"language": top, "probability": self.detect_probs[top], "probs": dict(self.detect_probs)}
         return {"language": self.detected, "probability": self.detect_prob}
 
     async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None, model=None,
@@ -292,6 +302,10 @@ class FakeWorker:
         if self.busy_times:
             self.busy_times -= 1
             raise WorkerBusy("busy")
+        if self.transcribe_507:
+            self.transcribe_507 -= 1
+            from whisper_app.worker_client import WorkerVramInsufficient
+            raise WorkerVramInsufficient("507", 3844, 3689, [{"name": "qwen", "mb": 3000}])
         if self.stall_once:
             self.stall_once = False
             from whisper_app.worker_client import WorkerTimeout

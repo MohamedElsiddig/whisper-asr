@@ -25,6 +25,23 @@
 
 ## Laptop results
 
+### Bug batch — BUG-10, BUG-11, BUG-8 review, BUG-12 + "any idle model, except protected" — COMMITTED (LAPTOP-B, 1 Nov)
+- **BUG-10:** the worker returns `language_probability` + top-5 `language_probs`; console jobs (upload/record/link/compare)
+  and Live pick only ar/en by voting over up to 3 windows × both lanes; unsure → Settings default, else ar/en per chunk
+  window; `jobs.language_confidence: "unsure"` (UI shows "· unsure"); the job language follows its chunks. The /v1 API
+  (dictation, HA clients) still detects any language. **"Re-run as Arabic/English"** on finished jobs (owner skipped the mockup).
+- **BUG-11:** a 507 is retried, then requeued (not in the worker slot) for ≤ ~5 min with a GPU note naming the model;
+  the worker credits its CUDA context only while a Whisper is resident (cap 600, learned on a cold load, ≥ 200 MB) and
+  frees memory after a failed load; GPU sharing: **"any idle model may be unloaded, except the ones you protect"**
+  (rule/protected, derived migration; protected always wins, also for proxy-loaded models and the proxy's own release).
+- **BUG-8 review:** carried releases never lost, per-model refcount, one retry on an LM Studio "Model is unloaded." error.
+- **BUG-12:** "This Mac" is `available:false, not_this_platform` on Linux; "Share memory with" lists only ready workers;
+  "How this works" says "This machine" on Linux (owner to confirm vs approved #63).
+QA (final): worker 634 OK, app 2866 passed (known test_mcp), web 1384 passed; live: the worker refuses a too-big load cleanly
+(no OOM, no leak), re-run, GPU card, Arabic → ar, French via /v1 → fr. Review: committable.
+Follow-ups: a resumed unsure job settles its language from post-resume chunks only; the real-LM-Studio repro was not run
+(LM Studio now needs an API key — QA did not use the owner's); Wyoming without an allow-list now follows the idle rule.
+
 ### MI S3 — "Unload when idle" console screen (#64n–p) — COMMITTED (LAPTOP-B, 31 Oct)
 System → Worker card: one timer per model (Whisper / text model / voice model, 1 min–24 h or Never), live countdown,
 amber "holds about X GB" for Never, save on change with rollback + plain message; Settings → a pointer (64p) that
@@ -75,7 +92,7 @@ leftovers (L11, L13, banner, GTK css).
   idle rule; never mid-answer) — in the bug batch, **no mockup** (owner skipped it; frontend builds it directly, owner checks it live) · Q6 A (keep 5 s grace + one automatic retry on "Model is unloaded.") · Q7 A (QA may
   load qwen3.8-4b in the owner's LM Studio for the BUG-11 repro, then unload it).
 
-### BUG-12 — Linux console offers "This Mac (same machine)" (owner screenshot, 31 Oct) — OPEN, in the bug batch
+### BUG-12 — Linux console offers "This Mac (same machine)" (owner screenshot, 31 Oct) — **FIXED 1 Nov (bug batch)**
 GPU sharing → "Share memory with" lists **"This Mac (same machine)"** on the Linux laptop. The app always creates the
 builtin native worker named "This Mac" (`workers.BUILTIN_NAME`), even on Linux, where it is offline (`device: null`);
 the dropdown offers it and labels every option "(same machine)"; the GPU worker reads "GPU worker (this machine… (same
@@ -83,7 +100,7 @@ machine)". Fix: on a non-Mac host hide (or mark unavailable) the builtin "This M
 offer an offline worker in "Share memory with"; derive "same machine" from detection; drop the duplicate label.
 Platform-dynamic rule: nothing hard-coded to Mac.
 
-### BUG-10 — a recorded Arabic (Sudanese) call came out in the wrong language (owner report, 31 Oct) — OPEN
+### BUG-10 — a recorded Arabic (Sudanese) call came out in the wrong language (owner report, 31 Oct) — **FIXED 1 Nov (bug batch)**
 Owner: after recording a ~48-min meeting in Sudanese Arabic, the transcript was not Arabic; the audio had to be fetched
 from the system and re-uploaded, and then it transcribed as Arabic. Read off the live app's job metadata (no content):
 - the call recording (`source: record`, 2 channels You/Others, 2,878 s, language **Auto**) finished as
@@ -3141,7 +3158,6 @@ Blocks: nothing on the laptop — RV-MT already proves both engines; this is an 
 
 
 ## Laptop fixes (Mac-owned files, announced first)
-- **LOCK worker/cuda/{server,modelcache,ttsruntime}.py, app/src/whisper_app/{runner,chunking,worker_client,gpu_share,gpu_share_api,lm_proxy,live,services,api}.py, docs/API-CONTRACT.md — LAPTOP-B — bug batch (BUG-10/11/8) backend — since 2026-10-31 20:00 +04**
 - **Laptop fix — BUG-7 (built 2026-10-30, uncommitted at the time of writing):** the owner asked for the transcription path to free an LM Studio chat model when the speech model does not fit ("HA does not has this unload model call … the smart gpu sharing should handle this as well", 30 Oct) and then authorised the laptop to make the fix ("if you can fix it then proceed with the fix"). The change is **additive**:
   - `gpu_share.py`: `prepare_speech(worker_id, model_id, task, audio_s)` + a pure `speech_need(health, model_id)` (the worker's own `models[].need_mb`, never a table); `plan(..., worker_frees_mb=)` so the Whisper the worker swaps out itself counts as room (it must not evict a chat model the swap alone made unnecessary); `snapshot(..., health=)` reuses the one `/health` read; the event gained `kind: text|speech` and a speech wording for `didnt-fit`. The plan's order is unchanged (our idle instances first, then `may_unload` ones, by instance id) and the text path is byte-identical.
   - `runner.py` (queued/chunked jobs) and `live.py` (a session opening on a worker) call it before the worker loads the model; `services.py` wires both. Nothing happens when the policy is off, `worker` is `none`, `may_unload` is empty, the model is resident or fits, the domain is not shared, or LM Studio's list fails (logged once).

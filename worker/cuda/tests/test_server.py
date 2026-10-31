@@ -347,6 +347,10 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(body["task"], "transcribe")
         self.assertIn("segments", body)
         self.assertEqual(body["segments"][0]["id"], 0)
+        # bug batch (BUG-10): the confidence of the detection travels with verbose_json only
+        self.assertEqual(body["language_probability"], 0.98)
+        self.assertEqual(body["language_probs"], {})        # the fake `Info` has no `all_language_probs`
+        self.assertNotIn("language_probability", self.body(self.transcribe(model="whisper-1")))
 
     # ---------------------------------------------------------------- endpoints
     def test_v1_models_lists_installed_plus_default(self):

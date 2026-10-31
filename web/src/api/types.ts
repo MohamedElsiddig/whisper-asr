@@ -184,6 +184,8 @@ export interface Job {
   language: string | null;
   /** 2a: whether `language` was auto-detected or chosen by the user. */
   language_source?: "detected" | "chosen" | null;
+  /** Bug batch: "unsure" when the Auto vote fell back (default language / ar-en lean); else null. */
+  language_confidence?: "unsure" | null;
   prompt: string;
   status: JobStatus;
   progress: number;
@@ -813,6 +815,12 @@ export interface WorkerInfo {
   models_capable?: boolean;
   /** The models the worker reported (optional: a plain OpenAI-compatible server has none). */
   models?: WorkerModelRow[] | null;
+  /**
+   * BUG-12: false when the worker can never run on this host (the builtin "This Mac" MLX row on Linux), with
+   * `reason: "not_this_platform"`. Optional: older backends omit it, which reads as available.
+   */
+  available?: boolean;
+  reason?: string | null;
 }
 export interface Routing {
   fallback: "wait" | "next_ready";
@@ -1179,9 +1187,24 @@ export interface GpuShareEvent {
   reason?: string | null;
   need?: { model: string | null; mb: number | null } | null;
 }
+/** Bug batch (Q5): `idle` = any idle model may be unloaded except the protected ones; `allow_list` = the old list. */
+export type GpuShareRule = "idle" | "allow_list";
+/** BUG-12: one choice for "Share memory with" — only workers that answer and apply to this host. */
+export interface GpuShareWorkerOption {
+  id: string;
+  name: string;
+  default: boolean;
+  /** From the backend's detection (URLs + the host's own addresses), never a fixed label. */
+  same_machine: boolean;
+}
 export interface GpuShareState {
   policy: GpuSharePolicy;
   may_unload: string[];
+  rule: GpuShareRule;
+  /** ≤ 50 exact LM Studio model keys the owner keeps loaded. */
+  protected: string[];
+  /** null = an older backend that does not send the list (the card then reads /api/workers). */
+  worker_options: GpuShareWorkerOption[] | null;
   /** `auto` | a worker id | `none` (the "Change" choice on the domain line). */
   worker: string;
   margin_mb: number;
@@ -1195,6 +1218,8 @@ export interface GpuShareState {
 export interface GpuSharePatch {
   policy?: GpuSharePolicy;
   may_unload?: string[];
+  rule?: GpuShareRule;
+  protected?: string[];
   worker?: string;
 }
 export interface GpuShareLmInstance {

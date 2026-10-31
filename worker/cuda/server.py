@@ -1102,6 +1102,20 @@ def _is_dead_cuda_context(exc: BaseException) -> bool:
     return any(marker in text for marker in _DEAD_CONTEXT_MARKERS)
 
 
+def _top_language_probs(info, n: int = 5) -> dict:
+    """The `n` most likely languages of a detection as `{code: probability}`, best first.
+
+    faster-whisper only fills `all_language_probs` when it detected the language itself (no language was
+    given); an explicit language, or an engine without detection (Parakeet), yields `{}`.
+    """
+    rows = getattr(info, "all_language_probs", None) or []
+    try:
+        top = sorted(((str(code), float(p)) for code, p in rows), key=lambda r: -r[1])[:n]
+    except (TypeError, ValueError):
+        return {}
+    return {code: round(p, 4) for code, p in top}
+
+
 def _transcribe_call(wm, engine: str, path: str, language: str, task: str, temp_val, prompt: str):
     """`wm.transcribe(...)` with this worker's decode settings: the one place the two engines differ.
 
@@ -2984,6 +2998,9 @@ async def transcribe(
     if note:
         body["served_by_note"] = note
     if fmt == "verbose_json":
+        # additive (bug batch, BUG-10): the app's Auto detection votes on these instead of trusting a bare guess
+        body["language_probability"] = round(float(getattr(info, "language_probability", 0.0) or 0.0), 4)
+        body["language_probs"] = _top_language_probs(info)
         body["segments"] = [
             {
                 "id": s["id"], "start": s["start"], "end": s["end"], "text": s["text"],

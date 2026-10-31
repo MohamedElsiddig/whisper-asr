@@ -3552,6 +3552,38 @@ table.dt td.muted { color: var(--muted); }
   .idle-err .link, .iptr + .link { min-height: 44px; display: inline-flex; align-items: center; }
 }
 
+/* BUG-10 (owner Q3 A, mockup waived 31 Oct): "Re-run as Arabic / English" in the finished job's header, left of
+   Upload another. On a phone it is its own full-width row with 44 px targets (the label stays: an icon alone
+   would not say which language). */
+.jh .rerun { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.jh .rerun .split { flex: none; }
+.jh .rerun .rrerr { color: var(--red); margin-left: 0; white-space: normal; max-width: 320px; }
+@media (max-width: 700px) {
+  .jh .rerun { order: 11; flex-basis: 100%; flex-direction: column; align-items: stretch; gap: 6px; }
+  .jh .rerun .rrerr { max-width: none; }
+  .jh .rerun .split { display: flex; width: 100%; }
+  .jh .rerun .split > .btn:first-child { flex: 1 1 auto; width: auto; height: 44px; padding: 0 12px; justify-content: center; }
+  .jh .rerun .split > .btn:last-child { flex: none; width: 48px; height: 44px; padding: 0; justify-content: center; }
+  .menu.pmenu.rrmenu button { height: 44px; }
+  /* Every menu row (History's ⋯ incl. Delete and the re-runs) is a 44 px target on a phone. */
+  .menu button, .menu a { height: 44px; }
+}
+
+/* Bug batch (owner Q5, mockup waived 31 Oct): GPU sharing's idle rule + "Protected (keep loaded)" list. */
+.tmodel .p58gpu .p58rule { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tmodel .p58gpu .p58rl { margin: 0; font-size: 12.5px; color: var(--text-2); }
+.tmodel .p58gpu .p58prot { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 12.5px; color: var(--text-2); }
+.tmodel .p58gpu .p58prot legend { padding: 0; margin-bottom: 4px; float: left; width: 100%; }
+.tmodel .p58gpu .p58prot .chk { margin-left: 0; min-height: 32px; min-width: 0; }
+.tmodel .p58gpu .p58prot .chk > span { min-width: 0; overflow-wrap: anywhere; }
+.tmodel .p58gpu .p58prot .chk small { color: var(--muted); font-size: 11.5px; }
+.tmodel .p58gpu .p58prot .chk input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (max-width: 700px) {
+  .tmodel .p58gpu .p58prot { flex-direction: column; align-items: stretch; gap: 0; }
+  .tmodel .p58gpu .p58prot .chk { min-height: 44px; }
+  .tmodel .p58gpu .p58prot .chk input { width: 20px; height: 20px; flex: none; }
+}
+
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the
    same controls sit at 30–33 px on a desktop. This block raises the measured ones to ≥44 px (40 px for a

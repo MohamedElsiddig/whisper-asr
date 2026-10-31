@@ -521,14 +521,14 @@ async def test_low_confidence_falls_back_to_auto_per_chunk(hw, wav):
     hw.worker.detect_prob = 0.3
     done = await hw.wait_status((await hw.upload(wav, language="auto", prompt="Omar"))["id"])
     call = hw.worker.calls[0]
-    assert call["language"] is None and call["prompt"] == "Omar"                    # previous behaviour
+    assert call["language"] == "ar" and call["prompt"].endswith("Omar")             # unsure: still ar/en (the guess)
     assert done["status"] == "done" and done["language"] == "ar" and done["language_source"] == "detected"
 
 
 async def test_detection_error_falls_back(hw, wav):
     hw.worker.detect_fail = "worker 500: boom"
     done = await hw.wait_status((await hw.upload(wav, language="auto"))["id"])
-    assert done["status"] == "done" and hw.worker.calls[0]["language"] is None
+    assert done["status"] == "done" and hw.worker.calls[0]["language"] in ("ar", "en")     # never None / id / de
 
 
 async def test_chosen_language_skips_detection(hw, wav):
@@ -781,12 +781,13 @@ async def test_cuda_404_model_not_installed_fails_the_job_only(cw, cuda_stt, wav
     assert (await cw.wait_status((await cw.upload(wav, worker_id=w["id"], language="en"))["id"]))["status"] == "done"
 
 
-async def test_cuda_507_vram_insufficient_is_a_clear_job_error(cw, cuda_stt, wav):
+async def test_cuda_507_vram_insufficient_is_a_clear_job_error(cw, cuda_stt, wav, monkeypatch):
+    monkeypatch.setattr("whisper_app.runner.VRAM_REQUEUE_MAX_SEC", 0.0)     # no waiting: fail at once
     cuda_stt.models[1]["present"] = True
     w = await add_remote(cw)
     cuda_stt.mode = "vram"
     failed = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], model="large-v3", language="en"))["id"])
-    assert failed["status"] == "failed" and "not enough GPU memory" in failed["error"]
+    assert failed["status"] == "failed" and "not enough gpu memory" in failed["error"].lower()
     assert "5000 MB" in failed["error"] and "1000 MB" in failed["error"]
     cuda_stt.mode = "verbose"
     assert _worker_row((await cw.client.get("/api/workers")).json(), w["id"])["status"] == "ready"

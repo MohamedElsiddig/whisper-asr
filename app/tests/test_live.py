@@ -186,7 +186,7 @@ async def test_language_detected_once_then_fixed(lh):
     assert all(c["prompt"].startswith(ARABIC_LEAD_IN) for c in w.calls[-3:])
 
 
-async def test_language_unsure_falls_back_to_auto_per_window(lh):
+async def test_language_unsure_still_fixes_the_better_of_ar_en(lh):
     w = lh.worker
     w.detect_prob = 0.3
     w.reply = []
@@ -196,7 +196,7 @@ async def test_language_unsure_falls_back_to_auto_per_window(lh):
     n = len(w.detect_calls)
     await send(lh, sid, 34, pcm(34, 6))
     assert len(w.detect_calls) == n                              # stopped asking after 30 s of speech (QA round 6)
-    assert w.calls[-1]["language"] is None and w.calls[-1]["prompt"] == "GoDaddy"
+    assert w.calls[-1]["language"] == "ar" and w.calls[-1]["prompt"].endswith("GoDaddy")   # unsure: ar/en only
 
 
 async def test_chosen_language_never_detects(lh):

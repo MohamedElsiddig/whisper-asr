@@ -3,7 +3,7 @@
  * Pure helpers, so every sentence is table-tested without rendering. The API is `docs/API-CONTRACT.md` →
  * "GPU sharing (shared base)"; nothing here guesses a value the backend did not send.
  */
-import type { GpuShareEvent, GpuShareLmModel, GpuShareMemory, GpuSharePolicy, GpuShareState } from "../api/types";
+import type { GpuShareEvent, GpuShareLmModel, GpuShareMemory, GpuSharePolicy, GpuShareRule, GpuShareState, GpuShareWorkerOption } from "../api/types";
 
 export const POLICIES: { id: GpuSharePolicy; label: string; hint: string }[] = [
   { id: "off", label: "Off", hint: "Never frees anything." },
@@ -21,7 +21,17 @@ export const HINT_ORDER: GpuSharePolicy[] = ["smart", "always", "off"];
 export const FOOTER =
   "One setting for clean-ups, dictation and Home Assistant. Smart never unloads a model LM Studio is answering with; Force unload is the manual override.";
 
-export const NONE_OPTION = "None — only models this app loaded";
+/** Bug batch (Q5, mockup waived 31 Oct): the rule that replaced "Models we may unload". */
+export const IDLE_RULE_LINE = "Any idle model may be unloaded, except the ones you protect.";
+export const PROTECT_LABEL = "Protected (keep loaded)";
+export const PROTECT_WAIT = "A protected model is never unloaded for room — a big recording may wait.";
+/** Protected always wins, including a model this app or its LM Studio proxy loaded (`ours` on the instance). */
+export const OURS_LINE = "Unprotected idle models, including ones this app loaded, can be freed.";
+export const PROTECTED_MAX = 50;
+export const ALLOW_LIST_LEAD = "Older rule: only these models may be unloaded";
+export const SWITCH_RULE = "Switch to the idle rule";
+
+export const isRule = (v: unknown): v is GpuShareRule => v === "idle" || v === "allow_list";
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -35,9 +45,20 @@ export function normaliseShare(raw: unknown): GpuShareState | null {
   const d = isObj(raw.domain) ? raw.domain : null;
   const m = isObj(raw.memory) ? raw.memory : {};
   const kind = m.kind === "vram" || m.kind === "unified" ? m.kind : null;
+  const keys = (v: unknown) => (Array.isArray(v) ? v.filter((k): k is string => typeof k === "string" && !!k.trim()) : []);
+  const may = keys(raw.may_unload);
   return {
     policy: raw.policy,
-    may_unload: Array.isArray(raw.may_unload) ? raw.may_unload.filter((k): k is string => typeof k === "string" && !!k.trim()) : [],
+    may_unload: may,
+    // An older backend without `rule` derives it the way the backend's migration does: exact keys = the list.
+    rule: isRule(raw.rule) ? raw.rule : may.length && !may.includes("*") ? "allow_list" : "idle",
+    protected: keys(raw.protected),
+    worker_options: Array.isArray(raw.worker_options)
+      ? raw.worker_options.filter(isObj).flatMap((w): GpuShareWorkerOption[] => {
+          const id = str(w.id);
+          return id ? [{ id, name: str(w.name) ?? id, default: w.default === true, same_machine: w.same_machine === true }] : [];
+        })
+      : null,
     worker: str(raw.worker) ?? "auto",
     margin_mb: num(raw.margin_mb) ?? 600,
     min_resident_sec: num(raw.min_resident_sec) ?? 10,
@@ -141,6 +162,8 @@ export function eventLine(e: GpuShareEvent): string {
       return "kept: LM Studio was answering";
     case "kept:not-allowed":
       return "kept: not on the may-unload list";
+    case "kept:protected":
+      return "kept: protected in the settings";
     case "kept:worker-busy":
       return "kept: Whisper was transcribing";
     case "didnt-fit":
@@ -172,15 +195,34 @@ export const AUTO_OPTION = "Automatic (detect same machine)";
 export const NONE_WORKER_OPTION = "None (never unload Whisper)";
 /** A worker's name is cut at 24 characters (+ `…`) so the label still fits. */
 export const WORKER_NAME_MAX = 24;
-export function workerOption(name: string): string {
+const SUFFIX = " (same machine)";
+/**
+ * BUG-12: `(same machine)` only when the backend **detected** it (`worker_options[].same_machine`), and never twice —
+ * a worker already named "GPU worker (this machine)" keeps its own words.
+ */
+export function workerOption(name: string, sameMachine = false): string {
   const n = name.trim();
-  return `${n.length > WORKER_NAME_MAX ? `${n.slice(0, WORKER_NAME_MAX)}…` : n} (same machine)`;
+  const add = sameMachine && !/\b(same|this) machine\b/i.test(n);
+  // Without the suffix the name may use its room (the closed select is as wide as before).
+  const max = add ? WORKER_NAME_MAX : WORKER_NAME_MAX + SUFFIX.length;
+  const short = n.length > max ? `${n.slice(0, max)}…` : n;
+  return add ? `${short}${SUFFIX}` : short;
+}
+
+/**
+ * BUG-12, for an older backend without `worker_options`: what "Share memory with" may offer from `/api/workers` —
+ * enabled, answering workers that apply to this host (never the builtin "This Mac" on Linux, never an offline one).
+ * Same-machine is unknown there, so no label claims it.
+ */
+export function workerChoices(list: { id: string; name: string; is_default?: boolean; enabled?: boolean; status?: string; available?: boolean }[]): GpuShareWorkerOption[] {
+  return list
+    .filter((w) => w.enabled !== false && w.available !== false && (w.status === "ready" || w.status === "busy"))
+    .map((w) => ({ id: w.id, name: w.name, default: !!w.is_default, same_machine: false }));
 }
 
 /** 63a: the one-line hint under the select, and 63c's two lines. */
 export const WORKER_HINT = "The worker on the same machine as LM Studio. Its Whisper is unloaded for a moment so the text model fits.";
 export const GPU_INTRO = "When a clean-up needs LM Studio, the app can unload Whisper for a moment to make room on the graphics card.";
-export const MAY_HINT = "Other LM Studio models the app may also unload to make room. Never one that is answering.";
 
 /**
  * 63b: the status line under the select, from `share.worker` + `share.domain` (what `gpu_share.domain_for` decided).

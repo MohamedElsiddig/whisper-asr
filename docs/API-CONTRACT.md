@@ -17,6 +17,13 @@ interface Job {
   language_req: Lang;
   language: string | null;    // detected/used, e.g. "ar"
   language_source: "detected" | "chosen" | null;   // decision 2a; UI shows "Arabic (auto-detected)"
+  language_confidence: "unsure" | null;            // "unsure" when Auto fell back (default language / ar-en lean)
+                                     // Scope (BUG-10): Auto picks only ar/en for CONSOLE jobs (source upload |
+                                     // record | link, and their A/B re-runs) and Live. The OpenAI-compatible
+                                     // /v1 API (/v1/audio/transcriptions, /v1/audio/translations; source "api"),
+                                     // MCP and Home Assistant keep detecting ANY language (French still
+                                     // translates). For an unsure console job `language` is the duration-weighted
+                                     // majority of the languages its chunks were transcribed in.
   task: "transcribe" | "translate";   // P8: what the worker was asked to do with the audio. "transcribe" = write
                                      // down what is said; "translate" = Whisper's translate task (speech in any
                                      // language -> English), i.e. a job created by POST …/audio/translations.
@@ -218,7 +225,7 @@ serves the *same* app over TLS; the plain HTTP service is untouched.
 | GET | `/api/jobs` | `q`, `status`, `language`, `since` (ISO), `limit` (≤200, default 50), `cursor` | `{ items: Job[], next_cursor: string \| null }` newest first. `status=fetching` lists links still downloading |
 | GET | `/api/jobs/{id}` | | `JobDetail` |
 | POST | `/api/jobs/{id}/cancel` | | `Job` (queued → cancelled; running → cancelled before the next chunk; the chunk in flight is discarded, finished chunks' segments are kept; **fetching** → the download child is killed, its temp dir removed, the job stays with `status="cancelled"`) |
-| POST | `/api/jobs/{id}/retry` | | new `Job` (requires audio_available, except a failed/cancelled **link** job: it is fetched again from its `source_url` and comes back as a new `fetching` job) |
+| POST | `/api/jobs/{id}/retry` | optional `{language?: "ar"\|"en"\|"auto"}` (BUG-10: "Re-run as Arabic/English"; omitted = the original's language; `422` on another value) | new `Job` (requires audio_available, except a failed/cancelled **link** job: it is fetched again from its `source_url` and comes back as a new `fetching` job) |
 | DELETE | `/api/jobs/{id}` | | 204 (deletes audio, transcript and documents) |
 | GET | `/api/jobs/{id}/audio` | Range supported | audio bytes, original content-type |
 | GET | `/api/jobs/{id}/export.{txt\|srt\|vtt\|json}` | `timestamps=1` for txt → `[MM:SS] text` lines; `cleaned=1\|0` picks the cleaned/original copy (absent = the job's stored switch, P3.8 S5) | file download (`Content-Disposition`): `<stem>_transcript.txt` (plain), `<stem>_transcript_timestamps.txt` (timestamps=1), `<stem>.srt/.vtt/.json`; cleaned: `<stem>_cleaned_…` |
@@ -1076,7 +1083,17 @@ Parakeet engine is S1b. The DB columns for `model_note`/`vocab_skipped` land wit
   Arabic lead-in rule applies when the result is `ar` and the prompt is Latin-only.
 - Native worker `POST /detect` (float32 16 kHz PCM, ≤ 30 s used) → `{language, probability, top:[{language, probability}]}`, the same call
   mlx_whisper's transcribe uses. OpenAI-compatible workers: the window is transcribed with `verbose_json` and no prompt, and `language` is read from it.
-- If detection fails or `probability < 0.5`, the app falls back to auto-detection per chunk (logged).
+  **BUG-10:** the CUDA worker's `verbose_json` also carries `language_probability` and `language_probs` (top 5,
+  `{code: p}`, empty for an explicit language). Auto detection votes over up to 3 windows per lane (both channels of a
+  call), counts only `ar` and `en`, and falls back to the Settings `default_language` when unsure (Auto too: each chunk
+  detects for itself). **BUG-11:** a worker 507 is `WorkerVramInsufficient{need_mb, free_mb, holders}`: GPU sharing
+  frees what it may, the call is retried once, then the job goes back to the queue (error = the GPU note: numbers,
+  holders, what to do) with a back-off up to ~5 min, then fails with that note. The `/api/workers` rows gain
+  `available` / `reason` (`not_this_platform` for the builtin "This Mac" on a non-Mac host).
+- If detection fails or `probability < 0.5`, the app falls back to the Settings `default_language`; with `default_language`
+  `auto` too, each chunk (and Live) detects for itself but is **restricted to `ar`/`en`** using the worker's
+  `language_probs` — `id`/`de` and friends never get through. The job then carries `language_confidence: "unsure"`
+  (otherwise `null`) so the UI can say "Detected … · unsure".
 - `Job.language` = the detected code; `Job.language_source: "detected" | "chosen"` (UI: "Arabic (auto-detected)").
 
 ## Call recording, two channels (change 14 + 14a, approved 2026-10-21)
@@ -2511,8 +2528,8 @@ two writes also refuse a cross-site browser request (`403`, `check_origin`). Ope
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| GET | `/api/gpu-share` | — | `{policy, may_unload, worker, margin_mb, min_resident_sec, source, applies, domain, memory, footprints, events}` |
-| PUT | `/api/gpu-share` | `{policy?, may_unload?, worker?, margin_mb?, min_resident_sec?}` | the same state · `422` on any bad value (nothing written) |
+| GET | `/api/gpu-share` | — | `{policy, may_unload, rule, protected, worker, worker_options, margin_mb, min_resident_sec, source, applies, domain, memory, footprints, events}` |
+| PUT | `/api/gpu-share` | `{policy?, may_unload?, rule?, protected?, worker?, margin_mb?, min_resident_sec?}` | the same state · `422` on any bad value (nothing written) |
 | GET | `/api/gpu-share/lmstudio` | — | `[{key, display_name, type, size_bytes, loaded: [{instance_id, ours, in_flight, claimed, loaded_sec (null = loaded before the app first looked)}]}]` · `409 lmstudio_too_old` / `no_lmstudio` · `502 lmstudio_unreachable` |
 | POST | `/api/gpu-share/lmstudio/unload` | `{instance_id, force?: bool, confirm?: bool}` | `200 {ok, instance_id, model, freed_mb, sec, forced}` · `404 not_loaded` · `409 answering` · `422 confirm_required` |
 
@@ -2535,6 +2552,27 @@ two writes also refuse a cross-site browser request (`403`, `check_origin`). Ope
 - **`memory`** `{kind: vram|unified|null, total_mb, free_mb}`. CUDA: `vram_free_mb`. Unified (a Mac): an estimate
   — 75 % of RAM minus the worker's active memory minus LM Studio's loaded models (macOS gives no free-page figure);
   `null` when unknown, and then Smart frees only our Whisper (never an LM Studio model on a guess).
+- **Bug batch (31 Oct) — the idle rule.** `rule` `idle` (default) | `allow_list`; `protected` ≤ 50 exact model keys
+  (no `*`). `idle`: any LM Studio model may be unloaded **except the protected ones**, never one with a request in
+  flight, never a claimed one, and with Smart never one loaded less than `min_resident_sec` ago. Models this app or
+  the LM Studio proxy loaded are freeable with an empty list too, but **`protected` always wins**: a protected model
+  is never freed, also one the proxy loaded. **"Idle" only knows requests that go through this app or its proxy**:
+  a model used directly in LM Studio's own window can look idle and be freed; protect it to keep it. Wyoming
+  without an allow-list **now follows the idle rule too — behaviour change: an utterance frees an idle foreign
+  LM Studio model (unless protected) like any other speech task, where it used to fail with the 507.** Protect a
+  model to keep it.
+  `allow_list` is the old rule (only `may_unload` keys). **Migration** (derived, never written): a saved `rule` wins;
+  else `may_unload` of exact keys → `allow_list` (everything not on it stays effectively protected), `["*"]` or `[]`
+  → `idle` with nothing protected. `PUT may_unload` from an older client sets `rule` the same way (keys →
+  `allow_list`, `["*"]`/`[]` → `idle`); `PUT protected` or `rule` set it explicitly (422 on a bad value). A
+  protected model shows as `kept: protected` (`outcome: "kept:protected"`). Every speech/TTS decision that gets past
+  the "it fits" check records an event, also when nothing could be freed. An idle voice model's declared size counts
+  as room minus a 400 MB margin.
+- **`worker_options`** (BUG-12) `[{id, name, default, same_machine}]` — what "Share memory with" may offer: enabled
+  workers that answer and apply to this host; never an offline worker nor the Mac-only builtin on a non-Mac host.
+  `same_machine` comes from the real detection (URLs + the host's own addresses). `PUT worker` with a
+  worker that is unknown or does not apply to this host → `422`; an enabled worker that is merely offline is
+  accepted (it may come back) and is just not offered in `worker_options`.
 - **`margin_mb`** 0–4096 (default 600). **`may_unload`**: ≤ 50 LM Studio model keys, or the single wildcard
   `"*"` = **any** model LM Studio has loaded (the owner's "auto unload all"): it expands to the loaded models of
   the snapshot the decision runs on, while `GET`/`PUT` keep showing `["*"]`. Only the "the owner allows this

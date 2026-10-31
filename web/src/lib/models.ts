@@ -104,7 +104,7 @@ export const isInstalled = (list: ModelView[], k: ModelKey) => !!list.find((m) =
  * `/api/workers`) but is switched off, so it would point downloads at a worker that isn't there.
  */
 export function modelWorker(list: WorkerInfo[] | null | undefined): WorkerInfo | null {
-  const on = (list ?? []).filter((w) => w.enabled);
+  const on = (list ?? []).filter((w) => w.enabled && w.available !== false);
   return (
     on.find((w) => w.builtin && w.kind === "native") ??
     on.find((w) => w.is_default && w.kind === "native") ??
@@ -133,7 +133,7 @@ export function managedDefault(list: WorkerInfo[] | null | undefined): WorkerInf
  * owner from `modelWorker`. Disabled rows are skipped in both steps.
  */
 export function downloadWorker(list: WorkerInfo[] | null | undefined): WorkerInfo | null {
-  const def = list?.find((w) => w.is_default && w.enabled) ?? null;
+  const def = list?.find((w) => w.is_default && w.enabled && w.available !== false) ?? null;
   return def && (def.kind === "native" || !!def.models_capable) ? def : modelWorker(list);
 }
 
@@ -146,8 +146,13 @@ export const hasNative = (list: WorkerInfo[] | null | undefined) => (list ?? [])
  * Workers card both filter through here, so the number can never disagree with the list.
  */
 export function shownWorkers(list: WorkerInfo[] | null | undefined, linux: boolean): WorkerInfo[] {
-  return (list ?? []).filter((w) => !(linux && w.builtin && w.kind === "native"));
+  // BUG-12: the backend's own `available: false` (reason `not_this_platform`) wins, also before the host helper
+  // has said which platform this is.
+  return (list ?? []).filter((w) => appliesHere(w) && !(linux && w.builtin && w.kind === "native"));
 }
+
+/** BUG-12: a worker that can run on this host (`available` is optional: an older backend omits it). */
+export const appliesHere = (w: Pick<WorkerInfo, "available">) => w.available !== false;
 
 
 /** 31d: the banner's state for the configured model a model-managing worker can't serve yet. */

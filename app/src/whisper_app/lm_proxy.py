@@ -109,7 +109,19 @@ HANDOVER_UNLOAD_SEC = 5.0          # one unload (the worker's or LM Studio's): a
 # BUG-8 (2026-10-30): Home Assistant's tool loop issues its next call in the **same millisecond** the answer ends.
 # Releasing the model then makes LM Studio answer that call with `200 + event: error "Model is unloaded."`, which
 # HA shows as HomeAssistantError. So a release waits this long, and a new generation for the model cancels it.
-HANDOVER_RELEASE_GRACE_SEC = float(os.environ.get("LM_PROXY_RELEASE_GRACE_SEC") or 5.0)
+def _grace_from_env(default: float = 5.0) -> float:
+    """S1 (bug batch): a bad `LM_PROXY_RELEASE_GRACE_SEC` (text, negative, nan) must not stop the app at import."""
+    raw = os.environ.get("LM_PROXY_RELEASE_GRACE_SEC")
+    try:
+        v = float(raw) if raw not in (None, "") else default
+    except ValueError:
+        log.warning("LM_PROXY_RELEASE_GRACE_SEC is not a number; using %gs", default)
+        return default
+    return v if 0 <= v <= 300 else default      # also rejects nan (every comparison with it is False)
+
+
+HANDOVER_RELEASE_GRACE_SEC = _grace_from_env()
+RETRY_UNLOADED_WAIT_SEC = 1.0      # S6: a pause before the one automatic retry of "Model is unloaded."
 COUNTERS = ("requests", "denied", "unauthorized", "blocked", "busy", "mcp_removed", "upstream_errors")
 RECENT_KEYS = ("at", "peer", "route", "method", "model", "model_from", "stream", "status", "outcome",
                "first_byte_ms", "duration_ms", "bytes_in", "bytes_out", "mcp_removed")
@@ -490,6 +502,7 @@ class _Turn:
         self.bytes_out = 0
         self.mcp_removed = 0
         self.started = False       # http.response.start sent
+        self.release: "_Handover | None" = None   # the release this request owes (scheduled once it has ended)
 
 
 class _Refused(Exception):
@@ -557,6 +570,57 @@ class _Handover:
     model: str
     loaded_before: set[str]          # the model's LM Studio instances that were already resident
     t0: float
+    carried: bool = False            # inherited from a cancelled release (W2): owed even if this request fails
+
+
+class _Peek:
+    """S6: the first chunk of an upstream answer, read before the response headers are sent to the caller.
+
+    `take()` returns it to `_stream` exactly once (or re-raises what the read ended with), so `_stream`'s own
+    timeout and abort handling stay the only ones."""
+
+    UNLOADED = b"model is unloaded"
+    LOOK = 2048
+
+    def __init__(self, it, chunk: bytes | None, exc: BaseException | None):
+        self.it, self.chunk, self.exc = it, chunk, exc
+
+    @classmethod
+    async def read(cls, resp, clock, deadline: float) -> "_Peek":
+        it = resp.aiter_bytes()
+        try:
+            async with asyncio.timeout(max(0.0, deadline - clock())):
+                return cls(it, await anext(it), None)
+        except StopAsyncIteration:
+            return cls(it, None, StopAsyncIteration())
+        except (TimeoutError, httpx.HTTPError) as e:
+            return cls(it, None, e)
+
+    def unloaded(self) -> bool:
+        """"Model is unloaded." **as an error only** (W3): an SSE `event: error` frame, or a JSON body whose
+        top level has an `error` key. The same words inside a normal answer's text never count."""
+        if self.exc is not None or self.chunk is None:
+            return False
+        head = self.chunk[:self.LOOK]
+        if self.UNLOADED not in head.lower():
+            return False
+        text = head.decode("utf-8", "replace").lstrip()
+        if text.startswith("event:"):
+            return text[6:].lstrip().lower().startswith("error")      # `event: error` is the first frame
+        if text.startswith("data:"):
+            text = text[5:].lstrip().split("\n", 1)[0]               # the first frame's payload
+        if text.startswith("{"):
+            try:
+                data = json.loads(text)
+            except ValueError:
+                return False                     # not a whole JSON object: never an error body
+            return isinstance(data, dict) and "error" in data
+        return False
+
+    def take(self) -> bytes:
+        if self.exc is not None:
+            raise self.exc
+        return self.chunk or b""
 
 
 class Handover:
@@ -569,8 +633,16 @@ class Handover:
 
     def __init__(self, *, health: Callable, unload: Callable, in_use: Callable | None = None,
                  shared: Callable | None = None, clock: Callable[[], float] = time.monotonic,
-                 stop_tts: Callable | None = None, footprint: Callable | None = None):
+                 stop_tts: Callable | None = None, footprint: Callable | None = None,
+                 note_load: Callable | None = None, note_release: Callable | None = None,
+                 protected: Callable | None = None):
         self.health, self.unload = health, unload
+        # W2: the owner's protected list (GpuShare settings): always wins, models the proxy loaded included.
+        self.protected = protected or (lambda: ())
+        # BUG-11: GPU sharing may free an instance this proxy made LM Studio load (ours, whoever asked), so it is
+        # told which model the proxy is loading (`note_load(model, loaded_before)`) and when that is over.
+        self.note_load = note_load
+        self.note_release = note_release
         self.in_use = in_use or (lambda: False)
         self.shared = shared or (lambda: True)
         self.clock = clock
@@ -625,7 +697,8 @@ class Handover:
             return gpu.footprint(domain.key, model) if domain is not None else None
 
         return cls(health=health, unload=unload, in_use=in_use,
-                   shared=lambda: target()[1] is not None, stop_tts=stop_tts, footprint=footprint)
+                   shared=lambda: target()[1] is not None, stop_tts=stop_tts, footprint=footprint,
+                   note_load=gpu.note_proxy_load, note_release=gpu.note_proxy_release, protected=gpu.protected)
 
 
 # ---------------------------------------------------------------- the ASGI app
@@ -651,6 +724,10 @@ class LmProxy:
         self.ring = RecentRing(RECENT_MAX)
         self.counters = dict.fromkeys(COUNTERS, 0)
         self.active = 0
+        # QA W3: generations in flight per model, and the release a finished turn still owes while another turn
+        # of that model is running: the **last** turn to end on a model the proxy loaded schedules the release.
+        self._model_active: dict[str, int] = {}
+        self._owed: dict[str, _Handover] = {}
         self._client: httpx.AsyncClient | None = None
         self._log_limit = _PeerLogLimiter()
 
@@ -785,11 +862,42 @@ class LmProxy:
                 self.counters["busy"] += 1
                 raise _Refused(429, "busy", headers=[(b"retry-after", b"1")])
             self.active += 1
+            self._model_active[turn.model or ""] = self._model_active.get(turn.model or "", 0) + 1
         try:
             await self._forward_until_disconnect(receive, send, route, cfg, headers, body, turn)
         finally:
             if route.kind == "generation":
                 self.active -= 1
+                self._turn_ended(turn, cfg)
+
+    def _busy(self, model: str) -> bool:
+        """Another generation is in flight for `model` (an unnamed model, LM Studio's pick, counts every one)."""
+        return self.active > 0 if not model else self._model_active.get(model, 0) > 0
+
+    def _owe(self, handed: _Handover) -> None:
+        """Park a release until the last turn on that model ends; two parked ones merge like `_schedule_release`'s."""
+        old = self._owed.get(handed.model)
+        if old is not None:
+            handed = _Handover(handed.model, old.loaded_before & handed.loaded_before, min(old.t0, handed.t0),
+                               carried=old.carried or handed.carried)
+        self._owed[handed.model] = handed
+
+    def _turn_ended(self, turn: _Turn, cfg: ProxySettings) -> None:
+        """QA W3: a turn ended. Only now does it stop counting as "another generation in flight"; the release owed for
+        this model (this turn's own, or one an earlier overlapping turn left) goes out when no turn of it is left."""
+        key = turn.model or ""
+        left = self._model_active.get(key, 1) - 1
+        if left > 0:
+            self._model_active[key] = left
+        else:
+            self._model_active.pop(key, None)
+        if turn.release is not None:
+            self._owe(turn.release)
+        if not self._busy(key):
+            for model in [key] if key else list(self._owed):
+                owed = self._owed.pop(model, None)
+                if owed is not None:
+                    self._schedule_release(owed, cfg)
 
     async def _read_body(self, receive, headers: dict) -> bytes | None:
         cap = self.limits.max_body_mb * 1024 * 1024
@@ -868,6 +976,10 @@ class LmProxy:
         # DR-3 half 1, before anything is sent upstream: never raises, and nothing at all is read when the
         # handover is off, the route is not a generation, or LM Studio already holds the model.
         handed = await self._handover_before(cfg, turn) if route.kind == "generation" else None
+        if handed is None and route.kind == "generation":
+            # W1: `_handover_before` came back early (no model, not on one machine, LM Studio's list failed) while a
+            # cancelled release is still owed for this model: this request inherits it, or nothing would release it
+            handed = self._carry.pop(turn.model or "", None)
         answered = False
         try:
             with track:
@@ -880,15 +992,22 @@ class LmProxy:
                     if 300 <= resp.status_code < 400:
                         self.counters["upstream_errors"] += 1
                         raise _Refused(502, "lmstudio_redirect")
-                    await self._stream(send, resp, turn, first_byte, idle, max_sec)
+                    peeked = None
+                    if route.kind == "generation" and resp.status_code == 200:
+                        # S6: LM Studio answers `200` + "Model is unloaded." when the model was released a moment
+                        # before this request: nothing has reached the caller yet, so ask once more
+                        resp, peeked = await self._peek_unloaded(resp, route, url, hdrs, body, turn, first_byte)
+                    await self._stream(send, resp, turn, first_byte, idle, max_sec, peeked)
                 finally:
                     await resp.aclose()
         finally:
             # DR-3 half 2: after the answer (or the caller leaving mid-stream) release what this request loaded,
             # after a grace window (BUG-8) and as a **detached** task — `_forward` is cancelled the moment the
-            # caller disconnects, and awaiting the unload here lost it (seen live: `outcome=cancelled`).
-            if answered and handed is not None:
-                self._schedule_release(handed, cfg)
+            # caller disconnects, and awaiting the unload here lost it (seen live: `outcome=cancelled`). W2: a
+            # request that inherited a cancelled release owes it even when it failed before LM Studio answered.
+            # It is queued by `_serve` once the request has ended (W3).
+            if handed is not None and (answered or handed.carried):
+                turn.release = handed
 
     # --- DR-3: the GPU handover between a chat answer and the worker's speech model ---
     async def _lm_call(self, route: Route, payload: dict | None = None) -> tuple[int, dict]:
@@ -919,6 +1038,26 @@ class LmProxy:
             return resp.status_code, {}
         return resp.status_code, data if isinstance(data, dict) else {}
 
+    async def _peek_unloaded(self, resp, route, url, hdrs, body, turn, first_byte):
+        """S6: read the first chunk of a 200 generation answer; when it says "Model is unloaded." (LM Studio's
+        reply to a request that raced the release of its model) and nothing was sent yet, re-send the request
+        **once**. Returns `(response, peeked)`; `peeked` hands the chunk (or the failure) read here to `_stream`
+        so the bytes the caller sees are exactly the upstream's."""
+        peeked = await _Peek.read(resp, self.clock, turn.t0 + first_byte)
+        if not peeked.unloaded():
+            return resp, peeked
+        log.info("lmproxy req=%s: LM Studio said the model was unloaded — retrying once", turn.rid)
+        await resp.aclose()
+        await asyncio.sleep(RETRY_UNLOADED_WAIT_SEC)
+        again = await self._open(route, url, hdrs, body, first_byte)
+        try:
+            if again.status_code != 200:
+                return again, None
+            return again, await _Peek.read(again, self.clock, turn.t0 + first_byte + RETRY_UNLOADED_WAIT_SEC)
+        except BaseException:                    # W4: a cancel (the caller left) must not leak the retry's connection
+            await again.aclose()
+            raise
+
     async def _handover_before(self, cfg: ProxySettings, turn: _Turn) -> _Handover | None:
         """DR-3 half 1: make room on the worker's card for the chat model that is about to answer.
 
@@ -942,7 +1081,9 @@ class LmProxy:
             # start time, so the last request of the turn still releases what the first one loaded.
             carry = self._carry.pop(turn.model, None)
             handed = _Handover(turn.model, carry.loaded_before if carry is not None else before,
-                               carry.t0 if carry is not None else self.clock())
+                               carry.t0 if carry is not None else self.clock(), carried=carry is not None)
+            if not handed.loaded_before:
+                self._note_load(turn.model, handed.loaded_before)
             if not before:
                 await self._free_speech(row, turn.model)
             return handed
@@ -1014,11 +1155,28 @@ class LmProxy:
             except Exception as e:                # noqa: BLE001 - the child is the worker's business
                 log.info("lmproxy handover: could not stop the speech child for %s (%s)", model, type(e).__name__)
 
+    def _note_load(self, model: str, loaded_before: set[str]) -> None:
+        """BUG-11: tell GPU sharing this proxy is (about to be) the one that loads `model` — never raises."""
+        note = getattr(self.handover, "note_load", None)
+        if note is not None:
+            with contextlib.suppress(Exception):
+                note(model, set(loaded_before))
+
+    def _note_release(self, model: str) -> None:
+        note = getattr(self.handover, "note_release", None)
+        if note is not None:
+            with contextlib.suppress(Exception):
+                note(model)
+
     def _schedule_release(self, handed: _Handover, cfg: ProxySettings) -> None:
         """Queue this turn's release `HANDOVER_RELEASE_GRACE_SEC` from now (BUG-8); the next request cancels it."""
         previous = self._pending_release.pop(handed.model, None)
         if previous is not None and not previous[0].done():
             previous[0].cancel()
+            # W4: two requests for one model overlapped. Whichever loaded it still owes the release, so the merged
+            # release keeps the **smaller** "was resident before" set (empty = we loaded it) and the earliest start.
+            handed = _Handover(handed.model, previous[1].loaded_before & handed.loaded_before,
+                               min(previous[1].t0, handed.t0), carried=previous[1].carried or handed.carried)
         task = asyncio.create_task(self._release_later(handed, cfg))
         self._pending_release[handed.model] = (task, handed)
         self._handover_tasks.add(task)
@@ -1067,6 +1225,14 @@ class LmProxy:
             # (that request sees the model resident and would skip it)
             self._carry[handed.model] = handed
 
+    def _is_protected(self, model: str) -> bool:
+        """W2: protected always wins, even for a model this proxy made LM Studio load. A broken read protects."""
+        try:
+            return model in set(self.handover.protected())
+        except Exception:                                    # noqa: BLE001 - when unsure, do not unload
+            log.warning("lmproxy handover: could not read the protected list", exc_info=True)
+            return True
+
     async def _handover_after(self, handed: _Handover, cfg: ProxySettings) -> None:
         """DR-3 half 2: release the LM Studio instance this request made LM Studio load, by instance id.
 
@@ -1075,8 +1241,12 @@ class LmProxy:
         Every failure is logged once and swallowed: the answer is already delivered."""
         if not cfg.handover or handed.loaded_before:
             return
-        if self.active > 1:
+        if self._is_protected(handed.model):
+            log.info("lmproxy handover: kept %s — it is on the protected list", handed.model)
+            return
+        if self._busy(handed.model):   # this request has ended by now, so any count left is **another** generation
             log.info("lmproxy handover: kept %s — another generation is in flight", handed.model)
+            self._owe(handed)           # the last turn to end schedules it again (QA W3)
             return
         try:
             status, data = await self._lm_call(_ROUTE_V1_MODELS)
@@ -1097,6 +1267,7 @@ class LmProxy:
             if released:
                 log.info("lmproxy handover: unloaded %s (%d instance(s)) after being loaded for %.1f s",
                          handed.model, len(released), self.clock() - handed.t0)
+            self._note_release(handed.model)
         except Exception as e:                    # noqa: BLE001 - never after the answer was sent
             log.info("lmproxy handover: could not release %s (%s)", handed.model, type(e).__name__)
 
@@ -1122,7 +1293,7 @@ class LmProxy:
                                                         f"and serving on the network?") from None
 
     async def _stream(self, send, resp: httpx.Response, turn: _Turn, first_byte: float, idle: float,
-                      max_sec: float) -> None:
+                      max_sec: float, peeked: "_Peek | None" = None) -> None:
         """One response code path for every route: the upstream status and filtered headers, then each chunk as it
         arrives. The next chunk is only read once the caller took the last one (backpressure); a caller that stops
         reading for `write_stall_sec` is dropped. Once the response started, an upstream break, an idle or a max
@@ -1145,15 +1316,18 @@ class LmProxy:
         start = turn.t0
         # aiter_bytes, not aiter_raw: the upstream is asked for `identity`, but a body it encodes anyway is decoded
         # here, since content-encoding is never passed back
-        it = resp.aiter_bytes()
+        it = peeked.it if peeked is not None else resp.aiter_bytes()
         first = True
         while True:
             now = self.clock()
             limit = (start + first_byte) if first else now + idle
             limit = min(limit, start + max_sec)
             try:
-                async with asyncio.timeout(max(0.0, limit - now)):
-                    chunk = await anext(it)
+                if first and peeked is not None:
+                    chunk = peeked.take()          # S6: the first chunk was read before the headers went out
+                else:
+                    async with asyncio.timeout(max(0.0, limit - now)):
+                        chunk = await anext(it)
             except StopAsyncIteration:
                 break
             except TimeoutError:

@@ -19,10 +19,13 @@ and only then raise `VRAMInsufficient` (HTTP 507) instead of letting CUDA abort 
 """
 import gc
 import logging
+import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
+import traceback
 from collections import OrderedDict
 from datetime import datetime, timezone
 
@@ -34,6 +37,14 @@ import parakeet
 log = logging.getLogger("asr-api.models")
 
 VRAM_OVERHEAD_MB = 900          # CUDA context + ctranslate2 workspace on top of the weights
+# Bug batch (BUG-11): the CUDA context (~550 MB) is paid once per process, so while a Whisper model is resident
+# a second load only needs weights + the workspace. The credit is learned from a load (free before/after minus
+# the weights; the smallest value ever seen is kept, so a concurrent allocation cannot inflate it) and capped
+# well below VRAM_OVERHEAD_MB. It applies ONLY while a Whisper model is resident: after an idle unload the process
+# holds ~136 MiB, not the learned context, so the credit is 0 (QA W2: crediting it caused a CUDA OOM).
+# `WHISPER_CUDA_CONTEXT_MB` overrides the learned value (0 turns it off).
+CONTEXT_CREDIT_CAP_MB = VRAM_OVERHEAD_MB - 300
+CONTEXT_LEARN_FLOOR_MB = 200   # a smaller reading is the context already being there, never a learned size
 MB = 1024 * 1024
 # Parakeet's own peaks, measured in L1 with `nvidia-smi` on the owner's 8,188 MB card: fp32 on the CUDA
 # EP peaked at 3,767 MiB for a 5 s clip and 5,361 MiB for a 900 s one. The second figure is why a long
@@ -132,6 +143,31 @@ class ModelCache:
         # a cache built in a test still serialises its CPU model instead of sharing it with nothing.
         self.cpu = cpu_lock or threading.Lock()
         self.started = time.time()
+        # The CUDA context credit (see CONTEXT_CREDIT_CAP_MB): None until learned or overridden; only applied
+        # once a GPU model has loaded in this process, i.e. once the context really exists.
+        self._context_live = False              # a GPU model has loaded in this process (kept for diagnostics)
+        self._last_free: int | None = None      # the pre-flight's latest reading (the context credit's "before")
+        self._context_mb: int | None = self._context_override()
+        self._context_fixed = self._context_mb is not None
+
+    @staticmethod
+    def _context_override() -> int | None:
+        raw = os.environ.get("WHISPER_CUDA_CONTEXT_MB", "").strip()
+        if not raw:
+            return None
+        try:
+            return max(0, min(CONTEXT_CREDIT_CAP_MB, int(float(raw))))
+        except ValueError:
+            log.warning("WHISPER_CUDA_CONTEXT_MB=%r is not a number; learning the credit instead", raw)
+            return None
+
+    def context_credit_mb(self) -> int:
+        """MB the CUDA context already holds: the learned value while a Whisper model is resident, else 0."""
+        if self._context_mb is None:
+            return 0
+        with self._meta:
+            resident = any(models.engine(mid) == "whisper" for mid in self._cache)
+        return self._context_mb if resident else 0
 
     # ---------------------------------------------------------------- loading
     def _load(self, path: str) -> WhisperModel:
@@ -156,7 +192,7 @@ class ModelCache:
                 return PARAKEET_LONG_MB
             return PARAKEET_CUDA_MB
         weights = models.weights_bytes(model_id) or 0
-        return int(weights / MB) + VRAM_OVERHEAD_MB
+        return max(0, int(weights / MB) + VRAM_OVERHEAD_MB - self.context_credit_mb())
 
     def last_load_ms(self, model_id: str) -> int | None:
         """How long the last load of `model_id` took in this process (None before the first one)."""
@@ -235,13 +271,16 @@ class ModelCache:
         it is called again while it keeps freeing something — at most `SIBLING_STEPS` times. A sibling that
         frees nothing (or raises) leaves the honest 507 in place.
         """
-        if need <= 0:                          # a CPU model: nothing on the card is involved
+        need_fn = need if callable(need) else (lambda: need)   # re-read after each eviction (the credit moves)
+        if need_fn() <= 0:                     # a CPU model: nothing on the card is involved
             return
         sibling_steps = 0
         while True:
             free = self._free_mb()
+            self._last_free = free
             if free is None:                      # no nvidia-smi (CPU/dev): let the load decide
                 return
+            need = need_fn()
             if free >= need:
                 return
             victim = self._lru_victim(keep)
@@ -290,15 +329,19 @@ class ModelCache:
         if path is None:
             raise models.NotInstalled(model_id)
 
-        need = self.need_mb(model_id, audio_s)
         detail = self._detail(model_id, audio_s)
         self._evict_for_capacity(model_id)      # a slot first: never load next to a model we must drop anyway
-        self._ensure_free(need, model_id, detail)
+        self._ensure_free(lambda: self.need_mb(model_id, audio_s), model_id, detail)
+        need = self.need_mb(model_id, audio_s)      # after the pre-flight: the credit only counts a resident model
+        with self._meta:
+            cold = not any(models.engine(mid) == "whisper" for mid in self._cache)
+        learn = not self._context_fixed and models.engine(model_id) == "whisper" and cold
+        free_before = self._last_free if learn else None      # the pre-flight's own reading, no extra probe
         t0 = time.time()
         try:
             wm = self._loader_for(model_id)(str(path))
         except Exception as exc:  # noqa: BLE001 - a CUDA failure must become a 507, not a dead worker
-            gc.collect()
+            self._release_failed_load(exc)
             if not _is_cuda_error(exc):
                 raise
             free = self._free_mb()
@@ -306,6 +349,7 @@ class ModelCache:
             raise VRAMInsufficient(need, free, self._all_holders(), detail=f"{type(exc).__name__}: {exc}"[:300]) \
                 from exc
         log.info("loaded %s from %s in %.1fs", model_id, path, time.time() - t0)
+        self._learn_context(model_id, free_before)
 
         with self._meta:
             self._load_ms[model_id] = int((time.time() - t0) * 1000)
@@ -313,6 +357,41 @@ class ModelCache:
             self._cache.move_to_end(model_id)
             self._stamp(model_id)
         return wm
+
+    @staticmethod
+    def _release_failed_load(exc: BaseException) -> None:
+        """A load that died halfway leaves its half-built model alive in the traceback's frames: drop them and
+        empty the allocator's cache so the process does not keep gigabytes with no model resident (QA W2)."""
+        traceback.clear_frames(exc.__traceback__)
+        gc.collect()
+        torch = sys.modules.get("torch")
+        try:
+            if torch is not None and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001 - best effort; the 507 is what matters
+            log.debug("vram: empty_cache after a failed load did not work", exc_info=True)
+
+    def _learn_context(self, model_id: str, free_before: int | None) -> None:
+        """A cold load (no Whisper resident before it): the context now exists; learn its size from what the card
+        lost. `free_before` is only given for such a load, so a second model loaded beside a resident one never
+        reaches the minimum below. A reading under `CONTEXT_LEARN_FLOOR_MB` is ignored: the context was already
+        there (a reload after every model was unloaded), and `min()` would decay the credit to 0."""
+        if models.engine(model_id) != "whisper":
+            return
+        self._context_live = True
+        if free_before is None or self._context_fixed:
+            return
+        free_after = self._free_mb()
+        if free_after is None:
+            return
+        weights_mb = int((models.weights_bytes(model_id) or 0) / MB)
+        learned = max(0, min(CONTEXT_CREDIT_CAP_MB, free_before - free_after - weights_mb))
+        if learned < CONTEXT_LEARN_FLOOR_MB:
+            log.info("vram: ignored a CUDA context reading of %d MB for %s (the context already existed)", learned,
+                     model_id)
+            return
+        self._context_mb = learned if self._context_mb is None else min(self._context_mb, learned)
+        log.info("vram: learned a CUDA context of ~%d MB from loading %s", learned, model_id)
 
     def _loader_for(self, model_id: str):
         """The injected/default loader for this model's engine (the test seam is Whisper's)."""

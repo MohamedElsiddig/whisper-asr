@@ -273,5 +273,7 @@ async def test_source_language_fixtures(make_harness, wav, lang_form, detected, 
 
 
 async def done_job_lang(h, wav, language):
-    job = await h.upload(wav, language=language)
+    # The /v1-style path (source "api"): Auto detects any language there. A console upload is restricted to ar/en
+    # (BUG-10), so a French recording would be labelled English; this fixture is about a French source.
+    job = await h.svc.ingest_path(str(wav), language=language, prompt="", source="api", vocabulary=False)
     return await h.wait_status(job["id"])

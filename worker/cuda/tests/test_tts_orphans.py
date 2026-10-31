@@ -56,12 +56,27 @@ class OrphanChildTest(unittest.TestCase):
         self.dir.cleanup()
 
     def spawn(self) -> subprocess.Popen:
-        self.proc = subprocess.Popen([str(self.binary)], start_new_session=True)
+        self.proc = subprocess.Popen([str(self.binary), "--host", "127.0.0.1", "--port", "10499"],
+                                     start_new_session=True)
         self.assertTrue(wait_for(lambda: self.proc.pid in self.runtime.orphan_pids(max_age=0)),
                         "the scan did not see the child")
         return self.proc
 
     # ---------------------------------------------------------------- the scan
+    def test_a_llama_server_on_another_port_is_not_ours(self):
+        """W6: the text model's llama-server shares the binary name; it must never be found, let alone killed."""
+        other = subprocess.Popen([str(self.binary), "--port", "10555"], start_new_session=True)
+        self.addCleanup(lambda: (other.kill(), other.wait(timeout=5)))
+        no_port = subprocess.Popen([str(self.binary)], start_new_session=True)
+        self.addCleanup(lambda: (no_port.kill(), no_port.wait(timeout=5)))
+        time.sleep(0.2)
+        mine = self.spawn()
+        found = self.runtime.orphan_pids(max_age=0)
+        self.assertEqual(found, [mine.pid])
+        self.assertEqual(self.runtime.kill_orphans("test"), [mine.pid])
+        self.assertIsNone(other.poll())
+        self.assertIsNone(no_port.poll())
+
     def test_an_untracked_child_is_found(self):
         proc = self.spawn()
         self.assertEqual(self.runtime.orphan_pids(max_age=0), [proc.pid])

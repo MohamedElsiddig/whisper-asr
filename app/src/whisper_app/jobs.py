@@ -270,6 +270,7 @@ class JobStore:
             "id": r["id"], "filename": r["filename"], "source": r["source"], "size_bytes": r["size_bytes"],
             "audio_sec": r["audio_sec"], "language_req": r["language_req"], "language": r["language_detected"],
             "language_source": r["language_source"] or ("chosen" if r["language_req"] != "auto" else None),
+            "language_confidence": r["language_confidence"] if "language_confidence" in r.keys() else None,
             "prompt": r["prompt"], "status": r["status"], "progress": round(r["progress"] or 0, 4),
             # P8: 'transcribe' (the spoken language) or 'translate' (-> English). Rows from before the column
             # read the schema default; an older row object without it still reports a transcription.

@@ -74,6 +74,10 @@ import { jobLanguage } from "../lib/format";
 describe("language source (2a)", () => {
   it("labels detected, chosen and detecting", () => {
     expect(jobLanguage({ language: "ar", language_source: "detected", language_req: "auto", status: "done" })).toBe("Arabic (auto-detected)");
+    // Bug batch: an Auto vote that fell back says so; a chosen language never does.
+    expect(jobLanguage({ language: "ar", language_source: "detected", language_confidence: "unsure", language_req: "auto", status: "done" })).toBe("Arabic (auto-detected) · unsure");
+    expect(jobLanguage({ language: "ar", language_source: "detected", language_confidence: null, language_req: "auto", status: "done" })).toBe("Arabic (auto-detected)");
+    expect(jobLanguage({ language: "en", language_source: "chosen", language_confidence: "unsure", language_req: "en", status: "done" })).toBe("English (en)");
     expect(jobLanguage({ language: "en", language_source: "chosen", language_req: "en", status: "done" })).toBe("English (en)");
     expect(jobLanguage({ language: null, language_source: null, language_req: "auto", status: "running" })).toBe("detecting language…");
   });

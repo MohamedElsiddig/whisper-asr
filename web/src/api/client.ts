@@ -214,7 +214,9 @@ export const api = {
   jobs: (q: JobQuery = {}) => req<JobList>(`/api/jobs${jobsQueryString(q)}`),
   job: (id: string, includeFiltered = false) => req<JobDetail>(`/api/jobs/${encodeURIComponent(id)}${includeFiltered ? "?include_filtered=1" : ""}`),
   cancel: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
-  retry: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+  /** BUG-10: `language` re-runs a finished job as Arabic/English (the API copies the audio to a new job). */
+  retry: (id: string, language?: "ar" | "en") =>
+    req<Job>(`/api/jobs/${encodeURIComponent(id)}/retry`, language ? json("POST", { language }) : { method: "POST" }),
   remove: (id: string) => req<void>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
   // Without provider_id the backend uses the default document provider. Change 38: documents follow the
   // job's stored `cleanup_mode` (PATCH /api/jobs/{id}), not a flag on this call (D9).

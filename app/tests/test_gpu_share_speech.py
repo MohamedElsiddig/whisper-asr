@@ -134,8 +134,8 @@ async def test_the_wildcard_with_nothing_loaded_makes_no_decision(tmp_path):
     lm = FakeLm({CHAT: CHAT_BYTES})
     share, tm, worker, lm, st = build(tmp_path, worker=CudaWorker(free=(FREE_WITH_CHAT,)), lm=lm)
     st.data["gpu_share_may_unload"] = ["*"]
-    assert await prepare(share) is None
-    assert lm.unloads() == [] and share.events() == [] and lm.calls == [("list",)]
+    ev = await prepare(share)                                  # BUG-11: a decision is always recorded
+    assert ev is not None and ev["actions"] == [] and lm.unloads() == [] and len(share.events()) == 1
 
 
 async def test_the_wildcard_is_named_once_in_the_log_never_a_list(tmp_path, caplog):
@@ -273,8 +273,9 @@ async def test_tts_need_does_nothing_without_a_size_or_an_allowlist(tmp_path):
     st.data["gpu_share_may_unload"] = [CHAT]
     assert await share.prepare_need(worker_id="w1", need_mb=None, model="tts:x") is None
     st.data["gpu_share_may_unload"] = []
-    assert await share.prepare_need(worker_id="w1", need_mb=3300, model="tts:x") is None
-    assert lm.calls == []                                       # nothing read, nothing guessed
+    st.data["gpu_share_protected"] = [CHAT]                    # the owner keeps it: still nothing is freed
+    ev = await share.prepare_need(worker_id="w1", need_mb=3300, model="tts:x")
+    assert ev is not None and ev["actions"] == [] and lm.unloads() == []
 
 
 def test_the_speech_event_line_says_the_model_could_not_load():
@@ -341,12 +342,13 @@ async def test_not_enough_frees_the_allowlisted_chat_model_by_instance_id(tmp_pa
     assert share.events()[0] is ev                              # the Connections card's recent decisions
 
 
-async def test_an_empty_may_unload_list_touches_nothing(tmp_path):
-    """No allowlist = nothing may be unloaded: no /health read, no LM Studio call, no event — the worker's own
-    507 surfaces exactly as today."""
+async def test_a_protected_model_is_never_freed_and_the_decision_is_recorded(tmp_path):
+    """Q5: any idle model may go except the protected ones (an empty list is the new default rule)."""
     share, tm, worker, lm, st = build(tmp_path, worker=CudaWorker(free=(FREE_WITH_CHAT,)), lm=lm_with_chat())
-    assert await prepare(share) is None
-    assert lm.calls == [] and worker.health_calls == 0 and share.events() == []
+    st.data["gpu_share_protected"] = [CHAT]
+    ev = await prepare(share)
+    assert ev is not None and ev["outcome"] == "kept:protected" and lm.unloads() == []
+    assert share.events()[0] is ev
 
 
 async def test_the_policy_off_touches_nothing(tmp_path):
@@ -496,15 +498,16 @@ async def test_the_transcription_path_frees_the_chat_model_before_the_worker_loa
     assert ev["actions"][0]["model"] == CHAT
 
 
-async def test_the_transcription_path_still_fails_like_today_without_an_allowlist(make_harness, wav):
+async def test_the_transcription_path_fails_like_today_when_the_model_is_protected(make_harness, wav):
     lm = lm_with_chat()
     worker = ChatAwareWorker(lm)
     h = await make_harness(worker=worker, text_transport=httpx.MockTransport(lm.handler))
+    h.svc.gpu_share.update({"protected": [CHAT]})
     with open(wav, "rb") as f:
         r = await h.client.post("/v1/audio/transcriptions", files={"file": ("take.wav", f, "audio/wav")},
                                 data={"model": "large-v3"})
     assert r.status_code == 500 and "not enough GPU memory" in r.json()["error"]["message"]
-    assert lm.calls == [] and h.svc.gpu_share.events() == []
+    assert ("unload",) not in [c[:1] for c in lm.calls] and lm.unloads() == []
 
 
 async def test_a_failing_speech_decision_never_fails_the_job(make_harness, wav, caplog):

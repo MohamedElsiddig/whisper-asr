@@ -247,6 +247,7 @@ COLUMNS = [
     ("jobs", "worker_id", "TEXT"),
     ("jobs", "worker_label", "TEXT"),
     ("jobs", "language_source", "TEXT"),
+    ("jobs", "language_confidence", "TEXT"),      # "unsure" when the Auto vote fell back; else NULL
     ("jobs", "channels", "INTEGER NOT NULL DEFAULT 1"),
     ("segments", "speaker", "TEXT"),
     ("jobs", "filtered_count", "INTEGER NOT NULL DEFAULT 0"),

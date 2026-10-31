@@ -346,6 +346,8 @@ class WorkerPool:
         self._clients: dict[str, tuple[tuple, TranscriptionWorker]] = {}
         self.restarts = RestartLog(store.db)
         self.setup_state_fn = lambda: "ready"   # Services: setup state (missing / app-only: builtin row not_set_up)
+        # BUG-12: the host's platform word ("darwin" | "linux" | "unknown"), from the host helper's detection.
+        self.platform_fn = lambda: "unknown"
         self._gates: dict[str, "WorkerGate"] = {}
         self._probes: dict[str, tuple[float, dict]] = {}
 
@@ -483,7 +485,19 @@ class WorkerPool:
             asyncio.ensure_future(c[1].aclose())
 
     # --- public shape ---
+    def available(self, row) -> bool:
+        """BUG-12: False for the builtin native "This Mac" worker on a host known not to be a Mac: it is an MLX
+        worker, it can never run there, so no list offers it. Unknown platform keeps the old behaviour."""
+        if not row["builtin"]:
+            return True
+        try:
+            platform = self.platform_fn()
+        except Exception:                                   # noqa: BLE001 - an unreadable file is "unknown"
+            return True
+        return platform in (None, "unknown", "darwin")
+
     def to_public(self, row, probe: dict) -> dict:
+        ok = self.available(row)
         setup = self.setup_state_fn() if row["builtin"] and probe["status"] == "offline" else "ready"
         not_set_up = bool(row["enabled"]) and setup in ("missing", "app-only")
         return {"id": row["id"], "name": row["name"], "kind": row["kind"], "url": row["url"],
@@ -497,7 +511,9 @@ class WorkerPool:
                 # P7 dual-model: a worker that manages models per request (native, or our CUDA worker)
                 "models_capable": bool(probe.get("models_capable")),
                 "models": probe.get("models") or None,
-                "status_note": "app-only mode" if setup == "app-only" and not_set_up else None}
+                "status_note": "app-only mode" if setup == "app-only" and not_set_up else None,
+                # BUG-12: false (+ reason "not_this_platform") for the Mac-only builtin row on a Linux host
+                "available": ok, "reason": None if ok else "not_this_platform"}
 
     async def public(self, row, force: bool = False) -> dict:
         return self.to_public(row, await self.probe(row, force))

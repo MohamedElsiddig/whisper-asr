@@ -23,7 +23,7 @@ import numpy as np
 
 from .audio import SAMPLE_RATE, DecodeError, decode_to_pcm
 from .channels import mic_threshold, rms_per_second, span_silent, speech_energy, split_stereo, voiced_islands
-from .chunking import plan_chunks, speech_window
+from .chunking import plan_chunks, speech_window, speech_windows
 from .fillers import apply_filters
 from .models import DEFAULT_MODEL, DISPLAY, MODELS, for_task, translate_missing, used_name, worker_id_for
 from .workers import machine_label
@@ -34,13 +34,30 @@ from .jobs import TERMINAL, TASK_TRANSCRIBE, JobStore, remove_file
 from .rules import clean_segments, prepare_prompt
 from . import boost
 from .worker_client import (TranscriptionWorker, WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing,
-                            WorkerModelNotInstalled, WorkerOffline, WorkerStalled, WorkerTimeout)
+                            WorkerModelNotInstalled, WorkerOffline, WorkerStalled, WorkerTimeout,
+                            WorkerVramInsufficient)
 
 log = logging.getLogger(__name__)
 PROGRESS_CAP = 0.95
 HEALTH_EVERY_SEC = 10          # watchdog: /health poll interval while a native worker is transcribing
 HEALTH_MAX_FAILS = 3
-DETECT_MIN_PROB = 0.5
+DETECT_MIN_PROB = 0.5          # a bare (language, probability) answer below this counts for nothing
+# BUG-10: Auto only ever picks Arabic or English (owner, 31 Oct). The vote adds each window's probability for the
+# two over every window and both lanes: the winner needs real evidence (`DETECT_MIN_MASS`, the average probability
+# the two share of a window) and a clear lead (`DETECT_MIN_SHARE` of the ar+en total); otherwise the job falls
+# back to the Settings default language.
+AUTO_LANGS = ("ar", "en")
+# Scope of that rule (coordinator, 1 Nov): only console jobs (upload / record / link, and the A/B re-runs of those)
+# and Live. The /v1 API, MCP and Home Assistant jobs keep detecting any language, so translating French still works.
+AUTO_RESTRICTED_SOURCES = frozenset({"upload", "record", "link", "compare"})
+DETECT_MIN_MASS = 0.05
+DETECT_MIN_SHARE = 0.7
+DETECT_WINDOW_SAMPLES = 30 * SAMPLE_RATE   # a per-chunk detection listens to the chunk's first 30 s
+DETECT_UNVERIFIED_WEIGHT = 0.6   # a worker that sends no probability at all: its ar/en guess counts a little
+# BUG-11: a 507 is retried once after freeing what GPU sharing allows, then the job waits and goes back to the queue
+# with a back-off for up to this long before it fails (owner Q4).
+VRAM_REQUEUE_MAX_SEC = 300.0
+VRAM_BACKOFF_CAP_SEC = 60.0
 
 
 def _plain_prompt(language: str, user_prompt: str, job) -> tuple[str, list[str]]:
@@ -52,12 +69,17 @@ def _plain_prompt(language: str, user_prompt: str, job) -> tuple[str, list[str]]
 class JobRunner:
     def __init__(self, store: JobStore, pool, broker: Broker, health: HealthMonitor,
                  tmp_dir: str, retry_sec: float, retention_days, filler_on=lambda: True, call_rule_on=lambda: True,
-                 prompt_fn=None, on_complete=None, quiet_opts=None):
+                 prompt_fn=None, on_complete=None, quiet_opts=None, default_language=None):
         self.on_complete = on_complete        # job_id -> None, after a job is done (A/B compare runs -> variants)
         self.filler_on = filler_on            # callable -> bool (setting filler_filter)
         self.call_rule_on = call_rule_on      # callable -> bool (setting filler_call_rule, two-channel jobs)
         self.prompt_fn = prompt_fn or _plain_prompt   # (language, user_prompt, job) -> (prompt, terms sent)
         self.quiet_opts = quiet_opts or (lambda: boost.options({}))   # callable -> boost.options() dict
+        self.default_language = default_language or (lambda: "auto")  # callable -> the Settings "ar" | "en" | "auto"
+        # BUG-11: job id -> when its first 507 happened / how many times it was requeued for one (in memory)
+        self._vram_since: dict[str, float] = {}
+        self._vram_tries: dict[str, int] = {}
+        self._not_before: dict[str, float] = {}   # job id -> time.monotonic() before which _tick leaves it queued
         self.store = store
         self.pool = pool                  # workers.WorkerPool
         # BUG-7: the GPU-sharing base (Services sets it after both exist). None = no speech-side decision.
@@ -92,6 +114,7 @@ class JobRunner:
         if not r:
             return None
         if r["status"] == "queued":
+            self._forget_vram(job_id)
             self.store.update(job_id, status="cancelled", finished_at=now_iso(), progress=0, eta_sec=None)
             self._resolve(job_id)
         elif r["status"] == "running":
@@ -118,6 +141,7 @@ class JobRunner:
         """Called on DELETE: if it is running, the result is discarded when the worker returns."""
         if job_id in self.active.values():
             self._cancel.add(job_id)
+        self._forget_vram(job_id)
         self._resolve(job_id)
 
     async def wait_terminal(self, job_id: str, timeout: float | None) -> dict | None:
@@ -159,9 +183,10 @@ class JobRunner:
         running = set(self.active.values())
         busy = set(self.active)
         held = self._held_back()
+        now = time.monotonic()
         for row in ([] if held else self.store.queued()):
-            if row["id"] in running:
-                continue
+            if row["id"] in running or self._not_before.get(row["id"], 0.0) > now:
+                continue                    # running, or backing off after a 507 (it holds no worker slot meanwhile)
             picked = await self.pool.pick(row["worker_req"], busy)
             if picked is None:
                 continue
@@ -216,8 +241,14 @@ class JobRunner:
         self.store.update(job_id, status="queued", progress=round(done, 4), eta_sec=None)
         self.publish(job_id)
 
+    def _forget_vram(self, job_id: str) -> None:
+        self._vram_since.pop(job_id, None)
+        self._vram_tries.pop(job_id, None)
+        self._not_before.pop(job_id, None)
+
     def _fail(self, job_id: str, error: str) -> None:
         log.warning("job %s failed: %s", job_id, error)
+        self._forget_vram(job_id)
         self.store.update(job_id, status="failed", error=error[:1000], finished_at=now_iso(), eta_sec=None)
         self.publish(job_id)
         self._resolve(job_id)
@@ -409,17 +440,28 @@ class JobRunner:
             lang_req = r["language_req"]
             # P8: every chunk goes out with the job's task ('transcribe', or 'translate' -> English).
             job_task = r["task"] or TASK_TRANSCRIBE
+            lean = "en"                                    # the unsure + Auto case's fallback: ar/en, never id/de
+            restricted = r["source"] in AUTO_RESTRICTED_SOURCES   # Auto picks only ar/en (console jobs)
+            chunk_langs: list[tuple[str, float]] = []      # unsure + Auto: (language, seconds) per chunk
             if lang_req != "auto":
                 language = lang_req
                 self.store.update(job_id, language_source="chosen", language_detected=lang_req)
             elif r["language_detected"] and (done or r["language_source"] == "detected"):
                 language = r["language_detected"]            # resumed job: keep what was detected
+            elif not restricted:
+                # /v1, MCP, Home Assistant: any language (Decision 2a as it always was): one ~30 s window; unsure ->
+                # every chunk detects for itself and the first chunk's answer is kept.
+                language = await self._detect_any(job_id, client, self._detect_sources(lanes, rms)[0], model, wrow,
+                                                  row["audio_sec"])
+                self._forget_vram(job_id)
             else:
-                # Decision 2a: detect once on ~30 s of speech, without the prompt, then fix the language for
-                # every chunk (so the Arabic lead-in applies and chunks can't re-detect differently). For a call
-                # recording, detect on the channel with more speech and use it for both.
-                lane = max(range(len(lanes)), key=lambda k: speech_energy(rms[k])) if stereo else 0
-                language = await self._detect(job_id, client, lanes[lane][1], model)
+                # Decision 2a + BUG-10: detect on ~30 s windows of speech spread over the recording (both channels
+                # of a call), without the prompt, vote between Arabic and English, then fix the language for every
+                # chunk (so the Arabic lead-in applies and chunks can't re-detect differently). Unsure -> the
+                # Settings default language; that being Auto too -> every chunk detects for itself.
+                language, lean = await self._detect(job_id, client, self._detect_sources(lanes, rms), model, wrow,
+                                                    row["audio_sec"])
+                self._forget_vram(job_id)                # W1: a finished detection is progress too
             # P3.8 S1: the owner's vocabulary + the Arabic lead-in (a /v1 job keeps its own prompt).
             # The terms sent are recorded on the job, so the UI can show what Whisper was told.
             prompt, vocab_used = self.prompt_fn(language or lang_req, r["prompt"], r)
@@ -433,6 +475,7 @@ class JobRunner:
                 if job_id in self._cancel:
                     return self._finish_cancel(job_id)
                 lane, i = work[n]
+                chunk_lang = language
                 speaker, pcm = lanes[lane]
                 start, end = bounds[lane][i], bounds[lane][i + 1]
                 chunk_sec = (end - start) / SAMPLE_RATE
@@ -446,13 +489,19 @@ class JobRunner:
                     spans = (voiced_islands(rms[lane], c0, c1, mic_threshold(rms[lane]))
                              if stereo and speaker == "you" else [(c0, c1)])
                     result = {"segments": [], "language": None}
+                    chunk_lang = language
+                    if language is None and restricted and spans:
+                        # W5: once per chunk window (from its first voiced span), reused by every island of it
+                        chunk_lang = await self._chunk_language(
+                            client, pcm, int(spans[0][0] * SAMPLE_RATE), int(c1 * SAMPLE_RATE), model, wrow,
+                            row["audio_sec"], lean)
                     for a, b in spans:
                         if job_id in self._cancel:
                             break                               # cancel also works between islands
                         sa, sb = int(a * SAMPLE_RATE), int(b * SAMPLE_RATE)
-                        task = asyncio.create_task(client.transcribe(
-                            pcm, language, prompt, (sb - sa) / SAMPLE_RATE, start_byte=sa * 4, length=(sb - sa) * 4,
-                            model=model, task=job_task))
+                        task = asyncio.create_task(self._guarded(wrow, model, row["audio_sec"], lambda: client.transcribe(
+                            pcm, chunk_lang, prompt, (sb - sa) / SAMPLE_RATE, start_byte=sa * 4, length=(sb - sa) * 4,
+                            model=model, task=job_task)))
                         await self._track_progress(job_id, task, time.monotonic(), done_sec + (a - c0), b - a,
                                                    total_work, client if wrow["kind"] == "native" else None)
                         part = task.result()
@@ -463,13 +512,17 @@ class JobRunner:
                         result["segments"] += [{**sg, "start": min(float(sg["start"]), span) + a - c0,
                                                 "end": min(float(sg["end"]), span) + a - c0}
                                                for sg in part.get("segments") or []]
+                    if language is None and restricted and result["segments"]:
+                        chunk_langs.append((chunk_lang, chunk_sec))
                     if len(spans) != 1 or spans[0] != (c0, c1):
                         log.info("job %s: %s chunk %d: sent %d voiced island(s), %.0f of %.0f s", job_id, speaker,
                                  i + 1, len(spans), sum(b - a for a, b in spans), c1 - c0)
                     wall = time.monotonic() - t0
                 if job_id in self._cancel or self.store.row(job_id) is None:
                     return self._finish_cancel(job_id)
-                language = language or result.get("language")
+                # BUG-10: no `language = language or result["language"]` here — that locked the whole job onto the
+                # first work item's guess (often a one-second island of the quiet lane). Unsure + Auto means every
+                # chunk detects for itself.
                 count = self.store.next_idx(job_id)
                 segs = clean_segments(result.get("segments") or [], offset=start / SAMPLE_RATE, start_idx=count,
                                       max_end=end / SAMPLE_RATE)
@@ -483,7 +536,13 @@ class JobRunner:
                     log.info("job %s: filtered %d segment(s): %s", job_id, len(dropped),
                              "; ".join(f"{d['start']:.1f}s [{d['filter_reason']}] {len(d['text'])} chars"   # never the text
                                        for d in dropped))
-                first_lang = result.get("language") if n == 0 and lang_req == "auto" and not language_fixed else None
+                # An unsure ar/en job never locks onto chunk 0 (a resume would keep it): the final language is the
+                # duration-weighted majority of its chunks, written after the loop. Any-language jobs keep chunk 0's.
+                first_lang = (result.get("language") if n == 0 and lang_req == "auto" and not language_fixed
+                              and not restricted else None)
+                if not restricted:
+                    language = language or result.get("language")
+                self._forget_vram(job_id)                # W1: progress ends the 507 wait; only a stuck job times out
                 done_sec += chunk_sec
                 progress = min(0.99, done_sec / total_work)
                 if stereo:
@@ -495,6 +554,8 @@ class JobRunner:
                 self.publish(job_id)
                 self.broker.publish("segments", {"job_id": job_id, "segments": self.store.segments(job_id),
                                                  "chunks_done": n + 1, "chunks_total": len(work)})
+            if chunk_langs:
+                self._settle_language(job_id, chunk_langs)
         except (WorkerOffline, WorkerBusy, WorkerAuthError, WorkerModelMissing) as e:
             if isinstance(e, (WorkerTimeout, WorkerStalled)) and wrow["kind"] == "native":
                 await self._watchdog_restart(wrow, client, job_id, str(e))
@@ -512,6 +573,17 @@ class JobRunner:
                 self.cancel(job_id)
                 keep_pcm = False
             await asyncio.sleep(self.retry_sec)
+            return
+        except WorkerVramInsufficient as e:
+            shown = used_name(wrow, name)                # QA S2: the job's real model (large-v3), not the default key
+            keep_pcm = await self._vram_wait(job_id, e, DISPLAY.get(shown, shown))
+            if keep_pcm and job_id in self._cancel:
+                self.cancel(job_id)
+                keep_pcm = False
+            if keep_pcm:
+                # W2: no sleep inside the worker slot (cancel/delete work at once, other jobs are not blocked):
+                # _tick leaves the job queued until this time.
+                self._not_before[job_id] = time.monotonic() + self._vram_backoff(job_id)
             return
         except WorkerModelNotInstalled:
             if note:                              # a translation that needed Large-v3: never fall back to Turbo
@@ -533,12 +605,22 @@ class JobRunner:
                     remove_file(pth)
         self._complete(job_id)
 
-    async def _detect(self, job_id: str, client, pcm: str, model: str | None = None) -> str | None:
-        """Detected language code, or None to fall back to auto-detection per chunk (logged)."""
+    @staticmethod
+    def _detect_sources(lanes, rms) -> list[str]:
+        """The lanes language detection listens to: a call recording's two channels (a quiet "you" lane alone
+        proved nothing, BUG-10) minus any that never rises above the gate; a mono file's single lane."""
+        if len(lanes) < 2 or rms is None:
+            return [lanes[0][1]]
+        sources = [pth for (_, pth), arr in zip(lanes, rms) if speech_energy(arr) > 0]
+        return sources or [lanes[max(range(len(lanes)), key=lambda k: speech_energy(rms[k]))][1]]
+
+    async def _detect_any(self, job_id: str, client, pcm: str, model: str | None, wrow, audio_s) -> str | None:
+        """Any-language detection (/v1, MCP, Home Assistant): the language code on one ~30 s window when it is
+        confident, else None (every chunk detects for itself). The job's `language_source` is written either way."""
         start, n = await asyncio.to_thread(speech_window, pcm)
         try:
-            det = await client.detect(pcm, start * 4, n * 4, model=model)
-        except (WorkerOffline, WorkerAuthError, WorkerBusy, WorkerModelMissing):
+            det = await self._guarded(wrow, model, audio_s, lambda: client.detect(pcm, start * 4, n * 4, model=model))
+        except (WorkerOffline, WorkerAuthError, WorkerBusy, WorkerModelMissing, WorkerVramInsufficient):
             raise                                            # requeue as for a chunk
         except WorkerError as e:
             log.warning("job %s: language detection failed (%s); auto-detecting per chunk", job_id, e)
@@ -554,6 +636,164 @@ class JobRunner:
         self.store.update(job_id, language_detected=lang, language_source="detected")
         self.publish(job_id)
         return lang
+
+    def _settle_language(self, job_id: str, chunk_langs: list[tuple[str, float]]) -> None:
+        """BUG-10: an unsure + Auto job's language is the majority of what its chunks were transcribed in, weighted
+        by their duration, so it matches the transcript (not the first chunk's guess)."""
+        weight: dict[str, float] = {}
+        for lang, sec in chunk_langs:
+            weight[lang] = weight.get(lang, 0.0) + sec
+        best = max(weight, key=lambda lg: (weight[lg], lg == "ar"))
+        self.store.update(job_id, language_detected=best)
+        self.publish(job_id)
+
+    @staticmethod
+    def _window_votes(det: dict) -> dict[str, float]:
+        """What one detection window says about ar and en: the worker's own probabilities when it sent them,
+        else its (language, probability) pair when that is confident, else a small vote for an unverified
+        ar/en guess, else nothing."""
+        probs = det.get("probs")
+        if isinstance(probs, dict) and probs:
+            return {lg: float(probs.get(lg) or 0.0) for lg in AUTO_LANGS}
+        lang, prob = det.get("language"), det.get("probability")
+        if lang not in AUTO_LANGS:
+            return {}
+        if prob is None:
+            return {lang: DETECT_UNVERIFIED_WEIGHT}
+        return {lang: float(prob)} if prob >= DETECT_MIN_PROB else {}
+
+    @staticmethod
+    def _window_lean(det: dict) -> dict[str, float]:
+        """Like `_window_votes` but without the confidence gate: what a window leans towards between ar and en
+        (the unsure fallback's evidence, never enough to decide on its own)."""
+        probs = det.get("probs")
+        if isinstance(probs, dict) and probs:
+            return {lg: float(probs.get(lg) or 0.0) for lg in AUTO_LANGS}
+        lang, prob = det.get("language"), det.get("probability")
+        if lang not in AUTO_LANGS:
+            return {}
+        return {lang: DETECT_UNVERIFIED_WEIGHT if prob is None else float(prob)}
+
+    @staticmethod
+    def decide_language(votes: dict[str, float], windows: int) -> str | None:
+        """ar or en when the summed votes are clear, else None (unsure)."""
+        total = sum(votes.values())
+        if windows <= 0 or total / windows < DETECT_MIN_MASS:
+            return None
+        best = max(AUTO_LANGS, key=lambda lg: votes.get(lg, 0.0))
+        return best if votes.get(best, 0.0) / total >= DETECT_MIN_SHARE else None
+
+    async def _chunk_language(self, client, pcm: str, sa: int, sb: int, model: str | None, wrow, audio_s,
+                              lean: str) -> str:
+        """W6: the language of one chunk when the job vote was unsure and Settings says Auto: Arabic or English by the
+        worker's own probabilities on the chunk's first ~30 s, else the job's leaning. Never anything else."""
+        n = min(sb - sa, DETECT_WINDOW_SAMPLES)
+        try:
+            det = await self._guarded(wrow, model, audio_s, lambda: client.detect(pcm, sa * 4, n * 4, model=model))
+        except (WorkerOffline, WorkerAuthError, WorkerBusy, WorkerModelMissing, WorkerVramInsufficient):
+            raise
+        except WorkerError as e:
+            log.warning("chunk language detection failed (%s); using %s", e, lean)
+            return lean
+        leaning = self._window_lean(det)
+        return max(AUTO_LANGS, key=lambda lg: leaning.get(lg, 0.0)) if sum(leaning.values()) > 0 else lean
+
+    async def _detect(self, job_id: str, client, sources: list[str], model: str | None, wrow,
+                      audio_s) -> tuple[str | None, str]:
+        """`(language, lean)`: ar | en by a vote over several speech windows, else the Settings default language,
+        else None (every chunk detects for itself, restricted to ar/en). `lean` is the better of ar/en on the
+        votes (en when there is no evidence). A 507 or an unreachable worker propagates (requeue); the job's
+        `language_source` is only written once there is an answer."""
+        votes = dict.fromkeys(AUTO_LANGS, 0.0)
+        leaning = dict.fromkeys(AUTO_LANGS, 0.0)
+        windows = 0
+        for pcm in sources:
+            for start, n in await asyncio.to_thread(speech_windows, pcm):
+                try:
+                    det = await self._guarded(wrow, model, audio_s,
+                                              lambda: client.detect(pcm, start * 4, n * 4, model=model))
+                except (WorkerOffline, WorkerAuthError, WorkerBusy, WorkerModelMissing, WorkerVramInsufficient):
+                    raise                                    # requeue as for a chunk
+                except WorkerError as e:
+                    log.warning("job %s: language detection failed on one window (%s)", job_id, e)
+                    continue
+                windows += 1
+                for lg, v in self._window_votes(det).items():
+                    votes[lg] += v
+                for lg, v in self._window_lean(det).items():
+                    leaning[lg] += v
+        lang = self.decide_language(votes, windows)
+        lean = max(AUTO_LANGS, key=lambda lg: (leaning[lg], lg == "en"))
+        unsure = lang is None
+        if lang:
+            log.info("job %s: detected %s over %d window(s) (ar %.2f, en %.2f)", job_id, lang, windows,
+                     votes["ar"], votes["en"])
+        else:
+            fallback = self._default_language()
+            log.warning("job %s: language detection unsure over %d window(s) (ar %.2f, en %.2f); using %s",
+                        job_id, windows, votes["ar"], votes["en"],
+                        fallback or "auto-detection per chunk")
+            lang = fallback
+        self.store.update(job_id, language_source="detected", language_confidence="unsure" if unsure else None,
+                          **({"language_detected": lang} if lang else {}))
+        if lang:
+            self.publish(job_id)
+        return lang, lean
+
+    def _default_language(self) -> str | None:
+        """The Settings default language when it is Arabic or English (the unsure fallback), else None."""
+        try:
+            value = self.default_language()
+        except Exception:                                    # noqa: BLE001 - a broken setting read is "auto"
+            log.warning("could not read the default language", exc_info=True)
+            return None
+        return value if value in AUTO_LANGS else None
+
+    # --- BUG-11: a 507 is retried once after GPU sharing freed what it may, then the job waits and requeues ---
+    async def _guarded(self, wrow, model, audio_s, call):
+        """`await call()`; on a 507 free what GPU sharing allows and call once more (a second 507 propagates)."""
+        try:
+            return await call()
+        except WorkerVramInsufficient as first:
+            log.warning("worker %s: not enough GPU memory (need %s MB, %s MB free) — freeing and retrying once",
+                        wrow["name"], first.need_mb, first.free_mb)
+            if model and self.gpu_share is not None:
+                try:
+                    await self.gpu_share.prepare_speech(worker_id=wrow["id"], model_id=model,
+                                                        task="transcription", audio_s=audio_s)
+                except Exception:                            # noqa: BLE001 - a decision is never a reason to fail
+                    log.warning("gpu share: the decision after a 507 failed", exc_info=True)
+            return await call()
+
+    @staticmethod
+    def gpu_note(e: WorkerVramInsufficient, model: str | None) -> str:
+        """The job's error text for a 507: the numbers, who holds the card, what to do. No address, no content."""
+        what = f" for {model}" if model else ""
+        nums = (f"needs {e.need_mb} MB, {e.free_mb} MB free" if e.need_mb is not None and e.free_mb is not None
+                else "not enough free memory")
+        holders = e.holders_text()
+        return (f"Not enough GPU memory{what}: {nums}" + (f"; the card is held by {holders}" if holders else "")
+                + ". Unload a model on the GPU (LM Studio, or the voice model) to let it run")
+
+    async def _vram_wait(self, job_id: str, e: WorkerVramInsufficient, model: str | None) -> bool:
+        """After the retry also failed: True = requeued (PCM kept, the note shown as the job's error), False =
+        failed for good (waited `VRAM_REQUEUE_MAX_SEC`)."""
+        now = time.monotonic()
+        since = self._vram_since.setdefault(job_id, now)
+        note = self.gpu_note(e, model)
+        waited = now - since
+        if waited >= VRAM_REQUEUE_MAX_SEC:
+            self._fail(job_id, f"{note}. Tried for {waited / 60:.0f} min.")
+            return False
+        self._vram_tries[job_id] = self._vram_tries.get(job_id, 0) + 1
+        self._requeue(job_id, note)
+        self.store.update(job_id, error=note[:1000])
+        self.publish(job_id)
+        return True
+
+    def _vram_backoff(self, job_id: str) -> float:
+        tries = self._vram_tries.get(job_id, 1)
+        return min(VRAM_BACKOFF_CAP_SEC, self.retry_sec * 2 ** (tries - 1))
 
     async def _watchdog_restart(self, wrow, client, job_id: str, reason: str) -> None:
         """Ask the native worker to exit (POST /shutdown); worker/supervisor.sh starts a fresh one. If it can't even
@@ -597,12 +837,14 @@ class JobRunner:
 
     def _finish_cancel(self, job_id: str) -> None:
         self._cancel.discard(job_id)
+        self._forget_vram(job_id)
         if self.store.row(job_id):
             self.store.update(job_id, status="cancelled", finished_at=now_iso(), eta_sec=None)
             self.publish(job_id)
         self._resolve(job_id)
 
     def _complete(self, job_id: str) -> None:
+        self._forget_vram(job_id)
         self.store.finish(job_id)
         r = self.store.row(job_id)
         log.info("job %s done: %.1fs audio in %.1fs (%sx), %d segments, %d chunk(s)", job_id, r["audio_sec"],

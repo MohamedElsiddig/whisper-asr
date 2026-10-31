@@ -4,21 +4,32 @@
  * setting, `gpu_share_policy`), the memory-domain line with `Change`, `Models we may unload`, `Loaded in LM Studio
  * now` with Unload / Force unload (the approved 56d4 confirm) and the last three decisions (#56i wording).
  *
+ * Bug batch (31 Oct, owner Q5 — mockup waived): "Models we may unload" became the idle rule — any idle model may
+ * be unloaded except the ones the owner protects (`rule`, `protected`); a saved explicit list (`allow_list`) is
+ * shown read-only with a way back to the idle rule. BUG-12: "Share memory with" offers the backend's
+ * `worker_options` (never an offline worker, never "This Mac" on Linux) and says "same machine" only when detected.
+ *
  * Reads `GET /api/gpu-share` and `GET /api/gpu-share/lmstudio` once on mount (the worker's /health and LM Studio's
- * list — never a model call). Writes are `PUT /api/gpu-share` (policy, may_unload, worker) and the unload POST.
+ * list — never a model call). Writes are `PUT /api/gpu-share` (policy, rule, protected, worker) and the unload POST.
  * Shown by the card under the same conditions as the old switch (LM Studio running, 0.4.0+, worker online).
  */
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api, ApiError } from "../api/client";
 import type { GpuShareLmModel, GpuSharePatch, GpuSharePolicy, GpuShareState, WorkerInfo } from "../api/types";
+import { useHostPlatform } from "../lib/platform";
 import {
+  ALLOW_LIST_LEAD,
   AUTO_OPTION,
   FOOTER,
   GPU_INTRO,
   HINT_ORDER,
-  MAY_HINT,
-  NONE_OPTION,
+  IDLE_RULE_LINE,
   NONE_WORKER_OPTION,
+  OURS_LINE,
+  PROTECT_LABEL,
+  PROTECT_WAIT,
+  PROTECTED_MAX,
+  SWITCH_RULE,
   WORKER_HINT,
   POLICIES,
   answering,
@@ -31,12 +42,12 @@ import {
   smallCard,
   taskLabel,
   unloadChoices,
+  workerChoices,
   workerOption,
   workerStateLine,
 } from "../lib/gpuShare";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const MANY = "__many";
 
 const Info = () => (
   <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -64,8 +75,6 @@ export function GpuSharing() {
   const [workers, setWorkers] = useState<WorkerInfo[] | null>(null);
   /** Review W5: every instance with an unload in flight (two rows can be unloaded at once). */
   const [acting, setActing] = useState<ReadonlySet<string>>(new Set());
-  /** Review S3: a may-unload pick that would replace a list of several keys waits for a yes. */
-  const [replaceMay, setReplaceMay] = useState<string | null>(null);
   /** Review W4: where focus goes once the list is read again after an unload (the next row, else the policy). */
   const focusAfter = useRef<number | null>(null);
   const [rowErr, setRowErr] = useState<{ instance: string; text: string } | null>(null);
@@ -78,6 +87,7 @@ export function GpuSharing() {
   const changeBtn = useRef<HTMLButtonElement>(null);
   const unloadBtns = useRef<Record<string, HTMLButtonElement | null>>({});
   const groupRef = useRef<HTMLDivElement>(null);
+  const platform = useHostPlatform();
   /** Review S4: only the newest LM Studio read may land (an unload's re-read can overtake the mount read). */
   const lmTicket = useRef(0);
   /** Writes run one at a time; only the newest answer may settle (a slow PUT must not undo a newer pick). */
@@ -148,7 +158,8 @@ export function GpuSharing() {
       return;
     }
     setChanging(true);
-    if (workers) return;
+    // BUG-12: the backend's own choices; only an older backend without them falls back to the worker list.
+    if (workers || share?.worker_options) return;
     try {
       const r = await api.workers();
       if (alive.current) setWorkers(r.workers);
@@ -235,7 +246,15 @@ export function GpuSharing() {
   const loadedRows = (lm ?? []).flatMap((r) => r.loaded.map((i) => ({ row: r, inst: i })));
   const choices = unloadChoices(lm ?? []);
   const may = share.may_unload;
-  const mayValue = may.length === 0 ? "" : may.length === 1 ? may[0] : MANY;
+  const prot = share.protected;
+  /** Models this app or the proxy loaded: always freeable, so protecting them changes nothing (said on the row). */
+  const oursKeys = new Set((lm ?? []).filter((r) => r.loaded.some((i) => i.ours)).map((r) => r.key));
+  /** Every model the picker lists: LM Studio's chat models, then any saved key LM Studio no longer lists. */
+  const protRows = [...choices.map((r) => r.key), ...prot.filter((k) => !choices.some((r) => r.key === k))];
+  const toggleProtect = (key: string, on: boolean) => {
+    const next = on ? [...prot, key] : prot.filter((k) => k !== key);
+    void save({ protected: next }, { protected: next });
+  };
   const lmTooOld = lmErr?.code === "lmstudio_too_old";
   const events = share.events.slice(0, 3);
 
@@ -265,7 +284,10 @@ export function GpuSharing() {
     </span>
   );
 
-  const names = Object.fromEntries((workers ?? []).map((w) => [w.id, w.name]));
+  const options = share.worker_options ?? workerChoices(workers ?? []);
+  const names = Object.fromEntries([...(workers ?? []), ...options].map((w) => [w.id, w.name]));
+  // Platform-dynamic (BUG-12): Linux reads "This machine"; a Mac (or a platform not reported yet) keeps "This Mac".
+  const Here = platform === "linux" ? "This machine" : "This Mac";
   const st = workerStateLine(share, names);
   const closeHow = () => {
     setHowOpen(false);
@@ -304,11 +326,12 @@ export function GpuSharing() {
         onChange={(e) => void save({ worker: e.target.value }, { worker: e.target.value })}
       >
         <option value="auto">{AUTO_OPTION}</option>
-        {(workers ?? []).map((w) => (
-          <option key={w.id} value={w.id}>{workerOption(w.name)}</option>
+        {options.map((w) => (
+          <option key={w.id} value={w.id}>{workerOption(w.name, w.same_machine)}</option>
         ))}
-        {share.worker !== "auto" && share.worker !== "none" && !(workers ?? []).some((w) => w.id === share.worker) && (
-          <option value={share.worker}>{workerOption(d?.worker_name ?? share.worker)}</option>
+        {share.worker !== "auto" && share.worker !== "none" && !options.some((w) => w.id === share.worker) && (
+          // BUG-12: a saved worker that is offline or does not apply here is shown, never offered
+          <option value={share.worker} disabled>{`${workerOption(names[share.worker] ?? d?.worker_name ?? share.worker)} (not available)`}</option>
         )}
         <option value="none">{NONE_WORKER_OPTION}</option>
       </select>
@@ -346,11 +369,11 @@ export function GpuSharing() {
         <ul>
           <li>
             <span className="p58dot" aria-hidden="true" />
-            <span><b>Same machine</b> — Whisper on This Mac, LM Studio on This Mac: memory is shared, Whisper can be unloaded.</span>
+            <span><b>Same machine</b> — Whisper on {Here}, LM Studio on {Here}: memory is shared, Whisper can be unloaded.</span>
           </li>
           <li>
             <span className="p58dot n" aria-hidden="true" />
-            <span><b>Another machine</b> — Whisper on gpu-laptop, LM Studio on This Mac: separate memory, nothing to unload.</span>
+            <span><b>Another machine</b> — Whisper on {platform === "linux" ? "another computer" : "gpu-laptop"}, LM Studio on {Here}: separate memory, nothing to unload.</span>
           </li>
         </ul>
         <p>
@@ -405,59 +428,55 @@ export function GpuSharing() {
 
         {shared && !lmTooOld && (
           <>
-            <div className="p58row">
-              <label className="lab" htmlFor="gpu-may">Models we may unload</label>
-              <select
-                id="gpu-may"
-                className="sel"
-                value={mayValue}
-                aria-describedby="gpu-may-hint"
-                disabled={saving}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  if (v === MANY) return;
-                  // S3: a list of several keys (set from Home Assistant's listeners) is replaced only on a yes
-                  if (may.length > 1) {
-                    setReplaceMay(v);
-                    return;
-                  }
-                  const next = v ? [v] : [];
-                  void save({ may_unload: next }, { may_unload: next });
-                }}
-              >
-                <option value="">{NONE_OPTION}</option>
-                {choices.map((r) => (
-                  <option key={r.key} value={r.key}>{r.key}</option>
-                ))}
-                {may.length === 1 && !choices.some((r) => r.key === may[0]) && <option value={may[0]}>{may[0]}</option>}
-                {may.length > 1 && <option value={MANY} disabled>{`${may.length} models: ${may.join(", ")}`}</option>}
-              </select>
-            </div>
-            <div className="p63hint" id="gpu-may-hint">{MAY_HINT}</div>
-
-            {replaceMay != null && (
-              <div className="confirm" role="alertdialog" aria-labelledby="gpu-may-cf"
-                onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setReplaceMay(null); } }}>
-                <p id="gpu-may-cf">
-                  <b>Replace the {may.length} models on the list?</b>{" "}
-                  {replaceMay ? `Only ${replaceMay} may then be unloaded.` : "Then only models this app loaded may be unloaded."}
-                </p>
-                <div className="cbtns">
-                  <button type="button" className="btn sm" autoFocus onClick={() => setReplaceMay(null)}>Cancel</button>
+            {/* Bug batch (owner Q5): the idle rule + the protected list replace "Models we may unload" */}
+            <div className="p58rule" role="group" aria-labelledby="gpu-rule-l">
+              <span className="lab" id="gpu-rule-l">Unloading other models</span>
+              {share.rule === "allow_list" ? (
+                <div className="p58row">
+                  <span id="gpu-rule-old">
+                    {ALLOW_LIST_LEAD}: {may.length ? <b className="mono">{may.join(", ")}</b> : <b>none</b>}
+                    {may.length ? " (and the ones this app loaded)." : " — only the ones this app loaded."}
+                  </span>
                   <button
                     type="button"
-                    className="btn sm primary"
-                    onClick={() => {
-                      const next = replaceMay ? [replaceMay] : [];
-                      setReplaceMay(null);
-                      void save({ may_unload: next }, { may_unload: next });
-                    }}
+                    className="btn sm"
+                    disabled={saving}
+                    aria-describedby="gpu-rule-old"
+                    onClick={() => void save({ rule: "idle" }, { rule: "idle" })}
                   >
-                    Replace
+                    {SWITCH_RULE}
                   </button>
                 </div>
+              ) : (
+                <p className="p58rl">{IDLE_RULE_LINE}</p>
+              )}
+              <fieldset className="p58prot" aria-describedby="gpu-prot-hint">
+                <legend className="lab">{PROTECT_LABEL}</legend>
+                {lm === null && !lmErr ? (
+                  <span aria-busy="true">Reading LM Studio's models…</span>
+                ) : protRows.length === 0 ? (
+                  <span>{lmErr ? "LM Studio's models couldn't be read." : "LM Studio lists no chat models."}</span>
+                ) : (
+                  protRows.map((key) => {
+                    const on = prot.includes(key);
+                    const full = !on && prot.length >= PROTECTED_MAX;
+                    return (
+                      <label key={key} className="chk">
+                        <input type="checkbox" checked={on} disabled={saving || full} onChange={(e) => toggleProtect(key, e.target.checked)} />
+                        <span>
+                          <span className="mono">{key}</span>
+                          {oursKeys.has(key) && <small> · loaded by this app</small>}
+                          {!choices.some((r) => r.key === key) && <small> · not in LM Studio now</small>}
+                        </span>
+                      </label>
+                    );
+                  })
+                )}
+              </fieldset>
+              <div className="p63hint" id="gpu-prot-hint">
+                {PROTECT_WAIT} {OURS_LINE}
               </div>
-            )}
+            </div>
 
             {lmErr ? (
               <div className="p58row">

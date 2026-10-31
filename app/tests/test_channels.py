@@ -61,10 +61,11 @@ async def test_silent_side_is_not_sent_to_whisper(h, tmp_path):
     assert {s["speaker"] for s in done["segments"]} == {"you"}
 
 
-async def test_language_detected_on_the_side_with_more_speech(h, tmp_path):
+async def test_language_is_detected_on_both_sides(h, tmp_path):
+    """BUG-10: a call's two channels are both listened to (a quiet lane alone proved nothing)."""
     path = stereo(tmp_path / "loud.webm", "if(between(t,0,3),1,0)", "1", dur=20)
     await h.wait_status((await upload_call(h, path, language="auto"))["id"], timeout=60)
-    assert len(h.worker.detect_calls) == 1 and h.worker.detect_calls[0]["pcm"].endswith(".R.f32")
+    assert {c["pcm"].rsplit(".", 2)[-2] for c in h.worker.detect_calls} == {"L", "R"}
     assert all(c["language"] == "ar" for c in h.worker.calls)          # one detected language for both sides
 
 
@@ -147,3 +148,17 @@ async def test_mic_island_segments_are_clamped_to_the_island(h, call_file):
     assert you == [(a, b, "okay send it") for a, b in islands]        # both kept; each ends at its island's end
     allsegs = (await h.client.get(f"/api/jobs/{job['id']}", params={"include_filtered": 1})).json()["segments"]
     assert not [s for s in allsegs if s["speaker"] == "you" and s["filtered"]]
+
+
+async def test_unsure_auto_detects_once_per_chunk_window_not_per_island(h, call_file):
+    """W5: the mic lane has two voiced islands; the unsure + Auto path detects once for that chunk and reuses it."""
+    h.worker.segments_fn = windows
+    h.worker.detect_prob = 0.3
+    h.worker.detect_probs = {"id": 0.31, "ar": 0.06, "en": 0.04}
+    done = await h.wait_status((await upload_call(h, call_file, language="auto"))["id"], timeout=60)
+    assert done["status"] == "done"
+    lcalls = [c for c in h.worker.calls if c["pcm"].endswith(".L.f32")]
+    assert len(lcalls) == 2                                                   # two islands sent
+    job_votes = len(h.worker.detect_calls) - 2                                # 2 chunks (L, R) detect once each
+    assert job_votes >= 1 and len(h.worker.detect_calls) == job_votes + 2
+    assert {c["language"] for c in h.worker.calls} == {"ar"} and done["language"] == "ar"

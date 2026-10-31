@@ -50,7 +50,7 @@ from .jobs import remove_file
 from .rules import clean_segments
 from .vocabulary import BUDGET_CHARS, build_prompt
 from .worker_client import (WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerModelNotInstalled,
-                            WorkerOffline, WorkerStatusError, idle_mode)
+                            WorkerOffline, WorkerStatusError, WorkerVramInsufficient, idle_mode)
 from . import boost
 from .workers import LiveBusy
 
@@ -68,6 +68,8 @@ DETECT_MAX_SPEECH_SEC = 30   # otherwise keep collecting up to this much speech 
 DETECT_FIX_PROB = 0.8        # QA round 6: NR2 (Arabic + English terms) fixed "en" at p=0.68 on 10 s and translated
 DETECT_MIN_SPEECH_SEC = 2    # provisional detection needs at least this much
 DETECT_MIN_PROB = 0.5
+AUTO_LANGS = ("ar", "en")    # BUG-10: Auto only ever fixes Arabic or English
+DETECT_UNVERIFIED_PROB = 0.6 # a worker that sends no probability: its ar/en guess is plausible, never "sure"
 SPEECH_RMS = 0.01            # a 1-s stretch at or above this counts as speech for detection (chunking.SPEECH_RMS_MIN)
 TOL = 0.3                    # seconds of timestamp slack when comparing to the final boundary
 BOUNDARY_TRIM_SEC = 1.0      # a line starting this close after the boundary may still repeat its last words
@@ -524,12 +526,12 @@ class LiveManager:
         await asyncio.to_thread(self._write, path, speech)
         try:
             det = await client.detect(path, 0, len(speech) * 4, model=model)
-        except (WorkerOffline, WorkerBusy, WorkerAuthError, WorkerModelMissing):
+        except (WorkerOffline, WorkerBusy, WorkerAuthError, WorkerModelMissing, WorkerVramInsufficient):
             raise
         except WorkerError as e:
             log.warning("live %s: language detection failed (%s)", s.id, e)
             det = {}
-        lang, prob = det.get("language"), det.get("probability")
+        lang, prob = self._ar_en(det)
         ok = bool(lang) and prob is not None and prob >= DETECT_MIN_PROB
         sure = ok and prob >= DETECT_FIX_PROB
         if (s.speech_sec >= DETECT_SPEECH_SEC and sure) or s.speech_sec >= DETECT_MAX_SPEECH_SEC:
@@ -538,15 +540,35 @@ class LiveManager:
             if s.language:
                 log.info("live %s: language fixed to %s (p=%.2f) on %.0f s of speech", s.id, lang, prob,
                          len(speech) / SAMPLE_RATE)
+            elif lang:
+                # unsure after the full window: still Arabic or English only (W6) — the better of the two by the
+                # worker's probabilities; Whisper's own free detection could pick id/de.
+                s.language = lang
+                log.warning("live %s: detection unsure (%s, p=%s); fixed to the better of ar/en", s.id, lang, prob)
             else:
-                # unsure after 10 s: stop detecting; Whisper auto-detects per window (as batch per chunk)
+                # no ar/en evidence at all: stop detecting; Whisper auto-detects per window
                 s.language = ""
-                log.warning("live %s: detection unsure (%s, p=%s); auto per window", s.id, lang, prob)
+                log.warning("live %s: detection gave no ar/en answer; auto per window", s.id)
         else:
             # Only a confident provisional result is forced on windows; when unsure, Whisper auto-detects per
             # window without the prompt (a wrong forced language translates instead of transcribing).
             s.provisional = lang if sure else None
         return s.language or s.provisional
+
+    @staticmethod
+    def _ar_en(det: dict) -> tuple[str | None, float | None]:
+        """`(language, probability)` restricted to Arabic/English from one detection: the worker's top-5
+        probabilities when it sends them (the better of the two, at its real probability), else its single
+        answer when that is ar/en (an absent probability counts as `DETECT_UNVERIFIED_PROB`), else nothing."""
+        probs = det.get("probs")
+        if isinstance(probs, dict) and probs:
+            best = max(AUTO_LANGS, key=lambda lg: float(probs.get(lg) or 0.0))
+            p = float(probs.get(best) or 0.0)
+            return (best, p) if p > 0 else (None, None)
+        lang, prob = det.get("language"), det.get("probability")
+        if lang not in AUTO_LANGS:
+            return None, None
+        return lang, DETECT_UNVERIFIED_PROB if prob is None else float(prob)
 
     @staticmethod
     def _write(path: str, a: np.ndarray) -> None:

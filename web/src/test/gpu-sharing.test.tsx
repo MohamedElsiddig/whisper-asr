@@ -2,11 +2,16 @@
  * GS-7 (design #58e): the GPU sharing block on the Wording card's LM Studio panel. Every request is a stubbed
  * fetch — the shared base's own API only (`/api/gpu-share*`), never a model call, never a provider.
  */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GpuSharing } from "../components/GpuSharing";
+import { setStateForTests } from "../api/store";
+import type { HostInfo } from "../api/types";
 import {
   AUTO_OPTION,
+  IDLE_RULE_LINE,
+  OURS_LINE,
+  PROTECT_WAIT,
   NONE_WORKER_OPTION,
   clock,
   eventLine,
@@ -16,6 +21,7 @@ import {
   normaliseShare,
   smallCard,
   taskLabel,
+  workerChoices,
   workerOption,
   workerStateLine,
 } from "../lib/gpuShare";
@@ -39,9 +45,17 @@ const calls = (f: ReturnType<typeof stub>, method: string, path: string) =>
   f.mock.calls.filter(([u, i]) => String(u) === path && (i?.method ?? "GET").toUpperCase() === method);
 
 const SHARED = { worker_id: "w1", worker_name: "This Mac", lm_base_url: "http://host.docker.internal:1234/v1", lm_host: "host.docker.internal:1234", shared: true, why: "same machine" };
+/** BUG-12: the backend's own choices — detected same-machine only for the worker on LM Studio's machine. */
+const W_OPTS = [
+  { id: "w1", name: "This Mac", default: true, same_machine: true },
+  { id: "w2", name: "gpu-laptop", default: false, same_machine: false },
+];
 const state = (o: Record<string, unknown> = {}) => ({
   policy: "smart",
   may_unload: [],
+  rule: "idle",
+  protected: [],
+  worker_options: W_OPTS,
   worker: "auto",
   margin_mb: 600,
   min_resident_sec: 10,
@@ -65,7 +79,10 @@ const routes = (s: Record<string, unknown> = {}, lm: unknown = lmRows()): Record
 });
 const group = () => screen.findByRole("group", { name: "GPU sharing" });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  setStateForTests({ host: null });
+});
 
 describe("GS-7: the policy", () => {
   it("shows the saved policy, the three hints (the chosen one highlighted) and the footer", async () => {
@@ -144,23 +161,25 @@ describe("GS-7: the memory domain", () => {
     expect(screen.getByText(/different machines, nothing to share/).closest("span")).toHaveTextContent(
       "Whisper runs on gpu-laptop and LM Studio on host.docker.internal:1234 — different machines, nothing to share.",
     );
-    expect(screen.queryByLabelText("Models we may unload")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Unloading other models" })).toBeNull();
     expect(screen.queryByText("Loaded in LM Studio now")).toBeNull();
     expect(document.querySelector(".p58gh")).toBeNull();
   });
 
-  it("Change offers Automatic, each worker and None, and saves the pick", async () => {
+  it("Change offers Automatic, the backend's worker_options and None, and saves the pick", async () => {
     const f = stub({
       ...routes(),
-      "GET /api/workers": () => json({ workers: [{ id: "w1", name: "This Mac" }, { id: "w2", name: "gpu-laptop" }], routing: {} }),
       "PUT /api/gpu-share": (init) => json(state({ worker: body(init).worker })),
     });
     render(<GpuSharing />);
     await group();
     fireEvent.click(screen.getByRole("button", { name: "Change" }));
     const sel = await screen.findByLabelText("Share memory with");
-    await waitFor(() => expect(within(sel).getByRole("option", { name: "gpu-laptop (same machine)" })).toBeInTheDocument());
     expect(within(sel).getAllByRole("option").map((o) => o.getAttribute("value"))).toEqual(["auto", "w1", "w2", "none"]);
+    // BUG-12: "(same machine)" only where the backend detected it; the list comes with the state, no /api/workers read
+    expect(within(sel).getByRole("option", { name: "This Mac (same machine)" })).toBeInTheDocument();
+    expect(within(sel).getByRole("option", { name: "gpu-laptop" })).toBeInTheDocument();
+    expect(calls(f, "GET", "/api/workers")).toHaveLength(0);
     fireEvent.change(sel, { target: { value: "w2" } });
     await waitFor(() => expect(calls(f, "PUT", "/api/gpu-share")).toHaveLength(1));
     expect(body(calls(f, "PUT", "/api/gpu-share")[0][1])).toEqual({ worker: "w2" });
@@ -170,37 +189,155 @@ describe("GS-7: the memory domain", () => {
   });
 });
 
-describe("GS-7: models we may unload", () => {
-  it("defaults to None, lists LM Studio's chat models, and saves one key (or none)", async () => {
-    const f = stub({ ...routes(), "PUT /api/gpu-share": (init) => json(state({ may_unload: body(init).may_unload })) });
+describe("BUG-12: Share memory with on Linux", () => {
+  const LINUX_OPTS = [{ id: "cuda", name: "GPU worker (this machine)", default: true, same_machine: true }];
+
+  it("never lists This Mac nor an offline worker, and never doubles the same-machine words", async () => {
+    stub(routes({ worker_options: LINUX_OPTS }));
     render(<GpuSharing />);
     await group();
-    const sel = await screen.findByLabelText("Models we may unload");
-    expect(sel).toHaveValue("");
-    await waitFor(() => expect(within(sel).getAllByRole("option")).toHaveLength(3));
-    expect(within(sel).getAllByRole("option").map((o) => o.textContent)).toEqual(["None — only models this app loaded", GEMMA, "qwen3.5-2b"]);
-    fireEvent.change(sel, { target: { value: "qwen3.5-2b" } });
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    const sel = await screen.findByLabelText("Share memory with");
+    const texts = within(sel).getAllByRole("option").map((o) => o.textContent);
+    expect(texts).toEqual(["Automatic (detect same machine)", "GPU worker (this machine)", "None (never unload Whisper)"]);
+    expect(sel.textContent).not.toMatch(/This Mac/);
+    expect(sel.textContent).not.toMatch(/\(same machine\).*\(same machine\)/);
+  });
+
+  it("a saved worker that is no longer offered is shown as not available, never as a choice", async () => {
+    stub(routes({ worker_options: LINUX_OPTS, worker: "builtin-mac", domain: { ...SHARED, worker_id: "cuda", worker_name: "GPU worker (this machine)" } }));
+    render(<GpuSharing />);
+    await group();
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    const sel = (await screen.findByLabelText("Share memory with")) as HTMLSelectElement;
+    const stale = within(sel).getByRole("option", { name: /\(not available\)$/ });
+    expect(stale).toBeDisabled();
+    expect(stale).not.toHaveTextContent("(same machine)");
+    expect(sel.value).toBe("builtin-mac");
+  });
+
+  it("an older backend without worker_options: /api/workers, minus unavailable and offline rows", async () => {
+    const f = stub({
+      ...routes({ worker_options: undefined }),
+      "GET /api/workers": () => json({
+        workers: [
+          { id: "w1", name: "This Mac", builtin: true, enabled: true, status: "offline", available: false, reason: "not_this_platform" },
+          { id: "w2", name: "Studio PC", enabled: true, status: "offline" },
+          { id: "w3", name: "GPU worker", enabled: true, status: "ready", is_default: true },
+        ],
+        routing: {},
+      }),
+    });
+    render(<GpuSharing />);
+    await group();
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    const sel = await screen.findByLabelText("Share memory with");
+    await waitFor(() => expect(within(sel).getAllByRole("option").map((o) => o.textContent)).toEqual(["Automatic (detect same machine)", "GPU worker", "None (never unload Whisper)"]));
+    expect(calls(f, "GET", "/api/workers")).toHaveLength(1);
+  });
+
+  it("the How this works panel names this machine on Linux, never This Mac", async () => {
+    act(() => setStateForTests({ host: { platform: "linux" } as HostInfo }));
+    stub(routes({ worker_options: LINUX_OPTS }));
+    render(<GpuSharing />);
+    await group();
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    fireEvent.click(await screen.findByRole("button", { name: "How Share memory with works" }));
+    const how = screen.getByRole("region", { name: "How this works" });
+    expect(how).toHaveTextContent("Same machine — Whisper on This machine, LM Studio on This machine");
+    expect(how).toHaveTextContent("Another machine — Whisper on another computer, LM Studio on This machine");
+    expect(how.textContent).not.toMatch(/Mac/);
+  });
+
+  it("workerChoices keeps only enabled, answering workers that apply here", () => {
+    expect(workerChoices([
+      { id: "a", name: "A", enabled: true, status: "ready", available: false },
+      { id: "b", name: "B", enabled: false, status: "ready" },
+      { id: "c", name: "C", enabled: true, status: "offline" },
+      { id: "d", name: "D", enabled: true, status: "busy", is_default: true },
+    ])).toEqual([{ id: "d", name: "D", default: true, same_machine: false }]);
+  });
+});
+
+describe("Bug batch Q5: the idle rule and Protected (keep loaded)", () => {
+  const putState = (init?: RequestInit) => json(state(body(init)));
+
+  it("idle: one plain sentence, LM Studio's chat models as checkboxes, and a tick saves `protected`", async () => {
+    const f = stub({ ...routes(), "PUT /api/gpu-share": putState });
+    render(<GpuSharing />);
+    await group();
+    const g = screen.getByRole("group", { name: "Unloading other models" });
+    expect(g).toHaveTextContent(IDLE_RULE_LINE);
+    expect(screen.queryByLabelText("Models we may unload")).toBeNull();
+    const prot = await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    const boxes = await within(prot).findAllByRole("checkbox");
+    expect(boxes.map((b) => b.closest("label")!.querySelector(".mono")!.textContent)).toEqual([GEMMA, "qwen3.5-2b"]);
+    expect(boxes.every((b) => !(b as HTMLInputElement).checked)).toBe(true);
+    fireEvent.click(within(prot).getByRole("checkbox", { name: /qwen3\.5-2b/ }));
     await waitFor(() => expect(calls(f, "PUT", "/api/gpu-share")).toHaveLength(1));
-    expect(body(calls(f, "PUT", "/api/gpu-share")[0][1])).toEqual({ may_unload: ["qwen3.5-2b"] });
-    fireEvent.change(sel, { target: { value: "" } });
+    expect(body(calls(f, "PUT", "/api/gpu-share")[0][1])).toEqual({ protected: ["qwen3.5-2b"] });
+    await waitFor(() => expect(within(prot).getByRole("checkbox", { name: /qwen3\.5-2b/ })).toBeChecked());
+    fireEvent.click(within(prot).getByRole("checkbox", { name: /qwen3\.5-2b/ }));
     await waitFor(() => expect(calls(f, "PUT", "/api/gpu-share")).toHaveLength(2));
-    expect(body(calls(f, "PUT", "/api/gpu-share")[1][1])).toEqual({ may_unload: [] });
+    expect(body(calls(f, "PUT", "/api/gpu-share")[1][1])).toEqual({ protected: [] });
   });
 
-  it("a list set elsewhere (two keys) is shown, not overwritten", async () => {
-    stub(routes({ may_unload: ["a", "b"] }));
+  it("the hint says a protected model is never unloaded, and only unprotected idle models (ours too) can be freed", async () => {
+    stub(routes());
     render(<GpuSharing />);
     await group();
-    const sel = screen.getByLabelText("Models we may unload");
-    expect(sel).toHaveValue("__many");
-    expect(within(sel).getByRole("option", { name: "2 models: a, b" })).toBeDisabled();
+    const prot = await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    const hint = document.getElementById(prot.getAttribute("aria-describedby")!)!;
+    expect(hint).toHaveTextContent(PROTECT_WAIT);
+    expect(hint).toHaveTextContent(OURS_LINE);
+    expect(PROTECT_WAIT).toBe("A protected model is never unloaded for room — a big recording may wait.");
+    expect(OURS_LINE).toBe("Unprotected idle models, including ones this app loaded, can be freed.");
+    expect(hint).not.toHaveTextContent(/always freed|still freed/);
+    expect(IDLE_RULE_LINE).toBe("Any idle model may be unloaded, except the ones you protect.");
   });
 
-  it("an LM Studio older than 0.4.0 hides the dropdown and the loaded list", async () => {
+  it("a model this app loaded says so (not that it is freed); a saved key LM Studio no longer lists stays, ticked", async () => {
+    stub(routes({ protected: ["old/model"] }, lmRows({ ours: true })));
+    render(<GpuSharing />);
+    await group();
+    const prot = await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    await waitFor(() => expect(within(prot).getAllByRole("checkbox")).toHaveLength(3));
+    expect(within(prot).getByRole("checkbox", { name: new RegExp(GEMMA) }).closest("label")).toHaveTextContent("loaded by this app");
+    expect(within(prot).getByRole("checkbox", { name: new RegExp(GEMMA) }).closest("label")).not.toHaveTextContent("freed");
+    const old = within(prot).getByRole("checkbox", { name: /old\/model/ });
+    expect(old).toBeChecked();
+    expect(old.closest("label")).toHaveTextContent("not in LM Studio now");
+  });
+
+  it("at 50 protected models the unticked boxes are disabled", async () => {
+    const fifty = Array.from({ length: 50 }, (_, i) => `m${i}`);
+    stub(routes({ protected: fifty }));
+    render(<GpuSharing />);
+    await group();
+    const prot = await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    await waitFor(() => expect(within(prot).getByRole("checkbox", { name: new RegExp(GEMMA) })).toBeDisabled());
+    expect(within(prot).getByRole("checkbox", { name: /^m0/ })).toBeEnabled();
+  });
+
+  it("allow_list: the saved list is read-only, and Switch to the idle rule saves `rule: idle`", async () => {
+    const f = stub({ ...routes({ rule: "allow_list", may_unload: ["a", "b"] }), "PUT /api/gpu-share": putState });
+    render(<GpuSharing />);
+    await group();
+    const g = screen.getByRole("group", { name: "Unloading other models" });
+    expect(g).toHaveTextContent("Older rule: only these models may be unloaded: a, b (and the ones this app loaded).");
+    expect(g).not.toHaveTextContent(IDLE_RULE_LINE);
+    expect(within(g).queryByRole("combobox")).toBeNull();
+    fireEvent.click(within(g).getByRole("button", { name: "Switch to the idle rule" }));
+    await waitFor(() => expect(calls(f, "PUT", "/api/gpu-share")).toHaveLength(1));
+    expect(body(calls(f, "PUT", "/api/gpu-share")[0][1])).toEqual({ rule: "idle" });
+    await waitFor(() => expect(g).toHaveTextContent(IDLE_RULE_LINE));
+  });
+
+  it("an LM Studio older than 0.4.0 hides the rule and the loaded list", async () => {
     stub({ "GET /api/gpu-share": () => json(state()), "GET /api/gpu-share/lmstudio": () => json({ error: "too old", code: "lmstudio_too_old" }, 409) });
     render(<GpuSharing />);
     await group();
-    await waitFor(() => expect(screen.queryByLabelText("Models we may unload")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Unloading other models" })).toBeNull());
     expect(screen.queryByText("Loaded in LM Studio now")).toBeNull();
   });
 });
@@ -339,6 +476,16 @@ describe("GS-7: lib", () => {
       { key: "m", display_name: null, type: null, size_bytes: null, loaded: [{ instance_id: "i", ours: false, in_flight: 0, claimed: false, loaded_sec: null }] },
     ]);
     expect(normaliseLm({})).toEqual([]);
+    // Bug batch: rule/protected/worker_options; an older backend's rule is derived like the backend's migration
+    expect(s.rule).toBe("allow_list");
+    expect(s.protected).toEqual([]);
+    expect(s.worker_options).toBeNull();
+    expect(normaliseShare({ policy: "smart", may_unload: ["*"] })!.rule).toBe("idle");
+    expect(normaliseShare({ policy: "smart", may_unload: [] })!.rule).toBe("idle");
+    const n = normaliseShare({ policy: "smart", rule: "idle", may_unload: ["a"], protected: ["p", 1], worker_options: [{ id: "w", name: "W", same_machine: true }, { name: "no id" }] })!;
+    expect(n.rule).toBe("idle");
+    expect(n.protected).toEqual(["p"]);
+    expect(n.worker_options).toEqual([{ id: "w", name: "W", default: false, same_machine: true }]);
   });
 
   it("formats numbers and words", () => {
@@ -351,6 +498,7 @@ describe("GS-7: lib", () => {
     expect(taskLabel("dictation-cleanup")).toBe("dictation");
     expect(taskLabel("manual")).toBe("you");
     expect(eventLine({ at: "", task: "", policy: "smart", outcome: "didnt-fit", line: null })).toBe("didn't fit — ran partly on CPU");
+    expect(eventLine({ at: "", task: "", policy: "smart", outcome: "kept:protected", line: null })).toBe("kept: protected in the settings");
     expect(clock("not a date")).toBe("not a date");
   });
 });
@@ -410,23 +558,6 @@ describe("GS-7 review fixes", () => {
     expect(screen.getByRole("button", { name: "Unload b-model" })).toBeDisabled();
   });
 
-  it("S3: replacing a several-key list asks first; Cancel keeps it, Replace saves one key", async () => {
-    const f = stub({ ...routes({ may_unload: ["a", "b"] }), "PUT /api/gpu-share": (init) => json(state({ may_unload: body(init).may_unload })) });
-    render(<GpuSharing />);
-    await group();
-    const sel = await screen.findByLabelText("Models we may unload");
-    await waitFor(() => expect(within(sel).getByRole("option", { name: "qwen3.5-2b" })).toBeInTheDocument());
-    fireEvent.change(sel, { target: { value: "qwen3.5-2b" } });
-    const dlg = screen.getByRole("alertdialog");
-    expect(dlg).toHaveTextContent("Replace the 2 models on the list? Only qwen3.5-2b may then be unloaded.");
-    fireEvent.click(within(dlg).getByRole("button", { name: "Cancel" }));
-    expect(calls(f, "PUT", "/api/gpu-share")).toHaveLength(0);
-    fireEvent.change(sel, { target: { value: "qwen3.5-2b" } });
-    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Replace" }));
-    await waitFor(() => expect(calls(f, "PUT", "/api/gpu-share")).toHaveLength(1));
-    expect(body(calls(f, "PUT", "/api/gpu-share")[0][1])).toEqual({ may_unload: ["qwen3.5-2b"] });
-  });
-
   it("QA 5: no worker set up (worker_id null) says so", async () => {
     stub(routes({ domain: { ...SHARED, worker_id: null, worker_name: null, shared: false, why: "no worker is set up" } }));
     render(<GpuSharing />);
@@ -452,13 +583,16 @@ async function openChange(s: Record<string, unknown> = {}) {
 
 describe("#63b: short option labels", () => {
   it.each([
-    ["This Mac", "This Mac (same machine)"],
-    ["gpu-laptop", "gpu-laptop (same machine)"],
-    ["exactly-twenty-four-char", "exactly-twenty-four-char (same machine)"],
-    ["a-very-long-worker-name-on-the-lan", "a-very-long-worker-name-… (same machine)"],
-    ["  padded  ", "padded (same machine)"],
-  ])("workerOption(%j) → %j", (name, want) => {
-    expect(workerOption(name)).toBe(want);
+    ["This Mac", true, "This Mac (same machine)"],
+    ["gpu-laptop", false, "gpu-laptop"],
+    ["exactly-twenty-four-char", true, "exactly-twenty-four-char (same machine)"],
+    ["a-very-long-worker-name-on-the-lan", true, "a-very-long-worker-name-… (same machine)"],
+    ["  padded  ", true, "padded (same machine)"],
+    // BUG-12: a name that already says it is never doubled
+    ["GPU worker (this machine)", true, "GPU worker (this machine)"],
+    ["Box on the same machine", true, "Box on the same machine"],
+  ])("workerOption(%j, %j) → %j", (name, same, want) => {
+    expect(workerOption(name, same)).toBe(want);
   });
 
   it("Automatic and None are short and never the old long sentences", () => {
@@ -469,7 +603,7 @@ describe("#63b: short option labels", () => {
   it("the select offers the short labels, none with an em dash or 'when it's'", async () => {
     const sel = await openChange();
     const texts = within(sel).getAllByRole("option").map((o) => o.textContent ?? "");
-    expect(texts).toEqual(["Automatic (detect same machine)", "This Mac (same machine)", "gpu-laptop (same machine)", "None (never unload Whisper)"]);
+    expect(texts).toEqual(["Automatic (detect same machine)", "This Mac (same machine)", "gpu-laptop", "None (never unload Whisper)"]);
     for (const t of texts) {
       expect(t).not.toContain("—");
       expect(t).not.toContain("when it's");
@@ -593,7 +727,7 @@ describe("#63a: the hint and the How this works panel", () => {
   });
 });
 
-describe("#63c: intro and the may-unload hint", () => {
+describe("#63c: intro and the protected hint", () => {
   it("the intro sits under the GPU sharing heading", async () => {
     stub(routes());
     render(<GpuSharing />);
@@ -603,22 +737,20 @@ describe("#63c: intro and the may-unload hint", () => {
     expect(intro.previousElementSibling!.classList.contains("p58h")).toBe(true);
   });
 
-  it("the may-unload hint describes the select and sits right under its row", async () => {
+  it("the protected hint describes the list and sits right under it", async () => {
     stub(routes());
     render(<GpuSharing />);
     await group();
-    const may = screen.getByLabelText("Models we may unload");
-    expect(may).toHaveAttribute("aria-describedby", "gpu-may-hint");
-    const hint = document.getElementById("gpu-may-hint")!;
-    expect(hint).toHaveTextContent("Other LM Studio models the app may also unload to make room. Never one that is answering.");
-    expect(may.closest(".p58row")!.nextElementSibling).toBe(hint);
+    const prot = screen.getByRole("group", { name: "Protected (keep loaded)" });
+    expect(prot).toHaveAttribute("aria-describedby", "gpu-prot-hint");
+    expect(prot.nextElementSibling).toBe(document.getElementById("gpu-prot-hint"));
   });
 
-  it("no may-unload hint when that row is hidden (another machine)", async () => {
+  it("no protected hint when that block is hidden (another machine)", async () => {
     stub(routes({ domain: OTHER }));
     render(<GpuSharing />);
     await group();
-    expect(document.getElementById("gpu-may-hint")).toBeNull();
+    expect(document.getElementById("gpu-prot-hint")).toBeNull();
     expect(document.querySelector(".p63intro")).toBeInTheDocument();
   });
 });
