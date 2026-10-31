@@ -25,6 +25,47 @@
 
 ## Laptop results
 
+### Arabic TTS quality — LFM3 is **not good enough** (owner, 31 Oct): find a better engine
+Owner: *"the LFM3 model for Arabic is not good."* It works (that was this evening's fix — the card is handed over, the
+reply plays), but the **voice quality is not acceptable** for daily use, so the Arabic voice needs a better engine.
+English is unaffected: it runs on **Paradee** (CPU, 0 VRAM) and the owner says it is fine.
+
+**Today's baseline (what a replacement must beat):** LFM3-Audio-2B **Q8_0** in a supervised `llama-server` child,
+**3.3 GB VRAM**, 24 kHz mono s16, RTF **0.17**, streamed TTFB **0.033 s** (L1c), voices `ar_female`/`ar_male`,
+`POST /tts/speak` → PCM, one Wyoming listener (**Speak AR**, `:10201`). Quality is the complaint; latency and the
+integration already pass.
+
+**What "better" has to mean (acceptance criteria):**
+- **Arabic quality**: MSA **and** at least one dialect, natural prosody, correct pronunciation of Arabic script (no
+  transliteration, no half-English accent) — the owner listens and decides, blind A/B against LFM3 on the same sentences.
+- **Fits the 8 GB card**: ≤ ~3.5 GB VRAM beside nothing else (the handover already frees the card, so it does not have
+  to coexist with Whisper/chat), **or** a CPU engine whose RTF still keeps a short reply under ~2 s.
+- **Local only, licence OK for home use**, and no cloud call (the app's rule).
+- **Latency**: whole-sentence reply spoken in ≤ ~2 s for ~10 words; streaming or first-audio ≤ ~1 s is a bonus.
+- **Integration cost**: PCM s16 mono (any rate — the app resamples), and either a `llama-server`-style child (the
+  existing supervisor and `/tts/*` contract) or a small runtime the 7.25 GB worker image can carry without doubling it.
+
+**Candidates to evaluate (verify each — do not trust the list, measure it):** Coqui **XTTS-v2** (multilingual incl.
+Arabic, ~1.8 GB, CPML licence), **Fish Speech** (multilingual, check Arabic + licence), **Piper** (`ar_JO` voices — fast
+and tiny, but robotic: likely a fallback, not the answer), **MeloTTS / Kokoro** (check whether Arabic is actually
+supported), **F5-TTS** and **Higgs Audio / Orpheus-class** models (Arabic via community finetunes — check quality and
+VRAM). Also worth checking whether a **newer LFM3-Audio quant or a bigger variant** (Q8 vs F16 vs a 4B) fixes the
+quality, since the integration would then not change at all.
+
+**How to run it (proposed):**
+1. **Laptop spike** (like L1b/L1c, read-only against the card): for each candidate, synthesise the **same five Arabic
+   sentences** (3 MSA, 2 dialect) and record **RTF, TTFB, peak VRAM, licence, model size**; keep the WAVs.
+2. **Owner listens** to a blind A/B set (LFM3 vs each candidate, same sentences) and picks — this is a taste decision,
+   not a metric.
+3. **Mac integrates** the winner behind the existing engine interface (`app/src/whisper_app/tts_lfm3.py` is the current
+   engine; the Wyoming TTS listener and `/tts/*` contract stay as they are), with the same GPU handover
+   (`GpuShare.prepare_need`) and the same 507/409/422 mapping.
+4. Checklist row + HANDOFF results; English stays on Paradee either way.
+
+**Who:** the **laptop** can run the spike and the measurements (it has the card); the **Mac** owns the engine wiring and
+the image/runtime decision. **Owner:** listens and picks. Nothing here blocks the current pipeline — Arabic replies
+work today, they just do not sound good enough.
+
 ### Mac task (owner, 31 Oct) — make the proxy serve **as** LM Studio: expose `/api/v1/chat` and the rest of its API
 Owner: *"Expose /chat api endpoint in lmstudio in the lm proxy. And expose all other lm studio endpoints so it can serve
 as lm studio."* The proxy is meant to be the LM Studio endpoint for the whole LAN, so a client that speaks LM Studio's
