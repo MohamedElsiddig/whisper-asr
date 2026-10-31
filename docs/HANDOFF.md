@@ -32,7 +32,7 @@ re-reads when its tab opens; the worker edit form shows the same block. Wording 
 GPU memory" on Linux/CUDA, "the Mac's memory" on Apple). Legacy workers (Mac native until it matches): Whisper only.
 Owner approved the captures (`design/whisper-ui/review-out/mi-s3/`). QA: full web suite 1354 passed, live click-through
 on a throwaway app against the live worker PASS, legacy PASS, timers/data restored. Review: committable.
-**MI is now complete on the laptop** (S1 worker, S2 app, S3 screen) — owner test next. Mac: its native-worker half
+**MI is now complete on the laptop** (S1 worker, S2 app, S3 screen) — **owner-tested 1 Nov: "MI test works"**. Mac: its native-worker half
 (Mac task (MI)).
 
 ### MI S2 — app half of "Unload when idle per model" — COMMITTED (LAPTOP-B, 31 Oct)
