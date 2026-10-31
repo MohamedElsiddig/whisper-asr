@@ -30,7 +30,8 @@
   lists `en_female`/`en_male`, Speak EN stays Paradee, every speech path answers `model_missing`/409, nothing
   downloaded → **RESULT PASS**. The voice-quality half (real English LFM3 audio) is **owed**: see below.
 - **LFM3 is not on the worker:** the console's Delete removed it at 13:01:52 today (`DELETE /tts/model` from the app,
-  worker log). So **Speak AR (10201) is `off`**. Not re-downloaded (2.42 GB; owner rule: no download unless asked).
+  worker log) — **the owner removed it on purpose** ("it was not good"). **Speak AR (10201) stays `off`** until the
+  Arabic engine search (ARABIC-TTS-EVAL) picks a replacement; the English LFM3 audio check is dropped with it.
 - **BUG-9 — presets fill out-of-range ports.** `wyoming_listeners.PRESETS` still use 10310–10316, but since the 30 Oct
   port move the range is 10200–10302, so a preset fills a port that save rejects (`port_out_of_range`). The script's
   default 10315 hits it; run with `PORT_EN_LFM3=10202`. Fix: move the presets into the range (and the script default).
