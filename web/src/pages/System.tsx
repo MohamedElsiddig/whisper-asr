@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { setAuthRequired, setSettings, useStore } from "../api/store";
 import { CopyButton } from "../components/ExportBar";
@@ -14,6 +14,8 @@ import { DictationCard } from "../components/DictationCard";
 import { VocabularyCard } from "../components/Vocabulary";
 import { CleanUpCard, TextModelCard } from "../components/TextModel";
 import { HomeAssistantCard } from "../components/HomeAssistant";
+import { IdleBlock, useWorkerIdle } from "../components/IdleBlock";
+import { idlePlace, idleMem, pointerSummary } from "../lib/idle";
 import { setupMissing, shownWorkers } from "../lib/models";
 import { isSystemSection, isSystemTab, SYSTEM_SECTIONS, type SystemSection, type SystemTab } from "../lib/router";
 import { scrollPageTop } from "../lib/scroll";
@@ -24,7 +26,7 @@ import { fmtDb, QUIET_HINT, quietNumbers } from "../lib/quiet";
 import { hoursLabel, sizeLabel } from "../lib/link";
 import type { QuietMode, Settings } from "../api/types";
 
-function WorkerCard() {
+export function WorkerCard() {
   const h = useStore((s) => s.health);
   const host = useStore((s) => s.host);
   const platform = host?.platform ?? "unknown";
@@ -32,6 +34,8 @@ function WorkerCard() {
   const w = h?.worker;
   const online = !!w?.online && h?.status !== "worker_offline";
   const mem = memoryView(w, platform);
+  const workers = useStore((s) => s.workers);
+  const def = workers?.find((x) => x.is_default) ?? null;
   return (
     <section className="card" aria-labelledby="h-worker">
       <div className="ch">
@@ -94,8 +98,20 @@ function WorkerCard() {
         <dd>{fmtLimit(h?.limits.max_upload_mb ?? FALLBACK.maxUploadMb)} max per upload · one job at a time on the GPU</dd>
         <dt>Queue</dt>
         <dd>{h ? `${h.queue.waiting} waiting${h.queue.running ? ` · ${h.queue.running} running` : ""}` : "—"}</dd>
-        <dt>Idle unload</dt>
-        <dd>{w?.idle_unload_min != null ? `after ${w.idle_unload_min} min idle` : "—"}{w?.last_used_at ? <span className="sub">· last used {relTime(w.last_used_at)}</span> : null}</dd>
+        {/* MI · #64n/#64o: the read-only "Idle unload" row became one select per kind of model, saved on change. */}
+        <dt>Unload when idle</dt>
+        <dd className="block">
+          {def ? (
+            <IdleBlock
+              workerId={def.id}
+              place={idlePlace(def, platform)}
+              mem={idleMem(def, platform)}
+              fallback={<>{w?.idle_unload_min != null ? `after ${w.idle_unload_min} min idle` : "—"}{w?.last_used_at ? <span className="sub"> · last used {relTime(w.last_used_at)}</span> : null}</>}
+            />
+          ) : (
+            <span className="sub">{workers === null ? "reading the worker…" : "—"}</span>
+          )}
+        </dd>
         <dt>Uptime</dt>
         <dd>{w ? fmtUptime(w.uptime_sec) : "—"}</dd>
       </dl>
@@ -292,10 +308,40 @@ export function AccessBlock() {
   );
 }
 
-export function SettingsCard() {
+/**
+ * #64p: "· This Mac: Whisper 5 min, text model 5 min" — the default worker's timers. No polling: it reads on mount,
+ * again whenever its tab becomes active (a timer changed on Machines & models shows here at once), and when the
+ * browser tab comes back visible while this tab is the one open. A hidden tab never reads.
+ */
+function IdlePointerSummary({ active }: { active: boolean }) {
+  const def = useStore((s) => s.workers?.find((x) => x.is_default) ?? null);
+  const idle = useWorkerIdle(def?.id, false);
+  const { read } = idle;
+  const first = useRef(true);
+  useEffect(() => {
+    // The hook's own mount read covers the first render; later activations re-read.
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    if (active) void read();
+  }, [active, read]);
+  useEffect(() => {
+    if (!active) return;
+    const onVis = () => {
+      if (document.visibilityState !== "hidden") void read();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [active, read]);
+  const line = idle.data ? pointerSummary(idle.data) : "";
+  return line ? <span className="sub">· {line}</span> : null;
+}
+
+/** `active`: its System tab is the one shown (re-reads the idle pointer on activation). Standalone renders = true. */
+export function SettingsCard({ active = true }: { active?: boolean }) {
   const s = useStore((x) => x.settings);
   const [ret, setRet] = useState<Record<RetKey, Draft>>({ audio_retention_days: toDraft(7), transcript_retention_days: toDraft(null), document_retention_days: toDraft(null) });
-  const [idle, setIdle] = useState("");
   const [filler, setFiller] = useState(true);
   const [liveDef, setLiveDef] = useState(false);
   const [liveLat, setLiveLat] = useState<"faster" | "balanced" | "accurate">("balanced");
@@ -314,16 +360,13 @@ export function SettingsCard() {
       transcript_retention_days: toDraft(s.transcript_retention_days ?? null),
       document_retention_days: toDraft(s.document_retention_days ?? null),
     });
-    setIdle(String(s.model_idle_unload_min));
     setFiller(s.filler_filter ?? true);
     setLiveDef(s.live_default ?? false);
     setLiveLat(s.live_latency ?? "balanced");
     setQuietBoost(s.quiet_boost ?? "auto");
     setLinkImport(s.import_enabled ?? true);
   }, [s]);
-  const idleN = Number(idle);
-  const idleBad = idle === "" || !Number.isInteger(idleN) || idleN < 1 || idleN > 1440;
-  const anyBad = idleBad || RET_ROWS.some((r) => badDays(ret[r.key]));
+  const anyBad = RET_ROWS.some((r) => badDays(ret[r.key]));
   const qnums = quietNumbers(s);
   // The hint names the caps the backend enforces (change 36f); the defaults are the approved 3 h / 1 GB.
   const linkHours = hoursLabel(s?.import_max_minutes ?? 180);
@@ -335,7 +378,6 @@ export function SettingsCard() {
       const v = fromDraft(ret[r.key]);
       if (v !== (s[r.key] ?? null)) patch[r.key] = v;
     }
-    if (idleN !== s.model_idle_unload_min) patch.model_idle_unload_min = idleN;
     if (filler !== (s.filler_filter ?? true)) patch.filler_filter = filler;
     if (liveDef !== (s.live_default ?? false)) patch.live_default = liveDef;
     if (liveLat !== (s.live_latency ?? "balanced")) patch.live_latency = liveLat;
@@ -422,11 +464,12 @@ export function SettingsCard() {
                   </Fragment>
                 );
               })}
-              <dt><label htmlFor="set-idle">Model idle unload</label></dt>
+              {/* MI · #64p: the global idle row is now a pointer to the per-worker setting. */}
+              <dt>Unload when idle</dt>
               <dd>
-                <input id="set-idle" className="setin" type="number" inputMode="numeric" min={1} max={1440} step={1} value={idle} aria-invalid={idleBad} aria-describedby="set-idle-h" onChange={(e) => { setIdle(e.target.value); clearMsg(); }} />
-                <span>min</span>
-                <span id="set-idle-h" className="sub">frees GPU memory when nothing is transcribing</span>
+                <span className="iptr">Set per model on each worker</span>
+                <a className="link" href="#/system?tab=workers">Open Machines &amp; models</a>
+                <IdlePointerSummary active={active} />
               </dd>
               <dt><label htmlFor="set-filler">Filter Whisper filler lines</label></dt>
               <dd>
@@ -678,7 +721,7 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
         </div>
       </div>
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-storage" aria-labelledby="sttab-storage" tabIndex={0} hidden={active !== "storage"}>
-        <SettingsCard />
+        <SettingsCard active={active === "storage"} />
       </div>
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-connections" aria-labelledby="sttab-connections" tabIndex={0} hidden={active !== "connections"}>
         {/* #56 + #60 (MU56): Home Assistant (Wyoming) listeners + network access; #56n/#64 the LM Studio conversation proxy (LmProxyCard, rendered by HomeAssistantCard) */}

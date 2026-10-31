@@ -3513,6 +3513,45 @@ table.dt td.muted { color: var(--muted); }
   .models .tts-g .mst .btn{height:36px}
 }
 
+/* ===================== MI · S3: Unload when idle, per kind (#64n–p, approved 2026-10-30) =====================
+   One row per kind: name (+ resident models · default) · select · status. Reflows on the card's own width; at
+   phone width each row stacks and the select grows to a 44 px touch target. */
+.idleb { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 0; }
+.idleb .irow { display: grid; grid-template-columns: 150px 190px minmax(0, 1fr); gap: 4px 12px; align-items: center; min-height: 36px; }
+.idleb .irow .lab { font-size: 12.5px; font-weight: 600; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+.idleb .irow .lab small { display: block; font: 400 11px var(--mono); color: var(--faint); font-feature-settings: normal; overflow-wrap: anywhere; }
+.idleb .irow .sel { height: 32px; min-width: 0; width: 100%; font-size: 12.5px; color: var(--text); }
+.idleb .irow .dash { color: var(--muted); padding-left: 2px; }
+.idleb .irow .st { font-size: 12px; color: var(--text-2); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; min-width: 0; }
+.idleb .irow .st .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+.idleb .irow .st .dot.on { background: var(--green); }
+.idleb .irow .st .am { color: var(--amber); font-weight: 500; }
+.idleb .irow .st .smsg { margin-left: 2px; }
+.idleb .irow .st .smsg:empty { margin-left: 0; }
+/* Saving: the select keeps focus (aria-disabled, not disabled) but reads as busy. */
+.idleb .irow .sel[aria-disabled=true] { opacity: .55; cursor: progress; }
+.idleb .irow.off .lab, .idleb .irow.off .st { color: var(--muted); }
+.idleb .ihint { font-size: 12px; color: var(--text-2); display: flex; gap: 7px; align-items: flex-start; padding: 8px 10px; margin-top: 4px; border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--inset); max-width: 760px; line-height: 1.45; }
+.idleb .ihint svg { width: 14px; height: 14px; flex: none; color: var(--muted); margin-top: 1px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.idleb .ihint b { color: var(--text); font-weight: 600; }
+.idleb .inote { color: var(--muted); font-size: 11.5px; line-height: 1.45; max-width: 760px; }
+.idle-err { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.idle-err .link, .iptr + .link { border: 0; background: none; padding: 0; font: 600 12.5px var(--sans); color: var(--primary); cursor: pointer; }
+.iptr { color: var(--text-2); }
+/* WorkerForm: the block spans the form and sits on the form's inset background. */
+.wform .idlefl { grid-column: 1 / -1; }
+.wform .idlefl .ihint { background: var(--surface); }
+.wform .idlefl .sel { background-color: var(--surface); }
+@container syscard (max-width: 760px) {
+  .idleb .irow { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--row); }
+  .idleb .irow .sel { height: 44px; font-size: 16px; }
+}
+@media (max-width: 700px) {
+  .idleb .irow { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--row); }
+  .idleb .irow .sel { height: 44px; font-size: 16px; }
+  .idle-err .link, .iptr + .link { min-height: 44px; display: inline-flex; align-items: center; }
+}
+
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the
    same controls sit at 30–33 px on a desktop. This block raises the measured ones to ≥44 px (40 px for a

@@ -1543,3 +1543,40 @@ export interface ProxyTest {
   latency_ms: number;
   error: string | null;
 }
+
+/**
+ * MI · #64n–p (API-CONTRACT "Idle unload per kind"): Unload when idle, per worker and per kind of model.
+ * A whole number of minutes 1–1440, or "never" (only the idle timer is off: GPU sharing can still free it).
+ */
+export type IdleValue = number | "never";
+export type IdleKind = "whisper" | "text" | "tts";
+/** `supported: false` carries `reason`: not_on_this_worker · runtime_missing · worker_update_needed (app-filled). */
+export interface IdleKindState {
+  supported: boolean;
+  reason: string | null;
+  /** The setting. A legacy write can leave whisper at 0 (after every request) or a fraction (0.5). */
+  minutes?: IdleValue | null;
+  /** What the worker would use with nothing saved; null on a legacy worker. */
+  default?: IdleValue | null;
+  /** whisper only: the transient Live keep-warm floor, 0 when none. */
+  floor?: number | null;
+  loaded?: boolean;
+  busy?: boolean;
+  models?: string[];
+  vram_mb?: number | null;
+  last_used_at?: string | null;
+  idle_for_s?: number | null;
+  /** Whole seconds until the idle unload, relative to `read_at`; null when not loaded, busy or "never"; 0 when due. */
+  unloads_in_s?: number | null;
+}
+export interface WorkerIdle {
+  worker_id: string;
+  worker_name: string;
+  /** worker = the worker owns its timers (per kind); legacy = whisper only, from the app's model_idle_unload_min. */
+  mode: "worker" | "legacy";
+  saved: boolean;
+  options: IdleValue[];
+  kinds: Record<IdleKind, IdleKindState>;
+  read_at: string;
+}
+export type WorkerIdlePut = Partial<Record<IdleKind, IdleValue>>;

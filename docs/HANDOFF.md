@@ -25,6 +25,16 @@
 
 ## Laptop results
 
+### MI S3 — "Unload when idle" console screen (#64n–p) — COMMITTED (LAPTOP-B, 31 Oct)
+System → Worker card: one timer per model (Whisper / text model / voice model, 1 min–24 h or Never), live countdown,
+amber "holds about X GB" for Never, save on change with rollback + plain message; Settings → a pointer (64p) that
+re-reads when its tab opens; the worker edit form shows the same block. Wording follows the hardware ("graphics card /
+GPU memory" on Linux/CUDA, "the Mac's memory" on Apple). Legacy workers (Mac native until it matches): Whisper only.
+Owner approved the captures (`design/whisper-ui/review-out/mi-s3/`). QA: full web suite 1354 passed, live click-through
+on a throwaway app against the live worker PASS, legacy PASS, timers/data restored. Review: committable.
+**MI is now complete on the laptop** (S1 worker, S2 app, S3 screen) — owner test next. Mac: its native-worker half
+(Mac task (MI)).
+
 ### MI S2 — app half of "Unload when idle per model" — COMMITTED (LAPTOP-B, 31 Oct)
 `GET/PUT /api/workers/{id}/idle` (mode worker | legacy; the Mac native worker shows Whisper only until it matches the
 contract); the health tick never pushes the legacy key to a v1 worker (fixes S1 QA W1) and re-asserts Live's transient
@@ -35,9 +45,43 @@ nothing; `lm_proxy.py` unchanged (BUG-8 grace intact). QA: every check PASS on a
 Follow-ups (suggestions, not blocking): `_sync_floor` can briefly clear a floor racing a Live open (self-heals next tick);
 a generic Whisper unload error reads "busy or claimed"; `_warm` may wait up to 3 s for /health inside Live create.
 
+### MI S3 screen: owner approved the design captures (31 Oct, review-out/mi-s3). **L13 stays in the queue** (owner, 31 Oct:
+"we will do the L13") — after Supertonic + Parakeet; needs the bug batch's W6 orphan-scan fix first.
+
+### Parallel plan (owner, 31 Oct): after the bug batch passes QA, **Supertonic and Parakeet (P11) run side by side**
+(separate LOCKs; edits to `wyoming_listeners.py` and the HA screens in `web/` go one at a time).
+
 ### Order after MI (owner, 31 Oct): **one bug batch** — BUG-10 + BUG-11 + the BUG-8 review together, in one stage
 (plan → build → QA → review → commit), before the Supertonic build. Then Supertonic → proxy refinements → #66 → P11 →
 leftovers (L11, L13, banner, GTK css).
+
+### Bug batch plan (architect, 31 Oct) — causes found, owner questions pending
+- **BUG-10 cause:** the CUDA worker's /v1 reply drops the language confidence and the app's `detect()` reports 1.0, so
+  the 0.5 "unsure" guard never fires (the call was `id` at p=0.31, the 3 s clip `de` at 0.29); detection uses one 30 s
+  window on one lane; Auto may pick any of ~99 languages; the unsure fallback locks onto the first chunk's guess.
+  Fix: pass the real confidence, restrict Auto to ar/en, vote over several windows and both lanes, fall back to the
+  Settings default language; "Re-run as Arabic/English" (API now, button after a mockup).
+- **BUG-11 cause:** `may_unload` is **empty** on the live app (HANDOFF said "*"), and with an empty list GPU sharing
+  frees nothing — not even models the app/proxy loaded; the runner fails on a 507 with no retry; the worker over-counts
+  its CUDA context (~550 MB) so it refused although the real need fitted. The desktop's 250 MB is already excluded
+  (fit checks use measured free memory). Fix: free our own/proxy-loaded models, retry + requeue on 507, a context credit.
+- **BUG-8 review:** no Critical; W1–W4 (carried release lost / off-by-one / overlapping requests) and W6 (TTS orphan scan
+  would kill an L13 text-model llama-server) to fix in the batch. Full plan: session scratchpad bug-batch-plan.md.
+- **Owner answers (31 Oct):** Q1 A (Auto picks only ar/en) · Q2 A (unsure → Settings default language, set to Arabic) ·
+  Q3 A **without a mockup** (owner waived it: build the "Re-run as Arabic/English" action on finished jobs directly, in
+  the existing job-card action style) · Q4 A (free what's allowed, then wait + retry ≤ ~5 min; no Turbo fallback) ·
+  Q5 A — **`may_unload` set back to `["*"]` on the live app at ~19:50 +04 (PUT /api/gpu-share, re-read OK)**; QA to find
+  what empties it; then (owner, 31 Oct) replace `*` with **"any idle model, except protected ones"** (a keep-list + an
+  idle rule; never mid-answer) — in the bug batch, **no mockup** (owner skipped it; frontend builds it directly, owner checks it live) · Q6 A (keep 5 s grace + one automatic retry on "Model is unloaded.") · Q7 A (QA may
+  load qwen3.8-4b in the owner's LM Studio for the BUG-11 repro, then unload it).
+
+### BUG-12 — Linux console offers "This Mac (same machine)" (owner screenshot, 31 Oct) — OPEN, in the bug batch
+GPU sharing → "Share memory with" lists **"This Mac (same machine)"** on the Linux laptop. The app always creates the
+builtin native worker named "This Mac" (`workers.BUILTIN_NAME`), even on Linux, where it is offline (`device: null`);
+the dropdown offers it and labels every option "(same machine)"; the GPU worker reads "GPU worker (this machine… (same
+machine)". Fix: on a non-Mac host hide (or mark unavailable) the builtin "This Mac" row everywhere it is offered; never
+offer an offline worker in "Share memory with"; derive "same machine" from detection; drop the duplicate label.
+Platform-dynamic rule: nothing hard-coded to Mac.
 
 ### BUG-10 — a recorded Arabic (Sudanese) call came out in the wrong language (owner report, 31 Oct) — OPEN
 Owner: after recording a ~48-min meeting in Sudanese Arabic, the transcript was not Arabic; the audio had to be fetched
@@ -3097,7 +3141,7 @@ Blocks: nothing on the laptop — RV-MT already proves both engines; this is an 
 
 
 ## Laptop fixes (Mac-owned files, announced first)
-- **LOCK web/src/{api/types.ts,api/client.ts,lib/idle.ts,pages/System.tsx,components/WorkerForm.tsx} — LAPTOP-B — MI S3 (console screen #64n–p) — since 2026-10-31 19:35 +04**
+- **LOCK worker/cuda/{server,modelcache,ttsruntime}.py, app/src/whisper_app/{runner,chunking,worker_client,gpu_share,gpu_share_api,lm_proxy,live,services,api}.py, docs/API-CONTRACT.md — LAPTOP-B — bug batch (BUG-10/11/8) backend — since 2026-10-31 20:00 +04**
 - **Laptop fix — BUG-7 (built 2026-10-30, uncommitted at the time of writing):** the owner asked for the transcription path to free an LM Studio chat model when the speech model does not fit ("HA does not has this unload model call … the smart gpu sharing should handle this as well", 30 Oct) and then authorised the laptop to make the fix ("if you can fix it then proceed with the fix"). The change is **additive**:
   - `gpu_share.py`: `prepare_speech(worker_id, model_id, task, audio_s)` + a pure `speech_need(health, model_id)` (the worker's own `models[].need_mb`, never a table); `plan(..., worker_frees_mb=)` so the Whisper the worker swaps out itself counts as room (it must not evict a chat model the swap alone made unnecessary); `snapshot(..., health=)` reuses the one `/health` read; the event gained `kind: text|speech` and a speech wording for `didnt-fit`. The plan's order is unchanged (our idle instances first, then `may_unload` ones, by instance id) and the text path is byte-identical.
   - `runner.py` (queued/chunked jobs) and `live.py` (a session opening on a worker) call it before the worker loads the model; `services.py` wires both. Nothing happens when the policy is off, `worker` is `none`, `may_unload` is empty, the model is resident or fits, the domain is not shared, or LM Studio's list fails (logged once).

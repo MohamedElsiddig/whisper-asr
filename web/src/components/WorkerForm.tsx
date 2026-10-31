@@ -6,10 +6,12 @@
  */
 import { useEffect, useId, useState } from "react";
 import { api } from "../api/client";
-import { loadWorkers, setWorkers } from "../api/store";
+import { loadWorkers, setWorkers, useStore } from "../api/store";
 import type { WorkerInfo, WorkerInput, WorkerKind, WorkerTest } from "../api/types";
 import { idsToModels, ModelCombo } from "./ModelPicker";
 import { SaveButton } from "./Buttons";
+import { IdleBlock } from "./IdleBlock";
+import { idleMem, idlePlace } from "../lib/idle";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -33,6 +35,8 @@ export function validateWorker(f: FormState): string | null {
 /** `cancelLabel` lets a caller say "Back" without changing the form itself; `onCancel` keeps the dialog open. */
 export function WorkerForm({ initial, existing, onDone, cancelLabel = "Cancel", onCancel }: { initial?: WorkerInfo; existing?: boolean; onDone: () => void; cancelLabel?: string; onCancel?: () => void }) {
   const uid = useId();
+  // MI · W1: the idle block's memory wording follows the hardware (host platform for the built-in worker).
+  const hostPlatform = useStore((s) => s.host?.platform ?? null);
   const [f, setF] = useState<FormState>({
     name: initial?.name ?? "",
     kind: initial?.kind ?? "openai_compatible",
@@ -142,6 +146,14 @@ export function WorkerForm({ initial, existing, onDone, cancelLabel = "Cancel", 
             onCommit={(m) => upd("model", m)}
             lockedText={!models && !modelsLoading && !f.model ? "Test connection to load models" : undefined}
           />
+        </div>
+      )}
+      {/* MI · #64n: a saved worker that manages its own models gets the same Unload when idle block (saved on change,
+          apart from this form's Save). A plain OpenAI-compatible server keeps its own residency. */}
+      {existing && initial && (initial.kind === "native" || initial.models_capable) && (
+        <div className="fl idlefl">
+          <span>Unload when idle <small>saved on change</small></span>
+          <IdleBlock workerId={initial.id} place={idlePlace(initial, hostPlatform)} mem={idleMem(initial, hostPlatform)} />
         </div>
       )}
       <div className="facts">

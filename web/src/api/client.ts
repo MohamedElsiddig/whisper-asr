@@ -1,4 +1,4 @@
-import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest } from "./types";
+import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -221,7 +221,17 @@ export const api = {
   documents: (id: string, providerId?: string) =>
     req<Job>(`/api/jobs/${encodeURIComponent(id)}/documents`, providerId ? json("POST", { provider_id: providerId }) : { method: "POST" }),
   providers: () => req<Provider[]>("/api/providers"),
-  workers: () => req<{ workers: WorkerInfo[]; routing: Routing }>("/api/workers"),
+  /**
+   * `api.workers()` lists them; MI · #64n: `api.workers.idle.get/put(id)` reads and sets Unload when idle per kind
+   * (`no-store`: the countdown must be fresh). PUT answers the GET shape, re-read after the change.
+   */
+  workers: Object.assign(() => req<{ workers: WorkerInfo[]; routing: Routing }>("/api/workers"), {
+    idle: {
+      get: (id: string, signal?: AbortSignal) =>
+        req<WorkerIdle>(`/api/workers/${encodeURIComponent(id)}/idle`, { cache: "no-store", ...(signal ? { signal } : {}) }),
+      put: (id: string, body: WorkerIdlePut) => req<WorkerIdle>(`/api/workers/${encodeURIComponent(id)}/idle`, json("PUT", body)),
+    },
+  }),
   addWorker: (w: WorkerInput) => req<WorkerInfo>("/api/workers", json("POST", w)),
   updateWorker: (id: string, w: Partial<WorkerInput> & { enabled?: boolean }) => req<WorkerInfo>(`/api/workers/${encodeURIComponent(id)}`, json("PATCH", w)),
   removeWorker: (id: string) => req<void>(`/api/workers/${encodeURIComponent(id)}`, { method: "DELETE" }),
