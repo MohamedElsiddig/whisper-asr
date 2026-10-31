@@ -995,6 +995,54 @@ check "open: the Open app step is done and the app runs" \
 check "open: started with --settings" 'has "$FAKE_APP_LOG" "--settings"'
 check "open: dictate.json says running" 'has "$H/dictate.json" "\"running\": true"'
 
+# N1 (QA, 31 Oct): the card's Open app button is only rendered while the app runs, and `start_app settings` used to
+# answer "already running" without forwarding anything — so the single-key row's "Change it in Whisper Dictate →
+# Settings" opened nothing. The app is a single instance: `--settings` is a verb forwarded over its own socket.
+cp "$APP_BIN" "$T/app.bin.orig"        # the suite's fake app (later cases assert its env log): restored below
+inst() { HOME="$T/home" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" sh "$T/repo/worker/dictate-install.sh" "$@"; }
+app_calls() { wc -l < "$FAKE_APP_LOG" | tr -d ' '; }
+app_last() { tail -n 1 "$FAKE_APP_LOG" 2>/dev/null; }
+inst stop >/dev/null 2>&1
+cat > "$APP_BIN" <<'EOF'
+#!/bin/sh
+# argv recorder for the Open app cases: a plain start stays alive like the GTK app; --settings is the forward and
+# exits (FAKE_EXIT_ON_SETTINGS=0 models the first launch, which keeps its window and stays; FAKE_FAIL_SETTINGS=1
+# models a running app that does not answer the forward)
+echo "$*" >> "$FAKE_APP_LOG"
+if [ "${1:-}" = --settings ]; then
+  [ "${FAKE_FAIL_SETTINGS:-0}" = 1 ] && exit 1
+  [ "${FAKE_EXIT_ON_SETTINGS:-1}" = 1 ] && exit 0
+fi
+sleep 60
+EOF
+chmod +x "$APP_BIN"
+: > "$FAKE_APP_LOG"
+out=$(inst start 2>&1)
+check "open: nothing running, a plain start launches the app with no verb" \
+  'printf "%s\n" "$out" | grep -q "started (pid" && [ "$(app_calls)" = 1 ] && [ -z "$(app_last)" ] && [ -n "$(pgrep -f -- "$APP_BIN")" ]' \
+  "out: $out log: $(cat "$FAKE_APP_LOG" 2>/dev/null)"
+out=$(inst start 2>&1)
+check "open: with the app running, a plain start still just notes it (no second launch)" \
+  'printf "%s\n" "$out" | grep -q "already running (pid " && [ "$(app_calls)" = 1 ]' \
+  "out: $out log: $(cat "$FAKE_APP_LOG" 2>/dev/null)"
+: > "$FAKE_APP_LOG"
+out=$(inst step open open_app 2>&1); rc=$?
+check "open: with the app running, Open app forwards --settings to it (one argv, no second instance)" \
+  '[ "$rc" = 0 ] && [ "$(app_calls)" = 1 ] && [ "$(app_last)" = "--settings" ] && printf "%s\n" "$out" | grep -q "opened Settings in the running app (pid " && [ "$(pgrep -f -- "$APP_BIN" | wc -l | tr -d " ")" = 1 ]' \
+  "rc=$rc out=$out log: $(cat "$FAKE_APP_LOG" 2>/dev/null) pids: $(pgrep -af -- "$APP_BIN" 2>/dev/null)"
+inst stop >/dev/null 2>&1
+: > "$FAKE_APP_LOG"
+out=$(env FAKE_EXIT_ON_SETTINGS=0 sh "$T/repo/worker/dictate-install.sh" step open open_app 2>&1); rc=$?
+check "open: nothing running, Open app launches the app with --settings" \
+  '[ "$rc" = 0 ] && [ "$(app_last)" = "--settings" ] && printf "%s\n" "$out" | grep -q "started (pid"' \
+  "rc=$rc out=$out log: $(cat "$FAKE_APP_LOG" 2>/dev/null)"
+out=$(env FAKE_FAIL_SETTINGS=1 sh "$T/repo/worker/dictate-install.sh" step open open_app 2>&1); rc=$?
+check "open: a forward the running app does not answer fails honestly (never claims it opened)" \
+  '[ "$rc" != 0 ] && printf "%s\n" "$out" | grep -q "Couldn.t open Whisper Dictate.s Settings" && ! printf "%s\n" "$out" | grep -q "opened Settings"' \
+  "rc=$rc out=$out"
+inst stop >/dev/null 2>&1
+cp "$T/app.bin.orig" "$APP_BIN"        # later cases need the suite's fake app (its env log)
+
 # =========================================================== uninstall keeps the settings by default
 act dictate-un01 dictate_uninstall ',"remove_settings":false'
 wait_for 15 done_any dictate-un01
@@ -1665,6 +1713,171 @@ check "permission: an openable device that is not a keyboard is not access" \
   "$(DICTATE_PYTHON="$T/bin/py-nokeys" sh "$T/repo/worker/dictate-install.sh" status)"
 check "permission: the real probe still sees this suite's readable device" \
   'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"hold_available\": true"'
+
+# ============================================ the shortcut in force: a single key (L12 / #59, owner 31 Oct)
+# The Linux dictation key may be a lone modifier (the owner's Right Ctrl), which KGlobalAccel cannot bind — the
+# app's own /dev/input listener owns it in BOTH modes. The app writes it in shortcuts.json's `single_keys` (a
+# top-level key the installer merges back, never one it owns), so `status` must publish the key in force as
+# `shortcuts` (the field the Mac installer already fills that way) and the stored pair as `chords` (the card's
+# editor posts a chord back, and the Linux API refuses a single key as one). Display/publish only: this section
+# writes nothing outside the suite's temp HOME.
+sk_status() { sh "$T/repo/worker/dictate-install.sh" status; }
+sk_write() {  # mode single-keys-json: rewrite shortcuts.json the way the app does (sort_keys -> single_keys LAST)
+  python3 -I - "$STATE_FILE" "$1" "$2" <<'PYEOF'
+import json, sys
+
+path, mode, singles = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path, encoding="utf-8") as f:
+    data = json.load(f)
+data["mode"] = mode
+data["single_keys"] = json.loads(singles)
+with open(path, "w", encoding="utf-8") as f:
+    f.write(json.dumps(data, sort_keys=True) + "\n")
+PYEOF
+}
+sk_write_first() {  # mode single-keys-json: the LIVE file's order (merge_state_extras: extras BEFORE the owned keys)
+  python3 -I - "$STATE_FILE" "$1" "$2" <<'PYEOF'
+import json, sys
+
+path, mode, singles = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path, encoding="utf-8") as f:
+    data = json.load(f)
+data["mode"] = mode
+data["single_keys"] = json.loads(singles)
+order = ("single_keys", "mode", "requested", "chords", "hold_available", "written_at")
+out = {key: data[key] for key in order if key in data}
+out.update({key: value for key, value in data.items() if key not in out})
+with open(path, "w", encoding="utf-8") as f:
+    f.write(json.dumps(out) + "\n")
+PYEOF
+}
+sk_order() {  # first|after: is "single_keys" written AFTER "chords" in the one-line file (the app's sort_keys order)?
+  printf '%s' "$(cat "$STATE_FILE")" | sed 's/"single_keys".*//' > "$T/sk.before"
+  printf '%s' "$(cat "$STATE_FILE")" | sed 's/"chords".*//' > "$T/sk.chords"
+  if [ "$(wc -c < "$T/sk.before")" -gt "$(wc -c < "$T/sk.chords")" ]; then printf after; else printf first; fi
+}
+
+fresh_home
+groups_with_input
+device_readable
+: > "$FAKE_SEQ"
+DICTATE_SHORTCUT_MODE=hold DICTATE_CHORD_DICTATE=Meta+Alt+D DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step enable shortcuts > "$T/sk-hold.txt" 2>&1
+_rc=$?
+check "single key: a hold install is the starting point (chordless entries, the pair in shortcuts.json)" \
+  '[ "$_rc" = 0 ] && [ -f "$DENTRY" ] && [ -f "$TENTRY" ] && ! has "$DENTRY" "X-KDE-Shortcuts=" && [ "$(shortcuts_mode_field mode)" = hold ] && [ "$(shortcuts_mode_field dictate)" = "Meta+Alt+D" ]' \
+  "$(cat "$T/sk-hold.txt") $(cat "$STATE_FILE" 2>/dev/null)"
+
+sk_write hold '{"dictate": "RightCtrl"}'
+check "single key: the fixture is the app's own write (single_keys after chords: the greedy-sed trap)" \
+  '[ "$(sk_order)" = after ]' "$(cat "$STATE_FILE" 2>/dev/null)"
+check "single key: shortcuts publishes the key in force, chords the stored chord" \
+  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"Meta+Alt+T\"}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  "$(sk_status)"
+check "single key: a lone key is not reported as a refused chord" \
+  'sk_status | grep -q "\"refused\": {}"' "$(sk_status)"
+
+# N5 (QA, 31 Oct): the owner's LIVE file is the mirror image — merge_state_extras writes unknown keys
+# (`single_keys`) BEFORE the owned ones, and that is the order the reported bug came from. Both must answer the same.
+sk_write_first hold '{"dictate": "RightCtrl"}'
+check "single key: the live file's order (single_keys first) gives the same answer" \
+  '[ "$(sk_order)" = first ] && sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"Meta+Alt+T\"}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  "$(cat "$STATE_FILE" 2>/dev/null) $(sk_status)"
+
+# N3 (QA, 31 Oct): an interpreter that prints anything but the expected values must never reach the JSON. The
+# suite's own `$T/oddpy/python3` (the shortcuts.json-merge QA stub) prints "not json".
+sk_bad_status() { PATH="$T/oddpy:$PATH" sh "$T/repo/worker/dictate-install.sh" status; }
+check "single key: a broken python3 publishes no junk (the pair falls back to the file's own chord)" \
+  'sk_bad_status | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}" && ! sk_bad_status | grep -q "not json"' \
+  "$(sk_bad_status)"
+# ... and in the app's sorted order the greedy fallback cannot see the dictate pair at all: the known degradation is
+# a null value (never junk, and Right Ctrl still dictates — the app reads the file itself). Only reachable with a
+# broken python3, which this installer already requires for the app it installs and for merge_state_extras.
+sk_write hold '{"dictate": "RightCtrl"}'
+check "single key: broken python3 in the sorted order publishes null, never junk (known degradation)" \
+  'sk_bad_status | grep -q "\"shortcuts\": {\"dictate\": null, \"translate\": \"Meta+Alt+T\"}, \"chords\": {\"dictate\": null, \"translate\": \"Meta+Alt+T\"}" && ! sk_bad_status | grep -q "not json"' \
+  "$(sk_bad_status)"
+
+sk_write hold '{"dictate": "RightCtrl", "translate": "RightAlt"}'
+check "single key: both rows (each key in force, each stored chord kept)" \
+  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"RightAlt\"}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  "$(sk_status)"
+
+# Press mode keeps the same answer: a lone key is read by the listener in both modes (KDE cannot bind it), so
+# the key is in force there too — while the hidden entries carry the chords again.
+DICTATE_SHORTCUT_MODE=toggle sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts \
+  > "$T/sk-toggle.txt" 2>&1
+check "single key: Press mode publishes it too, and the entries carry the chords" \
+  '[ "$(shortcuts_mode_field mode)" = toggle ] && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Alt+D$" && sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"RightAlt\"}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  "$(cat "$T/sk-toggle.txt") $(sk_status)"
+
+# W1 (review, 31 Oct): in Press mode the installed entry is the truth — an owner who changes the chord in KDE's own
+# editor (a supported flow) must not have the card's next save post the stale file value back and revert him.
+sk_write toggle '{}'                        # a plain Press install: no single key in force
+cp "$DENTRY" "$T/sk.entry.bak"
+sed 's/^X-KDE-Shortcuts=.*/X-KDE-Shortcuts=Meta+Alt+K/' "$DENTRY" > "$T/sk.entry" && cat "$T/sk.entry" > "$DENTRY"
+check "single key: Press mode publishes the entry's chord in chords, not the stale file value (W1)" \
+  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Alt+K\", \"translate\": \"Meta+Alt+T\"}, \"chords\": {\"dictate\": \"Meta+Alt+K\", \"translate\": \"Meta+Alt+T\"}"' \
+  "$(grep "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null) $(sk_status)"
+cp "$T/sk.entry.bak" "$DENTRY"
+
+sk_write toggle '{"dictate": " rightctrl "}'
+check "single key: case and surrounding spaces normalise (\" rightctrl \" -> RightCtrl)" \
+  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\""' "$(sk_status)"
+sk_write toggle '{"dictate": "Fn", "translate": "ControlKey"}'
+check "single key: Fn and anything else are not Linux single keys — the chords stand" \
+  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' "$(sk_status)"
+
+# turn_off: the hidden entries go, so no key is in force — but the pair stays in the file for the next Enable,
+# and `chords` must still name it (that is what the editor shows and the next save posts back).
+DICTATE_SHORTCUT_MODE=toggle sh "$T/repo/worker/dictate-install.sh" step turn_off shortcuts > "$T/sk-off.txt" 2>&1
+check "single key: turn_off publishes no shortcut (a dead key is never shown) and keeps the stored chords" \
+  '[ ! -e "$DENTRY" ] && [ ! -e "$TENTRY" ] && sk_status | grep -q "\"shortcuts\": {\"dictate\": null, \"translate\": null}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  "$(cat "$T/sk-off.txt") $(sk_status)"
+
+# The installer's own refusal rule must not treat a lone modifier as a bad chord: it is not a chord at all, and
+# `refused` above already proves the published status is quiet — this pins the function itself.
+sk_refusal() {  # chord -> the installer's own chord_refusal in a throwaway shell (no script body runs)
+  sh -c '
+    eval "$(sed -n "/^chord_canonical() {/,/^}/p" "$1")"
+    eval "$(sed -n "/^chord_refusal() {/,/^}/p" "$1")"
+    chord_refusal "$2"
+  ' _ "$T/repo/worker/dictate-install.sh" "$1"
+}
+check "single key: chord_refusal does not refuse RightCtrl (nothing types it)" \
+  '! sk_refusal RightCtrl' "$(sk_refusal RightCtrl)"
+check "single key: ... while the paste chord is still refused" \
+  'sk_refusal Ctrl+V | grep -q "is how Whisper Dictate pastes"' "$(sk_refusal Ctrl+V)"
+
+# W3 (review, 31 Oct): an Enable (or a turn_off) that carries no chords must keep a custom stored pair in BOTH file
+# orders — state_field answered the single key once `single_keys` sorted after `chords`, and the pair silently fell
+# to the default (Meta+Shift+F9 -> Meta+Alt+D) behind the owner's back.
+state_chord() {  # action -> the chord shortcuts.json stores (read as JSON: the greedy sed answers the single key)
+  python3 -I -c 'import json, sys
+print(json.load(open(sys.argv[1], encoding="utf-8")).get("chords", {}).get(sys.argv[2]) or "")' "$STATE_FILE" "$1"
+}
+fresh_home
+groups_with_input
+device_readable
+: > "$FAKE_SEQ"
+DICTATE_SHORTCUT_MODE=hold DICTATE_CHORD_DICTATE=Meta+Shift+F9 DICTATE_CHORD_TRANSLATE=Ctrl+Shift+F9 \
+  sh "$T/repo/worker/dictate-install.sh" step enable shortcuts > "$T/sk-pair-seed.txt" 2>&1
+check "single key: a custom pair is installed (the W3 starting point)" \
+  '[ "$(state_chord dictate)" = "Meta+Shift+F9" ] && [ "$(state_chord translate)" = "Ctrl+Shift+F9" ]' \
+  "$(cat "$STATE_FILE" 2>/dev/null)"
+for _sk_ord in after first; do
+  if [ "$_sk_ord" = after ]; then
+    sk_write hold '{"dictate": "RightCtrl"}'
+  else
+    sk_write_first hold '{"dictate": "RightCtrl"}'
+  fi
+  env -u DICTATE_CHORD_DICTATE -u DICTATE_CHORD_TRANSLATE DICTATE_SHORTCUT_MODE=hold \
+    sh "$T/repo/worker/dictate-install.sh" step enable shortcuts > "$T/sk-pair-$_sk_ord.txt" 2>&1
+  _rc=$?
+  check "single key: an Enable keeps the custom pair with single_keys $_sk_ord chords (W3)" \
+    '[ "$_rc" = 0 ] && [ "$(state_chord dictate)" = "Meta+Shift+F9" ] && [ "$(state_chord translate)" = "Ctrl+Shift+F9" ] && has "$T/sk-pair-'"$_sk_ord"'.txt" "Meta+Shift+F9 · Ctrl+Shift+F9"' \
+    "rc=$_rc $(cat "$T/sk-pair-$_sk_ord.txt") $(cat "$STATE_FILE" 2>/dev/null)"
+done
 
 # =========================================================== TRANSLATE_TARGET (read-only state, change 42i)
 # The second dictate key's target language lives in the owner's config; the card shows the name for this code.

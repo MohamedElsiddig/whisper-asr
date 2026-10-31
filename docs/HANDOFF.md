@@ -25,6 +25,77 @@
 
 ## Laptop results
 
+### Dictation card shows the shortcut **in force** (Linux single key) — 2026-10-31, app `5913eb4dd257`
+Owner: *"the shortcut of the Mini app does not reflect on the webui"* — the shortcut itself worked (Right Ctrl
+hold-to-talk dictated); only the console was wrong. And: *"on the Mac this is working fine so the code should be here
+somewhere"* — it was, and this change mirrors it.
+
+**Evidence:** `~/.local/state/whisper-asr/shortcuts.json` =
+`{"single_keys":{"dictate":"RightCtrl"}, "mode":"hold", "chords":{"dictate":"Meta+Alt+D", …}}`, the mini app showed
+**Right Ctrl · Hold to talk**, and the console showed **Meta+Alt+D** because `GET /api/dictate` published only the
+stored `chords`.
+
+**The Mac path (why one field is enough there):** the Mac app writes a single key **into `chords.dictate`**
+(`"RightMeta"`), `dictate-install-mac.sh`'s `status_json` publishes the *resolved* shortcut, `host.dictate_state`
+passes it through, and `web/src/lib/dictate.ts` renders it with `MAC_SINGLE`/`isMacSingleKey`/`macChord`
+(`dictation-card-mac.test.tsx` pins "Right ⌘"). Linux cannot do that in the same slot: the installer owns `chords`
+and `merge_state_extras` would overwrite a single key written there, so Linux keeps it in `single_keys`.
+
+**Contract (`GET /api/dictate`), agreed and shipped:**
+- `shortcuts: {dictate, translate}` = **the shortcut in force** — a chord or a single key in storage spelling
+  (`RightCtrl` / `RightAlt` / `RightMeta`). Same name/type on both platforms.
+- **new additive `chords`** = the stored chords, for the editor. Needed because the Linux API refuses a single key as
+  a chord (`host.valid_chord("RightCtrl")` is false → 422), so a save must post chords, never the key in force.
+- No `single_keys` field, no rename. A helper that sends no `chords` ⇒ the app publishes `chords == shortcuts`
+  (**the Mac is unchanged**, byte-identical payload).
+
+**Changed:**
+- `worker/dictate-install.sh` — `read_stored_shortcuts` (one marker-framed `python3 -I -` JSON read of `chords` +
+  `single_keys`, validated with `chord_grammar_ok`/`single_key_canon`, falling back to the old path on a broken
+  interpreter), `single_key_canon`, `published_chord` now takes the stored chord (**entry-first**: in Press mode a
+  chord changed in KDE's own editor is what the card posts back), `status_json` publishes `shortcuts` (in force, gated
+  on both hidden entries so `turn_off` cannot publish a dead key) + `chords`, `resolve_enable_pair` reads the pair as
+  JSON (the last `state_field` trap: a custom stored chord is no longer reset to the default after a single-key change),
+  and `start_app settings` now forwards `"$BIN" --settings` to a **running** app (it used to return early, so the card's
+  **Open app → Settings** did nothing exactly when it was shown).
+- `app/src/whisper_app/host.py` — `dictate_state` adds `chords` (the helper's when it is a dict, else a copy of
+  `shortcuts`; a null raw chord stays null).
+- `web/src/lib/dictate.ts` — `LINUX_SINGLE = {rightctrl:"Right Ctrl", rightalt:"Right Alt", rightmeta:"Right Super"}`
+  + `isLinuxSingleKey` + `linuxChord`, mirroring the Mac map. **`RightCtrl` is deliberately not in `MAC_SINGLE`** (on a
+  Mac Ctrl is ⌃; the shared vectors say it is not a Mac single key).
+- `web/src/components/DictationCard.tsx` — the rows display `show = mac ? macChord : linuxChord`; everything **sent**
+  uses `rawChord(k) = chordOf(info.chords ? info.chords[k] : info.shortcuts[k])` (presence-based, so a published
+  `null` is never spelled as a chord); a single-key row shows the pill **"Right Ctrl"** with one hint
+  **"Hold to talk · Change it in Whisper Dictate → Settings (Open app above)"** (or "Press to start and stop …") and
+  **no Change button** — the Linux API cannot write a single key, and saving a chord pair would not clear it, so a
+  Change there would be a dead chord. The other row stays fully editable.
+- `docs/API-CONTRACT.md` — both platform blocks and "where each field comes from".
+
+**Gates (real):** `worker/test_dictate_install.sh` **382 passed / 0 failed**, `worker/test_host_helper.sh` **142 / 0**
+(re-runs the installer suite), app `test_dictate_api*` **262 passed / 39 skipped**, `make web-test` **61 files / 1280
+tests**, `tsc -b --noEmit` clean, `vite build` clean. Independent **qa-engineer: PASS-with-notes** (it also proved the
+new web tests fail on the old source, and reproduced the original bug from the live file), **code-reviewer: no
+Criticals**, and its two Warnings + a pre-existing trap were fixed before this commit (entry-first `chords`, the
+null-chord fallback, `resolve_enable_pair`).
+
+**Live proof (app `5913eb4dd257`):**
+```
+worker/dictate-install.sh status →
+  shortcuts {"dictate":"RightCtrl","translate":"Meta+Alt+T"}    ← in force
+  chords    {"dictate":"Meta+Alt+D","translate":"Meta+Alt+T"}   ← stored (editor)
+  refused {}
+GET /api/dictate → shortcuts.dictate "RightCtrl", chords.dictate "Meta+Alt+D", mode hold, listener ready
+```
+`~/.local/state/whisper-asr/shortcuts.json` md5 **unchanged** by any of it (the owner's config was never written).
+
+**For the Mac:** nothing to change — your installer sends no `chords`, so the app publishes `chords == shortcuts` and
+the payload is byte-identical to before; your label map is untouched. Two small nits left for whoever picks them up:
+the `(Open app above)` suffix is shown in the **Off** view too (where the header offers *Enable dictation* instead),
+and `worker/host-helper.sh`'s header comment still lists only `shortcuts` for `dictate.json` (it publishes verbatim, so
+behaviour is right). **Deploy note:** the host helper needs **no restart** for this (it shells out to the installer on
+each poll) — only the app image had to be rebuilt; before that rebuild, *Enable dictation* / *Change* would have
+posted `RightCtrl` as a chord and answered **422**.
+
 ### Arabic TTS quality — LFM3 is **not good enough** (owner, 31 Oct): find a better engine
 Owner: *"the LFM3 model for Arabic is not good."* It works (that was this evening's fix — the card is handed over, the
 reply plays), but the **voice quality is not acceptable** for daily use, so the Arabic voice needs a better engine.

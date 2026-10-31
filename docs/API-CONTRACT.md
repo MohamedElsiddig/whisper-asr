@@ -3040,7 +3040,12 @@ paths are validated against fixed allowlists and written from fixed templates.
   "helper": { "online": true },             // run/helper/alive is under 5 s old
   "installed": true, "version": "0.1.0",
   "running": true, "autostart": true,
-  "shortcuts": { "dictate": "Meta+Alt+D", "translate": "Meta+Alt+T" },   // null when blank / absent
+  "shortcuts": { "dictate": "RightCtrl", "translate": "Meta+Alt+T" },   // the shortcut IN FORCE, both platforms:
+                                            // a chord, or the app's single key (RightCtrl / RightAlt / RightMeta);
+                                            // null when blank / absent
+  "chords": { "dictate": "Meta+Alt+D", "translate": "Meta+Alt+T" },      // the stored chords (additive): the
+                                            // entry's chord, else shortcuts.json's — the card's editor posts these
+                                            // back, because the Linux API refuses a single key as a chord (422)
   "kde_ok": true,                           // kbuildsycoca6 is installed (the menu cache refresher)
   "kde_settings": true,                     // a KDE shortcut editor is installed
   "app_url": "http://127.0.0.1:8010",       // the installed dictate.conf's APP_URL
@@ -3063,8 +3068,14 @@ paths are validated against fixed allowlists and written from fixed templates.
   `status: "queued"`). `installed` = the binary is executable **and** the visible `.desktop` entry exists;
   `version` = the install record (`~/.local/state/whisper-asr/installed.json`), empty unless installed;
   `running` = the pidfile or a live process of `~/.local/bin/whisper-dictate`; `autostart` = the autostart entry
-  exists; `shortcuts` = the `X-KDE-Shortcuts` values of the two hidden chord entries (dictate from
-  `whisper-dictate-dictate.desktop`, translate from `whisper-dictate-translate.desktop`); `kde_ok` =
+  exists; `shortcuts` = the shortcut **in force**: the `X-KDE-Shortcuts` value of the hidden chord entry (dictate from
+  `whisper-dictate-dictate.desktop`, translate from `whisper-dictate-translate.desktop`), or — while both hidden
+  entries exist — the app's own single key from `shortcuts.json`'s `single_keys` (a lone modifier is never KDE's, so
+  the app's listener owns it in both modes; this is the same field the Mac installer publishes). `chords` = the
+  **stored** pair the card's editor posts back: the entry's chord when it has one (a chord changed in KDE's own
+  editor wins, review W1), else `shortcuts.json`'s `chords` (hold mode carries none on the entries), kept across
+  `turn_off` so the next Enable reuses the pair; a helper that sends no `chords` (the Mac installer, any helper from
+  before this field) yields `chords == shortcuts`. `kde_ok` =
   `kbuildsycoca6` is on `PATH`;
   `kde_settings` = at least one of `systemsettings`, `kcmshell6` or `systemsettings5` is installed.
   `app_url` and `translate_target`
@@ -3434,6 +3445,9 @@ app's own ShellConf rules (`export`, shlex quoting, `# comments` outside quotes,
       // the app's own rules (Chord.parse: Space/Enter/arrows/punctuation/`Control`…, its storage spelling; a chord
       // it refuses -> the default; 59e: translate equal to dictate -> Ctrl+Alt+T, null if even that clashes).
       // null = not installed, or shortcuts.json unreadable/unparseable (the app keeps what it had: unknown)
+  "chords": { "dictate": "Ctrl+Alt+D", "translate": "RightMeta" },      // == shortcuts: the Mac installer sends
+      // no `chords` field, so the app publishes the pair in force (on the Mac the app already stores the single
+      // key in `chords.dictate`, so the two are the same fact there — a single key included)
   "kde_ok": false, "kde_settings": false, "app_url": "http://127.0.0.1:9000", "translate_target": "en",
   "shortcut_mode": "hold", "hold_available": true,                      // Carbon reports the release: always true
   "chords_owned": "app",                                                // "app" while it runs, else "none"

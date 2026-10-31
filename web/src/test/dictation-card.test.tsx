@@ -1,9 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
 import { DICTATE_ACTION_POLL_MS, DICTATE_LOG_LINES, DICTATE_PENDING_TIMEOUT_MS, DICTATE_POLL_MS, DICTATE_SAVED_GIVE_UP_MS, DICTATE_SAVED_MAX_READS, DICTATE_SAVED_RETRY_MS, DICTATE_STATE_MAX_READS, DICTATE_STATE_RETRY_MS, DictationCard } from "../components/DictationCard";
-import { chordFromKey, CHORD_CLASH, chordKey, chordsClash, isShortcutConflict, isSoloKey, languageName, sameChord } from "../lib/dictate";
+import { chordFromKey, CHORD_CLASH, chordKey, chordsClash, isLinuxSingleKey, isMacSingleKey, isShortcutConflict, isSoloKey, languageName, linuxChord, sameChord } from "../lib/dictate";
 import type { DictateAction, DictateInfo, DictateStep, HostInfo } from "../api/types";
 
 const info = (o: Partial<DictateInfo> = {}): DictateInfo => ({
@@ -1677,5 +1677,181 @@ describe("Dictation card (42i)", () => {
         shortcuts: { dictate: "F8", translate: "F9" },
       }),
     );
+  });
+});
+
+/**
+ * L12 (owner, 31 Oct 2026): the Linux dictation shortcut **works** (Right Ctrl hold-to-talk) but the card showed
+ * the old chord, because it rendered `shortcuts` as a raw chord. On the Mac the same field already carries a
+ * single key and the card maps it to a label. `shortcuts` is now the shortcut **in force** (chord or single key);
+ * the new additive `chords` carries the stored chord the editor must send, because the API refuses a single key
+ * as a chord (422) and saving a chord pair does not clear the stored single key.
+ */
+describe("Linux single-key shortcut (L12, 31 Oct 2026)", () => {
+  const rowOf = (label: string) => {
+    const dt = [...document.querySelectorAll(".dict .kv dt")].find((d) => d.textContent === label);
+    return dt?.nextElementSibling as HTMLElement | undefined;
+  };
+  /** The Linux app's own state: Right Ctrl in force, Meta+Alt+D still the stored chord. */
+  const singleKey = info({
+    shortcuts: { dictate: "RightCtrl", translate: "Meta+Alt+T" },
+    chords: { dictate: "Meta+Alt+D", translate: "Meta+Alt+T" },
+    shortcut_mode: "hold",
+  });
+
+  it("lib: LINUX_SINGLE labels the three keys, and RightCtrl is still not a Mac single key", () => {
+    expect(linuxChord("RightCtrl")).toBe("Right Ctrl");
+    expect(linuxChord("RightAlt")).toBe("Right Alt");
+    expect(linuxChord("RightMeta")).toBe("Right Super");
+    expect(linuxChord(" rightctrl ")).toBe("Right Ctrl");
+    expect(linuxChord("Meta+Alt+D")).toBe("Meta+Alt+D"); // a chord is shown as stored
+    expect(linuxChord("")).toBe("");
+    expect(isLinuxSingleKey("RightCtrl")).toBe(true);
+    expect(isLinuxSingleKey("Meta+Alt+D")).toBe(false);
+    expect(isLinuxSingleKey(null)).toBe(false);
+    // dictate/testdata/single-keys.json: RightCtrl is not a Mac single key (there Ctrl is ⌃)
+    expect(isMacSingleKey("RightCtrl")).toBe(false);
+  });
+
+  it("the row shows Right Ctrl with its mode word, never the stored chord", async () => {
+    mount({ seq: [singleKey] });
+    await flush();
+
+    const dictate = rowOf("Dictate")!;
+    expect(within(dictate).getByText("Right Ctrl")).toBeInTheDocument();
+    expect(dictate).toHaveTextContent("Hold to talk");
+    expect(dictate).not.toHaveTextContent("RightCtrl"); // never the storage spelling
+    expect(dictate).not.toHaveTextContent("Meta+Alt+D"); // never the stale stored chord
+    // the other row is a plain chord and is untouched
+    expect(rowOf("Translate → English")!).toHaveTextContent("Meta+Alt+T");
+  });
+
+  it("the mode word follows shortcut_mode: Press to start and stop when it is not hold", async () => {
+    mount({ seq: [info({ ...singleKey, shortcut_mode: "toggle" })] });
+    await flush();
+    expect(rowOf("Dictate")!).toHaveTextContent("Press to start and stop");
+    expect(rowOf("Dictate")!).not.toHaveTextContent("Hold to talk");
+  });
+
+  it("editing the other row sends the stored chords — the 422 regression", async () => {
+    const { post } = mount({ seq: [singleKey] });
+    await flush();
+    // Dictate has no Change (it is a pointer); Translate is the editable row
+    const translate = rowOf("Translate → English")!;
+    fireEvent.click(within(translate).getByRole("button", { name: "Change" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Translate/ }), {
+      key: "j", metaKey: true, altKey: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith({
+        action: "set_shortcuts",
+        shortcuts: { dictate: "Meta+Alt+D", translate: "Meta+Alt+J" }, // the chord, never "RightCtrl"
+      }),
+    );
+  });
+
+  it("without `chords` the editor falls back to `shortcuts` (an older helper, or the Mac)", async () => {
+    const { post } = mount({
+      seq: [info({ shortcuts: { dictate: "Meta+Alt+D", translate: "Meta+Alt+T" } })], // no `chords` at all
+    });
+    await flush();
+    const translate = rowOf("Translate → English")!;
+    fireEvent.click(within(translate).getByRole("button", { name: "Change" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Translate/ }), {
+      key: "j", metaKey: true, altKey: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith({
+        action: "set_shortcuts",
+        shortcuts: { dictate: "Meta+Alt+D", translate: "Meta+Alt+J" },
+      }),
+    );
+  });
+
+  it("the single-key row is a pointer, not a write path: no Change, and no request", async () => {
+    const { post } = mount({ seq: [singleKey] });
+    await flush();
+
+    const dictate = rowOf("Dictate")!;
+    expect(within(dictate).queryByRole("button", { name: "Change" })).toBeNull();
+    expect(dictate).toHaveTextContent(
+      "Hold to talk · Change it in Whisper Dictate → Settings (Open app above)",
+    );
+    // the other row keeps its own Change
+    expect(within(rowOf("Translate → English")!).getByRole("button", { name: "Change" })).toBeEnabled();
+    // the action it points at already exists: the card's Open app starts the app with --settings
+    expect(screen.getByRole("button", { name: "Open app" })).toBeEnabled();
+
+    fireEvent.click(dictate);
+    await flush();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("Enable repairs with the stored chords, never with the single key", async () => {
+    const { post } = mount({ seq: [info({ ...singleKey, running: false })] });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith({
+        action: "enable",
+        shortcuts: { dictate: "Meta+Alt+D", translate: "Meta+Alt+T" },
+      }),
+    );
+  });
+
+  /**
+   * Review W2: `chords` is published, and a null in it means "there is no stored chord" — it must never fall back
+   * to the shortcut in force. The reachable state: the entries carry no chord and `single_keys.dictate` is
+   * RightCtrl, so the API publishes `shortcuts: "RightCtrl"` + `chords: null`; posting that back as a chord is a
+   * 422, which is exactly what `chords` exists to prevent.
+   */
+  it("a published null stored chord stays null: the Translate row never posts RightCtrl", async () => {
+    const { post } = mount({
+      seq: [info({
+        shortcuts: { dictate: "RightCtrl", translate: "Meta+Alt+T" },
+        chords: { dictate: null, translate: "Meta+Alt+T" },
+        shortcut_mode: "hold",
+      })],
+    });
+    await flush();
+
+    // the shortcut in force is still shown as such
+    const dictate = rowOf("Dictate")!;
+    expect(within(dictate).getByText("Right Ctrl")).toBeInTheDocument();
+    expect(within(dictate).queryByRole("button", { name: "Change" })).toBeNull();
+
+    // the other row is editable; the stored dictate chord is null, so the untouched row takes the default — the
+    // single key is never spelled as a chord (that is the 422 this field prevents)
+    fireEvent.click(within(rowOf("Translate → English")!).getByRole("button", { name: "Change" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Translate/ }), {
+      key: "j", metaKey: true, altKey: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith({
+        action: "set_shortcuts",
+        shortcuts: { dictate: "Meta+Alt+D", translate: "Meta+Alt+J" },
+      }),
+    );
+    expect(JSON.stringify(post.mock.calls)).not.toContain("RightCtrl");
+  });
+
+  it("a published null stored chord never reaches Enable as a chord either", async () => {
+    const { post } = mount({
+      seq: [info({
+        running: false,
+        shortcuts: { dictate: "RightCtrl", translate: "Meta+Alt+T" },
+        chords: { dictate: null, translate: "Meta+Alt+T" },
+      })],
+    });
+    await flush();
+    expect(within(rowOf("Dictate")!).getByText("Right Ctrl")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith({ action: "enable" }));
+    // the installer reads the visible entry: nothing to send, and never the single key spelled as a chord
+    expect(JSON.stringify(post.mock.calls)).not.toContain("RightCtrl");
   });
 });

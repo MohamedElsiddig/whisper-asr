@@ -309,19 +309,98 @@ state_field() {  # key -> its string value in shortcuts.json ("" when the file i
   sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SHORTCUTS" 2>/dev/null | head -n 1
 }
 
-published_chord() {  # entry state-key -> the chord in force: the entry's when valid, else the state file's (hold only)
+published_chord() {  # entry stored-chord -> the chord in force: the entry's when valid, else the stored one (hold)
   # In hold mode the hidden entries deliberately carry no X-KDE-Shortcuts (the app's listener owns the keys), so
   # reading the entry alone publishes null for a chord that IS in force — the card then says "Not set" and a save
   # can never confirm. shortcuts.json is the only record of the pair in that mode (it is rewritten on every edit).
   # In Press mode the entries stay the truth: no chord on them means no key starts dictation, even though the file
-  # still remembers the pair that turn_off took away.
+  # still remembers the pair that turn_off took away. The stored chord is read from the file as JSON by
+  # read_stored_shortcuts — never with state_field, whose greedy sed answers the single key once `single_keys`
+  # sorts after `chords` (see read_stored_shortcuts).
   _pc=$(existing_chord "$1")
   if chord_grammar_ok "$_pc"; then printf '%s' "$_pc"; return 0; fi
   if [ "$(state_field mode)" = hold ]; then
-    _pc=$(state_field "$2")
+    _pc=${2:-}
     if chord_grammar_ok "$_pc"; then printf '%s' "$_pc"; return 0; fi
   fi
   return 0                             # neither: jstr() publishes null
+}
+
+# The app's own single keys and the chords it stores (L12 / #59). Both are nested objects of shortcuts.json, and
+# neither may be read with `state_field`: that sed is greedy (the last match on the line wins) and the app writes
+# the file with `json.dumps(..., sort_keys=True)`, which puts `single_keys` AFTER `chords` — so `state_field dictate`
+# answers `RightCtrl` where the chord is meant (and the reverse before an unsorted write lands).
+STORED_CHORD_D=""; STORED_CHORD_T=""; STORED_KEY_D=""; STORED_KEY_T=""
+read_stored_shortcuts() {  # shortcuts.json's own chords + single keys -> STORED_* ("" when absent or unreadable)
+  # One JSON read for all four values (`python3 -I -`, the convention merge_state_extras follows; never $PYTHON,
+  # which is the GTK interpreter hook). A broken/truncated file reads as "nothing", exactly like state_field.
+  # python3 is not an extra dependency: the app this installer installs is Python/GTK, and merge_state_extras
+  # already needs it for every write.
+  # The output is accepted only when it is EXACTLY the marker line, the four values and the end marker (QA, 31
+  # Oct: a broken interpreter printed "not json at all" and it was published as a chord). Anything else falls back
+  # to the pre-change read, and every value is then checked against the grammar it belongs to, so junk can never
+  # reach the card.
+  _rss_raw=$(python3 -I - "$SHORTCUTS" 2>/dev/null <<'PYEOF'
+import json, sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        data = json.load(f)
+except (OSError, ValueError):
+    data = None
+if not isinstance(data, dict):
+    data = {}
+out = []
+for name in ("chords", "single_keys"):
+    group = data.get(name)
+    for action in ("dictate", "translate"):
+        value = group.get(action) if isinstance(group, dict) else None
+        out.append(value.strip() if isinstance(value, str) else "")
+sys.stdout.write("V1\n" + "\n".join(out) + "\nEND\n")
+PYEOF
+)
+  STORED_CHORD_D=""; STORED_CHORD_T=""; STORED_KEY_D=""; STORED_KEY_T=""
+  _rss_n=0; _rss_ok=0
+  while IFS= read -r _rss_line; do
+    _rss_n=$((_rss_n + 1))
+    case "$_rss_n" in
+      1) [ "$_rss_line" = "V1" ] || _rss_n=99 ;;      # not our output: every later line lands in the default
+      2) STORED_CHORD_D=$_rss_line ;; 3) STORED_CHORD_T=$_rss_line ;;
+      4) STORED_KEY_D=$_rss_line ;; 5) STORED_KEY_T=$_rss_line ;;
+      6) [ "$_rss_line" = "END" ] && _rss_ok=1 ;;
+      *) _rss_ok=0 ;;                                # a seventh line is not our output either
+    esac
+  done <<EOF
+$_rss_raw
+EOF
+  if [ "$_rss_ok" != 1 ]; then
+    # The pre-change read: the entries first (the caller's own), then state_field for the pair. A greedy sed cannot
+    # see which object a `dictate` belongs to, so it is wrong once `single_keys` sorts after `chords` — but it is
+    # the best a host with a broken python3 has, and it never invents a value.
+    STORED_CHORD_D=$(state_field dictate); STORED_CHORD_T=$(state_field translate)
+    STORED_KEY_D=""; STORED_KEY_T=""
+  fi
+  # Only a value this installer could have written may be published: a chord for the pair, one of the Linux single
+  # keys (the file's own equivalent of the grammar) for `single_keys`. Anything else is dropped, so the caller falls
+  # back to the entries and the card can never post junk back.
+  chord_grammar_ok "$STORED_CHORD_D" || STORED_CHORD_D=""
+  chord_grammar_ok "$STORED_CHORD_T" || STORED_CHORD_T=""
+  STORED_KEY_D=$(single_key_canon "$STORED_KEY_D")
+  STORED_KEY_T=$(single_key_canon "$STORED_KEY_T")
+}
+
+single_key_canon() {  # a stored single-key spelling -> the canonical key, or "" when Linux cannot hear it alone
+  # Mirrors dictate_core.SINGLE_KEYS (Right Ctrl, Right Alt, Right Super): case and surrounding spaces are
+  # tolerated (" rightctrl "). `Fn` never reaches Linux — this keyboard's firmware handles it — so it is not a
+  # single key here, and anything else is ignored (the chord stands).
+  trim "${1:-}"
+  _skc=$(printf '%s' "$_trim" | tr 'A-Z' 'a-z')
+  case "$_skc" in
+    rightctrl) printf 'RightCtrl' ;;
+    rightalt) printf 'RightAlt' ;;
+    rightmeta) printf 'RightMeta' ;;
+  esac
+  return 0
 }
 
 requested_mode() {  # -> REQUESTED_MODE: the request, else what the file remembers, else the mode in force
@@ -596,10 +675,13 @@ resolve_enable_pair() {  # -> PAIR_DICTATE, PAIR_TRANSLATE: the pair an `enable`
   PAIR_TRANSLATE=$CHORD_T
   [ -n "$PAIR_DICTATE" ] || PAIR_DICTATE=$(existing_dictate_chord)
   [ -n "$PAIR_TRANSLATE" ] || PAIR_TRANSLATE=$(existing_chord "$TENTRY")
-  _rep=$(state_field dictate)
-  [ -n "$PAIR_DICTATE" ] || { chord_grammar_ok "$_rep" && PAIR_DICTATE=$_rep; }
-  _rep=$(state_field translate)
-  [ -n "$PAIR_TRANSLATE" ] || { chord_grammar_ok "$_rep" && PAIR_TRANSLATE=$_rep; }
+  # The remembered pair is read as JSON, never with state_field: its greedy sed cannot tell which object a `dictate`
+  # belongs to and answers the single key once the app writes `single_keys` after `chords` (review W3) — an Enable or
+  # a turn_off would then replace a custom stored chord with the default. read_stored_shortcuts already checks each
+  # value against the chord grammar.
+  read_stored_shortcuts
+  [ -n "$PAIR_DICTATE" ] || PAIR_DICTATE=$STORED_CHORD_D
+  [ -n "$PAIR_TRANSLATE" ] || PAIR_TRANSLATE=$STORED_CHORD_T
   [ -n "$PAIR_DICTATE" ] || PAIR_DICTATE=$DEFAULT_D
   [ -n "$PAIR_TRANSLATE" ] || PAIR_TRANSLATE=$DEFAULT_T
 }
@@ -1848,7 +1930,20 @@ start_app() {
     die "Couldn't start Whisper Dictate — $(pretty "$BIN") is not installed."
   fi
   _p=$(running_pid)
-  if [ -n "$_p" ]; then note "already running (pid $_p)"; return 0; fi
+  if [ -n "$_p" ]; then
+    if [ "$1" = settings ]; then
+      # The card's Open app button is only shown while the app runs, so "already running" must not swallow the
+      # request (QA, 31 Oct: the new single-key row says "Change it in Whisper Dictate → Settings" and nothing
+      # opened). The app is a single instance: `--settings` is a verb forwarded over its own command socket and
+      # the CLI exits — not a second app. A forward nobody answers is reported, never silently claimed.
+      if "$BIN" --settings >>"$LOGF" 2>&1 </dev/null; then
+        note "opened Settings in the running app (pid $_p)"
+        return 0
+      fi
+      die "Couldn't open Whisper Dictate's Settings — the running app (pid $_p) didn't answer. Last lines of $(pretty "$LOGF"): $(log_tail)"
+    fi
+    note "already running (pid $_p)"; return 0
+  fi
   # No display in this process? Ask logind for this user's active graphical session and start the app there.
   if ! apply_session_env; then
     if [ -n "$SESS_TYPE" ]; then
@@ -2028,15 +2123,33 @@ status_json() {
   elif chord_grammar_ok "$(existing_chord "$DENTRY")"; then
     _owned=kde
   fi
+  # `shortcuts` is the shortcut in force: the chord, or the app's single key when one is set. A lone modifier is
+  # never KDE's (KGlobalAccel cannot bind it), so the app's listener owns it in BOTH modes and the card must show
+  # it — on the Mac the installer publishes the key in the same field, and the web renders both the same way. It
+  # only replaces the chord while the two hidden entries exist (the turn_off gate): a turned-off app owns no key.
+  # `chords` is additive: the card's editor posts a chord back, and the Linux API refuses a single key as one
+  # (host.valid_chord("RightCtrl") is false -> 422), so the editor cannot reuse `shortcuts` once a key is in force.
+  read_stored_shortcuts
+  _pd=$(published_chord "$DENTRY" "$STORED_CHORD_D"); _pt=$(published_chord "$TENTRY" "$STORED_CHORD_T")
+  # `chords` must follow what is INSTALLED: in Press mode an owner can change the chord in KDE's own editor (a
+  # supported flow), and posting the stale file value back would silently revert his change (review W1). The file is
+  # the fallback — `published_chord` already prefers it in hold mode (the entries carry no chord there), and
+  # `turn_off` deletes the entries but keeps the pair for the next Enable, so `chords` still names it.
+  _cd=${_pd:-$STORED_CHORD_D}; _ct=${_pt:-$STORED_CHORD_T}
+  _sd=$_pd; _st=$_pt
+  if [ -f "$DENTRY" ] && [ -f "$TENTRY" ]; then
+    _sk=$(single_key_canon "$STORED_KEY_D"); [ -n "$_sk" ] && _sd=$_sk
+    _sk=$(single_key_canon "$STORED_KEY_T"); [ -n "$_sk" ] && _st=$_sk
+  fi
   # Review W6: a published chord the app would refuse is still published as it is; `refused` says why, so the card
-  # can ask the owner to pick another (the app's listener reads it as the default meanwhile).
-  _pd=$(published_chord "$DENTRY" dictate); _pt=$(published_chord "$TENTRY" translate)
+  # can ask the owner to pick another (the app's listener reads it as the default meanwhile). It reads the value in
+  # force, so a single key (never refused) does not report the chord it replaced as a problem.
   _refused=""
-  if _rw=$(chord_refusal "$_pd"); then _refused="\"dictate\": $(jstr "$_rw")"; fi
-  if _rw=$(chord_refusal "$_pt"); then _refused="${_refused:+$_refused, }\"translate\": $(jstr "$_rw")"; fi
-  printf '{"installed": %s, "version": %s, "running": %s, "autostart": %s, "shortcuts": {"dictate": %s, "translate": %s}, "refused": {%s}, "kde_ok": %s, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "kde_settings": %s, "shortcut_mode": %s, "hold_available": %s, "chords_owned": %s, "listener": %s}\n' \
+  if _rw=$(chord_refusal "$_sd"); then _refused="\"dictate\": $(jstr "$_rw")"; fi
+  if _rw=$(chord_refusal "$_st"); then _refused="${_refused:+$_refused, }\"translate\": $(jstr "$_rw")"; fi
+  printf '{"installed": %s, "version": %s, "running": %s, "autostart": %s, "shortcuts": {"dictate": %s, "translate": %s}, "chords": {"dictate": %s, "translate": %s}, "refused": {%s}, "kde_ok": %s, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "kde_settings": %s, "shortcut_mode": %s, "hold_available": %s, "chords_owned": %s, "listener": %s}\n' \
     "$(jbool $_inst)" "$(jstr "$_ver")" "$(jbool $_run)" "$(jbool $_auto)" \
-    "$(jstr "$_pd")" "$(jstr "$_pt")" "$_refused" "$(jbool $_kde)" \
+    "$(jstr "$_sd")" "$(jstr "$_st")" "$(jstr "$_cd")" "$(jstr "$_ct")" "$_refused" "$(jbool $_kde)" \
     "$(jstr "$APP_URL_EFFECTIVE")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRANSLATE_TARGET" "$(jbool $_kdeset)" \
     "$(jstr "$_smode")" "$(jbool $_hok)" "$(jstr "$_owned")" "$LISTENER_JSON"
 }

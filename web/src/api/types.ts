@@ -1082,7 +1082,17 @@ export interface DictateInfo {
   version: string | null;
   running: boolean;
   autostart: boolean;
+  /**
+   * The shortcut in force on this machine — a chord (`"Meta+Alt+D"`) **or a single key in storage spelling**
+   * (`"RightCtrl"`, `"RightAlt"`, `"RightMeta"`), exactly as on the Mac. Display this.
+   */
   shortcuts: DictateShortcuts;
+  /**
+   * The stored chords — always chords, never a single key: this is what the editor sends back, because the API
+   * refuses a single key as a chord (422). Additive and may be absent (an older helper, or the Mac); when it is,
+   * treat it as equal to `shortcuts`.
+   */
+  chords?: DictateShortcuts;
   /** `kbuildsycoca6` is available, so a recorded chord can be registered. */
   kde_ok: boolean;
   /** The host helper can open KDE's shortcut editor (the manual fallback). */

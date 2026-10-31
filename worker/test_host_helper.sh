@@ -292,7 +292,9 @@ check "service: a failing import never fails the install" \
 # recorder here, so nothing is installed and no real chords or groups are touched.
 cat > "$T/repo/worker/stub-dictate.sh" <<'EOF'
 #!/bin/sh
-[ "${1:-}" = status ] && { echo '{}'; exit 0; }
+# The Linux installer's own status shape, trimmed: `shortcuts` is the shortcut in force (here the app's single
+# key), `chords` the stored pair. The helper must publish both untouched.
+[ "${1:-}" = status ] && { echo '{"installed": true, "shortcuts": {"dictate": "RightCtrl", "translate": "Meta+Alt+T"}, "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}}'; exit 0; }
 echo "$3 $2|mode=${DICTATE_SHORTCUT_MODE-<unset>}|chords=${DICTATE_CHORD_DICTATE-<unset>}/${DICTATE_CHORD_TRANSLATE-<unset>}" \
   >> "${FAKE_DICTATE_CALLS:?}"
 exit 0
@@ -303,6 +305,10 @@ export FAKE_DICTATE_CALLS="$T/dictate.calls"
 helper stop >/dev/null 2>&1 || true
 HELPER_DICTATE_SH="$T/repo/worker/stub-dictate.sh" helper start >/dev/null
 wait_for 5 test -s "$H/alive"
+wait_for 5 has "$H/dictate.json" '"shortcuts"'
+check "dictate.json carries the installer's shortcut in force verbatim (a single key)" \
+  'has "$H/dictate.json" "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"Meta+Alt+T\"}"' \
+  "$(cat "$H/dictate.json" 2>/dev/null)"
 request dict-enable01 '{"id":"dict-enable01","action":"dictate_enable","mode":"hold","autostart":true}'
 wait_for 10 done_any dict-enable01
 check "mode: enable runs the seven steps, permission right after packages" \

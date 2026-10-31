@@ -141,6 +141,21 @@ describe("G2-S2: the Mac card", () => {
     expect(post).toHaveBeenCalledWith({ action: "set_shortcuts", shortcuts: { dictate: "Ctrl+Alt+K", translate: "Ctrl+Alt+T" } });
   });
 
+  it("a Mac payload with no `chords` still works: Right ⌘ shows, and Apply sends the stored single key", async () => {
+    // The Mac installer publishes only `shortcuts` (it predates the additive `chords` field): it must read and
+    // edit exactly as before.
+    const { post } = mount([mac({ shortcuts: { dictate: "RightMeta", translate: "Ctrl+Alt+T" } })]);
+    await flush();
+    expect(within(dd("Dictate")!).getByText("Right ⌘")).toBeInTheDocument();
+
+    fireEvent.click(within(dd("Translate → English")!).getByRole("button", { name: "Change" }));
+    const box = screen.getByRole("button", { name: /Recording the Translate/ });
+    fireEvent.keyDown(box, { key: "˚", code: "KeyK", ctrlKey: true, altKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    expect(post).toHaveBeenCalledWith({ action: "set_shortcuts", shortcuts: { dictate: "RightMeta", translate: "Ctrl+Alt+K" } });
+  });
+
   it("not set up: Mac words and plan, Enable dictation", async () => {
     mount([mac({ installed: false, running: false, version: null, permissions: null, cleanup: null, shortcuts: { dictate: null, translate: null } })]);
     await flush();

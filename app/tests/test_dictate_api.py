@@ -73,7 +73,9 @@ async def test_dictate_state_without_a_helper(h):
     assert r.status_code == 200
     assert r.json() == {"platform": "unknown", "helper": {"online": False}, "installed": False, "version": None,
                         "running": False, "autostart": False,
-                        "shortcuts": {"dictate": None, "translate": None}, "kde_ok": False, "kde_settings": False,
+                        "shortcuts": {"dictate": None, "translate": None},
+                        # 31 Oct: the stored pair is additive and never null-shaped differently from `shortcuts`
+                        "chords": {"dictate": None, "translate": None}, "kde_ok": False, "kde_settings": False,
                         "app_url": None, "translate_target": "en", "action": None,
                         # design #48 C2: no helper file at all still describes a plain toggle install
                         "shortcut_mode": "toggle", "hold_available": False, "chords_owned": "none",
@@ -100,6 +102,53 @@ async def test_dictate_state_from_the_helper_files(h, helper):
     assert (await h.client.get("/api/dictate")).json()["platform"] == "darwin"
     helper.alive(age=6)                                                 # stale heartbeat
     assert (await h.client.get("/api/dictate")).json()["helper"] == {"online": False}
+
+
+async def test_the_stored_chords_are_published_next_to_the_shortcut_in_force(h, helper):
+    """31 Oct: `shortcuts` is the shortcut in force (a chord, or the app's single key); `chords` is what
+    shortcuts.json stores. The card's editor posts a chord, which the Linux API refuses for a single key (422)."""
+    helper.alive()
+    helper.dictate(installed=True, shortcut_mode="hold",
+                   shortcuts={"dictate": "RightCtrl", "translate": "RightAlt"}, chords=CHORDS)
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["shortcuts"] == {"dictate": "RightCtrl", "translate": "RightAlt"}
+    assert body["chords"] == CHORDS                                     # the stored pair, untouched
+
+
+@pytest.mark.parametrize("published", [None, "Meta+Alt+D", ["Meta+Alt+D"], 7])
+async def test_a_helper_without_chords_publishes_the_shortcuts_as_the_chords(h, helper, published):
+    """Back-compat: a helper from before the field (and the Mac installer) sends no `chords` — then the shortcut in
+    force IS the stored chord, so the two must be the same fact."""
+    helper.alive()
+    state = {} if published is None else {"chords": published}
+    helper.dictate(installed=True, shortcuts=CHORDS, **state)
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["shortcuts"] == CHORDS
+    assert body["chords"] == CHORDS
+
+
+async def test_a_mac_single_key_is_both_the_shortcut_and_the_stored_chord(h, helper):
+    """The Mac app writes its single key into `chords.dictate` and the Mac installer publishes no `chords` field:
+    the card must read the same value from both, or it would post the chord the key replaced."""
+    helper.alive()
+    helper.dictate(installed=True, shortcut_mode="hold",
+                   shortcuts={"dictate": "RightAlt", "translate": "Meta+Alt+T"})
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["chords"] == body["shortcuts"] == {"dictate": "RightAlt", "translate": "Meta+Alt+T"}
+
+
+async def test_turn_off_keeps_the_stored_chords_but_publishes_no_shortcut(h, helper):
+    """`turn_off` deletes the hidden entries and keeps the pair for the next Enable: nothing is in force, the
+    stored chords are still named, and a null stored chord stays null."""
+    helper.alive()
+    helper.dictate(installed=True, shortcuts={"dictate": None, "translate": None}, chords=CHORDS)
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["shortcuts"] == {"dictate": None, "translate": None}
+    assert body["chords"] == CHORDS
+    helper.dictate(installed=True, shortcuts={"dictate": None, "translate": None},
+                   chords={"dictate": None, "translate": "Meta+Alt+T"})
+    assert (await h.client.get("/api/dictate")).json()["chords"] == {"dictate": None,
+                                                                     "translate": "Meta+Alt+T"}
 
 
 @pytest.mark.parametrize("published,expected", [("ar", "ar"), ("zh", "zh"), ("en", "en"),

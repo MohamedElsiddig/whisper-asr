@@ -668,6 +668,14 @@ class HostHelper:
         if mode not in SHORTCUT_MODES:
             mode = DEFAULT_SHORTCUT_MODE
         chords = {"dictate": s(sc.get("dictate")), "translate": s(sc.get("translate"))}
+        # The stored pair (31 Oct): `shortcuts` is the shortcut in force — a chord, or the app's single key on both
+        # platforms — and the card's editor posts a *chord* back, which the Linux API refuses when the key in force
+        # is a single key (`valid_chord("RightCtrl")` is false -> 422). So the helper also publishes `chords`, the
+        # pair `shortcuts.json` stores. Additive and back-compatible: a helper from before the field (and the Mac
+        # installer, which writes the single key into `chords.dictate` itself) sends none, and there the two are the
+        # same fact — so `chords == shortcuts`, per key. A null stored chord stays null.
+        raw = d.get("chords") if isinstance(d.get("chords"), dict) else sc
+        stored = {"dictate": s(raw.get("dictate")), "translate": s(raw.get("translate"))}
         owned = d.get("chords_owned")
         if owned not in CHORD_OWNERS:
             owned = ("listener" if mode == "hold"
@@ -702,6 +710,7 @@ class HostHelper:
         return {"installed": bool(d.get("installed")), "version": s(d.get("version")),
                 "running": bool(d.get("running")), "autostart": bool(d.get("autostart")),
                 "shortcuts": chords,
+                "chords": stored,
                 "kde_ok": bool(d.get("kde_ok")), "kde_settings": bool(d.get("kde_settings")),
                 "app_url": s(d.get("app_url")), "translate_target": target,
                 "shortcut_mode": mode, "hold_available": bool(d.get("hold_available")),

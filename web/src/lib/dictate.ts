@@ -192,6 +192,36 @@ export function macChord(chord: string | null | undefined): string {
   return MAC_GLYPHS.filter(([m]) => mods.has(m)).map(([, g]) => g).join("") + key;
 }
 
+// ---------------------------------------------------------------- L12: the Linux card's single keys
+/**
+ * The Linux single keys a lone modifier can be (L12 step 3), as `shortcuts` publishes them in storage spelling.
+ * Copy source: `dictate/linux/dictate_core.py` `SINGLE_KEY_LABELS` ("RightCtrl"/"RightAlt"/"RightMeta"; its
+ * `Fn` entry is a refusal on Linux, so it is not a label here). A single key is stored in the chord slot, so it
+ * is what the API reports as the shortcut in force — `chords` carries the stored chord beside it.
+ *
+ * Deliberately NOT part of `MAC_SINGLE`: on a Mac `Ctrl` is ⌃, and dictate/testdata/single-keys.json says
+ * RightCtrl is not a Mac single key. The two maps must never be merged.
+ */
+export const LINUX_SINGLE: Record<string, string> = {
+  rightctrl: "Right Ctrl",
+  rightalt: "Right Alt",
+  rightmeta: "Right Super",
+};
+
+/** Whether a stored value is a Linux single key (`RightCtrl`, `RightAlt`, `RightMeta`), not a chord. */
+export const isLinuxSingleKey = (chord: string | null | undefined) =>
+  !!chord && Object.hasOwn(LINUX_SINGLE, chord.trim().toLowerCase());
+
+/**
+ * How a stored value reads on Linux: a single key gets its label (`RightCtrl` → `Right Ctrl`), anything else is
+ * the stored chord as it is (`Meta+Alt+D`) — the mirror of `macChord`, without the Apple glyphs.
+ */
+export function linuxChord(chord: string | null | undefined): string {
+  const raw = (chord ?? "").trim();
+  if (!raw) return "";
+  return LINUX_SINGLE[raw.toLowerCase()] ?? raw;
+}
+
 /**
  * Why a Mac refuses this chord as a dictation shortcut, or null — a line-for-line copy of `host.mac_chord_refusal`
  * (which mirrors DictateCore `Chord.parse` + `hotKeyRefusal`), same order and same sentences, so the card refuses

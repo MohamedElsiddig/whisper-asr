@@ -18,7 +18,9 @@ import { useStore } from "../api/store";
 import { normaliseState } from "../lib/textmodel";
 import {
   chordFromKey,
+  isLinuxSingleKey,
   isMacSingleKey,
+  linuxChord,
   macChord,
   macChordFromKey,
   macChordRefusal,
@@ -722,10 +724,25 @@ export function DictationCard() {
   const autostart = autoDraft ?? info.autostart;
   const target = languageName(info.translate_target);
   const site = info.app_url ? info.app_url.replace(/^https?:\/\//, "") : null;
+  /**
+   * Two views of the same pair, and they are not the same value:
+   * `shortcuts` is **the shortcut in force** (a chord, or a Linux single key such as `RightCtrl` — as on the Mac)
+   * and is what the rows display; `chords` is the **stored chord** and is what the editor sends, because the API
+   * refuses a single key as a chord (422). `chords` is additive: an older helper and the Mac omit it, so it then
+   * means exactly `shortcuts`.
+   */
   const storedPairs = { dictate: chordOf(info.shortcuts.dictate), translate: chordOf(info.shortcuts.translate) };
+  /**
+   * W2: fall back on the **field's presence**, never on nullish-ness. The contract is "absent `chords` ⇒
+   * `chords == shortcuts`" *and* "a null raw chord stays null" — `??` would turn a published `chords: {dictate:
+   * null}` back into the single key in force (`"RightCtrl"`) and post it as a chord (422), the exact regression
+   * `chords` exists to prevent.
+   */
+  const rawChord = (k: ShortcutKey) => chordOf(info.chords ? info.chords[k] : info.shortcuts[k]);
+  const rawPairs = { dictate: rawChord("dictate"), translate: rawChord("translate") };
   const defaults = mac ? MAC_DEFAULT_CHORDS : DEFAULT_CHORDS;
-  /** How a stored chord reads on this machine: Apple glyphs on the Mac (`⌃⌥D`), the stored spelling on Linux. */
-  const show = (c: string) => (mac ? macChord(c) : c);
+  /** How a stored value reads on this machine: Apple glyphs on the Mac (`⌃⌥D`), a single key's label on Linux (`Right Ctrl`), else the stored chord. */
+  const show = (c: string) => (mac ? macChord(c) : linuxChord(c));
   const chords = storedPairs.dictate && storedPairs.translate
     ? `${show(storedPairs.dictate)} · ${show(storedPairs.translate)}`
     : `${show(defaults.dictate)} · ${show(defaults.translate)}`;
@@ -760,7 +777,10 @@ export function DictationCard() {
   // is still bound (the translate entry is still there, so it reads non-null). Editing either row would then
   // post a default over it; Enable re-registers the existing pair (the installer reads the visible entry), so it
   // is the migration action. Both chords null is Turn off, not an upgrade: the rows stay editable as before.
-  const upgrade = installed && !storedPairs.dictate && !!storedPairs.translate;
+  // A Linux single key in force is not that case either: `shortcuts` names it, the row shows it, and there is no
+  // hidden chord to upgrade — the pointer row already says where to change it.
+  const singleKeyInForce = !mac && isLinuxSingleKey(storedPairs.dictate);
+  const upgrade = installed && !rawPairs.dictate && !!rawPairs.translate && !singleKeyInForce;
   const chordsLocked = locked || upgrade;
   // The host helper reports whether KDE's shortcut editor exists; without it the link would be a dead
   // end, so it is disabled and says why instead of sending open_settings.
@@ -768,17 +788,18 @@ export function DictationCard() {
 
   const enable = async () => {
     const body: DictateActionInput = { action: "enable" };
-    // A repair keeps the chords the owner already recorded; a fresh install uses the backend defaults.
-    if (storedPairs.dictate && storedPairs.translate) {
+    // A repair keeps the chords the owner already recorded; a fresh install uses the backend defaults. The stored
+    // chords (`rawPairs`), not the shortcuts in force: the API refuses a single key as a chord (422).
+    if (rawPairs.dictate && rawPairs.translate) {
       // Decision A: a stored pair that shares one chord is refused here, before the request — the backend 422s it
       // and KDE would leave one of the two keys dead. Nothing to apply: say it on the rows that collide.
-      if (chordsClash(storedPairs.dictate, storedPairs.translate)) {
+      if (chordsClash(rawPairs.dictate, rawPairs.translate)) {
         setErr("");
         setEditErr("");
         setClashRows(["dictate", "translate"]);
         return;
       }
-      body.shortcuts = { dictate: storedPairs.dictate, translate: storedPairs.translate };
+      body.shortcuts = { dictate: rawPairs.dictate, translate: rawPairs.translate };
     }
     await post(body);
   };
@@ -833,7 +854,7 @@ export function DictationCard() {
     // 5 s): sending the stale one here would silently revert the chord that was just applied on the other row.
     // A default is only safe when there is nothing to migrate (Turn off cleared both, or a first-time record);
     // during the upgrade it would overwrite the chord still bound to the visible menu entry.
-    const otherChord = saved[other]?.chord ?? chordOf(info.shortcuts[other]) ?? (upgrade ? null : defaults[other]);
+    const otherChord = saved[other]?.chord ?? rawPairs[other] ?? (upgrade ? null : defaults[other]);
     if (!otherChord) {
       setEditErr("Enable dictation first — it registers both shortcuts and keeps your chords.");
       return;
@@ -993,6 +1014,17 @@ export function DictationCard() {
     const s = saved[key] ?? null;
     // A conflict keeps the chord the owner just pressed on the row, so Change can be tried again.
     const shown = e && e.step !== "recording" ? e.chord : stored;
+    /**
+     * L12 (31 Oct 2026): a Linux row can hold a **single key** (`RightCtrl`) instead of a chord. It cannot be
+     * changed from here — the API refuses a single key as a chord (422), and saving a chord pair would not clear
+     * the stored `single_keys`, so the single key would still win and the new chord would be dead. The row is a
+     * pointer instead: the card's own Open app starts the app with `--settings`, and Linux has no Shortcut-mode
+     * row, so the mode word lives in this hint.
+     */
+    const singleKeyRow = !mac && isLinuxSingleKey(stored);
+    const singleHint =
+      `${(modeDraft ?? info.shortcut_mode) === "hold" ? "Hold to talk" : "Press to start and stop"}`
+      + " · Change it in Whisper Dictate → Settings (Open app above)";
     return (
       <>
         <dt>{label}</dt>
@@ -1056,20 +1088,26 @@ export function DictationCard() {
           ) : (
             <>
               <span className="pill model">{shown ? show(shown) : "Not set"}</span>
-              <button
-                type="button"
-                className="btn sm"
-                ref={(el) => { chgBtns.current[key] = el; }}
-                disabled={chordsLocked}
-                aria-describedby={upgrade ? "dict-upgrade" : undefined}
-                onClick={() => startRec(key)}
-              >
-                Change
-              </button>
-              {e?.step === "conflict" && (
-                <span className="errline">
-                  {mac ? "That combination is taken by another app — try another." : "That combination is taken by KWin — try another."}
-                </span>
+              {singleKeyRow ? (
+                <span className="rowhint">{singleHint}</span>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    ref={(el) => { chgBtns.current[key] = el; }}
+                    disabled={chordsLocked}
+                    aria-describedby={upgrade ? "dict-upgrade" : undefined}
+                    onClick={() => startRec(key)}
+                  >
+                    Change
+                  </button>
+                  {e?.step === "conflict" && (
+                    <span className="errline">
+                      {mac ? "That combination is taken by another app — try another." : "That combination is taken by KWin — try another."}
+                    </span>
+                  )}
+                </>
               )}
             </>
           )}
