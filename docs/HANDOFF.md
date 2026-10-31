@@ -2696,6 +2696,15 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
+### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
+Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:
+(a) everything LAPTOP-A did — LAPTOP REQUIRED work (CUDA worker image/deploys, GPU spikes, real LAN/HA, KDE/GTK
+desktop, the laptop's LM Studio) and every pending verification (RV-*), and (b) all platform-neutral build work the
+Mac used to do (app/, web/, worker/cuda/ code, docs, tests). **The Mac keeps only macOS-only work** (Swift app
+`dictate/mac/`, native MLX worker `worker/worker.py`, macOS helper/launchd branches, Mac-only checks).
+Pending laptop verifications to pick up first: **RV-DR1** (`qa/laptop/verify-dr1.sh` on ≥ b33e9c5, expect
+`speak_en_lfm3 … available=True`). Read every entry below with "LAPTOP-A" meaning "you" now.
+
 ### NEW 31 Oct — a second laptop session, **LAPTOP-B**, builds on the Mac's behalf (owner)
 Owner, 31 Oct: the Mac session is paused (token limit); *"another Claude agent on the laptop … continue on your behalf
 on things that can work on both Mac and Linux."* So there are now three sessions:
