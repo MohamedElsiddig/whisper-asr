@@ -2581,6 +2581,9 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   offers Paradee / LFM3-Audio for English. The gate is still one flag (`wyoming_listeners.LFM3_EN_PRESET_READY`,
   now `True`); it only ever hid the preset: the API accepts such a listener and stored ones are unaffected.
   Nothing is seeded, enabled or downloaded; a preset is just a filled-in POST (the allowlist rules apply on save).
+  **The ports above are the defaults; the reported `port` follows `WYOMING_PORTS`** (BUG-9): a preset keeps its default
+  when it is in the range, not reserved and not used by a listener, else it gets the lowest such free port not already
+  given to an earlier preset (distinct, deterministic); with no port left it is `available: false, reason: "no_free_port"`.
 - **`ListenerBody`** `{type?, name?, enabled?, port?, language?, engine?, model?, worker_id?, fallback_model?,
   voice?, allow?, allow_any?, keep_in_history?, vocabulary?}`. Create defaults: `type stt`, `enabled true`,
   `language en`, stt `engine whisper` + `model turbo` + `vocabulary true`; tts `vocabulary false`;

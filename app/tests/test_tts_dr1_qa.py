@@ -386,7 +386,9 @@ async def test_models_list_and_overview_presets_through_the_api(tts_settings):
     async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(tts)) as h:
         ov = (await h.client.get("/api/wyoming")).json()
     keys = [(p["key"], p["port"], p["engine"]) for p in ov["presets"] if p["type"] == "tts"]
-    assert keys == [("speak_en", 10314, "paradee"), ("speak_en_lfm3", 10315, "lfm3"), ("speak_ar", 10316, "lfm3")]
+    # BUG-9: the ports follow the configured range (FROM..FROM+99 here); the two STT presets take FROM and FROM+1
+    assert keys == [("speak_en", FROM + 2, "paradee"), ("speak_en_lfm3", FROM + 3, "lfm3"),
+                    ("speak_ar", FROM + 4, "lfm3")]
     assert ov["listeners"] == []
 
 

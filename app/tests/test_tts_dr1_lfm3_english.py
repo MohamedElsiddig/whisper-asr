@@ -291,9 +291,10 @@ async def test_preset_listener_through_the_api_speaks_english(tts_settings):
     async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(tts)) as h:
         ov = (await h.client.get("/api/wyoming")).json()
         p = next(q for q in ov["presets"] if q["key"] == "speak_en_lfm3")
-        assert (p["available"], p["reason"], p["port"]) == (True, None, 10315)   # #65: no longer gated
-        body = {k: p[k] for k in ("type", "name", "language", "engine", "voice")}
-        r = await h.client.post("/api/wyoming/listeners", json={**body, "port": FROM + 5})
+        # #65: no longer gated. BUG-9: the port follows the range (FROM..FROM+99; FROM+3 after the three before it)
+        assert (p["available"], p["reason"], p["port"]) == (True, None, FROM + 3)
+        body = {k: p[k] for k in ("type", "name", "port", "language", "engine", "voice")}
+        r = await h.client.post("/api/wyoming/listeners", json=body)       # the preset as is saves (no out-of-range)
         assert r.status_code == 201, r.text
         lst = r.json()
         assert (lst["engine"], lst["language"], lst["voice"], lst["model"], lst["state"]) == \

@@ -6,7 +6,8 @@
 #     bash qa/laptop/verify-mw2.sh [english.wav] [arabic.wav]
 #   The clips (any format ffmpeg reads, ideally a short spoken command each) are sent to the listeners from inside
 #   the app container. Without them a 2 s tone is sent (the transport is checked, not the model).
-#   QA_PASSWORD=<access password> if the app has one. EN_PORT / AR_PORT override 10310 / 10312.
+#   QA_PASSWORD=<access password> if the app has one. EN_PORT / AR_PORT default to the assist_en / assist_ar preset
+#   ports from GET /api/wyoming (BUG-9: they follow WYOMING_PORTS; 10310 / 10312 in the default range).
 #
 # What it does: checks the :APP_HOST_PORT binding is unchanged and the Wyoming range is published; adds two
 # temporary listeners "QA MW2 EN" (en, Turbo) and "QA MW2 AR" (ar, Large-v3) with keep_in_history on; checks
@@ -21,8 +22,8 @@ APP=whisper-asr-app-1
 PORT=$(sed -n 's/^APP_HOST_PORT=//p' .env 2>/dev/null)
 PORT=${PORT:-9000}
 URL="http://127.0.0.1:$PORT"
-EN_PORT=${EN_PORT:-10310}
-AR_PORT=${AR_PORT:-10312}
+EN_PORT=${EN_PORT:-}
+AR_PORT=${AR_PORT:-}
 AUTH=()
 [ -n "${QA_PASSWORD:-}" ] && AUTH=(-u "qa:$QA_PASSWORD")
 FAILS=0
@@ -57,7 +58,8 @@ case "$app_bind" in
   127.0.0.1:"$PORT"|0.0.0.0:"$PORT"|"[::]:$PORT") pass "app port 9000 -> host $PORT unchanged" ;;
   *) fail "app port 9000 binding unexpected (count $(docker port "$APP" 9000/tcp 2>/dev/null | wc -l))" ;;
 esac
-wy_ports=$(docker port "$APP" 2>/dev/null | grep -c '^103[0-9][0-9]/tcp')
+wy_range=$(docker exec "$APP" printenv WYOMING_PORTS 2>/dev/null); wy_range=${wy_range:-10310-10319}  # follows the range (BUG-9)
+wy_ports=$(docker port "$APP" 2>/dev/null | awk -F/ -v r="$wy_range" 'BEGIN{split(r,a,"-")} $1+0>=a[1]+0 && $1+0<=a[2]+0 {n++} END{print n+0}')
 [ "$wy_ports" -ge 2 ] && pass "wyoming ports published: $wy_ports" || fail "wyoming ports published: $wy_ports (COMPOSE_FILE override missing?)"
 
 # ---- 2. overview
@@ -68,6 +70,16 @@ print("INFO overview ports=%d-%d published=%s peer_visible=%s platform=%s warnin
   o["ports"]["from"], o["ports"]["to"], o["published"], o["peer_visible"], o["platform"], len(o["warnings"]),
   len(o["listeners"])))' || fail "GET /api/wyoming"
 stats_before=$(api "$URL/api/stats")
+preset_port() {  # preset key -> its port in the overview (follows WYOMING_PORTS), empty when missing
+  echo "$ov" | py 'import json,sys
+print(next((p["port"] for p in json.load(sys.stdin).get("presets", []) if p.get("key") == sys.argv[1]), ""))' "$1" 2>/dev/null
+}
+EN_PORT=${EN_PORT:-$(preset_port assist_en)}
+AR_PORT=${AR_PORT:-$(preset_port assist_ar)}
+if [ -z "$EN_PORT" ] || [ -z "$AR_PORT" ]; then
+  fail "no assist_en / assist_ar preset port in GET /api/wyoming (set EN_PORT / AR_PORT)"; echo "RESULT FAIL ($FAILS)"; exit 1
+fi
+echo "INFO listener ports $EN_PORT / $AR_PORT (assist_en / assist_ar presets unless overridden)"
 
 # ---- 3. two temporary listeners
 add() {  # name port language model

@@ -18,7 +18,8 @@ from test_wyoming_server import FakeEngine, describe, quiet_disconnect, send_req
 from whisper_app.config import Settings
 from whisper_app.db import Database
 from whisper_app.wyoming_listeners import (PRESETS, Limits, ListenerInvalid, ListenerStore, NetConfig,
-                                           WyomingManager, default_gateway, parse_port_range, port_range_is_bad)
+                                           WyomingManager, default_gateway, parse_port_range, port_range_is_bad,
+                                           preset_ports)
 from whisper_app.wyoming_server import ListenerServer
 
 TEST_FROM, TEST_TO = 47100, 47199
@@ -426,7 +427,9 @@ async def test_tts_rows_are_stored_but_never_bind(manager_for, db):
     presets = {p["key"]: p for p in m.presets()}
     assert presets["assist_en"]["available"] and presets["assist_ar"]["available"]
     assert not presets["speak_en"]["available"] and not presets["speak_ar"]["available"]
-    assert (presets["speak_ar"]["port"], presets["speak_en"]["port"]) == (10316, 10314)
+    # BUG-9: the test range (47100-47199) holds none of the defaults, so the presets take its lowest free ports,
+    # skipping the listener on TEST_FROM + 4
+    assert [p["port"] for p in m.presets()] == [TEST_FROM, TEST_FROM + 1, TEST_FROM + 2, TEST_FROM + 3, TEST_FROM + 5]
 
 
 async def test_edit_restarts_only_that_listener(manager_for, db):
@@ -747,6 +750,70 @@ def test_presets_match_the_owner_decisions():
     assert (by["speak_en"]["engine"], by["speak_en"]["voice"]) == ("paradee", "af_heart")
     assert (by["speak_ar"]["engine"], by["speak_ar"]["voice"], by["speak_ar"]["port"]) == ("lfm3", "ar_female",
                                                                                           10316)
+
+
+# ---------------------------------------------------------------- BUG-9: preset ports follow WYOMING_PORTS
+DEFAULT_PRESET_PORTS = {p["key"]: p["port"] for p in PRESETS}
+
+
+def test_preset_ports_keep_their_defaults_inside_the_default_range():
+    n = net(port_from=10310, port_to=10319)
+    assert preset_ports(n, set()) == DEFAULT_PRESET_PORTS
+
+
+def test_preset_ports_move_off_ports_listeners_use():
+    n = net(port_from=10310, port_to=10319)
+    got = preset_ports(n, {10310, 10314})
+    # the others keep their defaults; the two displaced presets take the lowest free ports, in preset order
+    assert got == {"assist_en": 10311, "assist_ar": 10312, "speak_en": 10313, "speak_en_lfm3": 10315,
+                   "speak_ar": 10316}
+
+
+def test_preset_ports_follow_a_range_without_the_defaults():
+    """The owner's laptop: WYOMING_PORTS=10200-10302, listeners on 10200, 10201, 10300 and 10302."""
+    n = net(port_from=10200, port_to=10302)
+    got = preset_ports(n, {10200, 10201, 10300, 10302})
+    assert got == {"assist_en": 10202, "assist_ar": 10203, "speak_en": 10204, "speak_en_lfm3": 10205,
+                   "speak_ar": 10206}
+    assert preset_ports(n, {10200, 10201, 10300, 10302}) == got                  # deterministic
+
+
+def test_preset_ports_skip_reserved_ports():
+    n = net(port_from=9000, port_to=9006, app_host_port=9002, proxy_port=9004)    # 9000/9001 are always reserved
+    assert preset_ports(n, {9003}) == {"assist_en": 9005, "assist_ar": 9006, "speak_en": None,
+                                       "speak_en_lfm3": None, "speak_ar": None}
+    # a default that is reserved is not kept either
+    n = net(port_from=10310, port_to=10319, app_host_port=10312)
+    assert preset_ports(n, set())["assist_ar"] == 10311
+
+
+def test_a_full_range_lists_presets_unavailable_with_no_free_port():
+    n = net(port_from=10310, port_to=10312)
+    assert preset_ports(n, {10311}) == {"assist_en": 10310, "assist_ar": 10312, "speak_en": None,
+                                        "speak_en_lfm3": None, "speak_ar": None}
+
+
+async def test_overview_presets_report_in_range_ports(manager_for, db):
+    st = store_for(db, port_from=10200, port_to=10302)
+    for i, port in enumerate((10200, 10201, 10300, 10302)):
+        st.create(body(name=f"L{i}", port=port, enabled=False))
+    m = await manager_for(net_kw={"port_from": 10200, "port_to": 10302}, start=False)
+    ps = m.overview()["presets"]
+    assert [p["port"] for p in ps] == [10202, 10203, 10204, 10205, 10206]
+    for p in ps:                                       # the form can save every port the API hands out
+        assert 10200 <= p["port"] <= 10302 and p["port"] not in m.net.reserved_ports
+
+
+async def test_overview_presets_without_room_are_unavailable(manager_for, db):
+    st = store_for(db, port_from=TEST_FROM, port_to=TEST_FROM + 1)
+    st.create(body(name="A", port=TEST_FROM, enabled=False))
+    m = await manager_for(net_kw={"port_from": TEST_FROM, "port_to": TEST_FROM + 1}, start=False)
+    by = {p["key"]: p for p in m.presets()}
+    assert (by["assist_en"]["port"], by["assist_en"]["available"], by["assist_en"]["reason"]) == (TEST_FROM + 1,
+                                                                                                   True, None)
+    rest = [by[k] for k in ("assist_ar", "speak_en", "speak_en_lfm3", "speak_ar")]
+    assert all(p["available"] is False and p["reason"] == "no_free_port" for p in rest)
+    assert [p["port"] for p in rest] == [10312, 10314, 10315, 10316]       # the preset default, never saveable here
 
 
 # ---------------------------------------------------------------- logs

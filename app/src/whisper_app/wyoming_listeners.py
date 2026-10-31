@@ -116,6 +116,29 @@ def _preset_gate(key: str) -> str | None:
     return PRESET_PENDING if key == "speak_en_lfm3" and not LFM3_EN_PRESET_READY else None
 
 
+PRESET_NO_PORT = "no_free_port"
+
+
+def preset_ports(net: "NetConfig", used: set[int]) -> dict[str, int | None]:
+    """BUG-9: each preset's port inside the configured range. A preset keeps its own default when that port is in
+    the range, not reserved and not used by a listener; otherwise it gets the lowest free port in the range (not
+    reserved, not used, not already given to an earlier preset). None when no port is left. Deterministic."""
+    taken = set(used) | set(net.reserved_ports)
+    out: dict[str, int | None] = {}
+    defaults = [p["port"] for p in PRESETS
+                if net.port_from <= p["port"] <= net.port_to and p["port"] not in taken]
+    claimed = set(defaults)                       # a default that fits stays put, so later presets skip it
+    for p in PRESETS:
+        port = p["port"] if p["port"] in defaults else None
+        if port is None:
+            port = next((q for q in range(net.port_from, net.port_to + 1) if q not in taken and q not in claimed),
+                        None)
+            if port is not None:
+                claimed.add(port)
+        out[p["key"]] = port
+    return out
+
+
 class ListenerInvalid(ValueError):
     """Bad listener input (422). `code` is stable for the UI; `field` names the input it is about."""
 
@@ -700,12 +723,17 @@ class WyomingManager:
                     out.append(f"needs_allowlist:{r['id']}")
         return out
 
-    def presets(self) -> list[dict]:
-        """`reason` is null, or `console_update_pending` for a preset the console cannot save yet (DR-1 gate)."""
+    def presets(self, rows: list[dict] | None = None) -> list[dict]:
+        """`reason` is null, `console_update_pending` for a preset the console cannot save yet (DR-1 gate), or
+        `no_free_port` when the range has no port left for it. The port follows WYOMING_PORTS (BUG-9)."""
+        used = {r["port"] for r in (self.store.rows() if rows is None else rows)}
+        ports = preset_ports(self.net, used)
         out = []
         for p in PRESETS:
-            gate = _preset_gate(p["key"])
-            out.append({**p, "available": (p["type"], p["engine"]) in self.engines and gate is None, "reason": gate})
+            port = ports[p["key"]]
+            gate = _preset_gate(p["key"]) or (PRESET_NO_PORT if port is None else None)
+            out.append({**p, "port": p["port"] if port is None else port,
+                        "available": (p["type"], p["engine"]) in self.engines and gate is None, "reason": gate})
         return out
 
     def overview(self) -> dict:
@@ -714,7 +742,7 @@ class WyomingManager:
             "bind": self.net.bind, "ports": {"from": self.net.port_from, "to": self.net.port_to},
             "published": self.net.published, "peer_visible": self.platform == "linux", "platform": self.platform,
             "warnings": self.warnings(rows), "limits": self.limits.public(),
-            "reserved_ports": self.net.reserved_ports, "presets": self.presets(),
+            "reserved_ports": self.net.reserved_ports, "presets": self.presets(rows),
             "listeners": [self.public(r) for r in rows],
         }
 
@@ -830,4 +858,5 @@ class WyomingManager:
 
 
 __all__ = ["ListenerStore", "ListenerInvalid", "NetConfig", "Limits", "WyomingManager", "PRESETS", "TTS_CATALOG",
+           "preset_ports",
            "parse_port_range", "port_range_is_bad", "default_gateway", "is_loopback_host", "check_allow"]

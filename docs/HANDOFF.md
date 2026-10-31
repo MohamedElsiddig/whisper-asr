@@ -34,12 +34,14 @@
   Arabic engine search (ARABIC-TTS-EVAL) picks a replacement; the English LFM3 audio check is dropped with it.
 - **BUG-9 — presets fill out-of-range ports.** `wyoming_listeners.PRESETS` still use 10310–10316, but since the 30 Oct
   port move the range is 10200–10302, so a preset fills a port that save rejects (`port_out_of_range`). The script's
-  default 10315 hits it; run with `PORT_EN_LFM3=10202`. **Fix built (uncommitted, not deployed):** `presets()` now
+  default 10315 hit it. **FIXED (LAPTOP-B, 31 Oct; QA PASS 2756 tests + throwaway app on 10200-10302, review committable):** `presets()` now
   reports each preset's port inside `WYOMING_PORTS` (`wyoming_listeners.preset_ports`: default kept when in range,
   free and not reserved, else the lowest free port, distinct per preset; none left → `available: false, reason:
   "no_free_port"`); defaults and range unchanged, web already reads `preset.port` (no web change). `verify-dr1.sh`
   takes `PORT_EN_LFM3` from an existing lfm3/en listener, else the `speak_en_lfm3` preset; `verify-mw2.sh` takes
-  `EN_PORT`/`AR_PORT` from the `assist_en`/`assist_ar` presets (both still overridable). Owed: deploy + live check.
+  `EN_PORT`/`AR_PORT` from the `assist_en`/`assist_ar` presets (both still overridable), and counts published ports
+  inside `WYOMING_PORTS` (was hard-coded 103xx). Open (small): `verify-mt.sh` still uses fixed 10318/10319 (set
+  `EN_PORT`/`AR_PORT` on the laptop); a `no_free_port` preset still reports its out-of-range default `port`.
 
 ### Dictation card shows the shortcut **in force** (Linux single key) — 2026-10-31, app `5913eb4dd257`
 Owner: *"the shortcut of the Mini app does not reflect on the webui"* — the shortcut itself worked (Right Ctrl
@@ -2757,7 +2759,7 @@ on things that can work on both Mac and Linux."* So there are now three sessions
    **L13** text model on the `llama-server` child (worker image 7.25 → ≈5.5 GB); the stale "Network access arrives with
    the next app update" banner; `design/whisper-ui/p55-gtk-rounded.css` missing the #62 block; LAPTOP-A's proxy
    fine-tune items 1–5 (folded into item 3) and the "please review my edits" request (folded into item 2). Presets on
-   103xx ports = BUG-9 (in progress). Nothing is left on the Mac from these.
+   103xx ports = BUG-9 (fixed 31 Oct). Nothing is left on the Mac from these.
 **Update, owner 31 Oct (later): "he will handle the things on the laptop from now on with that agent; you [Mac] focus
 on the Mac-related details that can't be done on Linux."** So **LAPTOP-B also owns MI (Unload when idle, #64n–p)**
 — CUDA worker per-kind timers + persistence + /health, app API `GET/PUT /api/workers/{id}/idle`, the #64n–p screen,
@@ -3032,7 +3034,6 @@ Blocks: nothing on the laptop — RV-MT already proves both engines; this is an 
 
 
 ## Laptop fixes (Mac-owned files, announced first)
-- **LOCK app/src/whisper_app/wyoming_listeners.py (presets), qa/laptop/verify-*.sh — LAPTOP-B — BUG-9 preset ports — since 2026-10-31 15:30 +04**
 - **LOCK docs/API-CONTRACT.md (idle section), worker/cuda/{idletimers,server,modelcache,textruntime,ttsruntime}.py, worker/cuda/{docker-compose.yaml,Dockerfile.api} — LAPTOP-B — MI S1 — since 2026-10-31 16:05 +04** (owner Q1 = A: "Never" only switches the timer off; an idle model is still freed when another needs the room, never mid-sentence)
 - **Laptop fix — BUG-7 (built 2026-10-30, uncommitted at the time of writing):** the owner asked for the transcription path to free an LM Studio chat model when the speech model does not fit ("HA does not has this unload model call … the smart gpu sharing should handle this as well", 30 Oct) and then authorised the laptop to make the fix ("if you can fix it then proceed with the fix"). The change is **additive**:
   - `gpu_share.py`: `prepare_speech(worker_id, model_id, task, audio_s)` + a pure `speech_need(health, model_id)` (the worker's own `models[].need_mb`, never a table); `plan(..., worker_frees_mb=)` so the Whisper the worker swaps out itself counts as room (it must not evict a chat model the swap alone made unnecessary); `snapshot(..., health=)` reuses the one `/health` read; the event gained `kind: text|speech` and a speech wording for `didnt-fit`. The plan's order is unchanged (our idle instances first, then `may_unload` ones, by instance id) and the text path is byte-identical.

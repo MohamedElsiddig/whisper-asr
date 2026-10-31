@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# L-DR1 — verify DR-1 (LFM3-Audio speaks English: en_female / en_male, the "Speak EN (LFM3)" preset on 10315) and the
+# L-DR1 — verify DR-1 (LFM3-Audio speaks English: en_female / en_male, the "Speak EN (LFM3)" preset) and the
 # owner rule "no TTS model is downloaded unless asked" on the live laptop app. Prints PASS/FAIL/SKIP/INFO lines and
 # numbers only: never the spoken text, addresses or ids.
 #
 #   Needs bash 4.4+. Run from the repo root after the RV-DR1 deploy:
 #     bash qa/laptop/verify-dr1.sh
-#   QA_PASSWORD=<access password> if the app has one. PORT_EN_LFM3 overrides 10315. KEEP=1 creates the listener as
+#   QA_PASSWORD=<access password> if the app has one. The listener port defaults to an existing lfm3/en listener's,
+#   else the speak_en_lfm3 preset's port from GET /api/wyoming (BUG-9: it follows WYOMING_PORTS; 10315 in the
+#   default range); PORT_EN_LFM3 overrides it. KEEP=1 creates the listener as
 #   "Speak EN (LFM3)" and leaves it in place for Home Assistant (default: a temporary "QA DR1 EN (LFM3)", removed in
 #   the EXIT trap). An existing listener on that port is used as it is and never changed or removed.
 #   WYOMING_BIND=<address> overrides the bind (default: the app container's own WYOMING_BIND, else 127.0.0.1).
@@ -22,7 +24,7 @@ APP=whisper-asr-app-1
 PORT=$(sed -n 's/^APP_HOST_PORT=//p' .env 2>/dev/null)
 PORT=${PORT:-9000}
 URL="http://127.0.0.1:$PORT"
-LPORT=${PORT_EN_LFM3:-10315}
+LPORT=${PORT_EN_LFM3:-}
 KEEP=${KEEP:-0}
 LFM3=lfm3-audio-2b-q8
 PARADEE=paradee-8m-v1.2
@@ -62,14 +64,18 @@ ok=v == [("ar_female", ["ar"]), ("ar_male", ["ar"]), ("en_female", ["en"]), ("en
 print(("PASS" if ok else "FAIL") + " lfm3 row voices=%s languages=%s" % (",".join(n for n, _ in v), l.get("languages")))
 sys.exit(0 if ok else 1)' || FAILS=$((FAILS + 1))
 api "$URL/api/wyoming" | py 'import json,sys
-p={x["key"]: x for x in json.load(sys.stdin).get("presets", [])}
+ov=json.load(sys.stdin)
+p={x["key"]: x for x in ov.get("presets", [])}
 e=p.get("speak_en_lfm3") or {}
 # #65 shipped the console form (LFM3_EN_PRESET_READY = True): available=True, reason None; an app built before it
 # still says False / console_update_pending, which is accepted so the script runs against either build
 gate=(e.get("available"), e.get("reason")) in ((True, None), (False, "console_update_pending"))
-ok=gate and (e.get("name"), e.get("port"), e.get("language"), e.get("engine"), e.get("voice")) == ("Speak EN (LFM3)", 10315, "en", "lfm3", "en_female")
+ov_ports=ov.get("ports") or {}
+in_range=lambda x: isinstance(x.get("port"), int) and ov_ports.get("from", 0) <= x["port"] <= ov_ports.get("to", -1) and x["port"] not in (ov.get("reserved_ports") or [])
+# BUG-9: preset ports follow WYOMING_PORTS (10314/10315 in the default range), so check in range + distinct instead
+ok=gate and in_range(e) and (e.get("name"), e.get("language"), e.get("engine"), e.get("voice")) == ("Speak EN (LFM3)", "en", "lfm3", "en_female")
 en=p.get("speak_en") or {}
-ok2=(en.get("engine"), en.get("port")) == ("paradee", 10314)
+ok2=en.get("engine") == "paradee" and in_range(en) and en.get("port") != e.get("port")
 print(("PASS" if ok else "FAIL") + " preset speak_en_lfm3 port=%s voice=%s available=%s reason=%s" % (e.get("port"), e.get("voice"), e.get("available"), e.get("reason")))
 print(("PASS" if ok2 else "FAIL") + " Speak EN stays Paradee on %s" % en.get("port"))
 sys.exit(0 if ok and ok2 else 1)' || FAILS=$((FAILS + 1))
@@ -80,6 +86,15 @@ HAVE=0; [ "$l_state" = present ] && HAVE=1
 [ "$HAVE" = 1 ] || skip "LFM3 not on the worker: the speech checks expect model_missing (download it from the console or RV-MT DOWNLOAD_LFM3=1)"
 
 # ---- 2. the listener on $LPORT (existing one used as is; else created from the preset's fields)
+if [ -z "$LPORT" ]; then  # an existing lfm3/en listener's port, else the preset's (it follows WYOMING_PORTS)
+  LPORT=$(api "$URL/api/wyoming" | py 'import json,sys
+ov=json.load(sys.stdin)
+l=[x["port"] for x in ov.get("listeners", []) if (x.get("engine"), x.get("language")) == ("lfm3", "en")]
+p=[x["port"] for x in ov.get("presets", []) if x.get("key") == "speak_en_lfm3"]
+print(min(l) if l else (p[0] if p else ""))' 2>/dev/null)
+  [ -n "$LPORT" ] || { fail "no speak_en_lfm3 preset port in GET /api/wyoming (set PORT_EN_LFM3)"; echo "RESULT FAIL ($FAILS)"; exit 1; }
+  echo "INFO listener port $LPORT (existing lfm3/en listener, else the speak_en_lfm3 preset)"
+fi
 abort() { fail "$*"; echo "INFO stopping: every later check needs a listening lfm3/en listener on $LPORT"; cleanup; echo "RESULT FAIL ($FAILS)"; exit 1; }
 LID=$(api "$URL/api/wyoming" | py 'import json,sys
 r=[l for l in json.load(sys.stdin).get("listeners", []) if l["port"] == int(sys.argv[1])]
