@@ -202,6 +202,11 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
     const w = id ? workers.find((x) => x.id === id) : workers.find((x) => x.is_default);
     return w ? w.name : id ? "a removed worker" : "the default worker";
   };
+  /** #65e: the GPU worker an LFM3-Audio row speaks on (its own, else the one the overview names); null if unknown. */
+  const gpuWorkerName = (l: WyListener) => {
+    const id = l.worker_id ?? ov?.engines?.tts?.lfm3?.worker_id ?? null;
+    return id ? workers.find((w) => w.id === id)?.name ?? null : null;
+  };
   const patchRow = (l: WyListener) => {
     bump();
     setOv((o) => (o ? { ...o, listeners: o.listeners.map((x) => (x.id === l.id ? l : x)) } : o));
@@ -384,7 +389,7 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
                           key={p.key}
                           className={`btn${p.type === "tts" ? " tts-speak" : ""}`}
                           disabled={panelOpen}
-                          onClick={() => openForm(null, { type: p.type, name: p.name, port: p.port, language: p.language, model: p.model, voice: p.voice })}
+                          onClick={() => openForm(null, { type: p.type, name: p.name, port: p.port, language: p.language, model: p.model, voice: p.voice, engine: p.engine })}
                         >
                           {presetLabel(p)} <small>:{p.port}</small>
                         </button>
@@ -472,7 +477,7 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
                           isOpen={isOpen}
                           testing={!!t?.busy}
                           busy={rowBusy.has(l.id)}
-                          engineSubText={engineSub(l, workerName)}
+                          engineSubText={engineSub(l, workerName, l.engine === "lfm3" ? gpuWorkerName(l) : null)}
                           sub={hasSub ? <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{subs}</div> : null}
                           onToggle={() => void toggle(l)}
                           onTest={() => void test(l)}

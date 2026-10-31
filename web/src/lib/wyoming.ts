@@ -4,7 +4,7 @@
  * Contract: docs/API-CONTRACT.md "Home Assistant (Wyoming) listeners", "Network access (MW3)", "Text-to-speech".
  */
 import { ApiError } from "../api/client";
-import type { VoiceInfo, WyListener, WyNetAddress, WyOverview, WyRecentStt, WyRecentTts, WySttTest, WyTtsTest } from "../api/types";
+import type { VoiceInfo, VoiceModelRow, WyListener, WyNetAddress, WyOverview, WyRecentStt, WyRecentTts, WySttTest, WyTtsTest } from "../api/types";
 
 export const DEFAULT_RANGE = { from: 10310, to: 10319 };
 export const MAX_NAME = 40;
@@ -44,11 +44,43 @@ export function voiceShort(name: string | null | undefined): string {
 /** "American English — female" → "American English · female". */
 export const voiceAccent = (v: Pick<VoiceInfo, "label" | "description">) => (v.label || v.description || "").replace(/\s+—\s+/, " · ");
 
-/** The engine sub-line: the worker (speech-to-text) or the voice and device (text-to-speech). */
-export function engineSub(l: WyListener, workerName: (id: string | null) => string): string {
-  if (l.type === "tts") return `voice: ${voiceShort(l.voice)} · ${l.engine === "lfm3" ? "GPU" : "CPU"}`;
+/**
+ * The engine sub-line: the worker (speech-to-text) or the voice and device (text-to-speech). #65e: an LFM3-Audio row
+ * also names its GPU worker (`voice: Female · GPU · gpu-laptop`) when it is known.
+ */
+export function engineSub(l: WyListener, workerName: (id: string | null) => string, gpuWorker?: string | null): string {
+  if (l.type === "tts") return `voice: ${voiceShort(l.voice)} · ${l.engine === "lfm3" ? `GPU${gpuWorker ? ` · ${gpuWorker}` : ""}` : "CPU"}`;
   return workerName(l.worker_id);
 }
+
+/** #65a: the text-to-speech engines per language (the API's `ENGINE_LANGUAGES`); English defaults to Paradee. */
+export const TTS_LANG_DEFAULT_ENGINE: Record<string, "paradee" | "lfm3"> = { en: "paradee", ar: "lfm3" };
+export const ttsDefaultEngine = (lang: string) => TTS_LANG_DEFAULT_ENGINE[lang] ?? "paradee";
+
+/** #65b: an engine's voices that speak `lang` (a voice without its own `languages` speaks the engine's). */
+export function voicesFor(row: Pick<VoiceModelRow, "voices" | "languages"> | null | undefined, lang: string): VoiceInfo[] {
+  if (!row) return [];
+  return row.voices.filter((v) => (v.languages?.length ? v.languages : row.languages).includes(lang));
+}
+
+/**
+ * #65b: that language's default voice, the API's `language_default` rule: the engine default if it speaks the
+ * language, else the language's first voice (`en_female` is not flagged `default` by the API).
+ */
+export function languageDefault(row: Pick<VoiceModelRow, "voices" | "languages"> | null | undefined, lang: string): string | null {
+  const vs = voicesFor(row, lang);
+  return (vs.find((v) => v.default) ?? vs[0])?.name ?? null;
+}
+
+/** "English only" / "Arabic only" for one language, else every language: "Arabic and English" (#65, DR-1). */
+export function languagesTag(langs: string[]): string {
+  if (langs.length === 1) return `${langLabel(langs[0])} only`;
+  const ls = langs.map(langLabel);
+  return ls.length > 1 ? `${ls.slice(0, -1).join(", ")} and ${ls[ls.length - 1]}` : "";
+}
+
+/** `3300` MB → "3.3" (GB, the GPU memory a voice uses; never the disk size). */
+export const gbOf = (mb: number | null | undefined) => (mb ? (mb / 1000).toFixed(1) : null);
 
 export type Tone = "ok" | "idle" | "bad" | "warn";
 export interface StatusView {

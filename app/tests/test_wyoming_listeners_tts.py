@@ -97,7 +97,7 @@ async def test_manager_serves_tts_rows_with_the_tts_server(manager_for, db):
     info = await describe(TEST_FROM + 6)
     assert info.tts[0].name == "Speak AR" and [v.name for v in info.tts[0].voices] == ["ar_female", "ar_male"]
     assert {p["key"]: p["available"] for p in m.presets()} == {"assist_en": True, "assist_ar": True,
-                                                                "speak_en": True, "speak_en_lfm3": False,
+                                                                "speak_en": True, "speak_en_lfm3": True,
                                                                 "speak_ar": True}
 
 

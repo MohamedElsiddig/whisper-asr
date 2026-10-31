@@ -64,7 +64,8 @@ sys.exit(0 if ok else 1)' || FAILS=$((FAILS + 1))
 api "$URL/api/wyoming" | py 'import json,sys
 p={x["key"]: x for x in json.load(sys.stdin).get("presets", [])}
 e=p.get("speak_en_lfm3") or {}
-# gated until the console form ships (LFM3_EN_PRESET_READY): available=False with reason console_update_pending
+# #65 shipped the console form (LFM3_EN_PRESET_READY = True): available=True, reason None; an app built before it
+# still says False / console_update_pending, which is accepted so the script runs against either build
 gate=(e.get("available"), e.get("reason")) in ((True, None), (False, "console_update_pending"))
 ok=gate and (e.get("name"), e.get("port"), e.get("language"), e.get("engine"), e.get("voice")) == ("Speak EN (LFM3)", 10315, "en", "lfm3", "en_female")
 en=p.get("speak_en") or {}

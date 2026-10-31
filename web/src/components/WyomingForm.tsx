@@ -7,7 +7,7 @@
 import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { VoiceInfo, VoiceModelRow, WorkerInfo, WyKind, WyListener, WyListenerBody, WyOverview } from "../api/types";
-import { engineLabel, errInfo, freePort, isIpOrCidr, isLan, nameError, portError, portHint, serverFieldError, UTMOS, voiceAccent, voiceShort } from "../lib/wyoming";
+import { errInfo, freePort, gbOf, isIpOrCidr, isLan, languageDefault, nameError, portError, portHint, serverFieldError, ttsDefaultEngine, UTMOS, voiceAccent, voicesFor, voiceShort } from "../lib/wyoming";
 
 export interface FormSeed {
   type: WyKind;
@@ -16,6 +16,8 @@ export interface FormSeed {
   language: string;
   model?: string | null;
   voice?: string | null;
+  /** #65a: a preset's engine (`speak_en_lfm3` is English LFM3-Audio); without it the language default is used. */
+  engine?: string | null;
 }
 
 /** W5: the backend accepts aliases; compare on one spelling. `null` stays null (the default model). */
@@ -127,11 +129,15 @@ export function useSamplePlayer(): Player {
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
-/** 60c option A (owner, 30 Oct): one card per voice, each with its own Play. */
-export function VoiceCards({ model, voices, value, onChange, sample, canPlay, playHint, name }: { model: string; voices: VoiceInfo[]; value: string | null; onChange: (v: string) => void; sample: string; canPlay: boolean; playHint: string; name: string }) {
+/**
+ * 60c option A (owner, 30 Oct): one card per voice, each with its own Play. #65b: `voices` are already the engine's
+ * voices for the listener's language and `defaultName` is that language's default (tagged and chosen when unset).
+ */
+export function VoiceCards({ model, voices, value, onChange, sample, canPlay, playHint, name, defaultName, madeOn = "this machine" }: { model: string; voices: VoiceInfo[]; value: string | null; onChange: (v: string) => void; sample: string; canPlay: boolean; playHint: string; name: string; defaultName?: string | null; madeOn?: string }) {
   const pl = useSamplePlayer();
   const uid = useId();
-  const chosen = value ?? voices.find((v) => v.default)?.name ?? voices[0]?.name ?? null;
+  const def = defaultName ?? voices.find((v) => v.default)?.name ?? voices[0]?.name ?? null;
+  const chosen = value && voices.some((v) => v.name === value) ? value : def;
   return (
     <div className="fl ha-wide">
       <span id={`${uid}-vl`}>Default voice <small>· Home Assistant can pick another of the {voices.length}</small></span>
@@ -148,7 +154,7 @@ export function VoiceCards({ model, voices, value, onChange, sample, canPlay, pl
                 <input type="radio" name={name} checked={on} onChange={() => onChange(v.name)} />
                 <b>
                   {short}
-                  {v.default && <span className="tag tts-def">default</span>}
+                  {v.name === def && <span className="tag tts-def">default</span>}
                 </b>
                 <span className="tts-acc">{voiceAccent(v)}</span>
                 <span className="tts-mos">
@@ -193,7 +199,7 @@ export function VoiceCards({ model, voices, value, onChange, sample, canPlay, pl
         })}
       </div>
       <span className="tts-sample">
-        {canPlay ? <>Plays: <q>{sample}</q> · made on this machine, nothing is sent out.</> : playHint}
+        {canPlay ? <>Plays: <q>{sample}</q> · made on {madeOn}, nothing is sent out.</> : playHint}
       </span>
     </div>
   );
@@ -238,6 +244,10 @@ export function ListenerForm({
   const shownModel = normModel(model) ?? "turbo";
   const [worker, setWorker] = useState<string>(editing?.worker_id ?? "");
   const [voice, setVoice] = useState<string | null>(init?.voice ?? null);
+  // #65a: the text-to-speech engine comes from the listener or the preset, else the language default (en → Paradee).
+  const [ttsEngine, setTtsEngine] = useState<string>(
+    (editing ? (editing.type === "tts" ? editing.engine : null) : seed?.type === "tts" ? seed.engine : null) ?? ttsDefaultEngine(init?.language ?? "en"),
+  );
   const [allow, setAllow] = useState<string[]>(editing?.allow ?? []);
   const [allowIn, setAllowIn] = useState("");
   const [any, setAny] = useState(editing?.allow_any ?? false);
@@ -258,24 +268,55 @@ export function ListenerForm({
   }, [focus]);
 
   const tts = kind === "tts";
-  const engine = tts ? (lang === "ar" ? "lfm3" : "paradee") : "whisper";
-  const vrow = tts ? voices?.models.find((m) => m.engine === engine) ?? null : null;
-  const arVoiceOff = !!voices && (voices.models.find((m) => m.engine === "lfm3")?.state === "unavailable");
+  const engine = tts ? ttsEngine : "whisper";
+  const rowOf = (e: string) => voices?.models.find((m) => m.engine === e) ?? null;
+  const vrow = tts ? rowOf(engine) : null;
+  const lfmRow = rowOf("lfm3");
+  const lfmEng = ov.engines?.tts?.lfm3;
+  const arVoiceOff = !!voices && (lfmEng?.available === false || lfmRow?.state === "unavailable");   // same rule as the LFM3 card
+  // #65a (owner Q1): where LFM3-Audio can't run (this Mac) its English card is greyed with the reason, not hidden.
+  const lfmOff = lfmEng?.available === false || lfmRow?.state === "unavailable";
+  // #65b: only the chosen engine's voices that speak the listener's language; "default" = that language's default.
+  const vlist = voicesFor(vrow, lang);
+  const vdefault = languageDefault(vrow, lang);
+  const chosenVoice = voice && vlist.some((v) => v.name === voice) ? voice : vdefault;
+  /** #65a/65e: the GPU worker LFM3-Audio runs on (the listener's own, else the one the overview names). */
+  const lfmWorkerId = (editing?.engine === "lfm3" ? editing.worker_id : null) ?? lfmEng?.worker_id ?? null;
+  const gpuName =
+    (lfmWorkerId ? workers.find((w) => w.id === lfmWorkerId)?.name : null) ?? (lfmRow?.host && lfmRow.host !== "app" ? lfmRow.host : null) ?? "the GPU worker";
+  const lfmGb = gbOf(lfmRow?.vram_mb ?? lfmEng?.vram_mb);
   const lanBind = isLan(ov.bind);
   const enabledWorkers = workers.filter((w) => w.enabled);
 
   const setLanguage = (l: string) => {
+    if (l === lang) return;
     setLang(l);
-    setVoice(null);
+    // #65a (owner Q2): English → Arabic is LFM3-Audio (the only one), Arabic → English goes back to Paradee; the voice
+    // becomes that language's default, sent explicitly so a PATCH never keeps a voice the new language can't speak.
+    if (tts) {
+      const e = ttsDefaultEngine(l);
+      setTtsEngine(e);
+      setVoice(languageDefault(rowOf(e), l));
+    } else setVoice(null);
     // 56e: Arabic → Large-v3 (best for Arabic); English-only engines are never selectable for Arabic.
     if (!tts && !editing) setModel(l === "ar" ? "large-v3" : "turbo");
   };
   const setKindTo = (k: WyKind) => {
     setKind(k);
     setVoice(null);
-    if (k === "tts" && lang === "ar" && arVoiceOff) setLang("en");
+    const nl = k === "tts" && lang === "ar" && arVoiceOff ? "en" : lang;
+    if (nl !== lang) setLang(nl);
+    if (k === "tts") setTtsEngine(ttsDefaultEngine(nl));
     if (!editing && !name.trim()) setName("");
     if (!editing && !port.trim()) setPort(String(freePort(ctx)));
+  };
+
+  /** #65a/65b: another engine → its default voice for the language. */
+  const setEngineTo = (e: string) => {
+    if (e === ttsEngine) return;
+    setTtsEngine(e);
+    setVoice(languageDefault(rowOf(e), lang));
+    setErrs((x) => ({ ...x, voice: undefined, form: undefined }));
   };
 
   const addAllow = () => {
@@ -306,7 +347,8 @@ export function ListenerForm({
       engine,
       allow: pendingAllow,
       allow_any: any,
-      ...(tts ? { voice } : { model, worker_id: worker || null, vocabulary: vocab, keep_in_history: hist }),
+      // #65b: a voice the engine can't speak in this language is never sent (it would be 422 bad_voice).
+      ...(tts ? { voice: voice != null && vrow && !vlist.some((v) => v.name === voice) ? vdefault : voice } : { model, worker_id: worker || null, vocabulary: vocab, keep_in_history: hist }),
     };
     let body: WyListenerBody = full;
     if (editing) {
@@ -317,7 +359,11 @@ export function ListenerForm({
       }
       // W5: aliases ("large-v3-turbo" = "turbo") and an untouched null default are not a change.
       if ("model" in body && normModel(editing.model) === normModel(model)) delete body.model;
-      if (body.engine === undefined && body.voice === undefined && editing.voice === voice) delete body.voice;
+      // #65a: a new engine or language is always sent with its engine and an explicit voice.
+      if (tts && (body.engine !== undefined || body.language !== undefined)) {
+        body.engine = engine;
+        body.voice = chosenVoice;
+      }
     } else body = { type: kind, ...full };
     setBusy(true);
     try {
@@ -373,11 +419,20 @@ export function ListenerForm({
       </label>
     );
   };
-  const sizeMb = vrow?.size_bytes ? `${(vrow.size_bytes / 1e6).toFixed(2)} MB` : null;
+  // #65a: a GPU engine shows the GPU memory it uses (vram_mb), never its disk size.
+  const sizeMb = vrow?.runs_on !== "gpu" && vrow?.size_bytes ? `${(vrow.size_bytes / 1e6).toFixed(2)} MB` : null;
   const vstate = vrow?.state;
+  const pctOf = (r: typeof vrow) => (r?.download?.total ? Math.min(100, Math.round((r.download.bytes / r.download.total) * 100)) : null);
+  const vpct = pctOf(vrow);
+  // #65c: LFM3-Audio not downloaded / downloading stays selectable; the button only opens Voices (never downloads).
+  const lfmMissing = lfmRow?.state === "absent" || lfmRow?.state === "downloading";
+  const lfmPct = pctOf(lfmRow);
+  const lfmMissingText = lfmRow?.state === "downloading" ? `Downloading${lfmPct != null ? ` · ${lfmPct} %` : ""}` : "Not downloaded yet";
+  const vMissing = engine === "lfm3" && lfmMissing;
+  const lfmUse = `Uses ${lfmGb ? `about ${lfmGb} GB of ` : ""}${gpuName}'s GPU, shared with Whisper`;
   const vstateDot =
     vstate === "present" ? <span className="wsdot ok"><span className="dot" />installed</span>
-    : vstate === "downloading" ? <span className="wsdot warn"><span className="dot" />downloading</span>
+    : vstate === "downloading" ? <span className="wsdot warn"><span className="dot" />downloading{vpct != null ? ` · ${vpct} %` : ""}</span>
     : vstate === "unavailable" ? <span className="wsdot bad"><span className="dot" />not available here</span>
     : vstate ? <span className="wsdot off"><span className="dot" />not downloaded</span>
     : null;
@@ -424,22 +479,44 @@ export function ListenerForm({
       {tts ? (
         <>
           <div className="fl ha-wide">
-            <span>Engine</span>
+            <span id={`${uid}-tel`}>Engine</span>
+            {!ar && (
+              <div className="ha-eng tts-ech" role="radiogroup" aria-labelledby={`${uid}-tel`}>
+                <label className={engine === "paradee" ? "on" : ""}>
+                  <input type="radio" name={`${uid}-teng`} checked={engine === "paradee"} onChange={() => setEngineTo("paradee")} />
+                  <b>Paradee{" "}<span className="tag">default</span></b>
+                  <span className="ha-d">About 15× faster · uses no GPU memory</span>
+                </label>
+                <label className={`${engine === "lfm3" && !lfmOff ? "on" : ""}${lfmOff ? " off" : ""}`}>
+                  <input type="radio" name={`${uid}-teng`} checked={engine === "lfm3"} disabled={lfmOff} onChange={() => setEngineTo("lfm3")} />
+                  <b>LFM3-Audio</b>
+                  <span className="ha-d">{lfmOff ? "Runs on the Linux GPU worker — not available here" : lfmUse}</span>
+                  {!lfmOff && lfmMissing && <span className="ha-d amb">{lfmMissingText}</span>}
+                </label>
+              </div>
+            )}
             <div className="tts-eng">
-              <b>{engineLabel({ type: "tts", engine, model: null })}</b>
-              <span>
-                {engine === "lfm3" ? "Arabic · the GPU worker" : "English · this machine's CPU"}
-                {sizeMb ? ` · ${sizeMb}` : vrow?.vram_mb ? ` · about ${(vrow.vram_mb / 1000).toFixed(1)} GB of GPU memory` : ""}
-              </span>
+              {engine === "lfm3" ? (
+                <span><b>LFM3-Audio</b> · {ar ? `Arabic · ${gpuName}'s GPU${lfmGb ? ` · about ${lfmGb} GB` : ""}` : `on ${gpuName}'s GPU`}</span>
+              ) : (
+                <span><b>Paradee</b> · this machine's CPU{sizeMb ? ` · ${sizeMb}` : ""}</span>
+              )}
               {vstateDot}
-              <button type="button" className="btn sm ghost tts-open" onClick={openModels}>Open Workers &amp; models</button>
+              <button type="button" className="btn sm ghost tts-open" onClick={openModels}>{vMissing ? "Download in Voices" : "Open Workers & models"}</button>
             </div>
+            {vMissing && (
+              <span className="tts-hint">
+                {vrow?.state === "downloading" ? `Downloading on ${gpuName}. You can save now; it speaks once the download finishes.` : "Nothing downloads by itself. You can save now; it speaks once LFM3-Audio is downloaded."}
+              </span>
+            )}
           </div>
-          {vrow && vrow.voices.length > 0 ? (
+          {vrow && vlist.length > 0 ? (
             <VoiceCards
               model={vrow.id}
-              voices={vrow.voices}
-              value={voice}
+              voices={vlist}
+              defaultName={vdefault}
+              madeOn={engine === "lfm3" ? gpuName : "this machine"}
+              value={chosenVoice}
               onChange={(v) => setVoice(v)}
               sample={(ar ? voices?.sample.ar : voices?.sample.en) ?? ""}
               canPlay={vrow.state === "present"}

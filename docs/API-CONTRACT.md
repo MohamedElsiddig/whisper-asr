@@ -2446,10 +2446,10 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   `af_heart` (model `paradee-8m-v1.2`) · `speak_en_lfm3` "Speak EN (LFM3)" tts :10315 en `lfm3` voice `en_female`
   (model `lfm3-audio-2b-q8`; DR-1, 30 Oct) · `speak_ar` tts :10316 ar `lfm3` voice `ar_female` (model
   `lfm3-audio-2b-q8`), in that order. `available` = the engine exists in this build and the preset is not gated;
-  `reason` = null, or `console_update_pending` — **`speak_en_lfm3` is gated** (`available: false`) until the
-  console's listener form can save an English LFM3 listener (one flag, `wyoming_listeners.LFM3_EN_PRESET_READY`,
-  flipped by that frontend stage). The gate only hides the preset: the API accepts such a listener and stored ones
-  are unaffected.
+  `reason` = null, or `console_update_pending` for a gated preset. **`speak_en_lfm3` is available** (`available:
+  true, reason: null`) since #65 (30 Oct): the console's listener form takes the engine from the preset or row and
+  offers Paradee / LFM3-Audio for English. The gate is still one flag (`wyoming_listeners.LFM3_EN_PRESET_READY`,
+  now `True`); it only ever hid the preset: the API accepts such a listener and stored ones are unaffected.
   Nothing is seeded, enabled or downloaded; a preset is just a filled-in POST (the allowlist rules apply on save).
 - **`ListenerBody`** `{type?, name?, enabled?, port?, language?, engine?, model?, worker_id?, fallback_model?,
   voice?, allow?, allow_any?, keep_in_history?, vocabulary?}`. Create defaults: `type stt`, `enabled true`,

@@ -1305,6 +1305,8 @@ export interface WyPreset {
   model: string | null;
   voice: string | null;
   available: boolean;
+  /** null, or `console_update_pending` for a preset the console could not save yet (DR-1 gate, lifted by #65). */
+  reason?: string | null;
 }
 
 export interface WyTtsEngines {

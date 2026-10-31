@@ -555,9 +555,14 @@ def test_create_voice_decides_language_but_patch_voice_does_not(store):
             store.create(tts_body(name=f"x{voice}", port=TEST_FROM + 7, engine="lfm3", voice=voice))
 
 
-async def test_gated_preset_is_listed_unavailable_but_the_api_still_saves_it(tts_settings):
+async def test_gated_preset_is_listed_unavailable_but_the_api_still_saves_it(tts_settings, monkeypatch):
+    # #65 opened the gate (LFM3_EN_PRESET_READY = True); the gate itself is still one flag and only hides the preset
+    import whisper_app.wyoming_listeners as wl
     tts = Worker2()
     async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(tts)) as h:
+        ov = (await h.client.get("/api/wyoming")).json()
+        assert all(q["available"] is True and q["reason"] is None for q in ov["presets"])
+        monkeypatch.setattr(wl, "LFM3_EN_PRESET_READY", False)
         ov = (await h.client.get("/api/wyoming")).json()
         p = next(q for q in ov["presets"] if q["key"] == "speak_en_lfm3")
         others = [q for q in ov["presets"] if q["key"] != "speak_en_lfm3"]

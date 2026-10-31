@@ -8,7 +8,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { VoiceModelRow } from "../api/types";
 import { fmtProgressBytes } from "../lib/format";
-import { errInfo, voiceShort } from "../lib/wyoming";
+import { errInfo, languagesTag, voiceShort } from "../lib/wyoming";
 
 const size = (b: number | null) => (b == null ? "–" : b < 1e9 ? `${(b / 1e6).toFixed(2)} MB` : `${(b / 1e9).toFixed(1)} GB`);
 const SPEED: Record<string, string> = {
@@ -131,7 +131,7 @@ function VoiceRow({ m, onChange, anyDownloading }: { m: VoiceModelRow; onChange:
       <div className="mid">
         <code>{m.id}</code>
         <span className="mnm">{m.label}</span>
-        <span className="ktag tts-lang">{m.languages.includes("ar") ? "Arabic only" : "English only"}</span>
+        <span className="ktag tts-lang">{languagesTag(m.languages)}</span>
       </div>
       <span className="msz">{size(m.size_bytes)}</span>
       <span className="mspd">

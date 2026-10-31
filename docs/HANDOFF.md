@@ -2803,8 +2803,8 @@ Arabic'` → `wyoming: N LFM3 listener(s) stored as English before DR-1 set back
 the deploy → `[]`. Rows with an `en_*` voice are real English LFM3 listeners and are not changed.
 Check: `bash qa/laptop/verify-dr1.sh` (+ `QA_PASSWORD=…`; `KEEP=1` keeps the listener as "Speak EN (LFM3)" for Home
 Assistant). Expected with LFM3 on the worker: `lfm3 row voices=ar_female,ar_male,en_female,en_male languages=['ar',
-en']`, `preset speak_en_lfm3 port=10315 voice=en_female available=False reason=console_update_pending` (True/None
-once the form ships), `Speak EN stays Paradee on 10314`, `INFO
+en']`, `preset speak_en_lfm3 port=10315 voice=en_female available=True reason=None` (#65 shipped the console form;
+`False/console_update_pending` only on an app built before it), `Speak EN stays Paradee on 10314`, `INFO
 before: …`, `listener lfm3/en on 10315 listening voice=en_female` (or `existing listener on 10315 is lfm3/en and listening`), `info
 on 10315: voices=en_female,en_male`, `voice en_female: audio_sec>0.3`, `voice en_male: audio_sec>0.3`, `voice
 ar_male: …` (falls back to the listener's default), `ring (this run) voices=[('en_female', 'ha'), ('en_male', 'ha'),
@@ -3017,6 +3017,11 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### Owner — Home Assistant on our app (30 Oct, owner-verified)
+- HA's existing Wyoming entries now point at the laptop app: speech-to-text (faster-whisper STT, Parakeetv2 entries)
+  and Paradee EN TTS connect; **Speak AR (LFM3) on 10201 added by the owner — "now working fine"**. The old Pi
+  Paradee stays for now (separate host, no port clash); the owner retires it later.
+
 ### DR-1 — LFM3 English voices + "Speak EN (LFM3)" preset + the no-download rule (2026-10-30, BUILT, API side, awaiting QA + review; not committed)
 - **Voices:** `tts_lfm3.VOICES` + `VOICE_MAP` gain `en_female` (English default) / `en_male` → worker `female`/`male`
   with `lang: en` (the worker already accepts `voice male|female`, `lang en|ar`: `worker/cuda/ttsmodels.py`). Arabic
@@ -3032,8 +3037,8 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
   **QA-DR1-1 (fixed):** `ListenerStore` runs a one-time, idempotent migration when it opens: LFM3 rows with
   `language='en'` and no voice or an `ar_*` voice (stored by an older build with the column default) go back to `ar`,
   logged once with the count; `en_*` rows are untouched.
-  **Gated** (review, 30 Oct): listed with `available: false, reason: "console_update_pending"` until the form ships —
-  the frontend stage flips `wyoming_listeners.LFM3_EN_PRESET_READY`. A create with `engine: lfm3` + an `en_*` voice
+  **Gate lifted by #65** (30 Oct): was listed with `available: false, reason: "console_update_pending"` until the
+  console form shipped; `wyoming_listeners.LFM3_EN_PRESET_READY = True` now lists it `available: true, reason: null`. A create with `engine: lfm3` + an `en_*` voice
   and no language becomes English.
 - **Sample:** `/api/tts/sample` speaks the fixed sentence in the voice's language (`en_female` → English).
 - **No download unless asked (owner rule):** locked by `app/tests/test_tts_no_auto_download.py` (startup, restart with

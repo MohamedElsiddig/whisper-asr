@@ -3632,3 +3632,8 @@ table.dt td.muted { color: var(--muted); }
   .ha .lmp-pfoot table.dt.lmp-rq td[data-l]:before{content:attr(data-l) " ";color:var(--muted);font-family:var(--sans)}
   .ha .lmp-pfoot table.dt.lmp-rq td.lmp-res{flex-basis:100%}
 }
+
+/* #65a/65c (approved 2026-10-30): the English text-to-speech engine cards above the status line. */
+.ha .ha-eng.tts-ech{margin-bottom:8px}
+.ha .ha-eng .ha-d.amb{color:var(--amber);font-weight:600}
+.ha .tts-hint{display:block;margin-top:6px;font-size:12px;color:var(--muted)}

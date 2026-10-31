@@ -105,10 +105,10 @@ PRESETS = (
     {"key": "speak_ar", "type": "tts", "name": "Speak AR", "port": 10316, "language": "ar", "engine": "lfm3",
      "model": LFM3_MODEL, "voice": "ar_female"},
 )
-# DR-1 gate: the console's listener form cannot save an English LFM3 listener yet (it picks the engine from the
-# language), so `speak_en_lfm3` is listed with `available: false, reason: "console_update_pending"`. The frontend
-# stage that ships the form flips this to True. Stored listeners and the API itself are not affected.
-LFM3_EN_PRESET_READY = False
+# DR-1 gate: while the console's listener form could not save an English LFM3 listener (it picked the engine from
+# the language), `speak_en_lfm3` was listed with `available: false, reason: "console_update_pending"`. #65 (30 Oct)
+# shipped the form's engine choice, so the gate is open. Stored listeners and the API itself were never affected.
+LFM3_EN_PRESET_READY = True
 PRESET_PENDING = "console_update_pending"
 
 

@@ -104,11 +104,13 @@ def test_an_unknown_voice_does_not_pick_a_language(store):
 async def test_the_preset_gate_is_one_flag(manager_for, db, monkeypatch):
     m = await manager_for(engines=engines())
     by = {p["key"]: p for p in m.presets()}
+    # #65 shipped the console form: the gate is open by default
+    assert wl.LFM3_EN_PRESET_READY is True
+    assert all(p["available"] and p["reason"] is None for p in by.values())
+    monkeypatch.setattr(wl, "LFM3_EN_PRESET_READY", False)
+    by = {p["key"]: p for p in m.presets()}
     assert (by["speak_en_lfm3"]["available"], by["speak_en_lfm3"]["reason"]) == (False, "console_update_pending")
     assert all(p["available"] and p["reason"] is None for k, p in by.items() if k != "speak_en_lfm3")
-    monkeypatch.setattr(wl, "LFM3_EN_PRESET_READY", True)
-    by = {p["key"]: p for p in m.presets()}
-    assert (by["speak_en_lfm3"]["available"], by["speak_en_lfm3"]["reason"]) == (True, None)
 
 
 def test_the_gate_does_not_touch_stored_listeners(store):
@@ -289,7 +291,7 @@ async def test_preset_listener_through_the_api_speaks_english(tts_settings):
     async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(tts)) as h:
         ov = (await h.client.get("/api/wyoming")).json()
         p = next(q for q in ov["presets"] if q["key"] == "speak_en_lfm3")
-        assert (p["available"], p["reason"], p["port"]) == (False, "console_update_pending", 10315)   # gated
+        assert (p["available"], p["reason"], p["port"]) == (True, None, 10315)   # #65: no longer gated
         body = {k: p[k] for k in ("type", "name", "language", "engine", "voice")}
         r = await h.client.post("/api/wyoming/listeners", json={**body, "port": FROM + 5})
         assert r.status_code == 201, r.text
