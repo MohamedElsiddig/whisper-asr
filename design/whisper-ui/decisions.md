@@ -869,3 +869,23 @@ CURRENT = the deployed built form/rows; the LFM3 row, DR-1 preset and listeners 
 
 Recommended order: 65a → 65b → 65c → 65e (65d confirm only). Open: (1) greyed vs hidden LFM3 card on the Mac; (2) Arabic → English returns to Paradee; (3) 65e yes/no.
 | 64q | **Proxy card build deviations** (owner, 30 Oct, "as recommended"): (1) Edit on the Allowed row — yes, Allow any via the confirm; (2) LM Studio's model list loads on Test, not on open — yes; (3) choosing Always use runs a local Test — yes; (4) red "any address" strip + Limit to Home Assistant (must really limit) — yes; (5) Mac note under Allowed — **dropped** (duplicate of Network access); (6) source warning without the provider name — yes for now. | S | **approved 2026-10-30** | Owner: "as recommended". |
+
+## #66 — The LM Studio proxy serves as LM Studio (native API, embeddings, stored responses) — **approved 2026-10-31** (owner: "yes approved for the design"; 66d = A, 66e = A, the recommendations)
+
+Design only: nothing is built or committed. Owner, 31 Oct: "expose /api/v1/chat and all other LM Studio endpoints so it can serve as LM Studio". The backend plan is in `docs/HANDOFF.md` ("make the proxy serve **as** LM Studio").
+
+- Spec: `mockups/p66-proxy-serve-lmstudio.md`
+- Sheet: `mockups/p66-proxy-serve-lmstudio.html`
+- Prototype: `changes/66-proxy-serves-lmstudio.js`
+- Captures: `review-out/p66-proxy-serve-lmstudio/`, from `tools/p66-review.cjs`. It is read-only against :8010: GET /api/lm-proxy is frozen once, with addresses replaced by placeholders 192.168.1.50 / .6x, and the sample requests are marked **[sample]**.
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 66a | **Header**: `LM Studio proxy` · `serves as LM Studio for Home Assistant and other apps` (was `Conversation proxy (LM Studio)` · `for Home Assistant's Local LLMs`). `66a-*` | S | **yes** (31 Oct) | |
+| 66b | **`Serves` row replaces `Passed through`**: ✓ Forwarded `Everything LM Studio answers — OpenAI-compatible (/v1/…), Anthropic Messages and LM Studio's own API (/api/v1/chat, /api/v0/…), including any read.` · ⬭ With Manage models `Loading, unloading and downloading models — only while Manage models is on.` · ✕ Never `Deleting anything, stored responses too, and changing LM Studio's settings.` · closed disclosure `Show every route (19)` with a grouped table (Chat and text · Stored responses · Looking things up · Managing models · Never). `66b-*`, `66b-open-*` | M | **yes** (31 Oct) | |
+| 66c | **The switch covers download**: `Manage models` · `Let callers load, unload and download models` · `Off: these are refused. A download uses disk space on LM Studio's machine. Nothing is unloaded mid-answer.` Same `allow_load`; no new switch. `66c-*` | S | **yes** (31 Oct) | |
+| 66d | **Owner choice — stored responses**: **A (recommended, chosen)** read + stop forwarded, delete blocked · **B** delete forwarded too. `66d-*` (A left, B right) | — | **yes** (31 Oct) | |
+| 66e | **Owner choice — LM Studio reads**: **A (recommended, chosen)** every GET under /api/v0/ and /api/v1/ (includes reads LM Studio adds later) · **B** a fixed list only (models, details, download progress; others "not found"). `66e-*` (A left, B right) | — | **yes** (31 Oct) | |
+| 66f | **Footer + request names**: `Other apps  http://<host>:10320  Copy` + `Point any LM Studio or OpenAI client here (OpenAI clients add /v1). Same API key.`; Recent requests name the new routes (LM Studio chat, Embeddings, Download model, Model info… instead of `Other`); `Refused · Manage models is off`. `66f-*` | S | **yes** (31 Oct) | |
+
+Recommended order: 66b → 66c → 66a → 66f. Answer 66d and 66e first, because they set the words in 66b. The overview is in `66-all-*`.
