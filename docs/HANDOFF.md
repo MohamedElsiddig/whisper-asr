@@ -3025,6 +3025,41 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### ⏸ PAUSED 31 Oct (owner: token limit) — what is pending, in order. Resume here.
+**Live + pushed today:** #65 voice-engine choice (Speak EN (LFM3) on), ports from 10200, LM Studio proxy card,
+DR-1 LFM3 English voices, HA screens, network switch + proxy. Laptop: listeners on 10200/10201/10300/10302, all four
+Wyoming services added in HA, DR-3 GPU handover + BUG-7/8 fixed.
+
+**Mac — next, in the owner's order (31 Oct: "finish the voice engine and unload when idle, then the Arabic thing"):**
+1. **MI — Unload when idle per model (#64n–p, approved).** Backend was half-built when paused: the CUDA worker side
+   (`worker/cuda/idletimers.py`, `server.py` POST /config per-kind timers, persistence, /health per kind, tests
+   `worker/cuda/tests/test_idle_timers.py`) is **uncommitted in the Mac working tree** (copy: `qa/wip/`, git-ignored).
+   Still to do: Mac native worker (`worker/worker.py`) timers; app API `GET/PUT /api/workers/{id}/idle`; check every
+   LM Studio path (clean-up, translate, dictation, proxy) frees an idle LFM3 (DR-3 covers the proxy); then the
+   frontend (#64n–p), QA, review, commit, deploy; laptop RV (worker --force-recreate, set timers).
+2. **Arabic voice engine (owner, 31 Oct): NOT parked; skip LFM3-Omni and every LiquidAI/LFM3 model.** Research a
+   clearly better Arabic engine → `docs/ARABIC-TTS-EVAL.md` (candidates, license, CPU/GPU + VRAM on 8 GB, speed,
+   Arabic quality evidence, diacritizer needs, how it plugs in, image growth) → shortlist 2–3 → laptop generates the
+   same 10 Arabic sentences per engine → owner blind A/B vs LFM3. No download before the owner picks. (Research had
+   just started when paused — nothing written yet.)
+3. Review the laptop's **BUG-8** fix (chat model kept 5 s after an answer).
+4. **Proxy refinements** handed over by the laptop (per-instance refcount, no-model bodies, option B).
+5. **Serve as LM Studio**: expose `/api/v1/chat` and LM Studio's other endpoints through the proxy.
+6. **P11 Parakeet routing + screens** (#64i–m, #57a–k approved).
+7. Later: DR-2 Ollama upstream; a design for the network "fell back to only this machine" line (W3 of MU56).
+8. Housekeeping: `design/whisper-ui/tools/qa-gs7-phone-overflow.cjs` (old, untracked) — commit or delete.
+
+**Laptop — waiting:** RV-DR1 (`verify-dr1.sh`, expect `speak_en_lfm3 available=True`) on b33e9c5+; then the MI check
+once it lands; then the Arabic shortlist samples; then Parakeet.
+
+**Owner:** optional full HA chat test through the proxy (:10320); try choosing LFM3 for English in a listener;
+later the Arabic blind listening test.
+
+### Owner, 31 Oct — Arabic voice: not parked, LFM3-Omni skipped
+"We won't park the Arabic for now till the Mac agent finds a better one; skip the LFM3-Omni." The Mac researches a
+clearly better Arabic engine (no LiquidAI/LFM3 models) → `docs/ARABIC-TTS-EVAL.md`; nothing is downloaded until
+the owner picks from a shortlist + listening test.
+
 ### Owner — Home Assistant on our app (30 Oct, owner-verified)
 - HA's existing Wyoming entries now point at the laptop app: speech-to-text (faster-whisper STT, Parakeetv2 entries)
   and Paradee EN TTS connect; **Speak AR (LFM3) on 10201 added by the owner — "now working fine"**. The old Pi
