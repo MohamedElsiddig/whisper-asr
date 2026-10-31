@@ -7,9 +7,9 @@ Mac's LM Studio). When the two are on different machines nothing we unload helps
 nothing and says why.
 
 The owner's policy (`gpu_share_policy`): **off** (unload nothing; #54 still loads and unloads *our* LM Studio
-instance), **smart** (default: only when the next task does not fit, free in order our Whisper → idle LM Studio
-instances we loaded → idle instances on the may-unload list), **always** (before a text task: release every
-Whisper model, which is the old `unload_whisper: true`).
+instance), **smart** (default: only when the next task does not fit, free in order the worker's idle voice model →
+our Whisper → idle LM Studio instances we loaded → idle instances on the may-unload list), **always** (before a text
+task: release the idle voice model and every Whisper model, which is the old `unload_whisper: true`).
 
 Guards, in every policy: an LM Studio instance this app is talking to (`in_flight > 0`) is never evicted; an
 instance loaded by someone else is never evicted unless its model is on `gpu_share_may_unload` (empty by default
@@ -49,7 +49,7 @@ from urllib.parse import urlparse
 
 from .ids import now_iso
 from .lmstudio import LmStudioClient, LmStudioError, LmStudioUnsupported, api_root, is_loaded, loaded_instances, netloc
-from .worker_client import WorkerBusy
+from .worker_client import WorkerBusy, WorkerTtsError, idle_block
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +106,16 @@ class Whisper:
 
 
 @dataclass
+class TtsChild:
+    """MI (#64o): the worker's voice model (the LFM3-Audio `llama-server` child) while it is loaded. The worker
+    stops an idle one itself before Whisper loads; before a text task the app asks it to (`if_idle`)."""
+    id: str
+    mb: int | None
+    speaking: bool = False
+    loaded_at: float = 0.0
+
+
+@dataclass
 class LmInstance:
     key: str
     instance_id: str
@@ -126,6 +136,7 @@ class MemorySnapshot:
     worker_busy: bool = False
     lm_rows: list[dict] | None = None   # LM Studio's own list, reused by #54 so it is read once per decision
     lm_error: Exception | None = None
+    tts: TtsChild | None = None         # MI: the worker's loaded voice model (None = not loaded / no TTS)
 
 
 @dataclass(frozen=True)
@@ -138,7 +149,7 @@ class Need:
 
 @dataclass(frozen=True)
 class Unload:
-    target: str                    # whisper | lm
+    target: str                    # whisper | lm | tts
     model: str
     mb: int | None
     who: str                       # ours | lmstudio
@@ -234,6 +245,9 @@ def _candidates(snap: MemorySnapshot, need: Need, allow: set[str]) -> list[tuple
     """Everything that could be unloaded for `need`, in the plan's order, each with the object it came from."""
     out: list[tuple[Unload, object]] = []
     if need.kind == "text":
+        if snap.tts is not None:                                # MI (#64o): the idle voice model goes first
+            t = snap.tts
+            out.append((Unload("tts", t.id, t.mb, "ours", name="voice model"), t))
         for w in snap.whisper:
             out.append((Unload("whisper", w.id, w.mb, "ours", blanket=w.blanket, name=w.name,
                                reload_ms=w.reload_ms), w))
@@ -247,7 +261,10 @@ def _candidates(snap: MemorySnapshot, need: Need, allow: set[str]) -> list[tuple
 def _why_kept(src, unload: Unload, *, policy: str, snap: MemorySnapshot, allow: set[str],
               claims: set[tuple[str, str]], now: float, min_resident_sec: float) -> str | None:
     """None when this one may go; otherwise the reason it stays (the event's `kept:` words)."""
-    if unload.target == "whisper":
+    if unload.target == "tts":
+        if src.speaking:
+            return "speaking"                    # a sentence is never cut off (the worker's lock is the guarantee)
+    elif unload.target == "whisper":
         if ("whisper", unload.model) in claims:
             return "claimed"
         if snap.worker_busy:
@@ -266,7 +283,8 @@ def _why_kept(src, unload: Unload, *, policy: str, snap: MemorySnapshot, allow: 
     return None
 
 
-KEPT_OUTCOME = {"answering": "kept:answering", "not-allowed": "kept:not-allowed", "worker-busy": "kept:worker-busy"}
+KEPT_OUTCOME = {"answering": "kept:answering", "not-allowed": "kept:not-allowed", "worker-busy": "kept:worker-busy",
+                "speaking": "kept:speaking"}
 
 
 def plan(snap: MemorySnapshot, need: Need, policy: str, *, allow=(), claims=(), now: float,
@@ -274,10 +292,11 @@ def plan(snap: MemorySnapshot, need: Need, policy: str, *, allow=(), claims=(), 
          worker_frees_mb: int = 0) -> Plan:
     """What to unload before `need` runs. Pure: no I/O, no clock — every rule of §3.2–3.4 lives here.
 
-    Text tasks free our Whisper first (cheapest to reload), then idle LM Studio instances we loaded, then idle
-    allowlisted ones; speech tasks only the LM Studio part. Never evicted: an instance with a request in flight,
-    a foreign instance whose model is not allowlisted, anything claimed, and (Smart only) anything loaded less
-    than `min_resident_sec` ago. A task that still does not fit goes ahead anyway (`fits: False`): LM Studio
+    Text tasks free the worker's idle voice model first (MI, #64o), then our Whisper (cheap to reload), then
+    idle LM Studio instances we loaded, then idle allowlisted ones; speech tasks only the LM Studio part (the
+    worker stops its own idle voice model before Whisper loads). Never evicted: a speaking voice model, an
+    instance with a request in flight, a foreign instance whose model is not allowlisted, anything claimed, and
+    (Smart only) anything loaded less than `min_resident_sec` ago. A task that still does not fit goes ahead anyway (`fits: False`): LM Studio
     offloads to the CPU, and the worker's own 507 is the honest speech failure — never a guess here.
 
     `worker_frees_mb` is room the **worker itself** makes before it loads (BUG-7: the resident Whisper it swaps
@@ -298,10 +317,11 @@ def plan(snap: MemorySnapshot, need: Need, policy: str, *, allow=(), claims=(), 
             kept.append({"target": unload.target, "model": unload.model, "who": unload.who, "why": why})
     known = snap.free_mb is not None
     if policy == "always":
-        # before a text task: every Whisper model (the old switch); before a speech task: the LM Studio part
-        target = "whisper" if need.kind == "text" else "lm"
-        actions = [u for u in eligible if u.target == target]
-        kept = [k for k in kept if k["target"] == target]
+        # before a text task: the idle voice model and every Whisper model (the old switch); before a speech task:
+        # the LM Studio part
+        targets = {"tts", "whisper"} if need.kind == "text" else {"lm"}
+        actions = [u for u in eligible if u.target in targets]
+        kept = [k for k in kept if k["target"] in targets]
         freed = sum(u.mb or 0 for u in actions)
         fits = (snap.free_mb + worker_frees_mb + freed - margin_mb >= need.mb) \
             if known and need.mb is not None else None
@@ -369,8 +389,23 @@ def load_reason(message) -> str:
     return (text[:LOAD_REASON_MAX].rstrip() + "…") if len(text) > LOAD_REASON_MAX else (text or "load failed")
 
 
+def _really_freed(a: dict) -> bool:
+    """An unload that gave memory back: it succeeded, the model was resident (`was_loaded` not False) and the
+    worker did not answer `freed_mb: 0`. An unknown size (None) counts — an older worker omits both."""
+    return bool(a.get("ok")) and a.get("was_loaded") is not False and a.get("freed_mb") != 0
+
+
+def _freed_names(actions: list[dict]) -> list[str]:
+    """What a refused-load free really released, in the words of its reason: the voice model, Whisper or both."""
+    names = []
+    for target, name in (("tts", "the voice model"), ("whisper", "Whisper")):
+        if any(a["target"] == target and _really_freed(a) for a in actions):
+            names.append(name)
+    return names
+
+
 def _kept_outcome(kept: list[dict], default: str) -> str:
-    for why in ("answering", "not-allowed", "worker-busy"):
+    for why in ("answering", "not-allowed", "worker-busy", "speaking"):
         if any(k["why"] == why for k in kept):
             return KEPT_OUTCOME[why]
     return default
@@ -457,12 +492,31 @@ def build_snapshot(health: dict | None, rows: list[dict] | None, *, now: float, 
             mb = footprint(key, ctx) or estimate_text_mb(row.get("size_bytes"), ctx)
             lm.append(LmInstance(key, inst["id"], mb, ours=inst["id"] in ours, in_flight=in_flight(key),
                                  loaded_at=seen("lm", inst["id"])))
+    tts = tts_child(h, seen)
     free = None
     if kind == "vram":
         free = _num(h.get("vram_free_mb"))
     elif kind == "unified" and total_mb and rows is not None:
         free = max(0, int(total_mb * UNIFIED_BUDGET) - active_mb - sum(i.mb or 0 for i in lm))
-    return MemorySnapshot(kind, total_mb, free, now, whisper, lm, worker_busy=bool(h.get("busy")), lm_rows=rows)
+    return MemorySnapshot(kind, total_mb, free, now, whisper, lm, worker_busy=bool(h.get("busy")), lm_rows=rows,
+                          tts=tts)
+
+
+def tts_child(health: dict, seen) -> TtsChild | None:
+    """The worker's voice model from `/health`'s `tts` block (and the `idle` block's `tts` kind, when there): None
+    unless it is loaded. Speaking = the block's `speaking` hint or the idle kind's `busy` (the voice slot is held)."""
+    block = health.get("tts")
+    if not isinstance(block, dict) or block.get("loaded") is not True:
+        return None
+    kind = ((idle_block(health) or {}).get("kinds") or {}).get("tts")
+    kind = kind if isinstance(kind, dict) else {}
+    models = [m for m in kind.get("models") or [] if isinstance(m, str) and m]
+    ident = models[0] if models else "tts"
+    mb = _num(kind.get("vram_mb"))
+    if mb is None:
+        mb = _num(block.get("vram_mb"))
+    speaking = block.get("speaking") is True or kind.get("busy") is True
+    return TtsChild(ident, mb, speaking=speaking, loaded_at=seen("tts", ident))
 
 
 def _host(url: str | None) -> str | None:
@@ -531,7 +585,8 @@ def event_line(event: dict) -> str | None:
     if done:
         parts = []
         for a in done:
-            label = f"Whisper {a.get('name') or a['model']}" if a["target"] == "whisper" else a["model"]
+            label = (f"Whisper {a.get('name') or a['model']}" if a["target"] == "whisper"
+                     else "the voice model" if a["target"] == "tts" else a["model"])
             bits = [f"freed {label}"]
             if a.get("gb_freed") is not None:
                 bits.append(f"{a['gb_freed']:.1f} GB")
@@ -542,6 +597,7 @@ def event_line(event: dict) -> str | None:
     return {"kept:answering": "kept: LM Studio was answering",
             "kept:not-allowed": "kept: not on the may-unload list",
             "kept:worker-busy": "kept: Whisper was transcribing",
+            "kept:speaking": "kept: the voice model was speaking",
             # a text model that does not fit still runs (LM Studio offloads to the CPU); a speech model does not —
             # the worker's own 507 is the honest answer (BUG-7)
             "didnt-fit": "didn't fit — ran partly on CPU" if event.get("kind") != "speech"
@@ -940,7 +996,7 @@ class GpuShare:
             log.warning("gpu share: could not tell whether the worker is transcribing", exc_info=True)
             in_use = True                            # unknown = assume a job could be running: never evict on a guess
         snap.worker_busy = snap.worker_busy or in_use
-        read = {"whisper"} if health is not None else set()
+        read = {"whisper", "tts"} if health is not None else set()
         read |= {"lm"} if rows is not None else set()
         for k in [k for k in self._seen if k[0] == domain.key and k[1] in read and k not in live]:
             self._seen.pop(k, None)
@@ -1186,6 +1242,10 @@ class GpuShare:
         # child the worker now unloads Whisper too (2026-10-30), so all of its weights count.
         swap = sum(whisper_weights_mb(w.mb, snap.kind) for w in snap.whisper
                    if need.kind != "speech" or w.id != need.model)
+        if need.kind == "speech" and snap.tts is not None and not snap.tts.speaking:
+            # MI (#64o): the worker stops its idle voice model itself before Whisper loads (`_acquire_whisper`),
+            # so that room is counted too — an LM Studio model is not evicted for room the worker makes anyway
+            swap += snap.tts.mb or 0
         if snap.free_mb is not None and snap.free_mb + swap - margin >= need.mb:
             return None                      # it fits: no LM Studio call at all
         snap = await self.snapshot(domain, read_lm=True, health=health)
@@ -1215,8 +1275,8 @@ class GpuShare:
 
     async def free_whisper_after_failed_load(self, cfg: dict, *, task: str, reason: str) -> dict | None:
         """BUG-2: LM Studio refused to load the text model (no room for its KV cache) — release Whisper on the
-        domain's worker so the caller can try the load **once** more. Answers the event when Whisper was freed,
-        else None (nothing to retry).
+        domain's worker so the caller can try the load **once** more. Answers the event when something was really
+        freed (the idle voice model, Whisper, or both — `_really_freed`), else None (nothing to retry).
 
         The refused load is the evidence the decision before it lacked: a worker the URLs can't prove is on the
         same machine (a LAN address next to `host.docker.internal` — the laptop), or a Smart estimate below the
@@ -1241,11 +1301,14 @@ class GpuShare:
             if not decided.actions and decided.outcome == "fit":
                 decided.outcome = "nothing-to-free"
             actions = await self._execute(domain, decided.actions)
-            freed = any(a["ok"] for a in actions)
-            # review S4 / QA (a): the words say what happened — never "freed" when nothing was
+            freed = _freed_names(actions)
+            kept = {k["target"] for k in decided.kept} | {a["target"] for a in actions if not a["ok"]}
+            # review S4 / QA (a), MI review W3: the words say what was really freed (the voice model, Whisper or
+            # both) — never "freed" when nothing was, and no retry then
             decided.reason = f"LM Studio couldn't load {model} ({reason}) — " + (
-                "freed Whisper to retry" if freed else
-                "Whisper was busy or claimed, kept" if decided.kept or actions else "no Whisper model to free")
+                f"freed {' and '.join(freed)} to retry" if freed else
+                "Whisper was busy or claimed, kept" if "whisper" in kept else
+                "the voice model was speaking, kept" if "tts" in kept else "no Whisper model to free")
             free_after = await self._wait_for_room(domain, snap, need, actions, self.margin_mb())
             event = self._event(task, domain, self.policy(), need, snap, decided, actions, free_after)
             event["retry"] = True
@@ -1273,12 +1336,22 @@ class GpuShare:
             res = {"target": u.target, "model": u.model, "name": u.name, "who": u.who, "ok": False,
                    "freed_mb": None, "reload_ms": u.reload_ms}
             try:
-                if u.target == "whisper":
+                if u.target == "tts":
+                    # MI (#64o): never waits — the worker answers 409 `speaking` rather than cut a sentence off
+                    client = self.pool.client(self.workers.row(domain.worker_id))
+                    body = await client.tts_unload(if_idle=True)
+                    was = (body or {}).get("was_loaded") if isinstance(body, dict) else None
+                    res.update(ok=True, freed_mb=0 if was is False else u.mb, was_loaded=was)
+                    self._forget_seen(domain.key, "tts", u.model)
+                elif u.target == "whisper":
                     client = self.pool.client(self.workers.row(domain.worker_id))
                     fn = getattr(client, "unload_model", None)
                     body = await (client.unload() if u.blanket or fn is None else fn(u.model))
                     freed = _num((body or {}).get("freed_mb")) if isinstance(body, dict) else None
-                    res.update(ok=True, freed_mb=freed if freed is not None else u.mb)
+                    was = (body or {}).get("was_loaded") if isinstance(body, dict) else None
+                    if was is False:
+                        freed = 0                    # it was not resident: nothing came back (MI review W3)
+                    res.update(ok=True, freed_mb=freed if freed is not None else u.mb, was_loaded=was)
                     self._forget_seen(domain.key, "whisper", u.model)
                 else:
                     await self._lm(domain.lm_base_url).unload_model(u.instance_id)
@@ -1286,8 +1359,14 @@ class GpuShare:
                         self.text_models.forget_instance(u.instance_id)
                     res.update(ok=True, freed_mb=u.mb)
                     self._forget_seen(domain.key, "lm", u.instance_id)
+            except WorkerTtsError as e:
+                if e.status != 409:
+                    log.warning("gpu share: could not stop the voice model (%s)", e.code)
+                    res["error"] = "WorkerTtsError"
+                else:
+                    res["kept"] = "speaking"
             except WorkerBusy:
-                res["kept"] = "worker-busy"
+                res["kept"] = "speaking" if u.target == "tts" else "worker-busy"
             except Exception as e:                   # best effort: the task still runs (CPU offload / 507)
                 log.warning("gpu share: could not unload %s (%s: %s)", u.model, type(e).__name__, e)
                 res["error"] = f"{type(e).__name__}"
@@ -1338,8 +1417,11 @@ class GpuShare:
     # ------------------------------------------------------------ events
     def _event(self, task, domain, policy, need, snap, decided, actions, free_after) -> dict:
         outcome = decided.outcome
-        if actions and not any(a["ok"] for a in actions) and any(a.get("kept") == "worker-busy" for a in actions):
-            outcome = "kept:worker-busy"
+        if actions and not any(a["ok"] for a in actions):
+            for why in ("worker-busy", "speaking"):
+                if any(a.get("kept") == why for a in actions):
+                    outcome = KEPT_OUTCOME[why]
+                    break
         return {"at": now_iso(), "task": task, "kind": need.kind,
                 "domain": {"worker_id": domain.worker_id, "lm_host": netloc(domain.lm_base_url)},
                 "policy": policy, "need": {"model": need.model, "mb": need.mb, "resident": need.resident},

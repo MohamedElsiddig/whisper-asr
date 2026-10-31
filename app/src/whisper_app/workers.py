@@ -16,7 +16,7 @@ from .db import Database
 from .watchdog import RestartLog
 from .ids import now_iso, ulid
 from .worker_client import (OpenAICompatWorker, TranscriptionWorker, WorkerAuthError, WorkerBusy, WorkerClient,
-                            WorkerError, WorkerModelMissing, WorkerOffline)
+                            WorkerError, WorkerModelMissing, WorkerOffline, idle_mode)
 
 log = logging.getLogger(__name__)
 KINDS = ("native", "openai_compatible")
@@ -269,6 +269,16 @@ class NoWorker:
     async def set_config(self, idle_unload_min: float) -> dict:
         raise WorkerOffline(self.reason)
 
+    # MI (#64n–p): the per-kind idle timers, Live's floor and the idle-only TTS stop
+    async def set_idle(self, **kinds) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def set_floor(self, minutes: int) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def tts_unload(self, if_idle: bool = False) -> dict:
+        raise WorkerOffline(self.reason)
+
     async def unload(self) -> dict:
         raise WorkerOffline(self.reason)
 
@@ -391,6 +401,7 @@ class WorkerPool:
                 "backend": None, "model": None, "models": None, "models_capable": False, "last_seen_at": None}
         prev = self._probes.get(row["id"], (0, {}))[1]
         base["last_seen_at"] = prev.get("last_seen_at")
+        base["idle_mode"] = prev.get("idle_mode")     # MI: a failed probe keeps the last known mode (Live's warm)
         t0 = time.monotonic()
         try:
             client = self.client(row)
@@ -404,7 +415,7 @@ class WorkerPool:
                         "model_line": " · ".join(x for x in (h.get("device"), h.get("model"),
                                                              f"{(h.get('backend') or 'mlx').upper()} "
                                                              f"{h.get('dtype', '')}".strip()) if x),
-                        "health": h}
+                        "health": h, "idle_mode": idle_mode(h)}
             else:
                 p = await client.probe()
                 listed = p.get("model_info")
@@ -412,7 +423,8 @@ class WorkerPool:
                         "model": p.get("default_model") or row["model"], "models": listed,
                         "models_capable": bool(p.get("models_capable")),
                         "model_line": " · ".join(x for x in (p.get("device"), row["model"] or p.get("default_model"),
-                                                             "OpenAI-compatible") if x)}
+                                                             "OpenAI-compatible") if x),
+                        "idle_mode": idle_mode(p)}   # MI: Live's keep-warm when /health fails (`cached_idle_mode`)
             info["latency_ms"] = round((time.monotonic() - t0) * 1000)
             info["last_seen_at"] = now_iso()
             self.store.set_models_capable(row["id"], info["models_capable"])
@@ -454,6 +466,11 @@ class WorkerPool:
         """Remember a failure seen during a job (so routing skips the worker until the next probe)."""
         prev = self._probes.get(wid, (0, {}))[1]
         self._probes[wid] = (time.monotonic(), {**prev, "status": status, "error": error})
+
+    def cached_idle_mode(self, wid: str) -> str | None:
+        """MI: the idle mode (`worker_client.idle_mode`) from the last good probe of a worker, without a request;
+        None when it was never read (a failed probe keeps the last known one)."""
+        return self._probes.get(wid, (0, {}))[1].get("idle_mode")
 
     def forget_probe(self, wid: str) -> None:
         self._probes.pop(wid, None)

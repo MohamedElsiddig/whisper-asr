@@ -25,6 +25,64 @@
 
 ## Laptop results
 
+### MI S2 — app half of "Unload when idle per model" — COMMITTED (LAPTOP-B, 31 Oct)
+`GET/PUT /api/workers/{id}/idle` (mode worker | legacy; the Mac native worker shows Whisper only until it matches the
+contract); the health tick never pushes the legacy key to a v1 worker (fixes S1 QA W1) and re-asserts Live's transient
+`whisper_floor_min`; Live sets/clears the floor (falls back to the cached mode when /health is slow); GPU sharing frees an
+idle voice model first for text tasks, never mid-sentence (409 → kept "speaking"), counts it for transcriptions, Off frees
+nothing; `lm_proxy.py` unchanged (BUG-8 grace intact). QA: every check PASS on a throwaway app against the live worker
+(timers restored, live data unchanged). Review: committable twice (W1–W3 fixed). App suite 2817 passed (known test_mcp).
+Follow-ups (suggestions, not blocking): `_sync_floor` can briefly clear a floor racing a Live open (self-heals next tick);
+a generic Whisper unload error reads "busy or claimed"; `_warm` may wait up to 3 s for /health inside Live create.
+
+### Order after MI (owner, 31 Oct): **one bug batch** — BUG-10 + BUG-11 + the BUG-8 review together, in one stage
+(plan → build → QA → review → commit), before the Supertonic build. Then Supertonic → proxy refinements → #66 → P11 →
+leftovers (L11, L13, banner, GTK css).
+
+### BUG-10 — a recorded Arabic (Sudanese) call came out in the wrong language (owner report, 31 Oct) — OPEN
+Owner: after recording a ~48-min meeting in Sudanese Arabic, the transcript was not Arabic; the audio had to be fetched
+from the system and re-uploaded, and then it transcribed as Arabic. Read off the live app's job metadata (no content):
+- the call recording (`source: record`, 2 channels You/Others, 2,878 s, language **Auto**) finished as
+  **`language: id` (Indonesian), `language_source: detected`**, 542 segments;
+- the re-upload of the same audio (mono, language **chosen `ar`**) → Arabic, 430 segments, correct;
+- an earlier short test the same morning: a 3.3 s recording detected as **`de`**, a 9 s one as `ar`.
+Likely cause (to confirm): Auto detects the language once from the opening seconds (or one lane) — Sudanese Arabic,
+a quiet "You" lane or crosstalk at the start lets Whisper's language ID pick a wrong language, and the whole job follows.
+Fix ideas for the architect: detect over several speech windows/both lanes and vote; treat a low-probability detection
+as "ask/fall back to the user's usual language" (`ar` here); remember the per-user default for recordings; show the
+detected language + "Re-run as Arabic" on the job page so no re-upload is needed.
+
+### BUG-11 — the same call failed 3× first: "not enough GPU memory … need 3844 MB, 3689 MB free" (31 Oct) — OPEN
+Three attempts at 09:52–09:54Z failed with that error before the 4th ran; 155 MB short. GPU sharing should have freed
+a resident model (or Whisper turbo / an LM Studio model on `may_unload`) instead of failing. Check the event log for that
+window, `prepare_speech`'s margin, and what held the card (likely an LM Studio model or the TTS child). MI S2 already
+counts an idle TTS child; this needs its own repro.
+Owner note (31 Oct): the **desktop holds ~250 MB** of the card permanently — measured: total 8,188 MiB, 241 MiB used with
+nothing loaded, 7,648 MiB free (host processes are invisible in containers). ~540 MiB of "8 GB" is never ours; BUG-11
+missed by 155 MB, so planning must use measured free memory or an explicit reserve.
+
+### Progress checklist page — new link (LAPTOP-B, 31 Oct)
+The checklist artifact is now **https://claude.ai/artifact/JSieEJy3U8Fj3k7MorzKfb** (owner: "publish new page"; the
+earlier page was not reachable from the laptop account). Republish to this URL after every stage.
+
+### Arabic voice engine — research done, owner took every recommendation (LAPTOP-B, 31 Oct)
+`docs/ARABIC-TTS-EVAL.md`: shortlist Chatterbox Multilingual V3 (first pick, GPU ~3.5 GB, MIT), Supertonic 3 (CPU,
+415 MB), OmniVoice (Sudanese/Gulf, non-commercial weights). Next: samples of the 10 sentences per engine + LFM3 baseline
+in throwaway containers, then the owner's blind A/B. Speak AR stays off until a winner is built.
+**Samples ready (31 Oct ~17:00):** 33 blind pairs + 2 dialect lines at `qa/spikes/arabic-tts/out/blind/index.html`
+(git-ignored; key hash `4338d253…` recorded in ARABIC-TTS-EVAL §5 before listening). Engine-level timings/WER are in §5 —
+kept from the owner until he exports his answers. Scratch: volume `arabic-tts-eval-weights` 9.3 GB + images ~14 GB,
+teardown in `qa/spikes/arabic-tts/README.md` after the decision.
+**Owner's blind result (31 Oct):** Supertonic 3 and OmniVoice each 8/11 wins vs LFM3 (mean 3.64 vs ~1.9); Chatterbox
+5/11 (fails). Supertonic's only bad clip = raw digits (fix: number normaliser); OmniVoice had 3 bad clips but won both
+dialect lines. Recommendation Supertonic 3 + normaliser (CPU, no GPU) — **owner chose A (Supertonic 3 + number normaliser), 31 Oct**;
+build next (architect plan first). OmniVoice = later dialect option. Details: ARABIC-TTS-EVAL §6.
+**Build plan + owner answers (31 Oct):** ARABIC-TTS-EVAL §7. Stages S1 number normaliser → S2 Supertonic in the Paradee
+companion → S3 engine/listeners/API/console copy → S4 live + HA check → S5 retire LFM3 from the console (owner Q1 = B).
+Female voice only; formal MSA numbers; 24-hour times read as 12-hour + period word ("19:45" → السابعة … مساءً); 10201 migrated. Runs after MI and the bug batch.
+**OmniVoice: PARKED (owner, 31 Oct)** — briefly added as a second Arabic option, then dropped once its cost was clear
+(PyTorch-only, separate ~4–5 GB GPU image). Supertonic is the only Arabic engine; no #67. Revisit if a dialect voice is needed.
+
 ### RV-DR1 — PASS without the model (LAPTOP-B, 2026-10-31 15:15 +04, app `1f1eb4d8ef73` on `058756c`)
 - App rebuilt (the live one predated b33e9c5). `verify-dr1.sh`: `speak_en_lfm3 available=True reason=None`, LFM3 row
   lists `en_female`/`en_male`, Speak EN stays Paradee, every speech path answers `model_missing`/409, nothing
@@ -2720,6 +2778,11 @@ platform-neutral work (app/, web/, worker/cuda/, docs, tests) plus every laptop 
 check; **the Mac** builds only macOS work (Swift `dictate/mac/`, native MLX `worker/worker.py`, macOS helper/launchd
 branches, Mac-only checks). Coordinate with LOCK lines in this section; the Mac's open items are its "Mac task" entries
 (e.g. MI's native-worker half). No other laptop session exists.
+**P8 / P8.1 under split A (owner, 31 Oct):** the **Mac** finishes its remaining **P8** now (Swift app: menu, pill,
+Settings, permission windows) and builds the **Swift half of P8.1**. **LAPTOP-B** builds P8.1's shared parts (app/
+backend: clean-up guards, history, tone per app, edit-by-voice, assistant key, streaming; web/ screens) and the Linux
+app half, after the current laptop track. Each P8.1 API goes into `docs/API-CONTRACT.md` first with a "Mac task" note,
+so the Mac can start its Swift side as soon as the contract is there.
 
 ### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
 Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:
@@ -3034,7 +3097,7 @@ Blocks: nothing on the laptop — RV-MT already proves both engines; this is an 
 
 
 ## Laptop fixes (Mac-owned files, announced first)
-- **LOCK docs/API-CONTRACT.md (idle section), worker/cuda/{idletimers,server,modelcache,textruntime,ttsruntime}.py, worker/cuda/{docker-compose.yaml,Dockerfile.api} — LAPTOP-B — MI S1 — since 2026-10-31 16:05 +04** (owner Q1 = A: "Never" only switches the timer off; an idle model is still freed when another needs the room, never mid-sentence)
+- **LOCK web/src/{api/types.ts,api/client.ts,lib/idle.ts,pages/System.tsx,components/WorkerForm.tsx} — LAPTOP-B — MI S3 (console screen #64n–p) — since 2026-10-31 19:35 +04**
 - **Laptop fix — BUG-7 (built 2026-10-30, uncommitted at the time of writing):** the owner asked for the transcription path to free an LM Studio chat model when the speech model does not fit ("HA does not has this unload model call … the smart gpu sharing should handle this as well", 30 Oct) and then authorised the laptop to make the fix ("if you can fix it then proceed with the fix"). The change is **additive**:
   - `gpu_share.py`: `prepare_speech(worker_id, model_id, task, audio_s)` + a pure `speech_need(health, model_id)` (the worker's own `models[].need_mb`, never a table); `plan(..., worker_frees_mb=)` so the Whisper the worker swaps out itself counts as room (it must not evict a chat model the swap alone made unnecessary); `snapshot(..., health=)` reuses the one `/health` read; the event gained `kind: text|speech` and a speech wording for `didnt-fit`. The plan's order is unchanged (our idle instances first, then `may_unload` ones, by instance id) and the text path is byte-identical.
   - `runner.py` (queued/chunked jobs) and `live.py` (a session opening on a worker) call it before the worker loads the model; `services.py` wires both. Nothing happens when the policy is off, `worker` is `none`, `may_unload` is empty, the model is resident or fits, the domain is not shared, or LM Studio's list fails (logged once).

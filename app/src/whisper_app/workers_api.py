@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .services import IngestError, Services
+from .services import IdleError, IngestError, Services
 from .worker_client import OpenAICompatWorker, WorkerClient, WorkerError
 from .workers import WorkerConflict, WorkerInvalid
 
@@ -47,6 +47,38 @@ class RoutingBody(BaseModel):
 
 class DownloadBody(BaseModel):
     model_id: str | None = Field(None, max_length=200)
+
+
+# MI (#64n–p): integer minutes 1–1440 or "never". Strict: booleans, floats (5.0 too), numeric strings, 0, negatives
+# and null are refused. Checked by hand rather than by a pydantic model so the 422 says, in the contract's shape,
+# which field is wrong and what it takes (QA): {"error": "invalid_idle", "field"?: …, "detail": …}.
+IDLE_FIELDS = ("whisper", "text", "tts")
+IDLE_VALUE_DETAIL = 'use a whole number of minutes 1–1440, or "never"'
+
+
+class IdleBodyError(Exception):
+    def __init__(self, detail: str, field: str | None = None):
+        super().__init__(detail)
+        self.body = {"error": "invalid_idle", **({"field": field} if field else {}), "detail": detail}
+
+
+def _idle_value_ok(v) -> bool:
+    return v == "never" if isinstance(v, str) else type(v) is int and 1 <= v <= 1440
+
+
+def idle_changes(raw) -> dict:
+    """`PUT /api/workers/{id}/idle`'s body → `{kind: IdleValue}` (only the kinds sent), or `IdleBodyError`."""
+    if not isinstance(raw, dict):
+        raise IdleBodyError("send a JSON object such as {\"whisper\": 5}")
+    if not raw:
+        raise IdleBodyError("send at least one of whisper, text, tts")
+    for key in raw:
+        if key not in IDLE_FIELDS:
+            raise IdleBodyError(f"unknown setting {key!r}; use whisper, text or tts", field=str(key))
+    for key in IDLE_FIELDS:
+        if key in raw and not _idle_value_ok(raw[key]):
+            raise IdleBodyError(IDLE_VALUE_DETAIL, field=key)
+    return {k: raw[k] for k in IDLE_FIELDS if k in raw}
 
 
 def _err(status: int, message: str) -> JSONResponse:
@@ -200,6 +232,32 @@ def build_router() -> APIRouter:
             return await svc.unload_model(wid, model_id)
         except IngestError as e:
             return _err(e.status, str(e))
+
+    @r.get("/{wid}/idle")
+    async def get_idle(request: Request, wid: str):
+        """Unload when idle, per kind (#64n–p): the worker's timers (`mode: worker`) or, on a legacy worker, the
+        whisper value it reports (`mode: legacy`). docs/API-CONTRACT.md → "Idle unload per kind"."""
+        try:
+            return await _svc(request).worker_idle(wid)
+        except IdleError as e:
+            return JSONResponse(e.body, status_code=e.status)
+
+    @r.put("/{wid}/idle")
+    async def put_idle(request: Request, wid: str):
+        """Set one or more kinds; answers the GET shape re-read from the worker. A bad body is a 422 naming the
+        field (`idle_changes`), checked before the worker is looked up or called."""
+        try:
+            raw = await request.json()
+        except ValueError:
+            return JSONResponse(IdleBodyError("send a JSON object such as {\"whisper\": 5}").body, status_code=422)
+        try:
+            changes = idle_changes(raw)
+        except IdleBodyError as e:
+            return JSONResponse(e.body, status_code=422)
+        try:
+            return await _svc(request).set_worker_idle(wid, changes)
+        except IdleError as e:
+            return JSONResponse(e.body, status_code=e.status)
 
     @r.delete("/{wid}/models/{model_id:path}")
     async def delete_model(request: Request, wid: str, model_id: str):

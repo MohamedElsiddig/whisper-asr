@@ -599,7 +599,7 @@ names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_r
   `WORKER_TOKEN` is set (the token, not the bind, is what protects the port) — see "Worker auth" below. The
   app-level LAN password (design change 31) is a separate, still-pending item.
 
-### Idle unload per kind (MI, #64n–p; worker half built 2026-10-31 on CUDA, app half = S2)
+### Idle unload per kind (MI, #64n–p; worker half built 2026-10-31 on CUDA, app half (S2) built 2026-10-31)
 
 The owner sets **Unload when idle** per worker and per *kind* of model (design #64n, option A). Owner Q1 = A (31 Oct):
 **"never" only switches the idle timer off.** When Whisper, the text model or LM Studio needs room, an idle model is
@@ -667,7 +667,9 @@ A JSON object; every key is optional, but at least one known key must be present
 ```
 
 - `idle: null` means the worker could not build the block this time (logged with its traceback); `/health` itself
-  never fails over it. The app treats that read like a legacy worker.
+  never fails over it. The app's `GET …/idle` shows that read like a legacy worker, but the app never pushes the
+  legacy `idle_unload_min` to it (the `idle` key alone marks a worker that owns its timers) and does not touch the
+  floor until the block is back.
 - `minutes`: the setting (a number, or `"never"`). `default`: what the worker would use with nothing saved (env, else
   5 / 5 / 30). `floor` (whisper only): the transient Live floor, `0` when none. A **legacy** `idle_unload_min` write
   can leave whisper `minutes` as `0` (unload after every request) or a fraction (e.g. `0.5`), and that is saved too;
@@ -696,7 +698,7 @@ to stop); `409 {"error":"speaking"}` while a sentence is being spoken (or the ch
 child's failure history (only the owner's unload does). Without `if_idle` the route is unchanged (waits up to 5 s; the
 LM Studio proxy uses that form).
 
-#### App `GET /api/workers/{id}/idle` (S2 — contract only, not built yet)
+#### App `GET /api/workers/{id}/idle` (S2, built 2026-10-31)
 
 ```jsonc
 200 {"worker_id": "…", "worker_name": "…", "mode": "worker" | "legacy", "saved": bool,
@@ -705,27 +707,86 @@ LM Studio proxy uses that form).
      "read_at": "<ISO UTC>"}
 ```
 
-- `mode: "worker"`: the worker's `/health` has the `idle` block; `kinds` is forwarded from it.
+- `mode: "worker"`: the worker's `/health` has the `idle` block; `kinds` is forwarded from it. A kind the block does
+  not carry at all is filled in as `{"supported": false, "reason": "worker_update_needed"}`, so all three keys are
+  always there.
 - `mode: "legacy"`: a worker without the `idle` block but with a top-level `idle_unload_min` (an older CUDA worker, or
   the Mac's native worker before it matches). `whisper.minutes` comes from that number; `text` and `tts` are
   `{"supported": false, "reason": "worker_update_needed"}`; the app's `model_idle_unload_min` stays the source of truth
-  for that worker.
-- Errors: `404` unknown worker; `409 {"error":"idle_unsupported"}` a plain OpenAI-compatible server;
-  `503 {"error":"worker_offline"}`.
+  for that worker. The legacy `whisper` row has the worker-mode keys, with what a legacy worker cannot say set to
+  `null` (`default`, `vram_mb`, `idle_for_s`, `unloads_in_s`); `floor` is the app's own Live floor for that worker
+  (`3` while a Live session is open there, else `0`). `saved` is always `true` in legacy mode: the value is the app's
+  `model_idle_unload_min`, which is always stored (seeded at first boot, so it survives restarts and is re-pushed).
+- `whisper.minutes` (both modes) is an integer when it is whole (`5`, never `5.0`). A legacy write can leave `0` —
+  "unload after every request" — or a fraction such as `0.5`; both are shown as they are and are not among
+  `options`, so the card shows them as the current value until the owner picks one.
+- `GET /api/system`'s top-level `idle_unload_min` is the worker's legacy number, so it is `null` when whisper is
+  `"never"` on a worker with the `idle` block. It is display-only; the UI must read this route's `kinds` instead.
+- Errors: `404 {"error":"worker not found"}` unknown worker; `409 {"error":"idle_unsupported"}` a plain
+  OpenAI-compatible server; `503 {"error":"worker_offline"}`; **`502 {"error":"worker_error"}`** when the worker answers
+  but not with a health (its token rejected, its model missing) — added while building S2, the earlier text had no
+  code for that case. Every error body also carries `detail` (a sentence).
 
-#### App `PUT /api/workers/{id}/idle` (S2 — contract only, not built yet)
+#### App `PUT /api/workers/{id}/idle` (S2, built 2026-10-31)
 
 Body `{"whisper"?: IdleValue, "text"?: IdleValue, "tts"?: IdleValue}`, at least one key.
 
-- `422` a bad value or an unknown key; `404` unknown worker; `409 {"error":"idle_unsupported"}` plain server;
+- `422 {"error":"invalid_idle","field":"whisper","detail":"use a whole number of minutes 1–1440, or \"never\""}`
+  for a bad value (`0`, `1441`, negatives, `true`, `5.0`, `"5"`, `"Never"`, `null`); an unknown key →
+  `422 {"error":"invalid_idle","field":"<key>","detail":"unknown setting '<key>'; use whisper, text or tts"}`; an
+  empty object → `422 {"error":"invalid_idle","detail":"send at least one of whisper, text, tts"}`; a body that is not
+  a JSON object → `422 {"error":"invalid_idle","detail":"send a JSON object such as {\"whisper\": 5}"}`. The body is
+  checked before the worker is looked up, so a bad body to an unknown worker is a 422, not a 404; `404` unknown worker; `409 {"error":"idle_unsupported"}` plain server;
   `409 {"error":"kind_unsupported","kind":"tts"}` when the worker reports that kind unsupported (text/tts on a legacy
-  worker included); `409 {"error":"never_unsupported"}` for `"never"` on a legacy worker; `503 worker_offline`;
-  `502` when the worker refuses (its error in `detail`).
-- Worker mode: the app posts the per-kind keys to the worker's `POST /config`. Legacy mode (whisper only): the app
-  writes `model_idle_unload_min` and pushes the legacy `{idle_unload_min}`.
+  worker included) — checked for every key before anything is sent, so nothing is half-applied;
+  `409 {"error":"never_unsupported"}` for `"never"` on a legacy worker; `503 worker_offline`;
+  `502 {"error":"worker_error"}` when the worker's `/health` has `idle: null` this time (it owns its timers, so the
+  legacy key is never sent; try again);
+  `502 {"error":"worker_refused","detail":"…","worker":{…}}` when the worker refuses — `worker` is the worker's own
+  body when it sent one (e.g. `{"error":"idle_not_saved","detail":"…"}` or `{"error":"invalid_idle","field":"…"}`).
+- Worker mode: the app posts the per-kind keys to the worker's `POST /config` (only the kinds in the body), never the
+  legacy `idle_unload_min`. Legacy mode (whisper only): the app writes `model_idle_unload_min` and pushes the legacy
+  `{idle_unload_min}` to that worker (held at the Live floor while a session is open there). The setting is global, so
+  when that worker is not the default, the default (if it is a legacy worker too) is synced the same way.
+- Legacy mode stores `model_idle_unload_min` **before** the push. So a `503 worker_offline` from a legacy PUT does
+  not undo it: the value is kept and pushed on the next health tick once the worker answers (for the default worker;
+  another worker gets it on its next Live open/close or legacy PUT).
+- A `503 worker_offline` can also come **after** the worker applied the change, when the re-read for the answer
+  fails. The change stands; the UI should re-read with GET rather than assume nothing changed.
 - `200` = the GET shape, re-read after the POST.
-- S2 also stops `HealthMonitor.sync_idle_setting` from overwriting a worker-mode value, and moves Live's keep-warm to
-  `whisper_floor_min` (until then an older app's Live push of `idle_unload_min: 3` is persisted like any legacy write).
+- Since S2 `HealthMonitor.sync_idle_setting` never pushes the legacy `idle_unload_min` to a worker whose `/health`
+  has the `idle` key (an `idle: null` read included), so a worker-mode value is never overwritten (QA W1). It only
+  re-asserts Live's floor there: each health tick compares `kinds.whisper.floor` with the floor the app wants now and
+  sends `whisper_floor_min` when they differ (a worker restart during Live, a close whose request failed, a late
+  close racing a new open). Live's keep-warm goes to such a worker as `whisper_floor_min` (`3` when its first session
+  opens, `0` when its last one closes) and never as `idle_unload_min`; a legacy worker keeps the old push of
+  `max(model_idle_unload_min, 3)`. If Live cannot read the worker's `/health` at that moment, the mode comes from the
+  app's last read of it (the health loop for the default worker, the probe cache otherwise); with nothing known it
+  tries `whisper_floor_min`, and a worker from before MI that refuses it (400) gets the legacy push. Only the default
+  worker is re-asserted by the tick; another worker whose close request failed keeps the 3-minute floor until its
+  next Live session or a worker restart.
+
+#### GPU sharing and the voice model (S2, #64o)
+
+The memory snapshot (`build_snapshot`) now reads `/health`'s `tts` block: a loaded voice model (`tts.loaded: true`)
+is a candidate, sized by `idle.kinds.tts.vram_mb` (else `tts.vram_mb`), and **speaking** when `tts.speaking` or
+`idle.kinds.tts.busy` is true.
+
+- Before a **text** task the order is: the idle voice model, then Whisper, then our LM Studio instances, then the
+  allowlisted ones. A speaking voice model is kept (`kept[].why: "speaking"`; outcome `kept:speaking` when nothing
+  else was freed). Policy Always frees the idle voice model as well as every Whisper model; Off frees nothing.
+- The app stops it with `POST /tts/unload?if_idle=1` (never waits). A `409 speaking` (a sentence started after the
+  snapshot) is recorded as `kept: "speaking"` and the task goes on.
+- Before a **transcription** (`prepare_speech`) the app does not stop it: the worker stops an idle voice model itself
+  before Whisper loads, so its size counts as room the worker makes (`worker_frees_mb`), and an LM Studio model is not
+  evicted for room that is coming anyway. A speaking one is not counted.
+- After LM Studio **refuses** a load for memory (BUG-2) the app frees the idle voice model and Whisper (the Always
+  order) and retries once only when something was really freed: an unload counts when it succeeded, the worker did
+  not say `was_loaded: false` and did not answer `freed_mb: 0`. The event's `reason` names what was freed
+  ("freed the voice model and Whisper to retry", "freed the voice model to retry", "freed Whisper to retry"), else
+  why nothing was ("Whisper was busy or claimed, kept", "the voice model was speaking, kept", "no Whisper model to
+  free"), and then there is no retry.
+- The LM Studio proxy's own stop before a chat load (DR-3, the waiting `POST /tts/unload`) is unchanged.
 
 ### Worker auth (`X-Worker-Token`, #50 S0, built 2026-10-27)
 

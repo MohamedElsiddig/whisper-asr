@@ -7,7 +7,7 @@ import pytest
 
 from whisper_app.config import Settings
 from whisper_app.main import create_app
-from whisper_app.worker_client import WorkerBusy, WorkerError, WorkerOffline
+from whisper_app.worker_client import WorkerBusy, WorkerError, WorkerOffline, WorkerStatusError
 
 ENV_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "OPENAI_MODEL", "OPENCODE_MODEL",
             "WORKER_TOKEN", "WORKER_URL", "AUDIO_RETENTION_DAYS", "MODEL_IDLE_UNLOAD_MIN", "DEFAULT_LANGUAGE",
@@ -44,6 +44,7 @@ class FakeWorker:
         self.pid = 1000                # process identity (watchdog restart detection)
         self.stall_once = False        # next transcribe raises WorkerTimeout once
         self.health_down = False       # /health fails while True
+        self.floor_calls: list = []    # MI: `whisper_floor_min` attempts (a pre-MI worker refuses each one)
         self.shutdowns = 0
         self.detected = "ar"          # what "auto" detects
         self.detect_prob = 0.98
@@ -267,6 +268,14 @@ class FakeWorker:
         self.config_calls.append(idle)
         self.idle = idle
         return await self.health()
+
+    async def set_floor(self, minutes):
+        """The native worker from before MI: `/config` without `idle_unload_min` is a 400 (MI S2 review W1)."""
+        self.floor_calls.append(minutes)
+        if not self.online:
+            raise WorkerOffline("fake offline")
+        raise WorkerStatusError('worker 400: expected {"idle_unload_min": number}', 400,
+                                {"error": 'expected {"idle_unload_min": number}'})
 
     async def detect(self, pcm_path, start_byte, length, model=None):
         if not self.online:

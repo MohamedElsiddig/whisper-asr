@@ -11,7 +11,8 @@ from .db import Database
 from .events import Broker
 from .ids import now_iso
 from .models import DISPLAY, MODELS, SIZES, WORKER_IDS
-from .worker_client import MODEL_REMOVE_FIELDS, TranscriptionWorker, WorkerAuthError, WorkerError
+from .worker_client import (MODEL_REMOVE_FIELDS, TranscriptionWorker, WorkerAuthError, WorkerError, idle_block,
+                            idle_mode)
 
 log = logging.getLogger(__name__)
 POLL_SEC = 10.0
@@ -84,6 +85,17 @@ class HealthMonitor:
         return f"Whisper {model} · {device} ({backend.upper()})" if device else f"Whisper {model}"
 
     async def sync_idle_setting(self) -> None:
+        """Keep the default worker's idle unload in step with the app, each health tick.
+
+        A worker with the per-kind `idle` block (MI, #64n–p) owns its own timers — the owner sets them in System →
+        Workers and the worker persists them — so the legacy `idle_unload_min` is **never** pushed there (the old
+        push reverted a whisper value set through the new key within one tick, QA W1). Only Live's transient floor
+        is re-asserted: when `kinds.whisper.floor` differs from the Live floor the app wants now, `whisper_floor_min`
+        is sent (review W2: a worker restart during Live, a close whose request failed, or a late close racing a new
+        open). A legacy worker keeps the old push of `model_idle_unload_min`, held at the Live floor."""
+        if idle_mode(self.last) == "worker":
+            await self._sync_floor()
+            return
         want = self.settings_fn()["model_idle_unload_min"]
         floor = self.idle_floor_fn() if self.idle_floor_fn else 0
         if floor and want < floor:
@@ -96,6 +108,25 @@ class HealthMonitor:
                 self.last = await self.worker.set_config(want)
             except WorkerError as e:
                 log.warning("could not push idle_unload_min to worker: %s", e)
+
+    async def _sync_floor(self) -> None:
+        """MI: re-assert Live's keep-warm floor on a worker with the `idle` block. An `idle: null` read (the worker
+        could not build the block this time) says nothing about the floor, so nothing is sent then."""
+        block = idle_block(self.last)
+        if not self.online or block is None:
+            return
+        want = int(self.idle_floor_fn()) if self.idle_floor_fn else 0
+        have = (block["kinds"].get("whisper") or {}).get("floor") or 0
+        if have == want:
+            return
+        try:
+            body = await self.worker.set_floor(want)
+        except WorkerError as e:
+            log.warning("could not re-assert the Live keep-warm floor (%s min) on the worker: %s", want, e)
+            return
+        if isinstance(body, dict) and idle_block(body) is not None:
+            self.last["idle"] = body["idle"]          # so the next call does not send it again before the tick
+        log.info("re-asserted the Live keep-warm floor on the worker: %s → %s min", have, want)
 
     def setup(self) -> dict:
         """Fresh-Mac setup state (P3.7): `missing` when the status file says so or no worker ever answered."""

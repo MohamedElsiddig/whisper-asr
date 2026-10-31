@@ -41,7 +41,8 @@ from .tts_paradee import ParadeeEngine
 from .utterance import WhisperEngine
 from .voice_models import SampleCache, VoiceModels
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
-from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError, WorkerStatusError
+from .worker_client import (IDLE_KINDS, TranscriptionWorker, WorkerBusy, WorkerError, WorkerOffline,
+                            WorkerStatusError, idle_block)
 from .workers import WorkerPool, WorkerStore
 from .wyoming_listeners import Limits, ListenerStore, NetConfig, WyomingManager
 from .lm_proxy import LmProxyManager, ProxyLimits
@@ -59,6 +60,24 @@ class IngestError(Exception):
         super().__init__(message)
         self.status = status
         self.code = code            # a machine-readable reason where a client needs one (e.g. model_not_installed)
+
+
+IDLE_OPTIONS = [1, 2, 5, 10, 15, 30, 60, 120, 480, 1440, "never"]   # the card's choices (#64n)
+IDLE_UPDATE_NEEDED = {"supported": False, "reason": "worker_update_needed"}
+
+
+def _whole_minutes(v):
+    """5.0 → 5 (a float setting read back from a legacy store); anything else unchanged ("never", 0.5, None)."""
+    return int(v) if isinstance(v, float) and v.is_integer() else v
+
+
+class IdleError(Exception):
+    """A refusal of `GET/PUT /api/workers/{id}/idle` with the contract's body (`error` code + extra keys)."""
+
+    def __init__(self, status: int, code: str, detail: str, **extra):
+        super().__init__(detail)
+        self.status = status
+        self.body = {"error": code, "detail": detail, **extra}
 
 
 class Services:
@@ -973,6 +992,110 @@ class Services:
             await self.health.refresh()
             self.health.publish()
         return res
+
+    # --- MI (#64n–p): Unload when idle, per worker and per kind ---
+    async def _idle_read(self, worker_id: str) -> tuple[dict, object, dict, dict | None]:
+        """(row, client, health, idle block) of one worker, or the contract's refusal: 404 unknown worker,
+        503 `worker_offline`, 502 `worker_error` (it answered, but not with a health), 409 `idle_unsupported`
+        (neither the `idle` block nor a legacy `idle_unload_min`: a plain OpenAI-compatible server)."""
+        r = self.workers.row(worker_id)
+        if r is None:
+            raise IdleError(404, "worker not found", "worker not found")
+        client = self.pool.client(r)
+        try:
+            h = await client.health()
+        except WorkerOffline as e:
+            raise IdleError(503, "worker_offline", str(e)) from e
+        except WorkerError as e:                      # it answered, but not with a health (token, model missing)
+            raise IdleError(502, "worker_error", str(e)) from e
+        block = idle_block(h)
+        legacy = h.get("idle_unload_min")
+        if block is None and (isinstance(legacy, bool) or not isinstance(legacy, (int, float))):
+            raise IdleError(409, "idle_unsupported", f"{r['name']} has no idle-unload setting")
+        return r, client, h, block
+
+    def _idle_view(self, r: dict, h: dict, block: dict | None) -> dict:
+        """The GET shape. Worker mode forwards the worker's kinds; legacy mode builds `whisper` from the top-level
+        number (the app's `model_idle_unload_min` stays the source of truth there) and marks text/tts
+        `worker_update_needed`."""
+        if block is not None:
+            kinds = {k: dict(v) for k, v in block["kinds"].items() if isinstance(v, dict)}
+            if "minutes" in kinds.get("whisper", {}):           # a legacy write can leave 5.0 on the worker too
+                kinds["whisper"]["minutes"] = _whole_minutes(kinds["whisper"]["minutes"])
+            for k in IDLE_KINDS:
+                kinds.setdefault(k, dict(IDLE_UPDATE_NEEDED))
+            mode, saved = "worker", bool(block.get("saved"))
+        else:
+            loaded = [m for m in h.get("loaded_models") or [] if isinstance(m, str) and m]
+            if not loaded and h.get("model_loaded") and h.get("loaded_model"):
+                loaded = [h["loaded_model"]]
+            # `minutes` as the contract's IdleValue where it can be: 5, not 5.0. A legacy `0` stays 0 ("unload
+            # after every request", documented; not one of `options`), a fraction stays a fraction.
+            whisper = {"supported": True, "reason": None, "minutes": _whole_minutes(h["idle_unload_min"]),
+                       "default": None,
+                       "floor": int(self.live.idle_floor(r["id"])), "loaded": bool(loaded or h.get("model_loaded")),
+                       "busy": bool(h.get("busy")), "models": loaded, "vram_mb": None,
+                       "last_used_at": h.get("last_used_at"), "idle_for_s": None, "unloads_in_s": None}
+            kinds = {"whisper": whisper, "text": dict(IDLE_UPDATE_NEEDED), "tts": dict(IDLE_UPDATE_NEEDED)}
+            # The app's `model_idle_unload_min` is the value for a legacy worker, and it is always stored (seeded
+            # at first boot, so it survives restarts and is re-pushed): `saved` is always true here.
+            mode, saved = "legacy", True
+        return {"worker_id": r["id"], "worker_name": r["name"], "mode": mode, "saved": saved,
+                "options": list(IDLE_OPTIONS), "kinds": kinds,
+                "read_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
+
+    async def worker_idle(self, worker_id: str) -> dict:
+        """`GET /api/workers/{id}/idle` (docs/API-CONTRACT.md → "Idle unload per kind")."""
+        r, _client, h, block = await self._idle_read(worker_id)
+        return self._idle_view(r, h, block)
+
+    async def set_worker_idle(self, worker_id: str, changes: dict) -> dict:
+        """`PUT /api/workers/{id}/idle`: `changes` = the validated kinds (`whisper`/`text`/`tts` → 1–1440 or
+        "never"). Worker mode posts the per-kind keys; legacy mode (whisper only, no "never") writes
+        `model_idle_unload_min` and pushes the legacy `{idle_unload_min}`. Answers the GET shape, re-read."""
+        r, client, h, block = await self._idle_read(worker_id)
+        if block is None and "idle" in h:
+            # `idle: null`: a worker that owns its timers but could not build the block this time. Never the
+            # legacy key there (it would be persisted as the owner's whisper setting): ask to try again.
+            raise IdleError(502, "worker_error", f"{r['name']} could not report its idle timers; try again")
+        if block is not None:
+            for kind in IDLE_KINDS:
+                if kind in changes and not (block["kinds"].get(kind) or {}).get("supported"):
+                    raise IdleError(409, "kind_unsupported", f"{r['name']} has no {kind} idle timer", kind=kind)
+            try:
+                await client.set_idle(**changes)
+            except WorkerOffline as e:
+                raise IdleError(503, "worker_offline", str(e)) from e
+            except WorkerStatusError as e:            # 400 invalid_idle, 500 idle_not_saved: the worker's own body
+                raise IdleError(502, "worker_refused", str(e), worker=e.body) from e
+            except WorkerError as e:
+                raise IdleError(502, "worker_refused", str(e)) from e
+        else:
+            for kind in ("text", "tts"):
+                if kind in changes:
+                    raise IdleError(409, "kind_unsupported", f"update {r['name']} to set the {kind} idle timer",
+                                    kind=kind)
+            if changes.get("whisper") == "never":
+                raise IdleError(409, "never_unsupported", f"update {r['name']} to switch the idle timer off")
+            await self._set_legacy_idle(r, client, changes["whisper"])
+        self.pool.forget_probe(worker_id)
+        if r["is_default"]:
+            await self.health.refresh()
+            self.health.publish()
+        return await self.worker_idle(worker_id)
+
+    async def _set_legacy_idle(self, r: dict, client, minutes: int) -> None:
+        """Legacy worker: the app's setting is the source of truth. Save it, push it to this worker (held at the
+        Live floor), and let the default worker follow too when this one is not it."""
+        self.db.set_setting("model_idle_unload_min", minutes)
+        try:
+            await client.set_config(max(minutes, self.live.idle_floor(r["id"])))
+        except WorkerOffline as e:
+            raise IdleError(503, "worker_offline", str(e)) from e
+        except WorkerError as e:
+            raise IdleError(502, "worker_refused", str(e)) from e
+        if not r["is_default"]:
+            await self.health.sync_idle_setting()
 
     async def delete_model(self, worker_id: str, model_id: str) -> dict:
         """Remove one model from the worker's disk (#48) — the console's Remove button.

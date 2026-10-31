@@ -21,7 +21,7 @@ gate on R; a silent mono window is not sent either.
 
 Sessions idle for IDLE_EXPIRE_SEC expire. While a session is open on a native or model-managing worker its idle
 unload is held at >= WARM_MIN minutes, so the model stays loaded; it goes back to the setting when the last session
-ends.
+ends. A worker with per-kind idle timers (MI) gets that as its transient `whisper_floor_min`, never as a setting.
 
 The model is the session's choice, else `live_model` (default Turbo), mapped per worker (`worker_id_for`) — the same
 rule on the Mac and on a model-managing GPU worker, where the one resident model is swapped when they differ.
@@ -50,7 +50,7 @@ from .jobs import remove_file
 from .rules import clean_segments
 from .vocabulary import BUDGET_CHARS, build_prompt
 from .worker_client import (WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerModelNotInstalled,
-                            WorkerOffline)
+                            WorkerOffline, WorkerStatusError, idle_mode)
 from . import boost
 from .workers import LiveBusy
 
@@ -347,6 +347,15 @@ class LiveManager:
         if not self.active_on(s.worker_id):
             await self._warm(s.worker_id)
 
+    def _cached_idle_mode(self, row) -> str | None:
+        """The idle mode the app last read for this worker without a request: the health loop's last read for
+        the default worker, else the pool's probe cache."""
+        if row["is_default"] and self.health is not None and self.health.last:
+            mode = idle_mode(self.health.last)
+            if mode is not None:
+                return mode
+        return self.pool.cached_idle_mode(row["id"])
+
     async def run_forever(self) -> None:
         while True:
             await asyncio.sleep(SWEEP_EVERY_SEC)
@@ -362,16 +371,45 @@ class LiveManager:
                 remove_file(self._pcm(s, ch))
 
     async def _warm(self, worker_id: str) -> None:
-        """Push the effective idle-unload minutes (setting, or the live floor) to a worker that supports it."""
+        """Hold the worker's Whisper warm while a session is open there, and let go when the last one closes.
+
+        A worker with the per-kind `idle` block (MI, #64n–p) gets the transient `whisper_floor_min` (WARM_MIN while
+        a session is open, 0 after the last one) and never the legacy `idle_unload_min`, which it would persist as
+        the owner's whisper setting. A legacy worker keeps the old push: the effective minutes (setting, or the
+        live floor).
+
+        The mode comes from a fresh `/health`; when that read fails (review W1: a 3 s timeout must not leave Whisper
+        unloadable mid-Live, or a stale floor after the close) it comes from the app's cached read of that worker,
+        and when nothing is known the floor is tried anyway — a pre-MI worker refuses the key with a 400 and then
+        gets the legacy push. The health tick re-asserts the default worker's floor (`sync_idle_setting`)."""
         row = self.pool.store.row(worker_id)
         if row is None or (row["kind"] != "native" and not models_capable(row)):
             return
+        client = self.pool.client(row)
+        try:
+            mode = idle_mode(await client.health())
+        except WorkerError as e:
+            mode = self._cached_idle_mode(row)
+            log.warning("live: could not read %s (%s); keep-warm uses its last known idle mode (%s)", row["name"],
+                        e, mode or "unknown")
+        if mode != "legacy":
+            try:
+                await client.set_floor(int(self.idle_floor(worker_id)))
+                return
+            except WorkerStatusError as e:
+                if mode == "worker":
+                    log.warning("live: %s refused the keep-warm floor: %s", row["name"], e)
+                    return
+                log.info("live: %s has no keep-warm floor (%s); using the legacy idle_unload_min", row["name"], e)
+            except WorkerError as e:
+                log.warning("live: could not set the keep-warm floor on %s: %s", row["name"], e)
+                return
         if row["is_default"]:
             await self.health.sync_idle_setting()
             return
         want = max(float(self.settings_fn()["model_idle_unload_min"]), self.idle_floor(worker_id))
         try:
-            await self.pool.client(row).set_config(want)
+            await client.set_config(want)
         except WorkerError as e:
             log.warning("live: could not set idle unload on %s: %s", row["name"], e)
 

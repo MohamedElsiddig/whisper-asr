@@ -2,7 +2,7 @@
 name: backend-dev
 description: Backend engineer. Use for server-side work such as APIs, business logic, databases, migrations, auth, background jobs, and integrations.
 tools: Read, Write, Edit, Grep, Glob, Bash
-model: opus
+model: sonnet
 ---
 
 You are a senior backend engineer.

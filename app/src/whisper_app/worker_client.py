@@ -145,6 +145,40 @@ MODEL_REMOVE_FIELDS = ("disk_mb", "can_remove", "remove_blocked_reason", "remove
 MODEL_GPU_FIELDS = ("need_mb", "need_mb_estimated", "last_load_ms")
 
 
+# MI (#64n–p): the per-kind idle timers. `IDLE_KEYS` maps the app's kind to the worker's `POST /config` key.
+IDLE_KINDS = ("whisper", "text", "tts")
+IDLE_KEYS = {"whisper": "whisper_idle_unload_min", "text": "text_idle_unload_min", "tts": "tts_idle_unload_min"}
+
+
+def idle_block(health: dict | None) -> dict | None:
+    """The worker's `/health` `idle` block when it has a usable one (`kinds` an object), else None — a legacy
+    worker (only the top-level `idle_unload_min`), a plain server, or a worker that answered `idle: null`."""
+    block = (health or {}).get("idle")
+    return block if isinstance(block, dict) and isinstance(block.get("kinds"), dict) else None
+
+
+def idle_mode(health: dict | None) -> str | None:
+    """How a worker takes its idle settings, from one `/health`: `"worker"` (MI: the `idle` key is there, even as
+    `null` — a v1 worker that could not build the block this time still owns its timers and must never get the
+    persisted legacy key), `"legacy"` (only the top-level `idle_unload_min`, or the native MLX worker), else None
+    (a plain server, or nothing read yet)."""
+    h = health or {}
+    if idle_block(h) is not None or "idle" in h:
+        return "worker"
+    legacy = h.get("idle_unload_min")
+    if (isinstance(legacy, (int, float)) and not isinstance(legacy, bool)) or h.get("backend") == "mlx":
+        return "legacy"
+    return None
+
+
+def _idle_body(kinds: dict) -> dict:
+    """`set_idle(whisper=5, tts="never")` → the worker's keys; an unknown kind is a programming error."""
+    unknown = set(kinds) - set(IDLE_KEYS)
+    if unknown or not kinds:
+        raise ValueError(f"set_idle takes one or more of {', '.join(IDLE_KINDS)}")
+    return {IDLE_KEYS[k]: v for k, v in kinds.items()}
+
+
 def _text_strict_or_raise(status: int, body: dict) -> dict:
     """#49: the answer to one `/text/custom/*` call, with **every** >= 400 kept as a `WorkerStatusError`.
 
@@ -160,6 +194,8 @@ def _text_strict_or_raise(status: int, body: dict) -> dict:
 class TranscriptionWorker(Protocol):
     async def health(self, fresh: bool = False) -> dict: ...
     async def set_config(self, idle_unload_min: float) -> dict: ...
+    async def set_idle(self, **kinds) -> dict: ...
+    async def set_floor(self, minutes: int) -> dict: ...
     async def unload(self) -> dict: ...
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
                          start_byte: int = 0, length: int | None = None, model: str | None = None,
@@ -183,7 +219,7 @@ class TranscriptionWorker(Protocol):
     async def tts_cancel_download(self) -> dict: ...
     async def tts_delete(self, model_id: str, unload: bool = False) -> dict: ...
     async def tts_load(self, model_id: str | None = None) -> dict: ...
-    async def tts_unload(self) -> dict: ...
+    async def tts_unload(self, if_idle: bool = False) -> dict: ...
     def tts_speak(self, text: str, voice: str, lang: str, seed: int = TTS_SEED, model_id: str | None = None,
                   timeout: float | None = None,
                   first_byte_timeout: float | None = None) -> AsyncIterator[bytes]: ...
@@ -240,6 +276,17 @@ class WorkerClient:
 
     async def set_config(self, idle_unload_min: float) -> dict:
         return await self._request("POST", "/config", json={"idle_unload_min": idle_unload_min})
+
+    async def set_idle(self, **kinds) -> dict:
+        """MI: `POST /config` with the per-kind keys (`whisper`/`text`/`tts` → IdleValue). The worker's refusal
+        (400 `invalid_idle`, 500 `idle_not_saved`) is a `WorkerStatusError` carrying its body."""
+        status, body = await self._text_request("POST", "/config", json=_idle_body(kinds))
+        return self._text_or_raise(status, body)
+
+    async def set_floor(self, minutes: int) -> dict:
+        """MI: Live's transient keep-warm floor (`whisper_floor_min`, 0 clears it); never persisted by the worker."""
+        status, body = await self._text_request("POST", "/config", json={"whisper_floor_min": int(minutes)})
+        return self._text_or_raise(status, body)
 
     async def unload(self) -> dict:
         return await self._request("POST", "/unload", content=b"")
@@ -431,7 +478,7 @@ class WorkerClient:
     async def tts_load(self, model_id: str | None = None) -> dict:
         raise self._tts_unsupported()
 
-    async def tts_unload(self) -> dict:
+    async def tts_unload(self, if_idle: bool = False) -> dict:
         raise self._tts_unsupported()
 
     async def tts_speak(self, text: str, voice: str, lang: str, seed: int = TTS_SEED,
@@ -554,6 +601,9 @@ class OpenAICompatWorker:
         # stage MT: `/health`'s `tts` block ({supported, installed, loaded, state, vram_mb}), forwarded whole
         if isinstance(info.get("tts"), dict):
             out["tts"] = info["tts"]
+        # MI (#64n–p): the per-kind idle block, forwarded whole (`speaking` rides inside `tts` above)
+        if "idle" in info:                  # `idle: null` is kept: it still marks a v1 worker (`idle_mode`)
+            out["idle"] = info["idle"] if isinstance(info["idle"], dict) else None
         for key, dst in (("model", "default_model"), ("compute_type", "compute_type")):
             v = info.get(key)
             if isinstance(v, str) and v.strip():
@@ -639,7 +689,7 @@ class OpenAICompatWorker:
         # is never sent `large-v3-turbo`/`large-v3` per job, and is never posted to /download.
         if not out.get("models_root") and out.get("max_loaded") is None:
             for key in ("model_info", "loaded_models", "download", "idle_unload_min", "max_loaded", "text_model",
-                        "tts"):
+                        "tts", "idle"):
                 out.pop(key, None)
         out["models_capable"] = bool(out.get("model_info"))
         return out
@@ -690,6 +740,8 @@ class OpenAICompatWorker:
             h["text_model"] = p["text_model"]   # #44: the built-in text model block, forwarded whole
         if isinstance(p.get("tts"), dict):
             h["tts"] = p["tts"]                 # stage MT: the TTS block, forwarded whole
+        if "idle" in p:
+            h["idle"] = p["idle"]               # MI: the per-kind idle block, forwarded whole (null kept)
         return h
 
     async def set_config(self, idle_unload_min: float) -> dict:
@@ -699,6 +751,20 @@ class OpenAICompatWorker:
         if r.status_code >= 400:
             raise WorkerError(f"worker {r.status_code}: {self._error(r)}")
         return await self.health()
+
+    async def _config(self, body: dict) -> dict:
+        r = await self._send("POST", self._origin() + "/config", json=body, timeout=httpx.Timeout(10.0))
+        return self._text_result(r)
+
+    async def set_idle(self, **kinds) -> dict:
+        """MI: `POST {origin}/config` with the per-kind keys. A refusal is a `WorkerStatusError` with the worker's
+        body (400 `invalid_idle` + `field`, 500 `idle_not_saved`). Answers the worker's own body (its `idle`
+        block included), not a re-read `/health`."""
+        return await self._config(_idle_body(kinds))
+
+    async def set_floor(self, minutes: int) -> dict:
+        """MI: Live's transient keep-warm floor (`whisper_floor_min`; 0 clears it)."""
+        return await self._config({"whisper_floor_min": int(minutes)})
 
     async def unload(self) -> dict:
         """Free the resident Whisper models so another model can have the VRAM (#54: an LM Studio clean-up).
@@ -954,7 +1020,12 @@ class OpenAICompatWorker:
         return await self._tts_call("POST", "/tts/load", json={"model_id": model_id} if model_id else {},
                                     timeout=90.0)
 
-    async def tts_unload(self) -> dict:
+    async def tts_unload(self, if_idle: bool = False) -> dict:
+        """Stop the TTS child. `if_idle=True` (MI) never waits: the worker answers 409 `speaking` while a sentence
+        is spoken (raised as `WorkerTtsError` code `speaking`); without it the worker waits up to 5 s (the LM
+        Studio proxy's form)."""
+        if if_idle:
+            return await self._tts_call("POST", "/tts/unload?if_idle=1", content=b"", timeout=10.0)
         return await self._tts_call("POST", "/tts/unload", content=b"", timeout=30.0)
 
     async def tts_speak(self, text: str, voice: str, lang: str, seed: int = TTS_SEED,
