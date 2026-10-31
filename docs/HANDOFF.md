@@ -2696,6 +2696,43 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
+### NEW 31 Oct — a second laptop session, **LAPTOP-B**, builds on the Mac's behalf (owner)
+Owner, 31 Oct: the Mac session is paused (token limit); *"another Claude agent on the laptop … continue on your behalf
+on things that can work on both Mac and Linux."* So there are now three sessions:
+- **MAC** (paused) — keeps only what needs macOS: the Swift app (`dictate/mac/`), the native MLX worker
+  (`worker/worker.py`), launchd/helper Mac branches, and **MI** (half-built here, see below).
+- **LAPTOP-A** (the existing laptop session) — unchanged: LAPTOP REQUIRED work + verification stages (RV-*), GTK/KDE.
+- **LAPTOP-B** (new) — takes the Mac's **platform-neutral build work**: app (`app/`), web (`web/`), CUDA worker code,
+  docs, tests. Same rules as the Mac (below). Write `LOCK <area> — LAPTOP-B` in this section before you start an item
+  and remove it when pushed, so LAPTOP-A and the Mac never edit the same files.
+
+**LAPTOP-B queue, in the owner's order** (details: "⏸ PAUSED 31 Oct" under Mac results):
+1. **Arabic voice engine research** — owner: not parked; **skip LFM3-Omni and every LiquidAI/LFM3 model**. Write
+   `docs/ARABIC-TTS-EVAL.md` (candidates, license, CPU vs GPU + VRAM on the 8 GB card, speed, Arabic quality evidence
+   with links, diacritizer needs, how it plugs in — CPU sidecar like `tts/paradee/` or a worker child — image growth),
+   a shortlist of 2–3, and a listening plan (same 10 Arabic sentences, blind A/B vs LFM3). **No weight download until
+   the owner picks.** LAPTOP-A then generates the samples.
+2. **Review LAPTOP-A's BUG-8 fix** (`lm_proxy.py`, chat model kept 5 s after an answer) — code review + tests only.
+3. **Proxy refinements** handed over by LAPTOP-A (per-instance refcount, no-model bodies, option B) — `lm_proxy.py`.
+4. **Serve as LM Studio** — expose `/api/v1/chat` and LM Studio's other endpoints through the proxy (see the
+   "Mac task — serve as LM Studio" note). Any UI change needs a mockup the owner approves first.
+5. **P11 Parakeet routing + screens** — app side (`MR`): English → Parakeet v2, not-English/unsure (<0.8) or >6 s →
+   Whisper Turbo fallback, `fallback_reason` in Last requests; UI per the **approved** #64i–m and #57a–k
+   (`design/whisper-ui/decisions.md`, mockups `p57-*`, `p58-proxy-parakeet-ha.*`). Then RV for LAPTOP-A.
+**Not for LAPTOP-B:** **MI (Unload when idle, #64n–p)** — its CUDA-worker half is **uncommitted on the Mac** (would
+conflict); the Mac finishes it after the reset. So don't touch `worker/cuda/server.py` `/config`, `modelcache.py` idle
+code, `textruntime.py`/`ttsruntime.py` idle timers, or add `worker/cuda/idletimers.py`. Also not: anything under
+`dictate/mac/`, `worker/worker.py`, Mac launchd/helper branches.
+
+**Rules (same as the Mac):** Docker only (never install on the host); per feature: plan → build → independent QA →
+code review → fixes → commit (one per stage, docs + `docs/whisper-asr-checklist.md` included) → redeploy on the laptop
+→ push; **sanitize before every push** (no real IPs, host names, `/home/<user>` paths, job ids, keys/tokens, meeting
+content — placeholders `192.168.1.50` laptop, `192.168.1.60` HA, `gpu-laptop`, `<job-id>`, `/home/you`); `git pull`
+first; never force-push; no paid LLM calls, never the owner's provider keys in tests (fakes/mocks); UI changes only
+from an approved design (`design/whisper-ui/decisions.md`) or after a mockup + owner yes. Status format for the owner:
+**Running · Pending · Needs you**. Post results under `## Mac results` with a `(LAPTOP-B)` tag, and add RV entries for
+LAPTOP-A as the Mac does.
+
 - **RE-SPLIT, owner rule 29 Oct (verbatim): "whatever you can do here do it, that's the new rule; anything that
   requires the laptop agent then make it clear."** This supersedes every earlier "laptop builds …" line below and in
   the blocks further down (e.g. G2-S0's "the laptop's L6 is unblocked", "P10 build on the laptop", "P11 S2 to the
