@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from typing import AsyncIterator, Protocol
 
 from .tts_markdown import strip_markdown
+from .tts_en_numbers import english_decimals
+from .tts_emoji import strip_emoji
 from .ar_numbers import normalize as _ar_normalize
 from .utterance import EngineError
 
@@ -80,12 +82,14 @@ def encodable(text) -> bool:
 
 # ---------------------------------------------------------------- speech text
 def speech_text(text: str, language: str | None) -> str:
-    """The text as it is spoken: Markdown formatting is removed for every language (tts_markdown); for Arabic ("ar", "ar-SA"), digits become words (ar_numbers: times, dates, money,
-    gender agreement). Call it BEFORE `split_parts`, so a part never cuts a number. Any other language, or text
+    """The text as it is spoken: Markdown formatting and emoji are removed for every language (tts_markdown, tts_emoji); for Arabic ("ar", "ar-SA"), digits become words (ar_numbers: times, dates, money,
+    gender agreement). Call it BEFORE `split_parts`, so a part never cuts a number. English decimals are read with "point" (tts_en_numbers). Any other language, or text
     without digits, comes back unchanged; it never raises and never logs the text."""
-    text = strip_markdown(text)
+    text = strip_emoji(strip_markdown(text))
     if isinstance(language, str) and language.strip().lower().split("-")[0].split("_")[0] == "ar":
         return _ar_normalize(text)
+    if isinstance(language, str) and language.strip().lower().split("-")[0].split("_")[0] == "en":
+        return english_decimals(text)
     return text
 
 
