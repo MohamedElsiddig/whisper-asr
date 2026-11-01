@@ -38,7 +38,7 @@
   English-only, History model column + "Fell back to Whisper" filter, Dictionary note, API ids.
 - **P11 S5 (#64i–m):** pick Parakeet v2 on an English listener with a Turbo/Large-v3 fallback, How this works, amber
   "on fallback", fallback tags in the row and Recent.
-QA: app 3147 passed, web 1441 passed; review committable (W1–W3 fixed). Stage 6 (comparison report): offered to drop.
+QA: app 3147 passed, web 1441 passed; review committable (W1–W3 fixed). **Stage 6 (comparison report) dropped by the owner (1 Nov)** — P11 is complete.
 **Owner-tested 1 Nov: "Perfect all good"** (Parakeet on Assist EN, English HA commands, console).
 
 ### Supertonic S3 — Supertonic 3 is the Arabic voice (engine, download, listeners, console) — COMMITTED (LAPTOP-B, 1 Nov)
