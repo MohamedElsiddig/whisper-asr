@@ -2760,7 +2760,7 @@ two writes also refuse a cross-site browser request (`403`, `check_origin`). Ope
 
 Listeners are stored rows (`wyoming_listeners`) served by the app process, one TCP port each (protocol: MW1,
 `wyoming_server.py`). One table holds speech-to-text (`type: "stt"`, engine `whisper`) and text-to-speech
-(`type: "tts"`, engines `paradee` | `lfm3`) rows; since MT a `tts` row binds and speaks (see "Text-to-speech"
+(`type: "tts"`, engines `paradee` | `supertonic` | `lfm3`) rows; since MT a `tts` row binds and speaks (see "Text-to-speech"
 below); a row whose engine has no factory would show `state: "error"`, `reason: "engine_unavailable"`. Plan: `docs/WYOMING-PLAN.md` §3.3–3.6, §5, §6.
 Behind the access password; every write also refuses a cross-site browser request (`403`, `check_origin`).
 Errors: `{error, detail, code, field?}` (`field` names the input; absent for `too_many_listeners`). Unknown body
@@ -2798,8 +2798,8 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
 - **`presets`** `[{key, type, name, port, language, engine, model, voice, available, reason}]`: `assist_en` stt :10310 en
   Whisper `turbo` · `assist_ar` stt :10312 ar Whisper `large-v3` · `speak_en` tts :10314 en `paradee` voice
   `af_heart` (model `paradee-8m-v1.2`) · `speak_en_lfm3` "Speak EN (LFM3)" tts :10315 en `lfm3` voice `en_female`
-  (model `lfm3-audio-2b-q8`; DR-1, 30 Oct) · `speak_ar` tts :10316 ar `lfm3` voice `ar_female` (model
-  `lfm3-audio-2b-q8`), in that order. `available` = the engine exists in this build and the preset is not gated;
+  (model `lfm3-audio-2b-q8`; DR-1, 30 Oct) · `speak_ar` tts :10316 ar `supertonic` voice `ar_female` (model
+  `supertonic-3`; Supertonic S3, was LFM3), in that order. `available` = the engine exists in this build and the preset is not gated;
   `reason` = null, or `console_update_pending` for a gated preset. **`speak_en_lfm3` is available** (`available:
   true, reason: null`) since #65 (30 Oct): the console's listener form takes the engine from the preset or row and
   offers Paradee / LFM3-Audio for English. The gate is still one flag (`wyoming_listeners.LFM3_EN_PRESET_READY`,
@@ -2827,14 +2827,17 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   · `type` (PATCH) · `bad_name` · `name` (1–40 after trimming) · `name_taken` · `name` (ignores case) ·
   `port_out_of_range` · `port` (inside `WYOMING_PORTS`) · `port_reserved` · `port` (9000, 9001,
   10320, 10400, 1234, `APP_HOST_PORT`; 10200/10201 are free since 30 Oct) · `port_taken` · `port` (disabled rows count) · `bad_engine` · `engine`
-  (stt `whisper`; tts `paradee` | `lfm3`) · `bad_language` · `language` (stt en|ar|auto; tts: `paradee` en,
-  `lfm3` ar (the create default) | en (DR-1); a create without `language` but with a voice that speaks one
-  language takes that language, e.g. `lfm3` + `en_female` → en; at start-up the store sets LFM3 rows an older build
-  stored as `en` with no voice or an `ar_*` voice back to `ar`, once, logging the count — QA-DR1-1) · `bad_model` · `model` (stt `turbo` | `large-v3`, aliases accepted; tts: null
+  (stt `whisper`; tts `paradee` | `supertonic` | `lfm3`) · `bad_language` · `language` (stt en|ar|auto; tts: `paradee` en,
+  `supertonic` ar, `lfm3` en — LFM3 lost Arabic in Supertonic S3, so `lfm3` + `ar` is `bad_language`; a create without
+  `language` but with a voice that speaks one language takes that language; at start-up the store (1) sets LFM3 rows
+  an older build stored as `en` with no voice or an `ar_*` voice back to `ar` (QA-DR1-1) and (2) **moves every tts row
+  with engine `lfm3` and language `ar` to engine `supertonic`, model `supertonic-3`** (Supertonic S3, one-time and
+  idempotent: port, name, allow-list, `enabled` — a listener that was off stays off — and voice are kept, the retired
+  `ar_male` becomes `ar_female`, a worker pin is dropped), each step logging its count once) · `bad_model` · `model` (stt `turbo` | `large-v3`, aliases accepted; tts: null
   or the engine's model id, which the store always sets) ·
   `unknown_worker` · `worker_id` (null = the default worker) · `not_applicable` · `fallback_model` (no engine
   has one yet) / `voice` (stt) · `bad_voice` · `voice` (`^[a-z0-9_-]{1,40}$` and one of the engine's voices
-  **for the row's language** — `lfm3` en: `en_female`|`en_male`, ar: `ar_female`|`ar_male`; null = that language's
+  **for the row's language** — `lfm3` en: `en_female`|`en_male`; `supertonic` ar: `ar_female` only; null = that language's
   default (`af_heart`, `en_female`, `ar_female`); changing `engine` resets `model` and, unless sent, `voice`;
   changing `language` without a `voice` keeps the voice only when it speaks the new language, else its default) · `not_for_tts` ·
   `keep_in_history` / `vocabulary` · `bad_allow` · `allow` (≤ 32 IPs/CIDRs; stored normalised and de-duplicated)
@@ -3102,14 +3105,16 @@ for the proxy's own upstream calls are dropped (context-scoped filter; the app's
 ## Text-to-speech (P10 stage MT, built 2026-10-30; UI = design #60, not built)
 
 English = **Paradee** v1.2 (8.46 MB, Apache-2.0, CPU) in the always-on companion container `tts-paradee`; Arabic =
-**LFM3-Audio 2B Q8_0** (LFM Open License v1.0, GPU ~3.3 GB) in the CUDA worker's `llama-server` child. Every model is
+**Supertonic 3** (Supertone, OpenRAIL-M, 401 MB, CPU) in the same companion (`model: "supertonic"`, Supertonic S3, 1 Nov).
+**LFM3-Audio 2B Q8_0** (LFM Open License v1.0, GPU ~3.3 GB, the CUDA worker's `llama-server` child) is **English only**
+since S3 (it is retired later, stage S5). Every model is
 downloaded by the system itself (pinned revision + sha256). Audio everywhere is PCM s16le, 24 kHz, mono. **The text
 to speak is never logged, stored or echoed**: logs, Last requests and errors carry lengths, parts, voice and timings.
 
 ### Wyoming TTS listeners (`type: "tts"`, `wyoming_tts.py`)
 - Same table, ports, allowlist, caps, idle and lifetime rules as speech-to-text (one `BaseListenerServer`); the
   shared connection budget counts both kinds. A row's `model` is its engine's (`paradee-8m-v1.2` |
-  `lfm3-audio-2b-q8`), its `voice` one of the engine's voices for its language (that language's default when
+  `supertonic-3` | `lfm3-audio-2b-q8`), its `voice` one of the engine's voices for its language (that language's default when
   null).
 - `describe` → `info` with `asr: []` and one `tts` program: `{name: <listener name>, attribution{name,url},
   installed: true, description, version, voices[{name, attribution, installed: true, description, version,
@@ -3117,15 +3122,17 @@ to speak is never logged, stored or echoed**: logs, Last requests and errors car
   Assistant finds zero voices). **`voices` = the engine's voices for the listener's language** (DR-1), so each
   port is offered to Home Assistant for one language. Paradee voices: `af_heart` "American English — female" (default) · `am_puck`
   "American English — male" · `bm_fable` "British English — male" · `bf_isabella` "British English — female",
-  languages `["en"]`, version `1.2`. LFM3 (version `Q8_0`, program description
-  "LFM3-Audio 2B (English and Arabic voices)"): `ar_female` "Arabic — female" (the engine default) · `ar_male`
-  "Arabic — male", `["ar"]` · `en_female` "English — female" (the English default) · `en_male` "English — male",
-  `["en"]` (DR-1). An English LFM3 listener lists `en_female`, `en_male`; an Arabic one `ar_female`, `ar_male`.
+  languages `["en"]`, version `1.2`. Supertonic 3 (version `3`, attribution `Supertone` →
+  `https://huggingface.co/Supertone/supertonic-3`, description "Supertonic 3 (Supertone) — Arabic TTS"): `ar_female`
+  "Arabic — female" (the default; the companion's style F1), `["ar"]` — the same name LFM3 used, so stored rows and
+  Home Assistant pipelines keep working; there is no male voice. LFM3 (version `Q8_0`, program description
+  "LFM3-Audio 2B (English voices)"): `en_female` "English — female" (the default) · `en_male` "English — male",
+  `["en"]`; its `ar_*` voices are gone (a request for one is an unknown voice).
 - `synthesize {text, voice{name}}` → `audio-start {rate 24000, width 2, channels 1}` (sent with the first audio
   bytes) · `audio-chunk` (≤ 4096 bytes each) · `audio-stop`. Voice: Home Assistant's name wins when it is one of the
   listener's (its language's); none → the listener's default; unknown → the default, and Last requests keeps the asked name (≤ 40
   chars). The text is split into parts (sentence ends `. ! ? … ؟` and new lines, then `، , ; ؛`, then spaces; Paradee
-  ≤ 350 chars, LFM3 ≤ 300; at most 40 parts — text that needs more is refused `text_too_long`, never cut), spoken
+  ≤ 350 chars, Supertonic ≤ 150, LFM3 ≤ 300; at most 40 parts — text that needs more is refused `text_too_long`, never cut), spoken
   one after another. Empty text → `audio-start` + `audio-stop`. More than `TTS_MAX_CHARS` (5000) →
   `error{text_too_long}` (refused, never cut). An engine error before any audio → `error{code}` (`offline` · `busy`
   · `model_missing` · `timeout` · `no_vram` · `engine_unavailable` · `error`, speech wording) **and the connection is
@@ -3145,7 +3152,9 @@ to speak is never logged, stored or echoed**: logs, Last requests and errors car
   not_supported | loading | null}`, stt `null`. **`recent`** for a tts row: `{at, peer, chars, voice, voice_source:
   default|ha|unknown, requested_voice (only when unknown), parts, audio_sec, gen_ms, first_audio_ms, engine,
   outcome: ok|empty|partial|text_too_long|<error code>, error (partial only)}` — never the text.
-- **`Overview`** gains `engines.tts`: `{paradee: {available, model_present, companion_up, loaded}, lfm3:
+- **`Overview`** gains `engines.tts`: `{paradee: {available, model_present, companion_up, loaded}, supertonic: {available, model_present,
+  companion_up, supported, loaded}` (`supported: false` = an old companion image without the `supertonic` /health block:
+  update it with `make tts-up`), `lfm3:
   {available, worker_id, model_present, loaded, vram_mb, reason}}` (`reason`: `model_missing` | `not_supported` |
   `offline` | null).
 - **`TtsTest`** (`POST …/{id}/test` on a tts row; through the listener's own port, so it proves the port):
@@ -3171,8 +3180,9 @@ Behind the access password; writes refuse a cross-site browser (`403`). Errors `
   size_bytes, vram_mb, licence, licence_url, repo, revision, voices[{name, label, description, languages,
   default}], state: absent|downloading|present|failed|unavailable, reason, download {status, bytes, total, error,
   started_at, finished_at} | null, used_by [{id, name, enabled}], engine_state {ready, reason}}` (+ `loaded` on the
-  LFM3 row). LFM3: `languages ["ar", "en"]`, `voices` `ar_female` (default), `ar_male`, `en_female`, `en_male` —
-  each with its own `languages` (DR-1). `failed` carries the reason, e.g. "Download failed — the file didn't match its checksum."; `unavailable`
+  LFM3 row). Supertonic 3: `languages ["ar"]`, `runs_on cpu`, `host "app"`, `vram_mb 0`, `voices` `ar_female` (default); its
+  `engine_state.reason` is `not_supported` on an old companion image. LFM3: `languages ["en"]`, `voices` `en_female`
+  (default), `en_male`. `failed` carries the reason, e.g. "Download failed — the file didn't match its checksum."; `unavailable`
   has `reason` `not_supported` | `host_offline`.
 - **Paradee (location app):** `sahilmahendrakar/Paradee-8M-v1.2` @ `ed2934d4df8a4fd891e29584c5e1104649409765`:
   `onnx/paradee_int8.onnx` 8,462,119 B sha256 `a6989796…6c97da1`, `config.json` 1,827 B sha256 `002535cf…ec30bcfb`.
@@ -3181,6 +3191,13 @@ Behind the access password; writes refuse a cross-site browser (`403`). Errors `
   model folder (`failed`); cancel removes the partial files; one download at a time; `*.part` swept at startup; the
   verified marker `.verified` (`{model_id, revision, verified_at, files[{name, size, sha256}]}`) is written last;
   then the companion is asked to `/load` it.
+- **Supertonic 3 (location app):** `Supertone/supertonic-3` @ `724fb5abbf5502583fb520898d45929e62f02c0b`, 18 files, 401,291,925 B
+  (sizes and sha256 pinned in `voice_models.REGISTRY`, the same values as the companion's `SUPERTONIC_PINNED`). The same
+  downloader, `.verified` marker (read by the companion: `revision` + `files[{name, sha256}]`) and no-auto-download
+  rule as Paradee; the post-verify `/load` and the delete's `/unload` carry `model: "supertonic"` (a Supertonic delete
+  never unloads Paradee). Speech: `SupertonicEngine` (`tts_supertonic.py`, a `ParadeeEngine` with a `model` field;
+  `max_part_chars` 150; no GPU sharing); `ar_female` → `F1`; an old companion → `engine_unavailable` → `409
+  not_supported` with "update the voice companion".
 - **LFM3 (location worker):** proxied to the CUDA worker's `/tts/models`, `/tts/download`, `/tts/download/cancel`,
   `DELETE /tts/model {unload: true}` (see below). The worker = an LFM3 listener's own worker, else the first enabled
   worker whose `/health` `tts.supported` is true. The Mac's native worker and an old CUDA image → `not_supported`.
@@ -3195,7 +3212,7 @@ Behind the access password; writes refuse a cross-site browser (`403`). Errors `
   engine name.
 
 ### `POST /v1/audio/speech` (also `/openai/v1/audio/speech`)
-`{model: "paradee" | "lfm3" (or the model id), input, voice?, response_format: "wav" (default) | "pcm"}` (other
+`{model: "paradee" | "supertonic" | "lfm3" (or the model id), input, voice?, response_format: "wav" (default) | "pcm"}` (other
 OpenAI fields ignored). Same auth as `/v1` (`API_KEY` bearer or the access password). `wav` → `audio/wav` +
 `X-Audio-Sec`, `X-Gen-Ms`; `pcm` → raw s16le 24 kHz mono streamed part by part (`audio/pcm`, `X-Sample-Rate:
 24000`): the first block is awaited before the answer starts, so a failure before any audio is a proper status; a
@@ -3209,7 +3226,7 @@ parts= audio_sec= gen_ms=` only) and never echoed. Arabic digits are read as wor
 
 **Two different length limits:** the app's `TTS_MAX_CHARS` (5000) caps one whole request (Wyoming `synthesize`,
 `/v1/audio/speech`); the CUDA worker's own `TTS_MAX_CHARS` (600) caps one `/tts/speak` call, i.e. one part. The app
-splits text into parts of ≤ 300 chars for LFM3 (≤ 350 for Paradee, whose companion caps a part at 2000), so the
+splits text into parts of ≤ 300 chars for LFM3 (≤ 150 for Supertonic, ≤ 350 for Paradee, whose companion caps a part at 2000), so the
 worker's limit is never reached by the app; they are separate settings on separate machines.
 
 ### Companion `tts-paradee` (`tts/paradee/`, compose network only, no published port)
@@ -3242,6 +3259,11 @@ every 0.5 s). Logs: uvicorn's access line (method, path, status) and errors by e
 `ParadeeEngine`: connection refused → `offline`; `409 not_loaded` → one `/load` (when the files are on disk) and one
 retry, else `model_missing`; `503 busy` → `busy`; text that cannot be encoded as UTF-8 → `error` with no call.
 
+**Supertonic (S2/S3):** `/load`, `/unload` and `/synthesize` take an optional `model` (`"paradee"` default | `"supertonic"`);
+`/health` adds `models[]` and a `supertonic` block `{loaded, loading, model_id, revision, threads, warm_ms, voices["F1"],
+lang}`. The app's `SupertonicEngine` sends `{text, voice: "F1", model: "supertonic"}` (no `speed`: the companion's 1.05)
+and, when `/health` has no `supertonic` block (an old image), neither loads nor synthesizes: `engine_unavailable`.
+
 ### CUDA worker `/tts/*` (summary; full text in `worker/cuda/README.md` "Text-to-speech (stage MT)")
 LFM3-Audio runs in `llama-server` (llama.cpp b11960) as a child of the worker on `127.0.0.1:10480` (never
 published), started on demand; ready = its `/health` 200 within `TTS_READY_TIMEOUT_S` (60 s, else 504).
@@ -3269,7 +3291,7 @@ published), started on demand; ready = its `/health` 200 within `TTS_READY_TIMEO
   stops (cancel, client gone), not when it is garbage-collected.
 
 ### No download unless asked (owner rule, 30 Oct)
-No voice model — Paradee, LFM3 or any later one — is ever downloaded unless the owner asks: only
+No voice model — Paradee, Supertonic 3, LFM3 or any later one — is ever downloaded unless the owner asks: only
 `POST /api/tts/models/{id}/download` (app) and the worker's `POST /tts/download` start one. Startup, `GET
 /api/tts/models`, `GET /api/wyoming` (presets, `engines.tts`), creating / enabling / editing / starting a listener
 (presets included), a listener's Test, Wyoming `describe` / `synthesize`, `/api/tts/sample` and

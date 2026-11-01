@@ -8,6 +8,8 @@ import httpx
 from whisper_app.tts import CHANNELS, RATE, WIDTH, TtsVoice
 from whisper_app.tts_lfm3 import VOICES as LFM3_VOICES
 from whisper_app.tts_paradee import ATTRIBUTION, DESCRIPTION, VOICES as PARADEE_VOICES
+from whisper_app.tts_supertonic import (ATTRIBUTION as ST_ATTRIBUTION, DESCRIPTION as ST_DESCRIPTION,
+                                        MODEL_ID as ST_MODEL, VOICES as SUPERTONIC_VOICES)
 from whisper_app.utterance import EngineError
 
 SENTINEL = "zebra-sentinel-4471 the secret phrase"
@@ -22,9 +24,11 @@ class FakeTts:
     def __init__(self, engine="paradee", *, voices=None, max_part_chars=350, per_part=10_000, chunk=3_000,
                  fail=None, fail_at=0, delay=0.0, ready=(True, None), model_id=None):
         self.engine = engine
-        self.model_id = model_id or ("paradee-8m-v1.2" if engine == "paradee" else "lfm3-audio-2b-q8")
-        self._voices = list(voices if voices is not None else (PARADEE_VOICES if engine == "paradee"
-                                                               else LFM3_VOICES))
+        self.model_id = model_id or {"paradee": "paradee-8m-v1.2", "supertonic": ST_MODEL}.get(
+            engine, "lfm3-audio-2b-q8")
+        self._voices = list(voices if voices is not None else {"paradee": PARADEE_VOICES,
+                                                               "supertonic": SUPERTONIC_VOICES}.get(engine,
+                                                                                                    LFM3_VOICES))
         self.max_part_chars, self.per_part, self.chunk = max_part_chars, per_part, chunk
         self.fail, self.fail_at, self.delay, self.ready = fail, fail_at, delay, ready
         self.calls: list[tuple[str, str]] = []
@@ -36,8 +40,10 @@ class FakeTts:
     def program(self, listener_name):
         if self.engine == "paradee":
             return {"attribution": dict(ATTRIBUTION), "description": DESCRIPTION, "version": "1.2"}
+        if self.engine == "supertonic":
+            return {"attribution": dict(ST_ATTRIBUTION), "description": ST_DESCRIPTION, "version": "3"}
         return {"attribution": {"name": "Liquid AI", "url": "https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF"},
-                "description": "LFM3-Audio 2B (Arabic voice)", "version": "Q8_0"}
+                "description": "LFM3-Audio 2B (English voices)", "version": "Q8_0"}
 
     async def state(self):
         return self.ready
@@ -59,6 +65,10 @@ class FakeTts:
 
 def fake_lfm3(**kw) -> FakeTts:
     return FakeTts("lfm3", max_part_chars=300, **kw)
+
+
+def fake_supertonic(**kw) -> FakeTts:
+    return FakeTts("supertonic", max_part_chars=150, **kw)
 
 
 class Companion:
@@ -93,6 +103,45 @@ class Companion:
         return self.paths.count("/synthesize")
 
 
+class StCompanion(Companion):
+    """A fake companion that also speaks Supertonic (`model: "supertonic"`): `st=False` is an old image without the
+    `supertonic` /health block. `st_bodies` = the /synthesize bodies it was sent; `st_loads` / `st_unloads` likewise."""
+
+    def __init__(self, *, st=True, st_loaded=True, **kw):
+        super().__init__(**kw)
+        self.st, self.st_loaded = st, st_loaded
+        self.st_bodies: list[dict] = []
+        self.st_loads: list[dict] = []
+        self.st_unloads: list[dict] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        body = json.loads(request.content) if request.content else {}
+        if path == "/health":
+            self.paths.append(path)
+            out = {"loaded": self.loaded, "loading": False, "models": ["paradee", "supertonic"] if self.st
+                   else ["paradee"]}
+            if self.st:
+                out["supertonic"] = {"loaded": self.st_loaded, "loading": False, "model_id": "supertonic-3",
+                                     "voices": ["F1"], "lang": "ar"}
+            return httpx.Response(200, json=out)
+        if body.get("model") == "supertonic" and path in ("/load", "/unload", "/synthesize"):
+            self.paths.append(path)
+            if path == "/load":
+                self.st_loads.append(body)
+                self.st_loaded = True
+                return httpx.Response(200, json={"loaded": True, "warm_ms": 3})
+            if path == "/unload":
+                self.st_unloads.append(body)
+                was, self.st_loaded = self.st_loaded, False
+                return httpx.Response(200, json={"loaded": False, "was_loaded": was})
+            if not self.st_loaded:
+                return httpx.Response(409, json={"error": "not_loaded"})
+            self.st_bodies.append(body)
+            return httpx.Response(200, content=self.pcm, headers={"content-type": "audio/L16;rate=24000"})
+        return super().__call__(request)
+
+
 @contextlib.asynccontextmanager
 async def tts_app(settings, *, companion=None, hub=None, worker=None):
     """The real app (lifespan running) with a fake companion and a fake Hugging Face; yields (harness, client)."""
@@ -113,4 +162,4 @@ async def tts_app(settings, *, companion=None, hub=None, worker=None):
         await life.__aexit__(None, None, None)
 
 
-__all__ = ["FakeTts", "fake_lfm3", "SENTINEL", "TtsVoice", "Companion", "tts_app"]
+__all__ = ["FakeTts", "fake_lfm3", "fake_supertonic", "StCompanion", "SENTINEL", "TtsVoice", "Companion", "tts_app"]

@@ -25,6 +25,9 @@ describe("format", () => {
     expect(fmtLimit(5120)).toBe("5 GB");
     expect(fmtLimit(200)).toBe("200 MB");
     expect(fmtProgressBytes(1.2 * 1024 ** 3, 3.4 * 1024 ** 3)).toBe("1.2 / 3.4 GB");
+    expect(fmtProgressBytes(382e6, 401215488, true)).toBe("382 / 401 MB");
+    expect(fmtProgressBytes(0.99e9, 2417083104, true)).toBe("1.0 / 2.4 GB");
+    expect(fmtProgressBytes(4231973, 8463946, true)).toBe("4.23 / 8.46 MB");
   });
   it("formats context windows", () => {
     expect(fmtCtx(1_000_000)).toBe("1M ctx");

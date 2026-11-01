@@ -38,6 +38,7 @@ from .text_models import BUILTIN_NO_BLOCK, BUILTIN_OFFLINE, TextModelService
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
 from .tts_lfm3 import Lfm3Engine
 from .tts_paradee import ParadeeEngine
+from .tts_supertonic import SupertonicEngine
 from .utterance import WhisperEngine
 from .voice_models import SampleCache, VoiceModels
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
@@ -215,11 +216,12 @@ class Services:
                                     cleanup=self.cleanup, runner=self.runner, fetch=self.fetch,
                                     health=self.health)
         # P10 MW2: Wyoming listeners for Home Assistant (one table for speech-to-text and text-to-speech).
-        # Stage MT: Paradee (English, the tts-paradee companion) and LFM3-Audio (Arabic + English, a CUDA worker)
+        # Stage MT: Paradee (English, the tts-paradee companion) , Supertonic 3 (Arabic, the same companion) and LFM3-Audio (English, a CUDA worker)
         # voices.
         self.whisper_engine = WhisperEngine(self.pool, self.runtime_settings, self.vocabulary, self.tmp,
                                             gpu_share=self.gpu_share)   # BUG-7: the speech-side decision too
         self.paradee = ParadeeEngine(settings.tts_paradee_url, transport=tts_transport)
+        self.supertonic = SupertonicEngine(settings.tts_paradee_url, transport=tts_transport)   # same companion
         self.lfm3_factory = lambda worker_id: Lfm3Engine(self.pool, worker_id, gpu_share=self.gpu_share)
         self.tts_samples = SampleCache()
         wy_net = NetConfig.from_settings(settings)
@@ -229,11 +231,13 @@ class Services:
         self.wyoming = WyomingManager(self.wyoming_listeners,
                                       engines={("stt", "whisper"): lambda _cfg: self.whisper_engine,
                                                ("tts", "paradee"): lambda _cfg: self.paradee,
+                                               ("tts", "supertonic"): lambda _cfg: self.supertonic,
                                                ("tts", "lfm3"): lambda cfg: self.lfm3_factory(cfg.worker_id)},
                                       net=wy_net, limits=wy_limits, on_result=self.store_utterance_job,
                                       platform=lambda: self.host.host_file().get("platform"))
         self.voice_models = VoiceModels(settings.tts_models_dir, paradee=self.paradee, pool=self.pool,
                                         listeners=self.wyoming_listeners, lfm3_factory=self.lfm3_factory,
+                                        supertonic=self.supertonic,
                                         transport=tts_download_transport)
         self.voice_models.manager = self.wyoming
         # P10 MP: the LM Studio conversation proxy (:10320) — the Wording LM Studio address + token, GPU sharing's
@@ -299,6 +303,7 @@ class Services:
         await self.wyoming.stop()
         await self.voice_models.aclose()                    # stage MT: a voice download in flight is cancelled
         await self.paradee.aclose()
+        await self.supertonic.aclose()
         tasks = [*self._tasks, *([self.search_task] if self.search_task else [])]
         for t in tasks:
             t.cancel()

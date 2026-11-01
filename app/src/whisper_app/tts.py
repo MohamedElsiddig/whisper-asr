@@ -50,7 +50,7 @@ class TtsVoice:
 
 
 class TtsEngine(Protocol):
-    engine: str            # "paradee" | "lfm3"
+    engine: str            # "paradee" | "supertonic" | "lfm3"
     model_id: str          # "paradee-8m-v1.2" | "lfm3-audio-2b-q8"
     rate: int              # 24000
     width: int             # 2

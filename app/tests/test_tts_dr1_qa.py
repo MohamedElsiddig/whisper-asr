@@ -20,7 +20,7 @@ from test_voice_models import Hub
 from test_wyoming_listeners import TEST_FROM, db, manager_for, store, store_for  # noqa: F401 - fixtures
 from test_wyoming_listeners_tts import engines, tts_body
 from test_wyoming_server import describe, quiet_disconnect
-from tts_fakes import Companion, fake_lfm3, tts_app, FakeTts
+from tts_fakes import Companion, StCompanion, fake_lfm3, fake_supertonic, tts_app, FakeTts
 from whisper_app import voice_models as vm
 from whisper_app.ids import now_iso, ulid
 from whisper_app.tts import SAMPLE
@@ -79,31 +79,34 @@ async def speak(port: int, voice):
 
 
 # ================================================================ upgrade: rows stored by older builds
-async def test_mt_lfm3_arabic_row_is_unchanged_after_upgrade(manager_for, db):
-    """An MT-era "Speak AR" (language ar, voice ar_male, model stored) keeps its voice, info and edits."""
+async def test_mt_lfm3_arabic_row_moves_to_supertonic_after_upgrade(manager_for, db):
+    """Supertonic S3: an MT-era "Speak AR" (lfm3, ar, voice ar_male, model stored) becomes a Supertonic listener on
+    the same port, name and enabled state; the retired male voice becomes ar_female; edits keep working."""
     lid = raw_insert(db, name="Speak AR", port=TEST_FROM + 6, engine="lfm3", language="ar", voice="ar_male",
                      model=LFM3)
-    lfm3 = fake_lfm3()
-    m = await manager_for(engines=engines(lfm3=lfm3))
+    st = fake_supertonic()
+    m = await manager_for(engines=engines(supertonic=st))
     assert m.state(lid) == ("listening", None)
     info = (await describe(TEST_FROM + 6)).tts[0]
-    assert [v.name for v in info.voices] == ["ar_female", "ar_male"]
+    assert [v.name for v in info.voices] == ["ar_female"]
     assert (await speak(TEST_FROM + 6, None)).type == "audio-stop"
-    assert lfm3.calls[-1][1] == "ar_male"                            # the stored voice, not the English default
+    assert st.calls[-1][1] == "ar_female"
     row = m.store.update(lid, {"name": "Speak AR 2"})                # an unrelated edit re-validates fine
-    assert (row["language"], row["voice"], row["model"]) == ("ar", "ar_male", LFM3)
+    assert (row["engine"], row["language"], row["voice"], row["model"]) == ("supertonic", "ar", "ar_female",
+                                                                            "supertonic-3")
     row = m.store.set_enabled(lid, True)
-    assert (row["language"], row["voice"]) == ("ar", "ar_male")
+    assert (row["language"], row["voice"]) == ("ar", "ar_female")
 
 
-async def test_mt_lfm3_row_with_no_voice_or_model_stored_defaults_to_arabic(manager_for, db):
+async def test_mt_lfm3_row_with_no_voice_or_model_stored_becomes_supertonic(manager_for, db):
     lid = raw_insert(db, name="Speak AR", port=TEST_FROM + 6, engine="lfm3", language="ar")
-    lfm3 = fake_lfm3()
-    m = await manager_for(engines=engines(lfm3=lfm3))
+    st = fake_supertonic()
+    m = await manager_for(engines=engines(supertonic=st))
     assert (await speak(TEST_FROM + 6, None)).type == "audio-stop"
-    assert lfm3.calls[-1][1] == "ar_female"
+    assert st.calls[-1][1] == "ar_female"
     row = m.store.update(lid, {"enabled": True})
-    assert (row["language"], row["voice"], row["model"]) == ("ar", "ar_female", LFM3)
+    assert (row["engine"], row["language"], row["voice"], row["model"]) == ("supertonic", "ar", "ar_female",
+                                                                            "supertonic-3")
 
 
 async def test_mt_paradee_speak_en_row_is_unchanged_after_upgrade(manager_for, db):
@@ -121,39 +124,44 @@ async def test_mt_paradee_speak_en_row_is_unchanged_after_upgrade(manager_for, d
                                                                            "bm_fable")
 
 
-async def test_lfm3_row_stored_without_a_language_stays_arabic(manager_for, db):
-    """QA-DR1-1 (fixed): the store's one-time migration puts a pre-DR-1 LFM3 row (DB default 'en') back to Arabic."""
-    raw_insert(db, name="Speak AR", port=TEST_FROM + 6, engine="lfm3")          # language column omitted
-    lfm3 = fake_lfm3()
-    await manager_for(engines=engines(lfm3=lfm3))
+async def test_lfm3_row_stored_without_a_language_stays_arabic_on_supertonic(manager_for, db):
+    """QA-DR1-1: the store's one-time migration puts a pre-DR-1 LFM3 row (DB default 'en') back to Arabic, and
+    Supertonic S3 then moves it to Supertonic."""
+    lid = raw_insert(db, name="Speak AR", port=TEST_FROM + 6, engine="lfm3")          # language column omitted
+    st = fake_supertonic()
+    m = await manager_for(engines=engines(supertonic=st))
     assert (await speak(TEST_FROM + 6, None)).type == "audio-stop"
-    assert lfm3.calls[-1][1] == "ar_female"
+    assert st.calls[-1][1] == "ar_female"
+    assert (m.store.row(lid)["engine"], m.store.row(lid)["language"]) == ("supertonic", "ar")
 
 
 async def test_lfm3_row_stored_without_a_language_after_the_migration(manager_for, db, caplog):
-    """QA-DR1-1 (fixed): a pre-DR-1 row with an Arabic voice is Arabic again, lists Arabic voices, keeps its voice
-    and can be edited; a genuine DR-1 English row (an `en_*` voice) and Paradee rows are left alone; a second open
-    changes nothing and logs nothing."""
+    """QA-DR1-1 (fixed) + Supertonic S3: a pre-DR-1 row with an Arabic voice is Arabic again and then Supertonic;
+    a genuine DR-1 English row (an `en_*` voice) and Paradee rows are left alone; a second open changes nothing and
+    logs nothing."""
     lid = raw_insert(db, name="Speak AR", port=TEST_FROM + 6, engine="lfm3", voice="ar_male")
     en = raw_insert(db, name="Speak EN (LFM3)", port=TEST_FROM + 5, engine="lfm3", language="en", voice="en_male")
     par = raw_insert(db, name="Speak EN", port=TEST_FROM + 4, engine="paradee", voice="af_heart")
-    lfm3 = fake_lfm3()
+    st = fake_supertonic()
     with caplog.at_level("INFO", logger="whisper_app.wyoming"):
-        m = await manager_for(engines=engines(lfm3=lfm3))
+        m = await manager_for(engines=engines(supertonic=st))
     assert sum("set back to Arabic" in r.getMessage() for r in caplog.records) == 1
-    assert "1 LFM3 listener" in caplog.text
-    assert m.store.row(lid)["language"] == "ar" and m.store.row(lid)["voice"] == "ar_male"
-    assert (m.store.row(en)["language"], m.store.row(en)["voice"]) == ("en", "en_male")
+    assert sum("moved to Supertonic 3" in r.getMessage() for r in caplog.records) == 1
+    assert (m.store.row(lid)["engine"], m.store.row(lid)["language"], m.store.row(lid)["voice"]) == (
+        "supertonic", "ar", "ar_female")
+    assert (m.store.row(en)["engine"], m.store.row(en)["language"], m.store.row(en)["voice"]) == (
+        "lfm3", "en", "en_male")
     assert m.store.row(par)["language"] == "en"
     info = (await describe(TEST_FROM + 6)).tts[0]
-    assert [v.name for v in info.voices] == ["ar_female", "ar_male"]
+    assert [v.name for v in info.voices] == ["ar_female"]
     assert (await speak(TEST_FROM + 6, None)).type == "audio-stop"
-    assert lfm3.calls[-1][1] == "ar_male"                      # the stored voice is used again
+    assert st.calls[-1][1] == "ar_female"
     assert m.store.update(lid, {"name": "Renamed"})["name"] == "Renamed"
     caplog.clear()
     with caplog.at_level("INFO", logger="whisper_app.wyoming"):
         assert store_for(db)._migrate_lfm3_language() == 0      # idempotent
-    assert "set back to Arabic" not in caplog.text
+        assert store_for(db)._migrate_lfm3_arabic_to_supertonic() == 0
+    assert "set back to Arabic" not in caplog.text and "moved to Supertonic" not in caplog.text
 
 
 def test_speak_en_preset_is_still_paradee_on_10314():
@@ -161,7 +169,7 @@ def test_speak_en_preset_is_still_paradee_on_10314():
     assert {k: by["speak_en"][k] for k in ("port", "language", "engine", "model", "voice")} == \
         {"port": 10314, "language": "en", "engine": "paradee", "model": PARADEE, "voice": "af_heart"}
     assert {k: by["speak_ar"][k] for k in ("port", "language", "engine", "model", "voice")} == \
-        {"port": 10316, "language": "ar", "engine": "lfm3", "model": LFM3, "voice": "ar_female"}
+        {"port": 10316, "language": "ar", "engine": "supertonic", "model": "supertonic-3", "voice": "ar_female"}
     assert by["speak_en_lfm3"]["port"] not in {p["port"] for p in PRESETS if p["key"] != "speak_en_lfm3"}
 
 
@@ -170,7 +178,8 @@ def test_speak_en_preset_is_still_paradee_on_10314():
     ("paradee", "en", "en_female"),          # an LFM3 English voice on Paradee
     ("paradee", "en", "en_male"),
     ("lfm3", "en", "af_heart"),              # a Paradee voice on LFM3
-    ("lfm3", "ar", "af_heart"),
+    ("supertonic", "ar", "af_heart"),
+    ("supertonic", "ar", "ar_male"),         # female only
     ("lfm3", "en", "female"),                # the worker's raw names are not listener voices
     ("lfm3", "en", "EN_FEMALE"),
 ])
@@ -190,16 +199,17 @@ def test_explicit_mismatch_on_a_language_change_is_refused_and_nothing_is_writte
     row = store.create(tts_body(name="LFM3 EN", engine="lfm3", language="en", voice="en_male"))
     with pytest.raises(ListenerInvalid) as e:
         store.update(row["id"], {"language": "ar", "voice": "en_male"})
-    assert e.value.code == "bad_voice"
+    assert e.value.code == "bad_language"          # LFM3 no longer speaks Arabic (Supertonic S3)
     after = store.row(row["id"])
     assert (after["language"], after["voice"]) == ("en", "en_male")
 
 
 # ================================================================ language / engine edits
-def test_english_to_arabic_moves_to_ar_female(store):
+def test_lfm3_english_to_supertonic_moves_to_ar_female(store):
     row = store.create(tts_body(name="LFM3 EN", engine="lfm3", language="en", voice="en_male"))
-    out = store.update(row["id"], {"language": "ar"})
-    assert (out["language"], out["voice"]) == ("ar", "ar_female")
+    out = store.update(row["id"], {"engine": "supertonic", "language": "ar"})
+    assert (out["engine"], out["language"], out["model"], out["voice"]) == ("supertonic", "ar", "supertonic-3",
+                                                                           "ar_female")
 
 
 def test_same_language_patch_keeps_the_voice(store):
@@ -208,14 +218,14 @@ def test_same_language_patch_keeps_the_voice(store):
     assert out["voice"] == "en_male"
 
 
-def test_language_change_with_explicit_null_voice_takes_the_new_default(store):
-    row = store.create(tts_body(name="LFM3 AR", engine="lfm3", language="ar", voice="ar_male"))
-    out = store.update(row["id"], {"language": "en", "voice": None})
+def test_explicit_null_voice_takes_the_language_default(store):
+    row = store.create(tts_body(name="LFM3 EN", engine="lfm3", language="en", voice="en_male"))
+    out = store.update(row["id"], {"voice": None})
     assert out["voice"] == "en_female"
 
 
-def test_lfm3_arabic_to_paradee_english(store):
-    row = store.create(tts_body(name="LFM3 AR", engine="lfm3", voice="ar_male"))
+def test_supertonic_arabic_to_paradee_english(store):
+    row = store.create(tts_body(name="ST AR", engine="supertonic"))
     out = store.update(row["id"], {"engine": "paradee", "language": "en"})
     assert (out["engine"], out["language"], out["model"], out["voice"]) == ("paradee", "en", PARADEE, "af_heart")
 
@@ -226,8 +236,8 @@ def test_lfm3_english_to_paradee_keeps_english_with_paradee_default(store):
     assert (out["engine"], out["language"], out["voice"]) == ("paradee", "en", "af_heart")
 
 
-def test_lfm3_arabic_to_paradee_without_language_is_bad_language(store):
-    row = store.create(tts_body(name="LFM3 AR", engine="lfm3"))
+def test_supertonic_arabic_to_paradee_without_language_is_bad_language(store):
+    row = store.create(tts_body(name="ST AR", engine="supertonic"))
     with pytest.raises(ListenerInvalid) as e:
         store.update(row["id"], {"engine": "paradee"})
     assert e.value.code == "bad_language"
@@ -247,24 +257,26 @@ def test_null_language_on_create_is_bad_language(store):
 
 
 # ================================================================ Wyoming voice resolution per listener
-async def test_ha_voice_resolution_on_both_lfm3_listeners(manager_for, db):
-    st = store_for(db)
-    en = st.create(tts_body(name="EN", port=TEST_FROM + 5, engine="lfm3", language="en", voice="en_male"))
-    ar = st.create(tts_body(name="AR", port=TEST_FROM + 6, engine="lfm3"))
-    lfm3 = fake_lfm3()
-    m = await manager_for(engines=engines(lfm3=lfm3))
-    cases = [(TEST_FROM + 5, "nonexistent", "en_male", "unknown"),    # unknown -> the listener's own voice
-             (TEST_FROM + 5, "af_heart", "en_male", "unknown"),       # Paradee's voice
-             (TEST_FROM + 5, "", "en_male", "default"),               # empty name = no choice
-             (TEST_FROM + 5, "en_female", "en_female", "ha"),
-             (TEST_FROM + 6, "en_female", "ar_female", "unknown"),    # English on the Arabic port
-             (TEST_FROM + 6, "ar_male", "ar_male", "ha"),
-             (TEST_FROM + 6, "x" * 60, "ar_female", "unknown")]
-    for port, asked, _want, _src in cases:
+async def test_ha_voice_resolution_on_the_lfm3_and_supertonic_listeners(manager_for, db):
+    st_store = store_for(db)
+    en = st_store.create(tts_body(name="EN", port=TEST_FROM + 5, engine="lfm3", language="en", voice="en_male"))
+    ar = st_store.create(tts_body(name="AR", port=TEST_FROM + 6, engine="supertonic"))
+    lfm3, st = fake_lfm3(), fake_supertonic()
+    m = await manager_for(engines=engines(lfm3=lfm3, supertonic=st))
+    en_cases = [(TEST_FROM + 5, "nonexistent", "en_male", "unknown"),    # unknown -> the listener's own voice
+                (TEST_FROM + 5, "af_heart", "en_male", "unknown"),       # Paradee's voice
+                (TEST_FROM + 5, "", "en_male", "default"),               # empty name = no choice
+                (TEST_FROM + 5, "en_female", "en_female", "ha")]
+    ar_cases = [(TEST_FROM + 6, "en_female", "ar_female", "unknown"),    # English on the Arabic port
+                (TEST_FROM + 6, "ar_male", "ar_female", "unknown"),      # the retired male voice
+                (TEST_FROM + 6, "ar_female", "ar_female", "ha"),
+                (TEST_FROM + 6, "x" * 60, "ar_female", "unknown")]
+    for port, asked, _want, _src in en_cases + ar_cases:
         assert (await speak(port, asked)).type == "audio-stop", asked
-    assert [v for _p, v in lfm3.calls] == [c[2] for c in cases]
+    assert [v for _p, v in lfm3.calls] == [c[2] for c in en_cases]
+    assert [v for _p, v in st.calls] == [c[2] for c in ar_cases]
     ring = m._slots[en["id"]].ring.list()[::-1] + m._slots[ar["id"]].ring.list()[::-1]
-    assert [e["voice_source"] for e in ring] == [c[3] for c in cases]
+    assert [e["voice_source"] for e in ring] == [c[3] for c in en_cases + ar_cases]
     notes = [e.get("requested_voice") for e in ring]
     assert notes[1] == "af_heart" and len(notes[-1]) <= 40
 
@@ -325,17 +337,18 @@ async def test_sample_default_voice_cache_and_refusals(tts_settings):
     tts = Worker2()
     async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(tts)) as h:
         c = h.client
-        r = await c.post("/api/tts/sample", json={"model": LFM3})            # no voice: Arabic default
+        r = await c.post("/api/tts/sample", json={"model": LFM3})            # no voice: the English default
         assert r.status_code == 200
         assert (await c.post("/api/tts/sample", json={"model": LFM3, "voice": "en_female"})).status_code == 200
-        assert (await c.post("/api/tts/sample", json={"model": LFM3, "voice": "en_female"})).status_code == 200
-        assert (await c.post("/api/tts/sample", json={"model": LFM3, "voice": "ar_female"})).status_code == 200
+        assert (await c.post("/api/tts/sample", json={"model": LFM3, "voice": "en_male"})).status_code == 200
+        r = await c.post("/api/tts/sample", json={"model": LFM3, "voice": "ar_female"})    # retired from LFM3
+        assert r.status_code == 422 and r.json()["code"] == "unknown_voice"
         r = await c.post("/api/tts/sample", json={"model": LFM3, "voice": "af_heart"})
         assert r.status_code == 422 and r.json()["code"] == "unknown_voice"
         r = await c.post("/api/tts/sample", json={"model": PARADEE, "voice": "en_female"})
         assert r.status_code == 422 and r.json()["code"] == "unknown_voice"
-    # ar_female twice (no voice + explicit) hits the cache; en_female once; nothing was spoken for the refusals
-    assert tts.speak_calls == [("female", "ar", len(SAMPLE["ar"])), ("female", "en", len(SAMPLE["en"]))]
+    # no voice + explicit en_female hit the cache; en_male once; nothing was spoken for the refusals
+    assert tts.speak_calls == [("female", "en", len(SAMPLE["en"])), ("male", "en", len(SAMPLE["en"]))]
     assert tts.download_calls == [] and tts.other_calls == []
 
 
@@ -343,7 +356,7 @@ async def test_openai_speech_defaults_and_cross_engine_refusals(tts_settings):
     tts = Worker2()
     async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(tts)) as h:
         c = h.client
-        r = await c.post("/v1/audio/speech", json={"model": "lfm3", "input": "مرحبا."})
+        r = await c.post("/v1/audio/speech", json={"model": "lfm3", "input": "Hello."})
         assert r.status_code == 200
         r = await c.post("/v1/audio/speech", json={"model": "lfm3", "input": "Hello.", "voice": "en_female",
                                                    "response_format": "pcm"})
@@ -354,30 +367,30 @@ async def test_openai_speech_defaults_and_cross_engine_refusals(tts_settings):
         assert r.status_code == 422
         r = await c.post("/v1/audio/speech", json={"model": "paradee", "input": "Hello.", "voice": "en_female"})
         assert r.status_code == 422
-    assert [(v, lang) for v, lang, _n in tts.speak_calls] == [("female", "ar"), ("female", "en"), ("male", "en")]
+    assert [(v, lang) for v, lang, _n in tts.speak_calls] == [("female", "en"), ("female", "en"), ("male", "en")]
     assert tts.download_calls == []
 
 
 async def test_listener_test_speaks_the_sentence_of_its_language(tts_settings):
-    tts = Worker2()
-    async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(tts)) as h:
+    tts, comp = Worker2(), StCompanion()
+    async with tts_app(tts_settings, companion=comp, worker=worker_with(tts)) as h:
         c = h.client
         ids = []
-        for i, (lang, voice) in enumerate((("en", "en_male"), ("ar", "ar_male"))):
+        for i, (engine, lang, voice) in enumerate((("lfm3", "en", "en_male"), ("supertonic", "ar", "ar_female"))):
             r = await c.post("/api/wyoming/listeners", json={"type": "tts", "name": f"L{lang}", "port": FROM + i,
-                                                             "engine": "lfm3", "language": lang, "voice": voice})
+                                                             "engine": engine, "language": lang, "voice": voice})
             assert r.status_code == 201, r.text
             ids.append(r.json()["id"])
         for lid in ids:
             t = (await c.post(f"/api/wyoming/listeners/{lid}/test")).json()
             assert t["ok"] is True, t
-        # a language change through the API resets the voice and the Test follows the new language
+        # LFM3 can no longer be switched to Arabic (Supertonic S3)
         r = await c.patch(f"/api/wyoming/listeners/{ids[0]}", json={"language": "ar"})
-        assert r.status_code == 200 and r.json()["voice"] == "ar_female"
-        t = (await c.post(f"/api/wyoming/listeners/{ids[0]}/test")).json()
-        assert t["ok"] is True and t["voices"] == ["ar_female", "ar_male"]
-    assert tts.speak_calls == [("male", "en", len(SAMPLE["en"])), ("male", "ar", len(SAMPLE["ar"])),
-                               ("female", "ar", len(SAMPLE["ar"]))]
+        assert r.status_code == 422 and r.json()["code"] == "bad_language"
+        t = (await c.post(f"/api/wyoming/listeners/{ids[1]}/test")).json()
+        assert t["ok"] is True and t["voices"] == ["ar_female"]
+    assert tts.speak_calls == [("male", "en", len(SAMPLE["en"]))]
+    assert [b["text"] for b in comp.st_bodies] == [SAMPLE["ar"], SAMPLE["ar"]]
     assert tts.download_calls == [] and tts.other_calls == []
 
 
@@ -388,7 +401,7 @@ async def test_models_list_and_overview_presets_through_the_api(tts_settings):
     keys = [(p["key"], p["port"], p["engine"]) for p in ov["presets"] if p["type"] == "tts"]
     # BUG-9: the ports follow the configured range (FROM..FROM+99 here); the two STT presets take FROM and FROM+1
     assert keys == [("speak_en", FROM + 2, "paradee"), ("speak_en_lfm3", FROM + 3, "lfm3"),
-                    ("speak_ar", FROM + 4, "lfm3")]
+                    ("speak_ar", FROM + 4, "supertonic")]
     assert ov["listeners"] == []
 
 
@@ -535,8 +548,7 @@ async def test_language_edits_on_an_lfm3_listener_download_nothing(tts_settings,
         r = await h.client.post("/api/wyoming/listeners", json={"type": "tts", "name": "LFM3", "port": FROM,
                                                                 "engine": "lfm3"})
         lid = r.json()["id"]
-        for change in ({"language": "en"}, {"voice": "en_male"}, {"language": "ar"}, {"engine": "paradee",
-                                                                                       "language": "en"},
+        for change in ({"language": "en"}, {"voice": "en_male"}, {"engine": "paradee", "language": "en"},
                        {"engine": "lfm3"}):
             r = await h.client.patch(f"/api/wyoming/listeners/{lid}", json=change)
             assert r.status_code == 200, (change, r.text)
@@ -548,7 +560,7 @@ async def test_language_edits_on_an_lfm3_listener_download_nothing(tts_settings,
 def test_create_voice_decides_language_but_patch_voice_does_not(store):
     row = store.create(tts_body(name="By voice", engine="lfm3", voice="en_male"))         # no language sent
     assert (row["language"], row["voice"]) == ("en", "en_male")
-    ar = store.create(tts_body(name="AR", port=TEST_FROM + 6, engine="lfm3"))
+    ar = store.create(tts_body(name="AR", port=TEST_FROM + 6, engine="supertonic"))
     with pytest.raises(ListenerInvalid) as e:          # a PATCH keeps the stored language: the voice must fit it
         store.update(ar["id"], {"voice": "en_female"})
     assert e.value.code == "bad_voice"

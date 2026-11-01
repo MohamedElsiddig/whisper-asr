@@ -42,6 +42,7 @@ from .models import ModelInvalid, check_model
 from .tts import SAMPLE, audio_sec, language_default, split_parts, voices_for, wav_bytes
 from .tts_lfm3 import MODEL_ID as LFM3_MODEL, VOICES as LFM3_VOICES
 from .tts_paradee import MODEL_ID as PARADEE_MODEL, VOICES as PARADEE_VOICES
+from .tts_supertonic import MODEL_ID as SUPERTONIC_MODEL, VOICES as SUPERTONIC_VOICES
 from .utterance import MAX_UTTERANCE_SEC
 from .worker_client import tts_first_byte_timeout
 from .wyoming import FrameError, info_languages, read_event, write_event
@@ -52,14 +53,17 @@ from .wyoming_tts import TtsListenerServer
 log = logging.getLogger("whisper_app.wyoming")
 
 TYPES = ("stt", "tts")
-ENGINES = {"stt": ("whisper",), "tts": ("paradee", "lfm3")}
+ENGINES = {"stt": ("whisper",), "tts": ("paradee", "supertonic", "lfm3")}
 LANGUAGES = {"stt": ("en", "ar", "auto"), "tts": ("en", "ar")}
-# engines narrower than their type; the first is a new listener's language (LFM3 stays Arabic unless sent, DR-1)
-ENGINE_LANGUAGES = {"paradee": ("en",), "lfm3": ("ar", "en")}
-ENGINE_VOICES = {"paradee": PARADEE_VOICES, "lfm3": LFM3_VOICES}
+# engines narrower than their type; the first is a new listener's language. Supertonic S3: Arabic is Supertonic's,
+# LFM3 is English only.
+ENGINE_LANGUAGES = {"paradee": ("en",), "supertonic": ("ar",), "lfm3": ("en",)}
+ENGINE_VOICES = {"paradee": PARADEE_VOICES, "supertonic": SUPERTONIC_VOICES, "lfm3": LFM3_VOICES}
 # Text-to-speech engines: the model id a row gets and the voices it may pick (the first default one if omitted).
 TTS_CATALOG = {"paradee": {"model": PARADEE_MODEL, "voices": tuple(v.name for v in PARADEE_VOICES),
                            "default": next(v.name for v in PARADEE_VOICES if v.default)},
+               "supertonic": {"model": SUPERTONIC_MODEL, "voices": tuple(v.name for v in SUPERTONIC_VOICES),
+                              "default": next(v.name for v in SUPERTONIC_VOICES if v.default)},
                "lfm3": {"model": LFM3_MODEL, "voices": tuple(v.name for v in LFM3_VOICES),
                         "default": next(v.name for v in LFM3_VOICES if v.default)}}
 DEFAULT_PORTS = (10310, 10319)
@@ -102,8 +106,8 @@ PRESETS = (
     # enabled or downloaded until the owner saves (and a model downloads only on its own Download).
     {"key": "speak_en_lfm3", "type": "tts", "name": "Speak EN (LFM3)", "port": 10315, "language": "en",
      "engine": "lfm3", "model": LFM3_MODEL, "voice": "en_female"},
-    {"key": "speak_ar", "type": "tts", "name": "Speak AR", "port": 10316, "language": "ar", "engine": "lfm3",
-     "model": LFM3_MODEL, "voice": "ar_female"},
+    {"key": "speak_ar", "type": "tts", "name": "Speak AR", "port": 10316, "language": "ar",
+     "engine": "supertonic", "model": SUPERTONIC_MODEL, "voice": "ar_female"},
 )
 # DR-1 gate: while the console's listener form could not save an English LFM3 listener (it picked the engine from
 # the language), `speak_en_lfm3` was listed with `available: false, reason: "console_update_pending"`. #65 (30 Oct)
@@ -276,6 +280,7 @@ class ListenerStore:
         self.db, self.net, self.max_listeners = db, net, max_listeners
         self.worker_exists = worker_exists or (lambda _wid: False)
         self._migrate_lfm3_language()
+        self._migrate_lfm3_arabic_to_supertonic()
 
     def _migrate_lfm3_language(self) -> int:
         """QA-DR1-1, one-time and idempotent: before DR-1 an LFM3 row could be stored without a language, i.e. with
@@ -287,6 +292,21 @@ class ListenerStore:
             " AND (voice IS NULL OR voice LIKE 'ar\\_%' ESCAPE '\\')").rowcount
         if n:
             log.info("wyoming: %d LFM3 listener(s) stored as English before DR-1 set back to Arabic", n)
+        return n
+
+    def _migrate_lfm3_arabic_to_supertonic(self) -> int:
+        """Supertonic S3, one-time and idempotent: Arabic is Supertonic 3's now (LFM3 is English only). Every tts row
+        with engine lfm3 and language ar (the stock "Speak AR" on 10201, off) becomes engine supertonic, model
+        supertonic-3. Port, name, allow-list, voice (`ar_female`; the retired `ar_male` -> `ar_female`), `enabled` and
+        the rest are kept: a listener the owner left off stays off; one that was on is left on and speaks with
+        Supertonic once its model is downloaded. The worker pin goes (Supertonic runs in the app's companion).
+        Returns how many rows changed; logged once."""
+        n = self.db.execute(
+            "UPDATE wyoming_listeners SET engine='supertonic', model=?, worker_id=NULL,"
+            " voice=CASE WHEN voice='ar_male' THEN 'ar_female' ELSE voice END"
+            " WHERE type='tts' AND engine='lfm3' AND language='ar'", (SUPERTONIC_MODEL,)).rowcount
+        if n:
+            log.info("wyoming: %d Arabic LFM3 listener(s) moved to Supertonic 3", n)
         return n
 
     # --- read ---
@@ -465,8 +485,8 @@ def _known(body: dict) -> dict:
 
 def _defaults_for(typ, engine=None, voice=None) -> dict:
     """Create defaults: Dictionary on for speech-to-text, off (not applicable) for text-to-speech; a text-to-speech
-    listener speaks its engine's first language (Paradee English, LFM3 Arabic) unless the body names one, or names a
-    voice of that engine that speaks exactly one language (DR-1: `lfm3` + `en_female` without a language -> en)."""
+    listener speaks its engine's first language (Paradee English, Supertonic Arabic, LFM3 English) unless the body names one, or names a
+    voice of that engine that speaks exactly one language (`lfm3` + `en_female` without a language -> en)."""
     language = ENGINE_LANGUAGES.get(engine, ("en",))[0] if typ == "tts" else "en"
     if typ == "tts" and isinstance(voice, str):
         v = next((x for x in ENGINE_VOICES.get(engine, ()) if x.name == voice), None)

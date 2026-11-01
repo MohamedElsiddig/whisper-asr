@@ -9,7 +9,7 @@
                                                   it; force=1 stops + disables them first -> {removed, stopped}
     POST   /api/tts/sample {model, voice}         audio/wav (24 kHz mono s16) of the fixed sentence in the voice's
                                                   language (the client never sends text); X-Audio-Sec, X-Gen-Ms
-    POST   /v1/audio/speech                       {model: paradee|lfm3, input, voice, response_format: wav|pcm}
+    POST   /v1/audio/speech                       {model: paradee|supertonic|lfm3, input, voice, response_format: wav|pcm}
            /openai/v1/audio/speech
 
 Behind the access password like every route; the console's writes refuse a cross-site browser (`check_origin`). The
@@ -46,6 +46,15 @@ ENGINE_TEXT = {"model_missing": "The voice model is not installed.", "offline": 
                "text_too_long": "The text is too long to speak.", "error": "The speech could not be made."}
 
 
+COMPANION_TOO_OLD = "The voice companion has no Arabic voice — update it (make tts-up)."
+
+
+def _engine_text(code: str, model) -> str:
+    if code == "not_supported" and model.engine == "supertonic":      # an old companion image, not a worker
+        return COMPANION_TOO_OLD
+    return ENGINE_TEXT[code]
+
+
 class SampleBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     model: str
@@ -69,7 +78,7 @@ def _voice_error(e: VoiceError) -> JSONResponse:
 
 
 def _model_for(name: str):
-    """A registry id or an engine name ("paradee", "lfm3") -> the VoiceModel, or None."""
+    """A registry id or an engine name ("paradee", "supertonic", "lfm3") -> the VoiceModel, or None."""
     if name in REGISTRY:
         return REGISTRY[name]
     mid = ENGINE_MODEL.get(name)
@@ -77,7 +86,9 @@ def _model_for(name: str):
 
 
 def _engine(svc, model):
-    return svc.paradee if model.engine == "paradee" else svc.lfm3_factory(None)
+    engines = {"paradee": lambda: svc.paradee, "supertonic": lambda: svc.supertonic,
+               "lfm3": lambda: svc.lfm3_factory(None)}
+    return engines[model.engine]()
 
 
 class ClientGone(Exception):
@@ -170,7 +181,7 @@ def build_router() -> APIRouter:
                 return _gone(model.id, voice, len(text), t0)
             except EngineError as e:
                 status, code = ENGINE_STATUS.get(e.code, (502, "error"))
-                return _error(status, code, ENGINE_TEXT[code])
+                return _error(status, code, _engine_text(code, model))
             hit = (wav_bytes(pcm), audio_sec(len(pcm)), gen_ms)
             svc(request).tts_samples.put(key, hit)
             log.info("tts sample model=%s voice=%s audio_sec=%.2f gen_ms=%d", model.id, voice, hit[1], gen_ms)
@@ -191,7 +202,7 @@ def build_speech_router(prefix: str) -> APIRouter:
             return oai_error(401, "invalid API key", code="invalid_api_key")
         model = _model_for(body.model)
         if model is None:
-            return oai_error(404, "unknown model; use paradee or lfm3", "model", "model_not_found")
+            return oai_error(404, "unknown model; use paradee, supertonic or lfm3", "model", "model_not_found")
         if body.response_format not in ("wav", "pcm"):
             return oai_error(400, "response_format must be wav or pcm", "response_format", "unsupported_format")
         if not encodable(body.input):
@@ -210,7 +221,7 @@ def build_speech_router(prefix: str) -> APIRouter:
             if not split_parts(text, engine.max_part_chars):
                 return oai_error(400, "input is empty", "input", "empty_input")
         except EngineError as e:                            # more parts than the cap: refused, never cut
-            return _engine_oai_error(e)
+            return _engine_oai_error(e, model)
         if body.response_format == "wav":
             t0 = time.monotonic()
             try:
@@ -218,7 +229,7 @@ def build_speech_router(prefix: str) -> APIRouter:
             except ClientGone:
                 return _gone(model.id, voice, len(body.input), t0)
             except EngineError as e:
-                return _engine_oai_error(e)
+                return _engine_oai_error(e, model)
             log.info("tts speech model=%s voice=%s chars=%d parts=%d audio_sec=%.2f gen_ms=%d", model.id, voice,
                      len(body.input), parts, audio_sec(len(pcm)), gen_ms)
             return Response(wav_bytes(pcm), media_type="audio/wav",
@@ -228,9 +239,9 @@ def build_speech_router(prefix: str) -> APIRouter:
     return r
 
 
-def _engine_oai_error(e: EngineError):
+def _engine_oai_error(e: EngineError, model):
     status, code = ENGINE_STATUS.get(e.code, (502, "error"))
-    return oai_error(status, ENGINE_TEXT[code], None, code)
+    return oai_error(status, _engine_text(code, model), None, code)
 
 
 async def _pcm_stream(engine, model, text: str, voice: str):
@@ -245,7 +256,7 @@ async def _pcm_stream(engine, model, text: str, voice: str):
         first = b""
     except EngineError as e:
         await gen.aclose()
-        return _engine_oai_error(e)
+        return _engine_oai_error(e, model)
     except Exception:
         await gen.aclose()                             # any other failure before audio: never leave it open
         raise

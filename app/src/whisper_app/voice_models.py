@@ -4,7 +4,9 @@
 paradee-8m-v1.2   runs in the app's companion container (CPU). The app downloads the two pinned files from Hugging
                   Face into the `tts-models` volume (/tts-models), checks size + sha256 while writing, writes the
                   verified marker last, then asks the companion to `/load` them.
-lfm3-audio-2b-q8  runs on a CUDA worker (GPU); Arabic and (DR-1) English voices. Download, cancel and delete
+supertonic-3      runs in the same companion (CPU): Arabic, 18 pinned files (401 MB) from Supertone/supertonic-3, the same
+                  downloader and marker (Supertonic S3). The companion's `/load`, `/unload` take `model: "supertonic"`.
+lfm3-audio-2b-q8  runs on a CUDA worker (GPU); English voices only since Supertonic S3 (Arabic moved to Supertonic). Download, cancel and delete
                   are the worker's own `/tts/*` routes, proxied through its worker client; a worker without them
                   (the Mac's native one, an old CUDA image) is `not_supported` ("update the worker").
 
@@ -28,6 +30,7 @@ import httpx
 
 from .tts import SAMPLE
 from .tts_paradee import MODEL_ID as PARADEE_ID
+from .tts_supertonic import MODEL_ID as SUPERTONIC_ID
 from .worker_client import WorkerAuthError, WorkerBusy, WorkerError, WorkerOffline, WorkerTtsError
 
 log = logging.getLogger(__name__)
@@ -82,9 +85,50 @@ REGISTRY: dict[str, VoiceModel] = {
                          "a6989796692ac173597e15d405c971989202d5c73cfad65f22e90bd7b6c97da1"),
                VoiceFile("config.json", 1827, "002535cf8dd08a434cdddb13372da8a7b4844152bdf9b5b4e7342e12ec30bcfb"))),
     LFM3_ID: VoiceModel(
-        id=LFM3_ID, engine="lfm3", label="LFM3-Audio 2B", languages=("ar", "en"), runs_on="gpu", location="worker",
+        id=LFM3_ID, engine="lfm3", label="LFM3-Audio 2B", languages=("en",), runs_on="gpu", location="worker",
         licence="LFM Open License v1.0", licence_url="https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF",
         repo="LiquidAI/LFM3-Audio-2B-GGUF", revision="02355c1a141e464a064f2ab2c276638dbcb7f38a", vram_mb=3300),
+    SUPERTONIC_ID: VoiceModel(
+        id=SUPERTONIC_ID, engine="supertonic", label="Supertonic 3", languages=("ar",), runs_on="cpu", location="app",
+        licence="OpenRAIL-M", licence_url="https://huggingface.co/Supertone/supertonic-3",
+        repo="Supertone/supertonic-3", revision="724fb5abbf5502583fb520898d45929e62f02c0b", vram_mb=0,
+        files=(
+            VoiceFile("LICENSE", 15007,
+                      "0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f"),
+            VoiceFile("config.json", 174,
+                      "4099082b107a9d4029849ac76b89eca65e03732660969c2babe5bf308c7357f2"),
+            VoiceFile("onnx/duration_predictor.onnx", 3700147,
+                      "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db"),
+            VoiceFile("onnx/text_encoder.onnx", 36416150,
+                      "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff"),
+            VoiceFile("onnx/tts.json", 8253,
+                      "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09"),
+            VoiceFile("onnx/unicode_indexer.json", 277676,
+                      "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f"),
+            VoiceFile("onnx/vector_estimator.onnx", 256534781,
+                      "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c"),
+            VoiceFile("onnx/vocoder.onnx", 101424195,
+                      "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba"),
+            VoiceFile("voice_styles/F1.json", 292046,
+                      "bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2"),
+            VoiceFile("voice_styles/F2.json", 292423,
+                      "7c722c6a72707b1a77f035d67f0d1351ba187738e06f7683e8c72b1df3477fc6"),
+            VoiceFile("voice_styles/F3.json", 290794,
+                      "12f6ef2573baa2defa1128069cb59f203e3ab67c92af77b42df8a0e3a2f7c6ab"),
+            VoiceFile("voice_styles/F4.json", 291808,
+                      "c2fa764c1225a76dfc3e2c73e8aa4f70d9ee48793860eb34c295fff01c2e032b"),
+            VoiceFile("voice_styles/F5.json", 291479,
+                      "45966e73316415626cf41a7d1c6f3b4c70dbc1ba2bee5c1978ef0ce33244fc8d"),
+            VoiceFile("voice_styles/M1.json", 291748,
+                      "e35604687f5d23694b8e91593a93eec0e4eca6c0b02bb8ed69139ab2ea6b0a5b"),
+            VoiceFile("voice_styles/M2.json", 292055,
+                      "b76cbf62bac707c710cf0ae5aba5e31eea1a6339a9734bfae33ab98499534a50"),
+            VoiceFile("voice_styles/M3.json", 290198,
+                      "ea1ac35ccb91b0d7ecad533a2fbd0eec10c91513d8951e3b25fbba99954e159b"),
+            VoiceFile("voice_styles/M4.json", 291522,
+                      "ca8eefad4fcd989c9379032ff3e50738adc547eeb5e221b82593a6d7b3bac303"),
+            VoiceFile("voice_styles/M5.json", 291469,
+                      "dd22b92740314321f8ae11c5e87f8dd60d060f15dd3a632b5adf77f471f77af2"))),
 }
 ENGINE_MODEL = {m.engine: m.id for m in REGISTRY.values()}
 
@@ -298,25 +342,37 @@ class VoiceDownloader:
 class VoiceModels:
     """Rows + actions for GET/POST/DELETE /api/tts/models. `manager` (WyomingManager) is set by Services."""
 
-    def __init__(self, root: str, *, paradee, pool, listeners, lfm3_factory, transport=None, hf_base: str = HF_BASE):
+    def __init__(self, root: str, *, paradee, pool, listeners, lfm3_factory, supertonic, transport=None,
+                 hf_base: str = HF_BASE):
         self.root = root
         self.paradee, self.pool, self.listeners, self.lfm3_factory = paradee, pool, listeners, lfm3_factory
+        self.supertonic = supertonic                  # the same companion as Paradee; Services owns and closes it
         self.manager = None
         self.downloader = VoiceDownloader(root, transport=transport, base_url=hf_base,
                                           on_verified=self._verified)
         paradee.load_spec = self.paradee_load_spec
+        self.supertonic.load_spec = self.supertonic_load_spec
 
-    # --- paradee helpers ---
-    def paradee_load_spec(self) -> dict | None:
-        model = REGISTRY[PARADEE_ID]
+    # --- app-side (companion) helpers ---
+    def load_spec(self, model: VoiceModel) -> dict | None:
+        """What the companion's `/load` is sent: the model's folder + every pinned file (None until verified)."""
         if not self.downloader.present(model):
             return None
         return {"dir": self.downloader.folder(model),
                 "files": [{"name": vf.name, "sha256": vf.sha256} for vf in model.files]}
 
+    def paradee_load_spec(self) -> dict | None:
+        return self.load_spec(REGISTRY[PARADEE_ID])
+
+    def supertonic_load_spec(self) -> dict | None:
+        return self.load_spec(REGISTRY[SUPERTONIC_ID])
+
+    def _companion_engine(self, model: VoiceModel):
+        return self.supertonic if model.engine == "supertonic" else self.paradee
+
     async def _verified(self, model: VoiceModel) -> None:
-        if model.engine == "paradee":
-            await self.paradee.load()
+        if model.location == "app":
+            await self._companion_engine(model).load()
 
     async def start(self) -> None:
         await asyncio.to_thread(self.downloader.sweep)
@@ -383,7 +439,7 @@ class VoiceModels:
                 "download": None, "used_by": self.used_by(m.id), "engine_state": {"ready": False, "reason": None}}
 
     def _voices(self, m: VoiceModel) -> list[dict]:
-        engine = self.paradee if m.engine == "paradee" else self.lfm3_factory(None)
+        engine = self._companion_engine(m) if m.location == "app" else self.lfm3_factory(None)
         return [{"name": v.name, "label": v.description, "description": v.description,
                  "languages": list(v.languages), "default": v.default} for v in engine.voices()]
 
@@ -399,7 +455,7 @@ class VoiceModels:
                 out["state"] = "present"
             elif dl and dl["status"] == "failed":
                 out["state"], out["reason"] = "failed", dl["error"]
-            ready, reason = await self.paradee.state()
+            ready, reason = await self._companion_engine(m).state()
             out["engine_state"] = {"ready": ready, "reason": reason}
             return out
         try:
@@ -495,7 +551,7 @@ class VoiceModels:
             stopped.append({"id": u["id"], "name": u["name"]})
             log.info("tts: listener %s stopped and disabled to remove %s", u["id"], m.id)
         if m.location == "app":
-            await self.paradee.unload()
+            await self._companion_engine(m).unload()      # the companion's /unload {model}
             try:
                 removed = await asyncio.to_thread(self.downloader.delete, m)
             except OSError as e:                       # a file that can't be removed: nothing stays stopped
@@ -565,7 +621,14 @@ class VoiceModels:
         except WorkerError as e:
             lfm3["reason"] = "offline"
             log.info("tts: worker models unavailable (%s)", type(e).__name__)
-        return {"paradee": paradee, "lfm3": lfm3}
+        return {"paradee": paradee, "supertonic": await self._supertonic_state(), "lfm3": lfm3}
+
+    async def _supertonic_state(self) -> dict:
+        """`supported` is False for an old companion image (no `supertonic` block): the console says to update it."""
+        h = await self.supertonic.health()
+        b = self.supertonic.block(h)
+        return {"available": True, "model_present": self.downloader.present(REGISTRY[SUPERTONIC_ID]),
+                "companion_up": h is not None, "supported": b is not None, "loaded": bool(b and b.get("loaded"))}
 
 
 # ---------------------------------------------------------------- sample cache
@@ -601,4 +664,4 @@ def sample_text(model: VoiceModel, voice=None) -> str:
 
 
 __all__ = ["REGISTRY", "ENGINE_MODEL", "VoiceModel", "VoiceFile", "VoiceDownloader", "VoiceModels", "VoiceError",
-           "SampleCache", "sample_text", "MARKER", "CHECKSUM_FAILED", "LFM3_ID", "HF_BASE"]
+           "SampleCache", "sample_text", "MARKER", "CHECKSUM_FAILED", "LFM3_ID", "SUPERTONIC_ID", "HF_BASE"]

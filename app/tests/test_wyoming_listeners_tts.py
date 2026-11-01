@@ -12,7 +12,7 @@ from wyoming.tts import Synthesize
 
 from test_wyoming_listeners import TEST_FROM, db, manager_for, store, store_for  # noqa: F401 - fixtures
 from test_wyoming_server import FakeEngine, describe, quiet_disconnect
-from tts_fakes import SENTINEL, Companion, FakeTts, fake_lfm3, tts_app
+from tts_fakes import SENTINEL, Companion, FakeTts, fake_lfm3, fake_supertonic, tts_app
 from whisper_app.tts import SAMPLE
 from whisper_app.wyoming_listeners import PRESETS, TTS_CATALOG, ListenerInvalid
 from whisper_app.wyoming_tts import TtsListenerServer
@@ -28,8 +28,10 @@ def tts_body(**kw) -> dict:
 def test_tts_defaults_from_the_engine(store):
     en = store.create(tts_body())
     assert (en["language"], en["model"], en["voice"]) == ("en", "paradee-8m-v1.2", "af_heart")
-    ar = store.create(tts_body(name="Speak AR", port=TEST_FROM + 6, engine="lfm3"))
-    assert (ar["language"], ar["model"], ar["voice"]) == ("ar", "lfm3-audio-2b-q8", "ar_female")
+    ar = store.create(tts_body(name="Speak AR", port=TEST_FROM + 6, engine="supertonic"))
+    assert (ar["language"], ar["model"], ar["voice"]) == ("ar", "supertonic-3", "ar_female")
+    lf = store.create(tts_body(name="Speak EN LFM3", port=TEST_FROM + 7, engine="lfm3"))      # English only now
+    assert (lf["language"], lf["model"], lf["voice"]) == ("en", "lfm3-audio-2b-q8", "en_female")
 
 
 @pytest.mark.parametrize("change,code,field", [
@@ -37,8 +39,11 @@ def test_tts_defaults_from_the_engine(store):
     ({"voice": "alloy"}, "bad_voice", "voice"),
     ({"model": "lfm3-audio-2b-q8"}, "bad_model", "model"),
     ({"engine": "lfm3", "language": "fr"}, "bad_language", "language"),
-    ({"engine": "lfm3", "language": "en", "voice": "ar_male"}, "bad_voice", "voice"),   # DR-1: voice ≠ language
-    ({"engine": "lfm3", "language": "ar", "voice": "en_female"}, "bad_voice", "voice"),
+    ({"engine": "lfm3", "language": "en", "voice": "ar_male"}, "bad_voice", "voice"),   # LFM3 has no Arabic voice
+    ({"engine": "lfm3", "language": "ar"}, "bad_language", "language"),                 # Supertonic S3
+    ({"engine": "supertonic", "language": "en"}, "bad_language", "language"),
+    ({"engine": "supertonic", "language": "ar", "voice": "ar_male"}, "bad_voice", "voice"),  # female only
+    ({"engine": "supertonic", "language": "ar", "model": "lfm3-audio-2b-q8"}, "bad_model", "model"),
     ({"language": "ar"}, "bad_language", "language")])
 def test_tts_validation(store, change, code, field):
     with pytest.raises(ListenerInvalid) as e:
@@ -59,8 +64,10 @@ def test_every_engine_voice_is_accepted(store):
 
 def test_switching_engine_resets_model_and_voice(store):
     row = store.create(tts_body(voice="bm_fable"))
-    out = store.update(row["id"], {"engine": "lfm3", "language": "ar"})
-    assert (out["model"], out["voice"]) == ("lfm3-audio-2b-q8", "ar_female")
+    out = store.update(row["id"], {"engine": "supertonic", "language": "ar"})
+    assert (out["model"], out["voice"]) == ("supertonic-3", "ar_female")
+    out = store.update(row["id"], {"engine": "lfm3", "language": "en"})
+    assert (out["model"], out["voice"]) == ("lfm3-audio-2b-q8", "en_female")
     out = store.update(row["id"], {"engine": "paradee", "language": "en", "voice": "am_puck"})
     assert (out["model"], out["voice"]) == ("paradee-8m-v1.2", "am_puck")
     assert store.update(row["id"], {"name": "Speak Kitchen"})["model"] == "paradee-8m-v1.2"
@@ -74,28 +81,29 @@ def test_a_mw2_row_without_a_model_gets_one_on_edit(store, db):
 
 def test_presets_carry_the_models():
     by = {p["key"]: p for p in PRESETS}
-    assert by["speak_en"]["model"] == "paradee-8m-v1.2" and by["speak_ar"]["model"] == "lfm3-audio-2b-q8"
+    assert by["speak_en"]["model"] == "paradee-8m-v1.2" and by["speak_ar"]["model"] == "supertonic-3"
     assert by["speak_en"]["port"] == 10314
 
 
 # ---------------------------------------------------------------- manager
-def engines(paradee=None, lfm3=None):
+def engines(paradee=None, lfm3=None, supertonic=None):
     stt = FakeEngine()
     return {("stt", "whisper"): lambda _c: stt, ("tts", "paradee"): lambda _c: paradee or FakeTts(),
+            ("tts", "supertonic"): lambda _c: supertonic or fake_supertonic(),
             ("tts", "lfm3"): lambda _c: lfm3 or fake_lfm3()}
 
 
 async def test_manager_serves_tts_rows_with_the_tts_server(manager_for, db):
     st = store_for(db)
     en = st.create(tts_body())
-    ar = st.create(tts_body(name="Speak AR", port=TEST_FROM + 6, engine="lfm3"))
+    ar = st.create(tts_body(name="Speak AR", port=TEST_FROM + 6, engine="supertonic"))
     m = await manager_for(engines=engines())
     assert m.state(en["id"]) == ("listening", None) and m.state(ar["id"]) == ("listening", None)
     assert isinstance(m._slots[en["id"]].server, TtsListenerServer)
     info = await describe(TEST_FROM + 4)
     assert info.tts[0].name == "Speak EN" and len(info.tts[0].voices) == 4
     info = await describe(TEST_FROM + 6)
-    assert info.tts[0].name == "Speak AR" and [v.name for v in info.tts[0].voices] == ["ar_female", "ar_male"]
+    assert info.tts[0].name == "Speak AR" and [v.name for v in info.tts[0].voices] == ["ar_female"]
     assert {p["key"]: p["available"] for p in m.presets()} == {"assist_en": True, "assist_ar": True,
                                                                 "speak_en": True, "speak_en_lfm3": True,
                                                                 "speak_ar": True}

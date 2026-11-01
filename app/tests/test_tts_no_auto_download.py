@@ -1,4 +1,4 @@
-"""Owner rule (30 Oct): no text-to-speech model — Paradee, LFM3 or any later one — is ever downloaded unless the owner
+"""Owner rule (30 Oct): no text-to-speech model — Paradee, Supertonic 3, LFM3 or any later one — is ever downloaded unless the owner
 asks for it (POST /api/tts/models/{id}/download). Startup, GET /api/tts/models, the Wyoming overview and its presets,
 creating / enabling / editing / starting a listener, a listener's Test, a Wyoming `describe` or `synthesize`, the
 console sample and /v1/audio/speech must never start one.
@@ -23,6 +23,7 @@ from whisper_app.wyoming_listeners import PRESETS
 
 FROM = 47700
 PARADEE = "paradee-8m-v1.2"
+SUPERTONIC = "supertonic-3"
 LFM3 = "lfm3-audio-2b-q8"
 
 
@@ -52,7 +53,7 @@ def assert_nothing_downloaded(h, hub: Hub, tts: TtsWorkerFake, starts: list[str]
     assert tts.download_calls == [], f"the worker was asked to download: {tts.download_calls}"
     dl = h.app.state.services.voice_models.downloader
     assert dl.state["status"] == "idle" and dl.state["model_id"] is None and not dl.running
-    assert not (root / PARADEE).exists() and not (root / LFM3).exists()
+    assert not (root / PARADEE).exists() and not (root / SUPERTONIC).exists() and not (root / LFM3).exists()
 
 
 async def wy_describe(port: int):
@@ -81,7 +82,8 @@ async def exercise_everything_but_download(h) -> None:
     for _ in range(2):
         r = await c.get("/api/tts/models")
         assert r.status_code == 200
-        assert {m["id"]: m["state"] for m in r.json()["models"]}[PARADEE] == "absent"
+        states = {m["id"]: m["state"] for m in r.json()["models"]}
+        assert states[PARADEE] == "absent" and states[SUPERTONIC] == "absent"
     ov = (await c.get("/api/wyoming")).json()
     tts_presets = [p for p in ov["presets"] if p["type"] == "tts"]
     assert {p["key"] for p in tts_presets} == {"speak_en", "speak_en_lfm3", "speak_ar"}
@@ -104,14 +106,17 @@ async def exercise_everything_but_download(h) -> None:
         ev = await wy_synthesize(port, voice)
         assert ev.type == "error" and ev.data.get("code") == "model_missing"
         assert (await c.get(f"/api/wyoming/listeners/{lid}")).status_code == 200
-    for model, voice in ((PARADEE, "af_heart"), (LFM3, "ar_female"), (LFM3, "en_female")):
-        r = await c.post("/api/tts/sample", json={"model": model, "voice": voice})
+    for model, voice in ((PARADEE, "af_heart"), (SUPERTONIC, "ar_female"), (SUPERTONIC, None), (LFM3, "en_female")):
+        r = await c.post("/api/tts/sample", json={"model": model, **({"voice": voice} if voice else {})})
         assert r.status_code == 409 and r.json()["code"] == "model_missing", r.text
-    for model, voice in (("paradee", "af_heart"), ("lfm3", "en_male"), ("lfm3", None)):
-        r = await c.post("/v1/audio/speech", json={"model": model, "input": "Hello.", "voice": voice})
+    for model, voice in (("paradee", "af_heart"), ("supertonic", "ar_female"), ("supertonic-3", None), ("lfm3", "en_male"),
+                         ("lfm3", None)):
+        r = await c.post("/v1/audio/speech", json={"model": model, "input": "Hello.",
+                                                   **({"voice": voice} if voice else {})})
         assert r.status_code == 409, r.text
     ov = (await c.get("/api/wyoming")).json()
     assert ov["engines"]["tts"]["paradee"]["model_present"] is False
+    assert ov["engines"]["tts"]["supertonic"]["model_present"] is False
     assert ov["engines"]["tts"]["lfm3"]["model_present"] is False
 
 
@@ -127,8 +132,12 @@ async def test_no_path_but_download_fetches_a_voice_model(tts_settings, starts):
         # the watch is live: the explicit request does start both downloads
         r = await h.client.post(f"/api/tts/models/{LFM3}/download")
         assert r.status_code == 202 and tts.download_calls == [LFM3]
+        r = await h.client.post(f"/api/tts/models/{SUPERTONIC}/download")
+        assert r.status_code == 202 and starts == [SUPERTONIC]
+        await h.client.post(f"/api/tts/models/{SUPERTONIC}/download/cancel")       # (or it already failed on the fake hub)
+        await asyncio.sleep(0.1)
         r = await h.client.post(f"/api/tts/models/{PARADEE}/download")
-        assert r.status_code == 202 and starts == [PARADEE]
+        assert r.status_code == 202 and starts == [SUPERTONIC, PARADEE]
         await h.client.post(f"/api/tts/models/{PARADEE}/download/cancel")
 
 

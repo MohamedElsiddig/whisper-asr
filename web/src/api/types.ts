@@ -1334,8 +1334,14 @@ export interface WyPreset {
   reason?: string | null;
 }
 
+/** The text-to-speech engines (Supertonic S3: `supertonic` is Arabic, CPU, inside the Paradee companion). */
+export type TtsEngine = "paradee" | "lfm3" | "supertonic";
+
 export interface WyTtsEngines {
   paradee?: { available: boolean; model_present: boolean; companion_up: boolean; loaded: boolean };
+  /** Supertonic S3: Supertonic 3 (Arabic) runs in the same CPU companion as Paradee, on Linux and the Mac. */
+  /** `supported: false` = the running companion is older than Supertonic (`make tts-up` rebuilds it). */
+  supertonic?: { available: boolean; model_present: boolean; companion_up: boolean; supported: boolean; loaded: boolean };
   lfm3?: { available: boolean; worker_id: string | null; model_present: boolean; loaded: boolean; vram_mb: number | null; reason: string | null };
 }
 
@@ -1469,7 +1475,7 @@ export interface VoiceInfo {
 }
 export interface VoiceModelRow {
   id: string;
-  engine: "paradee" | "lfm3" | string;
+  engine: TtsEngine | (string & {});
   label: string;
   languages: string[];
   runs_on: "cpu" | "gpu";

@@ -240,10 +240,13 @@ def test_create_tts_refuses_with_code_and_field(store, change, code, field):
     assert (e.value.code, e.value.field) == (code, field)
 
 
-def test_lfm3_tts_takes_arabic(store):
-    row = store.create({"type": "tts", "name": "Speak AR", "port": TEST_FROM + 6, "engine": "lfm3",
+def test_supertonic_tts_takes_arabic_and_lfm3_is_english_only(store):
+    row = store.create({"type": "tts", "name": "Speak AR", "port": TEST_FROM + 6, "engine": "supertonic",
                         "language": "ar", "voice": "ar_female"})
-    assert (row["engine"], row["language"]) == ("lfm3", "ar")
+    assert (row["engine"], row["language"], row["model"]) == ("supertonic", "ar", "supertonic-3")
+    with pytest.raises(ListenerInvalid) as e:
+        store.create({"type": "tts", "name": "Old AR", "port": TEST_FROM + 7, "engine": "lfm3", "language": "ar"})
+    assert (e.value.code, e.value.field) == ("bad_language", "language")
 
 
 @pytest.mark.parametrize("change,code,field", [b for b in BAD if b[1] != "bad_type"] + [
@@ -748,8 +751,9 @@ def test_presets_match_the_owner_decisions():
     assert (by["assist_ar"]["port"], by["assist_ar"]["model"], by["assist_ar"]["language"]) == (10312, "large-v3",
                                                                                                "ar")
     assert (by["speak_en"]["engine"], by["speak_en"]["voice"]) == ("paradee", "af_heart")
-    assert (by["speak_ar"]["engine"], by["speak_ar"]["voice"], by["speak_ar"]["port"]) == ("lfm3", "ar_female",
-                                                                                          10316)
+    assert (by["speak_ar"]["engine"], by["speak_ar"]["voice"], by["speak_ar"]["port"]) == ("supertonic", "ar_female",
+                                                                                                10316)
+    assert by["speak_ar"]["model"] == "supertonic-3" and by["speak_en_lfm3"]["engine"] == "lfm3"
 
 
 # ---------------------------------------------------------------- BUG-9: preset ports follow WYOMING_PORTS

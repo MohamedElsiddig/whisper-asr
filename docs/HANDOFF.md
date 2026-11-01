@@ -25,6 +25,17 @@
 
 ## Laptop results
 
+### Supertonic S3 — Supertonic 3 is the Arabic voice (engine, download, listeners, console) — COMMITTED (LAPTOP-B, 1 Nov)
+Registry `supertonic-3` (18 pinned files, 401 MB, CPU) with the app's downloader (nothing auto-downloads); engine
+`tts_supertonic.SupertonicEngine` (150-char parts, F1 as `ar_female`, no GPU handover; an old companion is never asked to
+speak/unload → 409 "make tts-up"); LFM3 is English-only; preset Speak AR → Supertonic; a one-time migration moved lfm3/ar
+listeners (the owner's 10201, kept OFF; ar_male → ar_female, worker pin dropped); /v1/audio/speech accepts supertonic.
+Console (#65f, owner Q3 A — wording only): "Supertonic 3 · this machine's processor · 401 MB", Female only, Arabic no
+longer greyed on the Mac, MB units match, "(off)" on stopped used-by tags. QA: app 3215 passed (known test_mcp), web 1404;
+throwaway stack — real download → verified → loaded, migration, Speak AR first audio 1.35 s for s10, digits spoken as words,
+delete leaves Paradee. Review: committable. **Owner test next:** download Supertonic 3, enable Speak AR, ask HA in Arabic.
+Minor follow-ups: a missing model on an old companion can still give a generic 422; light "(off)" contrast is 4.51:1.
+
 ### P11 S2 — Parakeet routing core in the app — COMMITTED (LAPTOP-B, 1 Nov)
 `parakeet-v2` model key; settings `final/live_model` accept it, `parakeet_fallback_model` large-v3|turbo (default large-v3);
 console jobs check each chunk (speech windows, p_en ≥ 0.8 → Parakeet, else the fallback in that chunk's own language —
@@ -2905,7 +2916,6 @@ backend: clean-up guards, history, tone per app, edit-by-voice, assistant key, s
 app half, after the current laptop track. Each P8.1 API goes into `docs/API-CONTRACT.md` first with a "Mac task" note,
 so the Mac can start its Swift side as soon as the contract is there.
 
-- **LOCK app/src/whisper_app/{tts_supertonic,tts_paradee,voice_models,wyoming_listeners,tts_lfm3,tts_api}.py (+ services.py after P11 S2 commits), web/src/{lib/wyoming.ts,components/WyomingForm.tsx,components/VoiceModels.tsx,api/types.ts} — LAPTOP-B — Supertonic S3 — since 2026-11-01 14:30 +04**
 ### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
 Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:
 (a) everything LAPTOP-A did — LAPTOP REQUIRED work (CUDA worker image/deploys, GPU spikes, real LAN/HA, KDE/GTK

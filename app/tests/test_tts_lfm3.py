@@ -66,7 +66,7 @@ def engine(clients: dict, rows=None, worker_id=None, **kw):
     return Lfm3Engine(FakePool(rows, clients), worker_id, **kw)
 
 
-async def speak(eng, part="مرحبا", voice="ar_female") -> bytes:
+async def speak(eng, part="مرحبا", voice="en_female") -> bytes:
     return b"".join([c async for c in eng.synthesize(part, voice)])
 
 
@@ -116,25 +116,23 @@ def test_constants_voices_and_program():
     e = engine({"a": FakeClient()})
     assert (e.engine, e.model_id, e.rate, e.width, e.channels, e.max_part_chars) == \
         ("lfm3", "lfm3-audio-2b-q8", 24000, 2, 1, 300)
-    assert e.voices() == [TtsVoice("ar_female", "Arabic — female", ("ar",), "Q8_0", default=True),
-                          TtsVoice("ar_male", "Arabic — male", ("ar",), "Q8_0", default=False),
-                          TtsVoice("en_female", "English — female", ("en",), "Q8_0", default=False),
+    # Supertonic S3: English only (the ar_* voices moved to Supertonic 3)
+    assert e.voices() == [TtsVoice("en_female", "English — female", ("en",), "Q8_0", default=True),
                           TtsVoice("en_male", "English — male", ("en",), "Q8_0", default=False)]
     assert e.program("Arabic voice") == {
         "attribution": {"name": "Liquid AI", "url": "https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF"},
-        "description": "LFM3-Audio 2B (English and Arabic voices)", "version": "Q8_0"}
+        "description": "LFM3-Audio 2B (English voices)", "version": "Q8_0"}
 
 
 # ---------------------------------------------------------------- synthesize
-@pytest.mark.parametrize("voice,expected", [("ar_female", ("female", "ar")), ("ar_male", ("male", "ar")),
-                                            ("en_female", ("female", "en")), ("en_male", ("male", "en"))])
+@pytest.mark.parametrize("voice,expected", [("en_female", ("female", "en")), ("en_male", ("male", "en"))])
 async def test_voice_mapping_and_fixed_seed(voice, expected):
     c = FakeClient()
     await speak(engine({"a": c}), "نص", voice)
     assert c.speak_calls == [("نص", expected[0], expected[1], 424242, "lfm3-audio-2b-q8")]
 
 
-@pytest.mark.parametrize("voice", ["female", "en_heart", "", "AR_FEMALE", "EN_MALE", "af_heart"])
+@pytest.mark.parametrize("voice", ["female", "en_heart", "", "AR_FEMALE", "EN_MALE", "af_heart", "ar_female", "ar_male"])
 async def test_unknown_voice_is_never_sent(voice):
     c = FakeClient()
     with pytest.raises(EngineError) as ei:
@@ -151,7 +149,7 @@ async def test_blank_part_is_never_sent():
 
 async def test_pcm_forwarded_and_aligned():
     c = FakeClient(chunks=[b"\x01", b"\x02\x03", b"\x04\x05\x06\x07", b"\x08\x09"])
-    chunks = [ch async for ch in engine({"a": c}).synthesize("x", "ar_female")]
+    chunks = [ch async for ch in engine({"a": c}).synthesize("x", "en_female")]
     assert all(len(ch) % 2 == 0 for ch in chunks)
     assert b"".join(chunks) == b"\x01\x02\x03\x04\x05\x06\x07\x08"   # trailing odd byte dropped
 
@@ -295,11 +293,11 @@ async def test_end_to_end_with_openai_compat_client_and_no_text_in_logs(caplog):
         return httpx.Response(507, json={"error": "vram_insufficient", "need_mb": 3600, "free_mb": 10})
     client = OpenAICompatWorker("http://gpu-laptop:9000/v1", "tok", None, transport=httpx.MockTransport(handler))
     e = engine({"a": client})
-    assert await speak(e, SENTINEL, "ar_male") == b"\x10\x00\x20\x00"
-    assert bodies[0] == {"text": SENTINEL, "voice": "male", "lang": "ar", "seed": 424242,
+    assert await speak(e, SENTINEL, "en_male") == b"\x10\x00\x20\x00"
+    assert bodies[0] == {"text": SENTINEL, "voice": "male", "lang": "en", "seed": 424242,
                          "model_id": "lfm3-audio-2b-q8"}
     with pytest.raises(EngineError) as ei:
-        await speak(e, SENTINEL, "ar_female")
+        await speak(e, SENTINEL, "en_female")
     assert ei.value.code == "no_vram" and SENTINEL not in str(ei.value) and SENTINEL not in ei.value.message
     assert len(bodies) == 2
     assert any(r.name.startswith("whisper_app") for r in caplog.records)

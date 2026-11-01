@@ -5,7 +5,7 @@ from wyoming.client import AsyncTcpClient  # noqa: F401 - keeps the wyoming impo
 
 from test_tts_dr1_lfm3_english import TtsWorkerFake, worker_with
 from test_wyoming_tts_server import speak, synth  # noqa: F401 - the `speak` fixture
-from tts_fakes import Companion, FakeTts, fake_lfm3, tts_app
+from tts_fakes import Companion, FakeTts, StCompanion, fake_supertonic, tts_app
 from whisper_app.tts import TtsVoice, speech_language, speech_text, split_parts
 
 FROM = 47900
@@ -49,7 +49,7 @@ def test_speech_language_prefers_the_voice():
 
 # ---------------------------------------------------------------- Wyoming
 async def test_wyoming_arabic_listener_speaks_words(speak):
-    eng = fake_lfm3()
+    eng = fake_supertonic()
     srv = await speak(eng)
     evs = await synth(srv.port, DIGITS)
     assert evs[-1].type == "audio-stop"
@@ -64,7 +64,7 @@ async def test_wyoming_english_listener_is_untouched(speak):
 
 
 async def test_wyoming_listener_without_language_uses_the_voice(speak):
-    eng = fake_lfm3()
+    eng = fake_supertonic()
     srv = await speak(eng, cfg={"language": None})
     await synth(srv.port, DIGITS, "ar_female")
     assert [p for p, _v in eng.calls] == [EXPECT + " مساءً"]
@@ -83,21 +83,23 @@ class SpyWorker(TtsWorkerFake):
 
 @pytest.mark.parametrize("fmt", ["wav", "pcm"])
 async def test_speech_endpoint_reads_arabic_digits_as_words(tts_settings, fmt):
-    spy = SpyWorker()
-    async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(spy)) as h:
-        r = await h.client.post("/v1/audio/speech", json={"model": "lfm3", "input": DIGITS, "response_format": fmt})
+    spy, comp = SpyWorker(), StCompanion()
+    async with tts_app(tts_settings, companion=comp, worker=worker_with(spy)) as h:
+        r = await h.client.post("/v1/audio/speech", json={"model": "supertonic", "input": DIGITS,
+                                                          "response_format": fmt})
         assert r.status_code == 200
         r = await h.client.post("/openai/v1/audio/speech", json={"model": "lfm3", "input": "5 minutes 3 apples",
                                                                  "voice": "en_female", "response_format": fmt})
         assert r.status_code == 200
-    assert spy.texts == [(EXPECT + " مساءً", "ar"), ("5 minutes 3 apples", "en")]
+    assert [b["text"] for b in comp.st_bodies] == [EXPECT + " مساءً"]
+    assert spy.texts == [("5 minutes 3 apples", "en")]
 
 
 async def test_speech_endpoint_digits_only_input_is_not_empty(tts_settings):
-    spy = SpyWorker()
-    async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(spy)) as h:
-        r = await h.client.post("/v1/audio/speech", json={"model": "lfm3", "input": "٣"})
-    assert r.status_code == 200 and spy.texts == [("ثلاثة", "ar")]
+    comp = StCompanion()
+    async with tts_app(tts_settings, companion=comp) as h:
+        r = await h.client.post("/v1/audio/speech", json={"model": "supertonic-3", "input": "٣"})
+    assert r.status_code == 200 and [b["text"] for b in comp.st_bodies] == ["ثلاثة"]
 
 
 async def test_sample_is_passed_through_the_arabic_normaliser(tts_settings, monkeypatch):
@@ -105,9 +107,9 @@ async def test_sample_is_passed_through_the_arabic_normaliser(tts_settings, monk
     seen = []
     real = api.speech_text
     monkeypatch.setattr(api, "speech_text", lambda t, lang: (seen.append(lang), real(t, lang))[1])
-    spy = SpyWorker()
-    async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(spy)) as h:
-        r = await h.client.post("/api/tts/sample", json={"model": "lfm3-audio-2b-q8"})
+    comp = StCompanion()
+    async with tts_app(tts_settings, companion=comp) as h:
+        r = await h.client.post("/api/tts/sample", json={"model": "supertonic-3"})
     assert r.status_code == 200 and seen == ["ar"]
     from whisper_app.tts import SAMPLE
-    assert spy.texts == [(SAMPLE["ar"], "ar")]            # the fixed sentence has no digits: unchanged
+    assert [b["text"] for b in comp.st_bodies] == [SAMPLE["ar"]]   # the fixed sentence has no digits: unchanged

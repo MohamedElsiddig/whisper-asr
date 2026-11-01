@@ -209,7 +209,7 @@ async def test_w2_lfm3_asks_for_the_long_wait_only_when_not_loaded(monkeypatch, 
     monkeypatch.delenv("TTS_FIRST_BYTE_SEC", raising=False)
     monkeypatch.delenv("TTS_ENGINE_TIMEOUT_SEC", raising=False)
     client = _Lfm3Client(loaded)
-    assert [c async for c in Lfm3Engine(_Pool(client)).synthesize("مرحبا", "ar_female")] == [b"\x01\x00"]
+    assert [c async for c in Lfm3Engine(_Pool(client)).synthesize("مرحبا", "en_female")] == [b"\x01\x00"]
     assert client.first == expected
 
 
@@ -366,7 +366,7 @@ async def test_n5_lfm3_cancel_closes_the_worker_stream():
             finally:
                 closed.append(True)
 
-    gen = Lfm3Engine(_Pool(Client(True))).synthesize("مرحبا", "ar_female")
+    gen = Lfm3Engine(_Pool(Client(True))).synthesize("مرحبا", "en_female")
     assert await gen.__anext__() == b"\x01\x00"
     await gen.aclose()
     assert closed == [True]

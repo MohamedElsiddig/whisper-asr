@@ -13,12 +13,12 @@ from wyoming.ping import Ping
 from wyoming.tts import Synthesize, SynthesizeChunk, SynthesizeStart, SynthesizeStop, SynthesizeVoice
 
 from test_wyoming_server import FakeEngine, describe, one_request, quiet_disconnect, tone, wait_until
-from tts_fakes import SENTINEL, FakeTts, fake_lfm3
+from tts_fakes import SENTINEL, FakeTts, fake_lfm3, fake_supertonic
 from whisper_app.wyoming_server import ConnBudget, ListenerConfig, ListenerServer
 from whisper_app.wyoming_tts import TtsListenerServer
 
 ALL_VOICES = [("paradee", "af_heart"), ("paradee", "am_puck"), ("paradee", "bm_fable"),
-              ("paradee", "bf_isabella"), ("lfm3", "ar_female"), ("lfm3", "ar_male")]
+              ("paradee", "bf_isabella"), ("lfm3", "en_female"), ("lfm3", "en_male"), ("supertonic", "ar_female")]
 
 
 @pytest.fixture
@@ -28,8 +28,8 @@ async def speak():
     async def make(engine=None, *, cfg=None, **kw) -> TtsListenerServer:
         engine = engine or FakeTts()
         base = {"id": "l-speak", "name": "Speak EN", "port": 0, "type": "tts", "engine": engine.engine,
-                "language": "en" if engine.engine == "paradee" else "ar",
-                "voice": "af_heart" if engine.engine == "paradee" else "ar_female"}
+                "language": {"paradee": "en", "supertonic": "ar"}.get(engine.engine, "en"),
+                "voice": {"paradee": "af_heart", "supertonic": "ar_female"}.get(engine.engine, "en_female")}
         srv = TtsListenerServer(ListenerConfig(**{**base, **(cfg or {})}), engine, host="127.0.0.1", **kw)
         await srv.start()
         assert srv.state == "listening"
@@ -68,7 +68,7 @@ def audio(events) -> bytes:
 # ---------------------------------------------------------------- voices
 @pytest.mark.parametrize("engine,voice", ALL_VOICES)
 async def test_each_voice_name_selects_it(speak, engine, voice):
-    eng = FakeTts() if engine == "paradee" else fake_lfm3()
+    eng = {"paradee": FakeTts, "supertonic": fake_supertonic}.get(engine, fake_lfm3)()
     srv = await speak(eng)
     evs = await synth(srv.port, "Hello there.", voice)
     assert evs[-1].type == "audio-stop" and eng.calls == [("Hello there.", voice)]

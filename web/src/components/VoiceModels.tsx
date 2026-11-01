@@ -1,6 +1,7 @@
 /**
  * #60b (MU56, approved 2026-10-30): System → Machines & models → Worker → Models → **Voices · text-to-speech**.
- * One row per voice model from `GET /api/tts/models` (Paradee on this machine's CPU, LFM3-Audio on the CUDA worker):
+ * One row per voice model from `GET /api/tts/models` (Paradee and, Supertonic S3, Supertonic 3 for Arabic on this
+ * machine's processor; LFM3-Audio, English only now, on the CUDA worker):
  * download (pinned revision + sha256 checked by the app), progress + Cancel, a failed checksum, Remove. Removing a
  * model an **enabled** listener uses asks first ("This will stop Speak EN.", owner 30 Oct) and then sends `force=1`.
  */
@@ -8,18 +9,21 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { VoiceModelRow } from "../api/types";
 import { fmtProgressBytes } from "../lib/format";
-import { errInfo, languagesTag, voiceShort } from "../lib/wyoming";
+import { diskSize as size, errInfo, languagesTag, voicesFor, voiceShort } from "../lib/wyoming";
 
-const size = (b: number | null) => (b == null ? "–" : b < 1e9 ? `${(b / 1e6).toFixed(2)} MB` : `${(b / 1e9).toFixed(1)} GB`);
 const SPEED: Record<string, string> = {
   paradee: "CPU · ~14× realtime (Pi 5) · no GPU memory",
+  supertonic: "this machine's processor · about 1 s for a short sentence · no GPU memory",
   lfm3: "GPU · about 3.3 GB of GPU memory while speaking",
 };
+
+/** Only the voices of the languages the model speaks (Supertonic S3: LFM3-Audio's old Arabic voices are not listed). */
+const rowVoices = (m: VoiceModelRow) => [...new Set(m.languages.flatMap((l) => voicesFor(m, l)))];
 
 function voicesLine(m: VoiceModelRow) {
   // Group by accent: "Heart (default), Puck · American English · Fable, Isabella · British English"
   const groups = new Map<string, { name: string; def: boolean }[]>();
-  for (const v of m.voices) {
+  for (const v of rowVoices(m)) {
     const acc = (v.label || "").split(/\s+—\s+/)[0] || "";
     groups.set(acc, [...(groups.get(acc) ?? []), { name: voiceShort(v.name), def: v.default }]);
   }
@@ -84,7 +88,11 @@ function VoiceRow({ m, onChange, anyDownloading }: { m: VoiceModelRow; onChange:
     status = (
       <>
         <span className="wsdot ok"><span className="dot" />installed</span>
-        {m.used_by.map((u) => <span className="tag" key={u.id} title={`Used by the ${u.name} listener`}>used by {u.name}</span>)}
+        {m.used_by.map((u) => (
+          <span className="tag" key={u.id} title={`Used by the ${u.name} listener${u.enabled ? "" : " (turned off)"}`}>
+            used by {u.name}{!u.enabled && <span className="tts-off"> (off)</span>}
+          </span>
+        ))}
         <button type="button" className="btn sm ghost danger" disabled={busy === "rm"} aria-label={`Remove ${m.label} from disk`} ref={rmBtn} onClick={() => setConfirm({ inUse })}>Remove</button>
       </>
     );
@@ -94,7 +102,7 @@ function VoiceRow({ m, onChange, anyDownloading }: { m: VoiceModelRow; onChange:
     status = (
       <>
         <span className="mdl" role="status" aria-live="polite">
-          <span className="mdt mono">{total ? fmtProgressBytes(m.download?.bytes ?? 0, total) : "starting…"}</span>
+          <span className="mdt mono">{total ? fmtProgressBytes(m.download?.bytes ?? 0, total, true) : "starting…"}</span>
           <span className="pbar" aria-label={`Downloading ${m.label}, ${pct}%`}><i style={{ width: `${pct}%` }} /></span>
         </span>
         <button type="button" className="btn sm ghost" disabled={busy === "cancel"} onClick={() => void run("cancel", () => api.cancelVoiceDownload(m.id))}>Cancel</button>
@@ -140,7 +148,7 @@ function VoiceRow({ m, onChange, anyDownloading }: { m: VoiceModelRow; onChange:
         <small className="tts-lic">{[m.label, m.licence, rev ? `rev ${rev}` : null].filter(Boolean).join(" · ")}</small>
       </span>
       <span className="mst">{status}</span>
-      {m.voices.length > 0 && <div className="tts-vl">Voices: {voicesLine(m)}</div>}
+      {rowVoices(m).length > 0 && <div className="tts-vl">Voices: {voicesLine(m)}</div>}
       {extra}
       {confirm && (
         <div className="confirm mrm" role="alertdialog" aria-labelledby={`${uid}-c`} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeRm(); } }}>
@@ -198,7 +206,7 @@ export function VoiceModelsGroup() {
     <div className="tts-g">
       <div className="mh2 tts-mh">
         <span className="micro" id="tts-vh">Voices · text-to-speech</span>
-        <span className="fold">English runs inside the app on this machine's CPU; Arabic on the Linux GPU worker</span>
+        <span className="fold">Paradee (English) and Supertonic 3 (Arabic) run inside the app on this machine's processor</span>
       </div>
       <ul className="mlist" aria-labelledby="tts-vh">
         {data.map((m) => <VoiceRow key={m.id} m={m} onChange={() => void load()} anyDownloading={downloading} />)}

@@ -7,7 +7,7 @@
 import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { VoiceInfo, VoiceModelRow, WorkerInfo, WyKind, WyListener, WyListenerBody, WyOverview } from "../api/types";
-import { errInfo, freePort, gbOf, isIpOrCidr, isLan, languageDefault, nameError, portError, portHint, serverFieldError, ttsDefaultEngine, UTMOS, voiceAccent, voicesFor, voiceShort } from "../lib/wyoming";
+import { diskSize, errInfo, freePort, gbOf, isIpOrCidr, isLan, languageDefault, nameError, portError, portHint, serverFieldError, ttsDefaultEngine, ttsEngineFor, TTS_ENGINE_LABEL, UTMOS, voiceAccent, voicesFor, voiceShort } from "../lib/wyoming";
 
 export interface FormSeed {
   type: WyKind;
@@ -140,7 +140,7 @@ export function VoiceCards({ model, voices, value, onChange, sample, canPlay, pl
   const chosen = value && voices.some((v) => v.name === value) ? value : def;
   return (
     <div className="fl ha-wide">
-      <span id={`${uid}-vl`}>Default voice <small>· Home Assistant can pick another of the {voices.length}</small></span>
+      <span id={`${uid}-vl`}>Default voice <small>· {voices.length > 1 ? `Home Assistant can pick another of the ${voices.length}` : "the only voice for now"}</small></span>
       <div className="tts-voices" role="radiogroup" aria-labelledby={`${uid}-vl`}>
         {voices.map((v) => {
           const on = chosen === v.name;
@@ -245,8 +245,9 @@ export function ListenerForm({
   const [worker, setWorker] = useState<string>(editing?.worker_id ?? "");
   const [voice, setVoice] = useState<string | null>(init?.voice ?? null);
   // #65a: the text-to-speech engine comes from the listener or the preset, else the language default (en → Paradee).
-  const [ttsEngine, setTtsEngine] = useState<string>(
-    (editing ? (editing.type === "tts" ? editing.engine : null) : seed?.type === "tts" ? seed.engine : null) ?? ttsDefaultEngine(init?.language ?? "en"),
+  // Supertonic S3: an engine that no longer speaks the language (an old LFM3-Audio Arabic row) opens on the default.
+  const [ttsEngine, setTtsEngine] = useState<string>(() =>
+    ttsEngineFor(editing ? (editing.type === "tts" ? editing.engine : null) : seed?.type === "tts" ? seed.engine : null, init?.language ?? "en"),
   );
   const [allow, setAllow] = useState<string[]>(editing?.allow ?? []);
   const [allowIn, setAllowIn] = useState("");
@@ -273,7 +274,6 @@ export function ListenerForm({
   const vrow = tts ? rowOf(engine) : null;
   const lfmRow = rowOf("lfm3");
   const lfmEng = ov.engines?.tts?.lfm3;
-  const arVoiceOff = !!voices && (lfmEng?.available === false || lfmRow?.state === "unavailable");   // same rule as the LFM3 card
   // #65a (owner Q1): where LFM3-Audio can't run (this Mac) its English card is greyed with the reason, not hidden.
   const lfmOff = lfmEng?.available === false || lfmRow?.state === "unavailable";
   // #65b: only the chosen engine's voices that speak the listener's language; "default" = that language's default.
@@ -292,7 +292,7 @@ export function ListenerForm({
   const setLanguage = (l: string) => {
     if (l === lang) return;
     setLang(l);
-    // #65a (owner Q2): English → Arabic is LFM3-Audio (the only one), Arabic → English goes back to Paradee; the voice
+    // #65a (owner Q2): English → Arabic is Supertonic 3 (the only one), Arabic → English goes back to Paradee; the voice
     // becomes that language's default, sent explicitly so a PATCH never keeps a voice the new language can't speak.
     if (tts) {
       const e = ttsDefaultEngine(l);
@@ -305,9 +305,8 @@ export function ListenerForm({
   const setKindTo = (k: WyKind) => {
     setKind(k);
     setVoice(null);
-    const nl = k === "tts" && lang === "ar" && arVoiceOff ? "en" : lang;
-    if (nl !== lang) setLang(nl);
-    if (k === "tts") setTtsEngine(ttsDefaultEngine(nl));
+    // Supertonic S3: Arabic is spoken on every machine (the Mac too), so the language never changes here.
+    if (k === "tts") setTtsEngine(ttsDefaultEngine(lang));
     if (!editing && !name.trim()) setName("");
     if (!editing && !port.trim()) setPort(String(freePort(ctx)));
   };
@@ -421,7 +420,7 @@ export function ListenerForm({
     );
   };
   // #65a: a GPU engine shows the GPU memory it uses (vram_mb), never its disk size.
-  const sizeMb = vrow?.runs_on !== "gpu" && vrow?.size_bytes ? `${(vrow.size_bytes / 1e6).toFixed(2)} MB` : null;
+  const sizeMb = vrow?.runs_on !== "gpu" && vrow?.size_bytes ? diskSize(vrow.size_bytes) : null;
   const vstate = vrow?.state;
   const pctOf = (r: typeof vrow) => (r?.download?.total ? Math.min(100, Math.round((r.download.bytes / r.download.total) * 100)) : null);
   const vpct = pctOf(vrow);
@@ -429,7 +428,11 @@ export function ListenerForm({
   const lfmMissing = lfmRow?.state === "absent" || lfmRow?.state === "downloading";
   const lfmPct = pctOf(lfmRow);
   const lfmMissingText = lfmRow?.state === "downloading" ? `Downloading${lfmPct != null ? ` · ${lfmPct} %` : ""}` : "Not downloaded yet";
-  const vMissing = engine === "lfm3" && lfmMissing;
+  // Supertonic S3: Supertonic 3 (Arabic) gets the same not-downloaded / downloading line and button as LFM3-Audio.
+  const vMissing = (engine === "lfm3" && lfmMissing) || (engine === "supertonic" && (vstate === "absent" || vstate === "downloading"));
+  const vLabel = vrow?.label ?? TTS_ENGINE_LABEL[engine] ?? engine;
+  // W2: the running voice companion predates Supertonic (backend `engines.tts.supertonic.supported === false`).
+  const stOld = engine === "supertonic" && ov.engines?.tts?.supertonic?.supported === false;
   const lfmUse = `Uses ${lfmGb ? `about ${lfmGb} GB of ` : ""}${gpuName}'s GPU, shared with Whisper`;
   const vstateDot =
     vstate === "present" ? <span className="wsdot ok"><span className="dot" />installed</span>
@@ -470,11 +473,9 @@ export function ListenerForm({
         <span id={`${uid}-lg`}>Language</span>
         <div className="seg" role="group" aria-labelledby={`${uid}-lg`}>
           <button type="button" aria-pressed={!ar} onClick={() => setLanguage("en")}>English</button>
-          <button type="button" aria-pressed={ar} disabled={tts && arVoiceOff} aria-describedby={tts && arVoiceOff ? `${uid}-arn` : undefined} onClick={() => setLanguage("ar")}>Arabic</button>
+          <button type="button" aria-pressed={ar} onClick={() => setLanguage("ar")}>Arabic</button>
         </div>
-        <span className="fh" id={`${uid}-arn`}>
-          {tts && arVoiceOff ? "Arabic voice: runs on the Linux GPU worker (LFM3-Audio), not available here." : `Home Assistant lists this listener only for ${ar ? "Arabic" : "English"} pipelines.`}
-        </span>
+        <span className="fh">Home Assistant lists this listener only for {ar ? "Arabic" : "English"} pipelines.</span>
       </div>
 
       {tts ? (
@@ -498,16 +499,21 @@ export function ListenerForm({
             )}
             <div className="tts-eng">
               {engine === "lfm3" ? (
-                <span><b>LFM3-Audio</b> · {ar ? `Arabic · ${gpuName}'s GPU${lfmGb ? ` · about ${lfmGb} GB` : ""}` : `on ${gpuName}'s GPU`}</span>
+                <span><b>LFM3-Audio</b> · on {gpuName}'s GPU</span>
+              ) : engine === "supertonic" ? (
+                <span><b>{TTS_ENGINE_LABEL.supertonic}</b> · this machine's processor{sizeMb ? ` · ${sizeMb}` : ""}</span>
               ) : (
                 <span><b>Paradee</b> · this machine's CPU{sizeMb ? ` · ${sizeMb}` : ""}</span>
               )}
               {vstateDot}
               <button type="button" className="btn sm ghost tts-open" onClick={openModels}>{vMissing ? "Download in Voices" : "Open Workers & models"}</button>
             </div>
-            {vMissing && (
+            {stOld && <span className="tts-hint" role="note">Update the voice companion (make tts-up) to use Supertonic 3</span>}
+            {vMissing && !stOld && (
               <span className="tts-hint">
-                {vrow?.state === "downloading" ? `Downloading on ${gpuName}. You can save now; it speaks once the download finishes.` : "Nothing downloads by itself. You can save now; it speaks once LFM3-Audio is downloaded."}
+                {vrow?.state === "downloading"
+                  ? `Downloading on ${engine === "lfm3" ? gpuName : "this machine"}. You can save now; it speaks once the download finishes.`
+                  : `Nothing downloads by itself. You can save now; it speaks once ${engine === "lfm3" ? "LFM3-Audio" : vLabel} is downloaded.`}
               </span>
             )}
           </div>

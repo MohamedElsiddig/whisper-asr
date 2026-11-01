@@ -47,12 +47,15 @@ class ParadeeEngine:
     width = WIDTH
     channels = CHANNELS
     max_part_chars = 350
+    companion_model: str | None = None      # None: Paradee (no `model` field, old requests unchanged)
+    log_name = "tts paradee"
 
     def __init__(self, base_url: str | None = None, *, transport: httpx.AsyncBaseTransport | None = None,
                  load_spec: Callable[[], dict | None] | None = None, timeout: float = 20.0):
         self.base_url = (base_url or companion_url()).rstrip("/")
         self.load_spec = load_spec or (lambda: None)     # {dir, files:[{name, sha256}]} when the model is on disk
         self.timeout = timeout
+        self._transport = transport
         self._client = httpx.AsyncClient(base_url=self.base_url, transport=transport,
                                          timeout=httpx.Timeout(timeout, connect=3.0))
         self._health: tuple[float, dict | None] | None = None
@@ -67,6 +70,16 @@ class ParadeeEngine:
     def program(self, listener_name: str) -> dict:
         return {"attribution": dict(ATTRIBUTION), "description": DESCRIPTION, "version": VERSION}
 
+    # --- hooks the Supertonic subclass overrides ---
+    def _model_field(self) -> dict:
+        return {"model": self.companion_model} if self.companion_model else {}
+
+    def _voice_names(self) -> tuple[str, ...]:
+        return VOICE_NAMES
+
+    def _synth_body(self, part: str, voice: str) -> dict:
+        return {"text": part, "voice": voice, "speed": 1.0}
+
     # --- companion state ---
     async def health(self, *, fresh: bool = False) -> dict | None:
         """The companion's /health, or None when it cannot be reached (cached HEALTH_TTL_SEC)."""
@@ -78,7 +91,7 @@ class ParadeeEngine:
             body = r.json() if r.status_code == 200 else None
             out = body if isinstance(body, dict) else None
         except (httpx.HTTPError, ValueError) as e:
-            log.info("tts paradee: companion unreachable (%s)", type(e).__name__)
+            log.info("%s: companion unreachable (%s)", self.log_name, type(e).__name__)
             out = None
         self._health = (now, out)
         return out
@@ -101,7 +114,7 @@ class ParadeeEngine:
         if spec is None:
             raise EngineError("model_missing")
         try:
-            r = await self._client.post("/load", json=spec, timeout=LOAD_TIMEOUT_SEC)
+            r = await self._client.post("/load", json={**spec, **self._model_field()}, timeout=LOAD_TIMEOUT_SEC)
         except httpx.TimeoutException as e:
             raise EngineError("timeout") from e
         except httpx.HTTPError as e:
@@ -113,28 +126,28 @@ class ParadeeEngine:
             except ValueError:
                 out = None
             if not isinstance(out, dict):              # a 200 that isn't the companion's JSON answer
-                log.warning("tts paradee: load answered 200 without JSON")
+                log.warning("%s: load answered 200 without JSON", self.log_name)
                 raise EngineError("error")
             return out
         code = _code(r)
-        log.warning("tts paradee: load refused (%s %s)", r.status_code, code)
+        log.warning("%s: load refused (%s %s)", self.log_name, r.status_code, code)
         raise EngineError("model_missing" if code in ("hash_mismatch", "bad_files", "bad_dir") else "error")
 
     async def unload(self) -> None:
         try:
-            await self._client.post("/unload", timeout=10.0)
+            await self._client.post("/unload", json=self._model_field() or None, timeout=10.0)
         except httpx.HTTPError as e:
-            log.info("tts paradee: unload not delivered (%s)", type(e).__name__)
+            log.info("%s: unload not delivered (%s)", self.log_name, type(e).__name__)
         self._health = None
 
     # --- speech ---
     async def synthesize(self, part: str, voice: str):
-        if voice not in VOICE_NAMES or not encodable(part) or not part.strip():
+        if voice not in self._voice_names() or not encodable(part) or not part.strip():
             raise EngineError("error")                  # incl. text that cannot be sent as UTF-8 (lone surrogate)
         for attempt in (0, 1):
             try:
                 async with self._client.stream("POST", "/synthesize",
-                                               json={"text": part, "voice": voice, "speed": 1.0}) as r:
+                                               json=self._synth_body(part, voice)) as r:
                     if r.status_code == 200:
                         async for chunk in r.aiter_bytes():
                             if chunk:
@@ -146,12 +159,12 @@ class ParadeeEngine:
                 raise EngineError("timeout") from e
             except httpx.HTTPError as e:
                 self._health = None
-                log.info("tts paradee: companion unreachable (%s)", type(e).__name__)
+                log.info("%s: companion unreachable (%s)", self.log_name, type(e).__name__)
                 raise EngineError("offline") from e
             if r.status_code == 409 and code == "not_loaded" and attempt == 0:
                 await self.load()
                 continue
-            log.warning("tts paradee: synthesize refused (%s %s)", r.status_code, code)
+            log.warning("%s: synthesize refused (%s %s)", self.log_name, r.status_code, code)
             if r.status_code == 503 and code == "busy":     # the companion's queue wait ran out
                 raise EngineError("busy")
             if r.status_code == 409:

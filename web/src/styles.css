@@ -3722,3 +3722,6 @@ table.dt td.muted { color: var(--muted); }
 .ha .ha-eng.tts-ech{margin-bottom:8px}
 .ha .ha-eng .ha-d.amb{color:var(--amber);font-weight:600}
 .ha .tts-hint{display:block;margin-top:6px;font-size:12px;color:var(--muted)}
+
+/* S3: a stopped listener in a Voices row's "used by" tag. */
+.tag .tts-off { color: var(--muted); font-weight: 400; }

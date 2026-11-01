@@ -1,9 +1,9 @@
 """LFM3-Audio 2B (Q8_0) text-to-speech on our CUDA worker (P10 stage MT; English voices DR-1, 30 Oct).
 
 The model runs in the worker's own llama-server child (worker/cuda/README.md, "Text-to-speech"); the app only
-calls `POST /tts/speak` and forwards the streamed PCM (s16le, 24 kHz, mono). Voices are fixed: `ar_female`
-(the engine default) and `ar_male` map to the worker's `female`/`male` with `lang: ar`; `en_female` (the English
-default) and `en_male` to the same voices with `lang: en`. The seed is fixed (424242), so the same sentence always
+calls `POST /tts/speak` and forwards the streamed PCM (s16le, 24 kHz, mono). Voices are fixed and English only since
+Supertonic S3 (Arabic moved to Supertonic 3): `en_female` (the default) and `en_male` map to the worker's
+`female`/`male` with `lang: en`. The seed is fixed (424242), so the same sentence always
 sounds the same. A listener speaks one language: it offers the voices tagged with it (`tts.voices_for`), and its
 default is the engine default when that speaks the language, else the language's first voice (`en_female`).
 
@@ -30,13 +30,11 @@ log = logging.getLogger(__name__)
 MODEL_ID = "lfm3-audio-2b-q8"
 VERSION = "Q8_0"
 SEED = TTS_SEED
-VOICES = (TtsVoice("ar_female", "Arabic — female", ("ar",), VERSION, default=True),
-          TtsVoice("ar_male", "Arabic — male", ("ar",), VERSION),
-          TtsVoice("en_female", "English — female", ("en",), VERSION),
+# Supertonic S3 (owner, 31 Oct): English only; Arabic moved to Supertonic 3 (the `ar_*` voices are gone)
+VOICES = (TtsVoice("en_female", "English — female", ("en",), VERSION, default=True),
           TtsVoice("en_male", "English — male", ("en",), VERSION))
 # listener voice -> the worker's (voice, lang)
-VOICE_MAP = {"ar_female": ("female", "ar"), "ar_male": ("male", "ar"),
-             "en_female": ("female", "en"), "en_male": ("male", "en")}
+VOICE_MAP = {"en_female": ("female", "en"), "en_male": ("male", "en")}
 
 STATUS_TTL_SEC = 5.0
 
@@ -73,7 +71,7 @@ class Lfm3Engine:
 
     def program(self, listener_name: str) -> dict:
         return {"attribution": {"name": "Liquid AI", "url": "https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF"},
-                "description": "LFM3-Audio 2B (English and Arabic voices)", "version": VERSION}
+                "description": "LFM3-Audio 2B (English voices)", "version": VERSION}
 
     # --- state ---
     async def state(self) -> tuple[bool, str | None]:

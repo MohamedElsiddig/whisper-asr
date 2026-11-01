@@ -20,7 +20,7 @@ const LFM3_OFF = { available: false, worker_id: null, model_present: false, load
 const overview = (o: Partial<WyOverview> = {}, lfm3: typeof LFM3_ON | typeof LFM3_OFF = LFM3_ON): WyOverview => ({
   bind: "127.0.0.1", ports: { from: 10310, to: 10319 }, published: true, peer_visible: true, platform: "linux", warnings: [],
   limits: { max_listeners: 8 }, reserved_ports: [1234, 9000, 9001, 10320, 10400], presets: PRESETS, listeners: [],
-  engines: { tts: { paradee: { available: true, model_present: true, companion_up: true, loaded: true }, lfm3 } },
+  engines: { tts: { paradee: { available: true, model_present: true, companion_up: true, loaded: true }, supertonic: { available: true, model_present: true, companion_up: true, supported: true, loaded: false }, lfm3 } },
   ...o,
 });
 const speak = (o: Partial<WyListener> = {}): WyListener => ({
@@ -39,15 +39,18 @@ const PARADEE: VoiceModelRow = {
   ],
   state: "present", reason: null, download: null, used_by: [], engine_state: { ready: true, reason: null },
 };
+// Supertonic S3: LFM3-Audio is English-only; Arabic is Supertonic 3 (CPU, Female only).
 const LFM3: VoiceModelRow = {
-  ...PARADEE, id: "lfm3-audio-2b-q8", engine: "lfm3", label: "LFM3-Audio 2B", languages: ["ar", "en"], runs_on: "gpu", host: "gpu-laptop",
+  ...PARADEE, id: "lfm3-audio-2b-q8", engine: "lfm3", label: "LFM3-Audio 2B", languages: ["en"], runs_on: "gpu", host: "gpu-laptop",
   size_bytes: 2417083104, vram_mb: 3300,
   voices: [
-    { name: "ar_female", label: "Arabic — female", languages: ["ar"], default: true },
-    { name: "ar_male", label: "Arabic — male", languages: ["ar"], default: false },
     { name: "en_female", label: "English — female", languages: ["en"], default: false },
     { name: "en_male", label: "English — male", languages: ["en"], default: false },
   ],
+};
+const SUPERTONIC: VoiceModelRow = {
+  ...PARADEE, id: "supertonic-3", engine: "supertonic", label: "Supertonic 3", languages: ["ar"], size_bytes: 401215488,
+  voices: [{ name: "ar_female", label: "Arabic — female", languages: ["ar"], default: true }],
 };
 const LFM3_UNAVAILABLE: VoiceModelRow = { ...LFM3, host: null, state: "unavailable", reason: "not_supported", engine_state: { ready: false, reason: "not_supported" } };
 const SAMPLE = { en: "Hello.", ar: "مرحبًا" };
@@ -113,19 +116,20 @@ describe("lib edge cases", () => {
 });
 
 describe("kind switch (new form)", () => {
-  it("Speech-to-text Arabic → Text-to-speech: LFM3-Audio read-only line, the 2 Arabic voices; POST engine lfm3", async () => {
-    mockApi(routes([PARADEE, LFM3]));
+  it("Speech-to-text Arabic → Text-to-speech: Supertonic 3 read-only line, the one Arabic voice; POST engine supertonic", async () => {
+    mockApi(routes([PARADEE, LFM3, SUPERTONIC]));
     const f = await newForm();
     fireEvent.click(within(f).getByRole("button", { name: "Arabic" }));
     fireEvent.click(within(f).getByRole("button", { name: "Text-to-speech" }));
     await within(f).findByRole("radiogroup", { name: /Default voice/ });
     expect(within(f).queryByRole("radiogroup", { name: "Engine" })).toBeNull();
-    expect(within(voiceGroup(f)).getAllByRole("radio")).toHaveLength(2);
+    expect(f.querySelector(".tts-eng")!.textContent).toMatch(/^Supertonic 3 · this machine's processor · 401 MB/);
+    expect(within(voiceGroup(f)).getAllByRole("radio")).toHaveLength(1);
     expect(within(voiceGroup(f)).getByText("ar_female")).toBeInTheDocument();
     fireEvent.change(within(f).getByPlaceholderText("Speak EN"), { target: { value: "Speak AR" } });
     fireEvent.click(within(f).getByRole("button", { name: "Add listener" }));
     await waitFor(() => expect(posted()).toBeTruthy());
-    expect(posted()).toMatchObject({ type: "tts", language: "ar", engine: "lfm3" });
+    expect(posted()).toMatchObject({ type: "tts", language: "ar", engine: "supertonic" });
     expect([null, "ar_female"]).toContain(posted().voice);
   });
 
@@ -141,15 +145,18 @@ describe("kind switch (new form)", () => {
     expect(within(voiceGroup(f)).getAllByRole("radio")).toHaveLength(4);
   });
 
-  it("this Mac: Arabic speech-to-text → Text-to-speech falls back to English + Paradee (no Arabic voice here)", async () => {
-    mockApi(routes([PARADEE, LFM3_UNAVAILABLE], { platform: "darwin" }, LFM3_OFF));
+  it("S3, this Mac: Arabic speech-to-text → Text-to-speech stays Arabic, on Supertonic 3 (it runs here too)", async () => {
+    mockApi(routes([PARADEE, LFM3_UNAVAILABLE, SUPERTONIC], { platform: "darwin" }, LFM3_OFF));
     const f = await newForm();
     fireEvent.click(within(f).getByRole("button", { name: "Arabic" }));
     fireEvent.click(within(f).getByRole("button", { name: "Text-to-speech" }));
     await within(f).findByRole("radiogroup", { name: /Default voice/ });
-    expect(within(f).getByRole("button", { name: "English" })).toHaveAttribute("aria-pressed", "true");
-    expect(within(engineGroup(f)).getByRole("radio", { name: /Paradee/ })).toBeChecked();
-    expect(within(engineGroup(f)).getByRole("radio", { name: /LFM3-Audio/ })).toBeDisabled();
+    expect(within(f).getByRole("button", { name: "Arabic" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(f).getByRole("button", { name: "Arabic" })).toBeEnabled();
+    expect(within(f).queryByRole("radiogroup", { name: "Engine" })).toBeNull();
+    expect(f.querySelector(".tts-eng")!.textContent).toMatch(/^Supertonic 3/);
+    fireEvent.click(within(f).getByRole("button", { name: "English" }));
+    expect(within(engineGroup(f)).getByRole("radio", { name: /LFM3-Audio/ })).toBeDisabled(); // LFM3 stays greyed here
   });
 });
 
@@ -181,13 +188,13 @@ describe("editing", () => {
     expect(patched()).toEqual({ engine: "paradee", voice: "af_heart" });
   });
 
-  it("English → Arabic on the same LFM3 engine sends language, engine and ar_female", async () => {
-    mockApi(routes([PARADEE, LFM3], { listeners: [speak({ voice: "en_male" })] }));
+  it("S3: an English LFM3 row → Arabic switches to Supertonic 3 and sends language, engine and ar_female", async () => {
+    mockApi(routes([PARADEE, LFM3, SUPERTONIC], { listeners: [speak({ voice: "en_male" })] }));
     const f = await editForm();
     fireEvent.click(within(f).getByRole("button", { name: "Arabic" }));
     fireEvent.click(within(f).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(patched()).toBeTruthy());
-    expect(patched()).toEqual({ language: "ar", engine: "lfm3", voice: "ar_female" });
+    expect(patched()).toEqual({ language: "ar", engine: "supertonic", voice: "ar_female" });
   });
 
   it("a stored voice the language can't speak is shown as the default and replaced on the next save", async () => {

@@ -129,8 +129,16 @@ export function fmtLimit(mb: number): string {
   return `${mb} MB`;
 }
 
-/** Pair of sizes in the same unit: "1.2 / 3.4 GB", "120 / 480 MB". */
-export function fmtProgressBytes(done: number, total: number): string {
+/**
+ * Pair of sizes in the same unit: "1.2 / 3.4 GB", "382 / 1024 MB". `si`: 1000-based like the Voices rows' sizes (`diskSize`: "401 MB"), so progress and size agree;
+ * the default stays 1024-based for the other callers.
+ */
+export function fmtProgressBytes(done: number, total: number, si = false): string {
+  if (si) {
+    if (total >= 1e9) return `${(done / 1e9).toFixed(1)} / ${(total / 1e9).toFixed(1)} GB`;
+    if (total >= 1e8) return `${Math.round(done / 1e6)} / ${Math.round(total / 1e6)} MB`;
+    return `${(done / 1e6).toFixed(2)} / ${(total / 1e6).toFixed(2)} MB`;
+  }
   if (total >= 1024 ** 3) return `${(done / 1024 ** 3).toFixed(1)} / ${(total / 1024 ** 3).toFixed(1)} GB`;
   if (total >= 1024 ** 2) return `${Math.round(done / 1024 ** 2)} / ${Math.round(total / 1024 ** 2)} MB`;
   return `${Math.round(done / 1024)} / ${Math.round(total / 1024)} KB`;

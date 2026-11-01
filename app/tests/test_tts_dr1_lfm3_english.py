@@ -14,6 +14,7 @@ from tts_fakes import Companion, fake_lfm3, tts_app
 from whisper_app.tts import SAMPLE, language_default, voices_for
 from whisper_app.tts_lfm3 import VOICE_MAP, VOICES as LFM3_VOICES
 from whisper_app.tts_paradee import VOICES as PARADEE_VOICES
+from whisper_app.tts_supertonic import VOICES as SUPERTONIC_VOICES
 from whisper_app.voice_models import REGISTRY, sample_text
 from whisper_app.worker_client import WorkerTtsError
 from whisper_app import wyoming_listeners as wl
@@ -33,16 +34,14 @@ def tts_settings(settings):
 # ---------------------------------------------------------------- catalogue
 def test_lfm3_english_voices_map_to_the_worker_contract():
     assert [(v.name, v.description, v.languages, v.default) for v in LFM3_VOICES] == [
-        ("ar_female", "Arabic — female", ("ar",), True), ("ar_male", "Arabic — male", ("ar",), False),
-        ("en_female", "English — female", ("en",), False), ("en_male", "English — male", ("en",), False)]
-    # worker/cuda/ttsmodels.py: VOICES = ("male", "female"), LANGS = ("en", "ar")
-    assert VOICE_MAP == {"ar_female": ("female", "ar"), "ar_male": ("male", "ar"),
-                         "en_female": ("female", "en"), "en_male": ("male", "en")}
-    assert REGISTRY[LFM3].languages == ("ar", "en")
+        ("en_female", "English — female", ("en",), True), ("en_male", "English — male", ("en",), False)]
+    # worker/cuda/ttsmodels.py: VOICES = ("male", "female"), LANGS = ("en", "ar"); Supertonic S3: English only here
+    assert VOICE_MAP == {"en_female": ("female", "en"), "en_male": ("male", "en")}
+    assert REGISTRY[LFM3].languages == ("en",)
 
 
 def test_language_defaults_keep_paradee_for_english_and_ar_female_for_arabic():
-    assert language_default(LFM3_VOICES, "ar") == "ar_female"
+    assert language_default(SUPERTONIC_VOICES, "ar") == "ar_female"
     assert language_default(LFM3_VOICES, "en") == "en_female"
     assert language_default(PARADEE_VOICES, "en") == "af_heart"
     assert [v.name for v in voices_for(LFM3_VOICES, "en")] == ["en_female", "en_male"]
@@ -53,9 +52,10 @@ def test_language_defaults_keep_paradee_for_english_and_ar_female_for_arabic():
 def test_sample_text_follows_the_voice_language():
     m = REGISTRY[LFM3]
     by = {v.name: v for v in LFM3_VOICES}
-    assert sample_text(m) == SAMPLE["ar"]                      # no voice: the model's first language, as before
+    assert sample_text(m) == SAMPLE["en"]                      # no voice: the model's first language
     assert sample_text(m, by["en_male"]) == SAMPLE["en"]
-    assert sample_text(m, by["ar_male"]) == SAMPLE["ar"]
+    st = REGISTRY["supertonic-3"]
+    assert sample_text(st) == SAMPLE["ar"] and sample_text(st, SUPERTONIC_VOICES[0]) == SAMPLE["ar"]
 
 
 # ---------------------------------------------------------------- preset
@@ -66,7 +66,7 @@ def test_speak_en_lfm3_preset():
         ("tts", "Speak EN (LFM3)", 10315, "en", "lfm3", LFM3, "en_female")
     # a preset only fills the form: it carries no enabled/allow of its own (the store's rules apply on save)
     assert "enabled" not in p and "allow" not in p and "allow_any" not in p
-    # Paradee stays the English preset on 10314, LFM3 AR on 10316; ports are distinct and in order
+    # Paradee stays the English preset on 10314, Supertonic AR on 10316; ports are distinct and in order
     assert (by["speak_en"]["engine"], by["speak_en"]["port"]) == ("paradee", 10314)
     assert (by["speak_ar"]["voice"], by["speak_ar"]["port"]) == ("ar_female", 10316)
     ports = [q["port"] for q in PRESETS]
@@ -83,7 +83,7 @@ def test_english_lfm3_listener_defaults_to_en_female(store):
     assert row["voice"] == "en_male"
 
 
-@pytest.mark.parametrize("voice,language", [("en_female", "en"), ("en_male", "en"), ("ar_male", "ar")])
+@pytest.mark.parametrize("voice,language", [("en_female", "en"), ("en_male", "en")])
 def test_without_a_language_the_voice_decides(store, voice, language):
     row = store.create(tts_body(name=f"LFM3 {voice}", engine="lfm3", voice=voice))
     assert (row["language"], row["voice"]) == (language, voice)
@@ -91,7 +91,7 @@ def test_without_a_language_the_voice_decides(store, voice, language):
 
 def test_an_explicit_language_still_wins_over_the_voice(store):
     with pytest.raises(ListenerInvalid) as e:
-        store.create(tts_body(engine="lfm3", language="ar", voice="en_female"))
+        store.create(tts_body(engine="supertonic", language="ar", voice="en_female"))
     assert e.value.code == "bad_voice"
 
 
@@ -118,28 +118,27 @@ def test_the_gate_does_not_touch_stored_listeners(store):
     assert store.update(row["id"], {"enabled": True})["voice"] == "en_female"
 
 
-def test_a_new_lfm3_listener_without_a_language_stays_arabic(store):
-    row = store.create(tts_body(name="Speak AR", engine="lfm3"))
-    assert (row["language"], row["voice"]) == ("ar", "ar_female")
+def test_a_new_lfm3_listener_without_a_language_is_english_now(store):
+    row = store.create(tts_body(name="Speak EN (LFM3)", engine="lfm3"))
+    assert (row["language"], row["voice"]) == ("en", "en_female")
+    ar = store.create(tts_body(name="Speak AR", port=TEST_FROM + 5, engine="supertonic"))
+    assert (ar["language"], ar["voice"]) == ("ar", "ar_female")
 
 
-@pytest.mark.parametrize("language,voice", [("en", "ar_female"), ("en", "ar_male"), ("ar", "en_female"),
-                                            ("ar", "en_male")])
-def test_a_voice_of_the_other_language_is_refused(store, language, voice):
+@pytest.mark.parametrize("engine,language,voice", [("lfm3", "en", "ar_female"), ("lfm3", "en", "ar_male"),
+                                                   ("supertonic", "ar", "en_female"),
+                                                   ("supertonic", "ar", "en_male")])
+def test_a_voice_of_the_other_language_is_refused(store, engine, language, voice):
     with pytest.raises(ListenerInvalid) as e:
-        store.create(tts_body(engine="lfm3", language=language, voice=voice))
+        store.create(tts_body(engine=engine, language=language, voice=voice))
     assert (e.value.code, e.value.field) == ("bad_voice", "voice")
-    assert language in e.value.message
 
 
-def test_changing_language_moves_to_the_new_language_default(store):
-    row = store.create(tts_body(name="LFM3", engine="lfm3", language="ar", voice="ar_male"))
-    out = store.update(row["id"], {"language": "en"})
-    assert (out["language"], out["voice"]) == ("en", "en_female")
-    out = store.update(row["id"], {"language": "ar", "voice": "ar_male"})
-    assert out["voice"] == "ar_male"
-    with pytest.raises(ListenerInvalid):
-        store.update(row["id"], {"language": "en", "voice": "ar_male"})     # an explicit mismatch is still refused
+def test_lfm3_cannot_be_switched_to_arabic(store):
+    row = store.create(tts_body(name="LFM3", engine="lfm3", language="en", voice="en_male"))
+    with pytest.raises(ListenerInvalid) as e:
+        store.update(row["id"], {"language": "ar"})
+    assert (e.value.code, e.value.field) == ("bad_language", "language")
 
 
 def test_paradee_to_lfm3_keeping_english(store):
@@ -173,14 +172,14 @@ async def test_lan_bind_needs_an_allowlist_for_the_lfm3_english_listener(manager
 async def test_describe_lists_only_the_listener_language(manager_for, db):
     st = store_for(db)
     st.create(tts_body(name="Speak EN (LFM3)", port=TEST_FROM + 5, engine="lfm3", language="en"))
-    st.create(tts_body(name="Speak AR", port=TEST_FROM + 6, engine="lfm3"))
+    st.create(tts_body(name="Speak AR", port=TEST_FROM + 6, engine="supertonic"))
     await manager_for(engines=engines())
     en = (await describe(TEST_FROM + 5)).tts[0]
     assert en.name == "Speak EN (LFM3)"
     assert [(v.name, v.description, v.languages) for v in en.voices] == [
         ("en_female", "English — female", ["en"]), ("en_male", "English — male", ["en"])]
     ar = (await describe(TEST_FROM + 6)).tts[0]
-    assert [(v.name, v.languages) for v in ar.voices] == [("ar_female", ["ar"]), ("ar_male", ["ar"])]
+    assert [(v.name, v.languages) for v in ar.voices] == [("ar_female", ["ar"])]
 
 
 async def speak(port: int, voice: str | None):
@@ -259,16 +258,14 @@ async def test_models_row_lists_the_english_voices(tts_settings):
     async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(tts)) as h:
         rows = (await h.client.get("/api/tts/models")).json()["models"]
     lf = next(r for r in rows if r["id"] == LFM3)
-    assert lf["state"] == "present" and lf["languages"] == ["ar", "en"]
+    assert lf["state"] == "present" and lf["languages"] == ["en"]
     assert [(v["name"], v["languages"], v["default"]) for v in lf["voices"]] == [
-        ("ar_female", ["ar"], True), ("ar_male", ["ar"], False), ("en_female", ["en"], False),
-        ("en_male", ["en"], False)]
+        ("en_female", ["en"], True), ("en_male", ["en"], False)]
     p = next(r for r in rows if r["engine"] == "paradee")
     assert p["languages"] == ["en"] and next(v["name"] for v in p["voices"] if v["default"]) == "af_heart"
 
 
-@pytest.mark.parametrize("voice,lang,sentence", [("en_female", "en", SAMPLE["en"]), ("en_male", "en", SAMPLE["en"]),
-                                                 ("ar_male", "ar", SAMPLE["ar"])])
+@pytest.mark.parametrize("voice,lang,sentence", [("en_female", "en", SAMPLE["en"]), ("en_male", "en", SAMPLE["en"])])
 async def test_sample_speaks_the_voice_language_on_the_worker(tts_settings, voice, lang, sentence):
     tts = TtsWorkerFake()
     async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(tts)) as h:
@@ -281,9 +278,10 @@ async def test_openai_speech_with_an_english_lfm3_voice(tts_settings):
     tts = TtsWorkerFake()
     async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(tts)) as h:
         r = await h.client.post("/v1/audio/speech", json={"model": "lfm3", "input": "Hello.", "voice": "en_male"})
-        r2 = await h.client.post("/v1/audio/speech", json={"model": "lfm3", "input": "مرحبا."})
-    assert r.status_code == 200 and r2.status_code == 200
-    assert tts.speak_calls == [("male", "en", 6), ("female", "ar", 6)]     # no voice: still the Arabic default
+        r2 = await h.client.post("/v1/audio/speech", json={"model": "lfm3", "input": "Hello.", "voice": "ar_female"})
+        r3 = await h.client.post("/v1/audio/speech", json={"model": "lfm3", "input": "Hello."})
+    assert r.status_code == 200 and r2.status_code == 422 and r3.status_code == 200   # the ar_* voices are gone
+    assert tts.speak_calls == [("male", "en", 6), ("female", "en", 6)]     # no voice: the English default
 
 
 async def test_preset_listener_through_the_api_speaks_english(tts_settings):

@@ -27,7 +27,7 @@ const PRESETS: WyOverview["presets"] = [
   { key: "assist_en", type: "stt", name: "Assist EN", port: 10310, language: "en", engine: "whisper", model: "turbo", voice: null, available: true },
   { key: "assist_ar", type: "stt", name: "Assist AR", port: 10312, language: "ar", engine: "whisper", model: "large-v3", voice: null, available: true },
   { key: "speak_en", type: "tts", name: "Speak EN", port: 10314, language: "en", engine: "paradee", model: "paradee-8m-v1.2", voice: "af_heart", available: true },
-  { key: "speak_ar", type: "tts", name: "Speak AR", port: 10316, language: "ar", engine: "lfm3", model: "lfm3-audio-2b-q8", voice: "ar_female", available: true },
+  { key: "speak_ar", type: "tts", name: "Speak AR", port: 10316, language: "ar", engine: "supertonic", model: "supertonic-3", voice: "ar_female", available: true },
 ];
 
 const overview = (o: Partial<WyOverview> = {}): WyOverview => ({
@@ -41,7 +41,7 @@ const overview = (o: Partial<WyOverview> = {}): WyOverview => ({
   reserved_ports: [1234, 9000, 9001, 10320, 10400],
   presets: PRESETS,
   listeners: [],
-  engines: { tts: { paradee: { available: true, model_present: true, companion_up: true, loaded: true }, lfm3: { available: false, worker_id: null, model_present: false, loaded: false, vram_mb: 3300, reason: "not_supported" } } },
+  engines: { tts: { paradee: { available: true, model_present: true, companion_up: true, loaded: true }, supertonic: { available: true, model_present: true, companion_up: true, supported: true, loaded: false }, lfm3: { available: false, worker_id: null, model_present: false, loaded: false, vram_mb: 3300, reason: "not_supported" } } },
   ...o,
 });
 
@@ -64,9 +64,10 @@ const PARADEE: VoiceModelRow = {
   ],
   state: "present", reason: null, download: null, used_by: [], engine_state: { ready: true, reason: null },
 };
+// Supertonic S3: LFM3-Audio is English-only (and unavailable on this machine); Arabic is Supertonic 3 on the CPU.
 const LFM3: VoiceModelRow = {
-  ...PARADEE, id: "lfm3-audio-2b-q8", engine: "lfm3", label: "LFM3-Audio 2B", languages: ["ar"], runs_on: "gpu", host: null, size_bytes: null, vram_mb: 3300,
-  voices: [{ name: "ar_female", label: "Arabic — female", languages: ["ar"], default: true }, { name: "ar_male", label: "Arabic — male", languages: ["ar"], default: false }],
+  ...PARADEE, id: "lfm3-audio-2b-q8", engine: "lfm3", label: "LFM3-Audio 2B", languages: ["en"], runs_on: "gpu", host: null, size_bytes: null, vram_mb: 3300,
+  voices: [{ name: "en_female", label: "English — female", languages: ["en"], default: false }, { name: "en_male", label: "English — male", languages: ["en"], default: false }],
   state: "unavailable", reason: "not_supported", engine_state: { ready: false, reason: "not_supported" },
 };
 
@@ -162,14 +163,14 @@ describe("lib/wyoming", () => {
 });
 
 describe("Home Assistant card — empty, presets and the form", () => {
-  it("shows No listeners yet with the presets this machine can run (Speak AR hidden without the GPU worker)", async () => {
+  it("shows No listeners yet with the presets this machine can run (Speak AR on Supertonic 3 even without the GPU worker)", async () => {
     mockApi({ "GET /api/wyoming": () => json(overview()), "GET /api/tts/models": () => json({ models: [PARADEE, LFM3], sample: { en: "Hello", ar: "مرحبًا" } }) });
     render(<HomeAssistantCard />);
     expect(await screen.findByText("No listeners yet")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Home Assistant (Wyoming)" })).toBeInTheDocument();
     expect(screen.getByText("speech-to-text and text-to-speech for Assist")).toBeInTheDocument();
     const pres = screen.getAllByRole("button", { name: /:\d{5}$/ }).map((b) => b.textContent);
-    expect(pres).toEqual(["English · Whisper Turbo :10310", "Arabic · Whisper Large-v3 :10312", "Speak · English · Paradee (Heart) :10314"]);
+    expect(pres).toEqual(["English · Whisper Turbo :10310", "Arabic · Whisper Large-v3 :10312", "Speak · English · Paradee (Heart) :10314", "Speak · Arabic · Supertonic 3 (Female) :10316"]);
     // KPI-free card; the proxy card follows it (#64). Without /api/lm-proxy it says so and can't be switched on.
     expect(screen.getByRole("heading", { name: "Conversation proxy (LM Studio)" })).toBeInTheDocument();
     expect(await screen.findByText(/to use the conversation proxy/)).toBeInTheDocument();
@@ -249,9 +250,9 @@ describe("Home Assistant card — empty, presets and the form", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Speak · English · Paradee (Heart) :10314" }));
     const form = screen.getByRole("form", { name: "New listener" });
     expect(within(form).getByRole("button", { name: "Text-to-speech" })).toHaveAttribute("aria-pressed", "true");
-    // Arabic needs the Linux GPU worker here
-    expect(within(form).getByRole("button", { name: "Arabic" })).toBeDisabled();
-    expect(within(form).getByText(/runs on the Linux GPU worker/)).toBeInTheDocument();
+    // Supertonic S3: Arabic (Supertonic 3, CPU) is spoken here too, even without the GPU worker
+    expect(within(form).getByRole("button", { name: "Arabic" })).toBeEnabled();
+    expect(within(form).queryByText(/runs on the Linux GPU worker/)).toBeNull();
     const voices = within(form).getByRole("radiogroup", { name: /Default voice/ });
     expect(within(voices).getAllByRole("radio")).toHaveLength(4);
     expect(within(voices).getByRole("radio", { name: /Heart/ })).toBeChecked();

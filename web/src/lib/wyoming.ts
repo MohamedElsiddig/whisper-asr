@@ -4,7 +4,7 @@
  * Contract: docs/API-CONTRACT.md "Home Assistant (Wyoming) listeners", "Network access (MW3)", "Text-to-speech".
  */
 import { ApiError } from "../api/client";
-import type { VoiceInfo, VoiceModelRow, WyListener, WyNetAddress, WyOverview, WyRecentStt, WyRecentTts, WySttTest, WyTtsTest } from "../api/types";
+import type { TtsEngine, VoiceInfo, VoiceModelRow, WyListener, WyNetAddress, WyOverview, WyRecentStt, WyRecentTts, WySttTest, WyTtsTest } from "../api/types";
 
 export const DEFAULT_RANGE = { from: 10310, to: 10319 };
 export const MAX_NAME = 40;
@@ -26,9 +26,12 @@ export function errInfo(e: unknown): { status: number; code: string | null; fiel
 
 export const langLabel = (code: string | null | undefined) => (code === "ar" ? "Arabic" : code === "en" ? "English" : code === "auto" ? "Auto" : code ?? "–");
 
+/** The text-to-speech engines' names (#65; Supertonic S3: `supertonic` is the Arabic engine, on the processor). */
+export const TTS_ENGINE_LABEL: Record<string, string> = { paradee: "Paradee", lfm3: "LFM3-Audio", supertonic: "Supertonic 3" };
+
 const MODEL_LABEL: Record<string, string> = { turbo: "Whisper Turbo", "large-v3-turbo": "Whisper Turbo", "large-v3": "Whisper Large-v3" };
 export function engineLabel(l: Pick<WyListener, "type" | "engine" | "model">): string {
-  if (l.type === "tts") return l.engine === "lfm3" ? "LFM3-Audio" : l.engine === "paradee" ? "Paradee" : l.engine;
+  if (l.type === "tts") return TTS_ENGINE_LABEL[l.engine] ?? l.engine;
   return MODEL_LABEL[l.model ?? "turbo"] ?? `Whisper ${l.model}`;
 }
 
@@ -46,16 +49,27 @@ export const voiceAccent = (v: Pick<VoiceInfo, "label" | "description">) => (v.l
 
 /**
  * The engine sub-line: the worker (speech-to-text) or the voice and device (text-to-speech). #65e: an LFM3-Audio row
- * also names its GPU worker (`voice: Female · GPU · gpu-laptop`) when it is known.
+ * also names its GPU worker (`voice: Female · GPU · gpu-laptop`) when it is known. Paradee and Supertonic 3 run on
+ * this machine's processor: `voice: Female · CPU`.
  */
 export function engineSub(l: WyListener, workerName: (id: string | null) => string, gpuWorker?: string | null): string {
   if (l.type === "tts") return `voice: ${voiceShort(l.voice)} · ${l.engine === "lfm3" ? `GPU${gpuWorker ? ` · ${gpuWorker}` : ""}` : "CPU"}`;
   return workerName(l.worker_id);
 }
 
-/** #65a: the text-to-speech engines per language (the API's `ENGINE_LANGUAGES`); English defaults to Paradee. */
-export const TTS_LANG_DEFAULT_ENGINE: Record<string, "paradee" | "lfm3"> = { en: "paradee", ar: "lfm3" };
+/**
+ * #65a: each language's default text-to-speech engine. Supertonic S3 (owner, 31 Oct): Arabic has exactly one engine,
+ * Supertonic 3 on the processor; English defaults to Paradee (LFM3-Audio is English-only now).
+ */
+export const TTS_LANG_DEFAULT_ENGINE: Record<string, TtsEngine> = { en: "paradee", ar: "supertonic" };
 export const ttsDefaultEngine = (lang: string) => TTS_LANG_DEFAULT_ENGINE[lang] ?? "paradee";
+/** The languages each engine speaks (the API's `ENGINE_LANGUAGES`): a row's own `languages` win when it is listed. */
+export const TTS_ENGINE_LANGUAGES: Record<string, string[]> = { paradee: ["en"], lfm3: ["en"], supertonic: ["ar"] };
+/** The engine to use for `lang`: `engine` when it speaks the language, else the language default (an old lfm3/ar row → Supertonic 3). */
+export function ttsEngineFor(engine: string | null | undefined, lang: string, rowLangs?: string[] | null): string {
+  const langs = rowLangs?.length ? rowLangs : engine ? TTS_ENGINE_LANGUAGES[engine] : null;
+  return engine && langs?.includes(lang) ? engine : ttsDefaultEngine(lang);
+}
 
 /** #65b: an engine's voices that speak `lang` (a voice without its own `languages` speaks the engine's). */
 export function voicesFor(row: Pick<VoiceModelRow, "voices" | "languages"> | null | undefined, lang: string): VoiceInfo[] {
@@ -78,6 +92,10 @@ export function languagesTag(langs: string[]): string {
   const ls = langs.map(langLabel);
   return ls.length > 1 ? `${ls.slice(0, -1).join(", ")} and ${ls[ls.length - 1]}` : "";
 }
+
+/** A disk size: `8463946` → "8.46 MB", `401215488` → "401 MB" (whole MB from 100 MB), `2.4e9` → "2.4 GB". */
+export const diskSize = (b: number | null | undefined) =>
+  b == null ? "–" : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e8 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e6).toFixed(2)} MB`;
 
 /** `3300` MB → "3.3" (GB, the GPU memory a voice uses; never the disk size). */
 export const gbOf = (mb: number | null | undefined) => (mb ? (mb / 1000).toFixed(1) : null);
