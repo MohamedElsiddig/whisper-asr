@@ -2964,7 +2964,8 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
-**LOCK (LAPTOP-B, 2 Nov):** leftovers — stale "Network access arrives…" banner (`web/src/components/NetworkAccess.tsx`), `design/whisper-ui/mockups/p55-gtk-rounded.css` #62 block, flaky `web/src/test/lm-proxy-qa.test.tsx` "rapid on/off"; then **#66 serve as LM Studio** (`app/src/whisper_app/lm_proxy.py`).
+**LOCK (LAPTOP-B, 2 Nov):** **#66 serve as LM Studio** backend in progress (`app/src/whisper_app/lm_proxy.py`, `app/tests/test_lm_proxy*`); owner Q1–Q3 = recommendations (decisions.md #66).
+**Done 2 Nov (LAPTOP-B):** leftovers shipped — stale "Network access arrives…" banner → "This app version can't change network access. Update the app (make up)." (404 only); `design/whisper-ui/mockups/p55-gtk-rounded.css` now carries the #62 block (OFF-track deviation owner-OK'd) and `test_the_embedded_settings_css_is_the_design_file` passes, with a new guard against hardcoded light colours in `SETTINGS_CSS`; the Mac-reported flaky `lm-proxy-qa` "rapid on/off" test is deterministic (waits for the enabled switch, asserts the exact PATCH). QA: web 1450/1450 ×3, rapid test 20/20 under load, Linux 590 OK. Review: no Criticals; W fixed.
 ### ⚑ 31 Oct (latest, owner): **two sessions only — LAPTOP-B and the Mac (split A)**
 Owner: *"from now on its you and the mac will handle the development"* → split **A**: **LAPTOP-B** builds all
 platform-neutral work (app/, web/, worker/cuda/, docs, tests) plus every laptop deploy, GPU/LAN/HA/KDE/GTK task and RV

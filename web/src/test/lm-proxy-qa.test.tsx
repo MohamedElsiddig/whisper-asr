@@ -313,11 +313,15 @@ describe("toggle races", () => {
     const d = deferred<Response>();
     mockApi({ "GET /api/lm-proxy": () => json(state({ enabled: false, state: "off" })), "PATCH /api/lm-proxy": () => d.p });
     render(<LmProxyCard />);
+    // The switch is rendered (disabled) while the first read is pending: wait for the loaded, enabled one, or a click
+    // under a busy full suite lands before the state does and sends nothing (the old flake).
     const sw = await screen.findByRole("checkbox", { name: "Conversation proxy on" });
+    await waitFor(() => expect(sw).toBeEnabled());
+    expect(sw).not.toBeChecked();
     fireEvent.click(sw);
     const sw2 = screen.getByRole("checkbox", { name: "Conversation proxy on" });
     expect(sw2).toBeDisabled(); // jsdom still dispatches clicks to a disabled input; a browser does not (checked in Playwright)
-    expect(writes()).toHaveLength(1);
+    expect(writes()).toEqual([{ method: "PATCH", url: "/api/lm-proxy", body: { enabled: true } }]);
     await act(async () => { d.resolve(json(state())); });
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "Conversation proxy on" })).toBeEnabled());
     expect(screen.getByRole("checkbox", { name: "Conversation proxy on" })).toBeChecked();

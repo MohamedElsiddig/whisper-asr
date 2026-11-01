@@ -803,6 +803,8 @@ Recommended order: 62f → 62e → 62d → 62b → 62a → 62c (small switches f
 
 **Owner, 30 Oct — #59: Right ⌘ = Hold to talk; mic starts after 0.25 s held alone** (option A — Right ⌘ shortcuts never open the mic or switch AirPods; chords stay instant). Picking a single key while in Press mode switches to Hold to talk (the user can change it back). **Translate (text model first) owner-verified on the Mac.**
 
+**#62 OFF-track deviation — owner OK, 2 Nov:** the GTK switch OFF track uses a solid `#6e7681` (light) instead of the mockup's 22 % wash, which measured 1.6–1.9:1 against the card (below the 3:1 control minimum). Owner: "Yes". The design file `mockups/p55-gtk-rounded.css` now carries the #62 block and is the source of truth for `SETTINGS_CSS`.
+
 ## #63 — Explain "Share memory with" in GPU sharing — proposed 2026-10-30
 
 Design only: nothing is built or committed. The spec is `mockups/p63-gpu-help.md`, the states sheet is `mockups/p63-gpu-help.html`, and the
@@ -891,3 +893,5 @@ Design only: nothing is built or committed. Owner, 31 Oct: "expose /api/v1/chat 
 | 66f | **Footer + request names**: `Other apps  http://<host>:10320  Copy` + `Point any LM Studio or OpenAI client here (OpenAI clients add /v1). Same API key.`; Recent requests name the new routes (LM Studio chat, Embeddings, Download model, Model info… instead of `Other`); `Refused · Manage models is off`. `66f-*` | S | **yes** (31 Oct) | |
 
 Recommended order: 66b → 66c → 66a → 66f. Answer 66d and 66e first, because they set the words in 66b. The overview is in `66-all-*`.
+
+**#66 build questions — owner, 2 Nov (all recommendations):** Q1 = **MCP only**: with "Allow MCP" off, `/api/v1/chat`'s `integrations[]` loses the caller's `ephemeral_mcp` servers and LM Studio's `mcp/…` plugins; other plugins pass. Q2 = **leave embeddings alone**: "Always use this model" applies to chat only; embedding requests keep the caller's model. Q3 = **free speech first**: a caller-issued `/api/v1/models/load` (Manage models on) runs the same GPU handover as chat (backend only, stage S4b).

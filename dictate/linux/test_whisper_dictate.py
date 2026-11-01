@@ -3581,6 +3581,8 @@ class AppModuleTests(unittest.TestCase):
         Only comments and whitespace are normalised away, plus the one approved deviation: the two
         status colours are the mockup's explicit light/dark pair instead of the theme's
         `@success_color` / `@warning_color` (owner, 2026-10-29: those are 1.99–2.87:1 on a light base).
+        The #62 scheme-aware colours (switch tracks + knob, error red) are placeholders in the app and
+        their light values in the design file; each maps to one token, so a different value still fails.
         Every other selector and value must match `p55-gtk-rounded.css`.
         """
         import inspect
@@ -3593,6 +3595,14 @@ class AppModuleTests(unittest.TestCase):
 
         def normalise(css: str) -> str:
             css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+            # #62: placeholder in the app ↔ the light value in the design file (before the status pass:
+            # the light ON track shares #1d7a3c with the light status green).
+            scheme = [(app.SWITCH_OFF, app.SWITCH_COLOURS["light"]["off"], "<switch-off>"),
+                      (app.SWITCH_ON, app.SWITCH_COLOURS["light"]["on"], "<switch-on>"),
+                      (app.SWITCH_KNOB, app.SWITCH_COLOURS["light"]["knob"], "<switch-knob>"),
+                      (app.ERROR, app.ERROR_COLOURS["light"], "<error>")]
+            for placeholder, light, token in scheme:
+                css = css.replace(placeholder, token).replace(light, token)
             for token in ("@success_color", app.STATUS_OK, app.STATUS_COLOURS["light"]["ok"],
                           app.STATUS_COLOURS["dark"]["ok"]):
                 css = css.replace(token, "<status-ok>")
@@ -3603,6 +3613,33 @@ class AppModuleTests(unittest.TestCase):
 
         with open(design, encoding="utf-8") as handle:
             self.assertEqual(normalise(handle.read()), normalise(app.SETTINGS_CSS))
+        # The normaliser maps the light literal and the placeholder to one token on both sides, so it alone would
+        # pass an app sheet that hardcodes a light value (dark mode would then silently stop applying). The app's
+        # sheet must carry each placeholder exactly where expected and no bare light literal at all.
+        rules = re.sub(r"/\*.*?\*/", "", app.SETTINGS_CSS, flags=re.S)
+        expected = {app.SWITCH_OFF: "switch.wd-switch { background-image: none; background-color: %s; }",
+                    app.SWITCH_ON: "switch.wd-switch:checked { background-color: %s; }",
+                    app.SWITCH_KNOB: "switch.wd-switch slider { background-color: %s;",
+                    app.ERROR: "label.wd-error { color: %s; }"}
+        flat = re.sub(r"\s+", " ", rules)
+        for placeholder, rule in expected.items():
+            self.assertEqual(rules.count(placeholder), 1, placeholder)
+            self.assertIn(rule % placeholder, flat)
+        literals = {app.SWITCH_COLOURS["light"]["off"], app.SWITCH_COLOURS["light"]["on"],
+                    app.SWITCH_COLOURS["light"]["knob"], app.ERROR_COLOURS["light"],
+                    app.STATUS_COLOURS["light"]["ok"], app.STATUS_COLOURS["light"]["warn"]}   # #1d7a3c is both
+        for literal in literals:
+            self.assertNotIn(literal.lower(), rules.lower(), f"{literal} hardcoded in SETTINGS_CSS")
+        # style_css swaps in each scheme's own pair, in the right rule.
+        for scheme in ("light", "dark"):
+            sheet = re.sub(r"\s+", " ", app.style_css(scheme == "dark"))
+            sw, err = app.SWITCH_COLOURS[scheme], app.ERROR_COLOURS[scheme]
+            for placeholder, value in ((app.SWITCH_OFF, sw["off"]), (app.SWITCH_ON, sw["on"]),
+                                       (app.SWITCH_KNOB, sw["knob"]), (app.ERROR, err)):
+                self.assertIn(expected[placeholder] % value, sheet, (scheme, placeholder))
+            for placeholder in (app.SWITCH_OFF, app.SWITCH_ON, app.SWITCH_KNOB, app.ERROR,
+                                app.STATUS_OK, app.STATUS_WARN):
+                self.assertNotIn(placeholder, sheet, (scheme, placeholder))
         self.assertEqual(app.STYLE_CSS, app.style_css(False))
         # One provider, at APPLICATION priority, carrying both sheets; the window adds none.
         loader = inspect.getsource(app.DictateApp._load_css)

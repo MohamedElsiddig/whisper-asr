@@ -412,7 +412,7 @@ describe("56b network access", () => {
     render(<HomeAssistantCard />);
     expect(await screen.findByText("Network access · Only this machine")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Let Home Assistant reach this machine…" })).toBeDisabled();
-    expect(screen.getByText("Network access from the console arrives with the next app update.")).toBeInTheDocument();
+    expect(screen.getByText("This app version can't change network access. Update the app (make up).")).toBeInTheDocument();
   });
 
   it("opens the address panel (helper addresses, Docker/VPN greyed), applies, and shows the live steps", async () => {
@@ -615,7 +615,7 @@ describe("MU56 fix round (review W1–W6, S1–S10, QA-3)", () => {
     r.rerender(<HomeAssistantCard active />); // W6: becoming active reads at once
     await waitFor(() => expect(calls.filter((c) => c.url === "/api/wyoming/network").length).toBeGreaterThanOrEqual(2));
     expect(screen.getByRole("button", { name: "Let Home Assistant reach this machine…" })).toBeEnabled();
-    expect(screen.queryByText(/arrives with the next app update/)).toBeNull();
+    expect(screen.queryByText(/This app version can't change network access/)).toBeNull();
   });
 
   it("low: not_published and bad_port_range are said in words; 0.0.0.0 is never the Host", async () => {

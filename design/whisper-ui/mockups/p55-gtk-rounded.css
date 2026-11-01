@@ -1,6 +1,9 @@
 /*
  * #55c-gtk · L1 revised — rounded grouped boxes for the Whisper Dictate Settings window (GTK 3.24, KDE Plasma / Breeze).
- * Design deliverable, not wired into dictate/linux yet. Load once at start-up:
+ * Design deliverable and the source of truth: dictate/linux/whisper-dictate embeds it as SETTINGS_CSS, and
+ * AppModuleTests.test_the_embedded_settings_css_is_the_design_file keeps the two identical. The scheme-aware colours
+ * (status, switch tracks + knob, error red) are written here with their light values; the app substitutes the light or
+ * dark pair when the sheet loads (STATUS_COLOURS / SWITCH_COLOURS / ERROR_COLOURS). Load once at start-up:
  *
  *   provider = Gtk.CssProvider(); provider.load_from_path(".../p55-gtk-rounded.css")
  *   Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
@@ -74,6 +77,32 @@ label.wd-chip, box.wd-chip {
 }
 .wd-ok   { color: @success_color; }    /* Breeze defines success/warning; other themes fall back to fg */
 .wd-warn { color: @warning_color; }
+
+/* ---- #62d/62f/62e: switches, three-way choices, a warning row, the dictionary note ---- */
+/* Both switch states are the sheet's own: overriding `:checked` alone left an OFF switch on the theme's slider, so the
+   two states read as two different controls. `background-image: none` is what makes the override visible at all:
+   Adwaita and Breeze paint the slider with a gradient that covers the background-color underneath it. The knob is white
+   in both states and both schemes (p62-gtk-parity.html `.sw::after`).
+   Light pair (written here): ON #1d7a3c, OFF #6e7681, knob #ffffff. Dark pair (the app swaps it in): ON #249349,
+   OFF #7f8896, knob #ffffff.
+   Deliberate deviation from p62-gtk-parity.html: its OFF track is a 22 % wash of the text colour, which measures only
+   1.6:1 on a light card and 1.9:1 on a dark one. The tracks here are solid colours at the 3:1 UI-component floor
+   (light OFF 4.59:1 knob-on-track, dark OFF 3.58:1); see SWITCH_COLOURS in dictate/linux/whisper-dictate. */
+switch.wd-switch { background-image: none; background-color: #6e7681; }
+switch.wd-switch:checked { background-color: #1d7a3c; }
+switch.wd-switch slider { background-color: #ffffff;
+                          background-image: none;
+                          border-color: alpha(@theme_fg_color, 0.35); }
+/* The design's `.sw.dis`: the overrides above replace the theme's insensitive colours too, so an unavailable row
+   (62e's "Launch at login" before the app is installed) has to be dimmed here or it reads as available. */
+switch.wd-switch:disabled { opacity: 0.45; }
+box.wd-seg button { padding: 3px 10px; }               /* Gtk.Box.linked of radios: one segmented control */
+box.wd-seg button:checked { background-color: alpha(@theme_selected_bg_color, 0.22);
+                            border-color: alpha(@theme_selected_bg_color, 0.55); }
+label.wd-error { color: #b3261e; }                      /* the design's red pair: #b3261e light, #ff7b72 dark */
+label.wd-note { font-size: smaller; color: alpha(@theme_fg_color, 0.70); }
+label.wd-note image { color: alpha(@theme_fg_color, 0.70); }
+box.wd-picker button { padding: 3px 8px; min-height: 32px; }   /* the #61b ▾ button: a 32 px target */
 
 /* ---- sidebar: rounded selection pills instead of full-width bars ---- */
 stacksidebar.wd-side list { background-color: @theme_base_color; padding: 6px 0; }

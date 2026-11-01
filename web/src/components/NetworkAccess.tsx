@@ -4,8 +4,9 @@
  * addresses (host helper) and the port range, then `POST /api/wyoming/network` runs the helper action
  * `wyoming_network` (save → restart the app → check the ports), shown live in the #50i step pattern.
  *
- * MW3 is the backend. Until it is deployed `GET /api/wyoming/network` answers 404: the row then shows the bind the
- * app runs with (from `GET /api/wyoming`) and the button is disabled with "not available yet".
+ * MW3 is the backend (shipped). `available` is false only when `GET /api/wyoming/network` answers 404 — an app
+ * image from before MW3 (in practice a dev or preview console pointed at an older app): the row then shows
+ * the bind the app runs with (from `GET /api/wyoming`) and the button is disabled with "update the app".
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
@@ -41,7 +42,7 @@ const hm = (iso: string | null) => {
 
 /** Why the Network access buttons are disabled (null when they work). Also shown by the proxy card's buttons (#64 S4). */
 export function netDisabledWhy(view: Pick<NetView, "available">, net: Pick<WyNetwork, "helper"> | null): string | null {
-  if (!view.available) return "Network access from the console arrives with the next app update.";
+  if (!view.available) return "This app version can't change network access. Update the app (make up).";
   if (net && !net.helper.online) return "Start the host helper first (System → Machines & models → This machine).";
   return null;
 }

@@ -495,7 +495,7 @@ export function netErrorText(code: string | null, body: any, fallback: string): 
 }
 
 export interface NetView {
-  /** The endpoint exists (MW3 shipped). False → the panel says "not available yet". */
+  /** The endpoint exists (MW3 shipped). False (404, older app) → the panel says "This app version can't change network access". */
   available: boolean;
   lan: boolean;
   bind: string;
