@@ -39,10 +39,11 @@ export function JobPage({ jobId, tab, at }: { jobId: string; tab: JobTab; at: nu
   const pageRef = useRef<HTMLElement>(null);
 
   // 52c phone: the strip scrolls in one row, so the open tab is brought into view inside that one row
-  // (a deep link to `Summary` would otherwise open off-screen). Only the strip's own scrollLeft moves —
+  // (a deep link to `Summary` would otherwise open off-screen). Phone fit (2 Nov): the scroller is the rounded
+  // track itself (`.jtabs .sttabs`), so the tabs never spill past its edge; only its own scrollLeft moves —
   // the page never jumps, so the KPI cards stay where they are.
   useEffect(() => {
-    const strip = pageRef.current?.querySelector<HTMLElement>(".jtabs");
+    const strip = pageRef.current?.querySelector<HTMLElement>(".jtabs .sttabs");
     const el = strip?.querySelector<HTMLElement>(`#jtab-${tab}`);
     if (!strip || !el) return;
     const r = el.getBoundingClientRect();
@@ -66,7 +67,7 @@ export function JobPage({ jobId, tab, at }: { jobId: string; tab: JobTab; at: nu
   const cleaning = job?.cleanup?.status === "running";
   const tabs: SectionTab<JobTab>[] = [
     { id: "transcript", label: "Transcript" },
-    { id: "compare", label: "Compare models" },
+    { id: "compare", label: "Compare models", short: "Compare" },
     { id: "cleanup", label: "Clean up", dot: cleaning, ...(cleaning ? { a11y: "Clean up, running" } : {}) },
     { id: "summary", label: "Summary" },
   ];

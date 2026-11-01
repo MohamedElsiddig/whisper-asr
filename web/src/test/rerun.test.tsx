@@ -157,6 +157,23 @@ describe("BUG-10: the job card's Re-run button", () => {
     expect(screen.queryByRole("button", { name: /Re-run as/ })).toBeNull();
   });
 
+  it("phone pass (2 Nov): no Re-run on a recording with no speech; the split matches Upload another's soft style", () => {
+    stub();
+    const { container, rerender } = render(<JobCard job={detail()} onNew={() => {}} />);
+    const split = screen.getByRole("button", { name: "Re-run as Arabic" }).closest(".split");
+    expect(split).toHaveClass("soft");
+    expect(container.querySelectorAll(".jh .split:not(.soft)")).toHaveLength(0);
+    rerender(<JobCard job={{ ...detail({ segment_count: 0 }), segments: [] } as JobDetail} onNew={() => {}} />);
+    expect(screen.queryByRole("button", { name: /Re-run as/ })).toBeNull();
+    expect(screen.getByText(/· No speech ·/)).toBeInTheDocument();
+  });
+
+  it("review (2 Nov): a failed job with 0 segments never reads \"No speech\"", () => {
+    stub();
+    render(<JobCard job={{ ...detail({ status: "failed", error: "[sample] worker busy", segment_count: 0, finished_at: null }), segments: [] } as JobDetail} onNew={() => {}} />);
+    expect(screen.queryByText(/No speech/)).toBeNull();
+  });
+
   it("a phone gets a full-width row with 44 px targets, the label kept", () => {
     const phone = css.slice(css.indexOf("BUG-10 (owner Q3 A"));
     expect(phone).toMatch(/\.jh \.rerun \{ order: 11; flex-basis: 100%/);

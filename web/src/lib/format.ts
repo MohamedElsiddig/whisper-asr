@@ -79,9 +79,28 @@ export function fmtDate(iso: string): string {
 }
 
 const LANGS: Record<string, string> = { ar: "Arabic", en: "English", auto: "Auto" };
+let names: Intl.DisplayNames | null | undefined;
+/** Phone pass (2 Nov): a language code as its English name ("nn" → "Norwegian Nynorsk"); unknown → upper-cased. */
+export function langLabel(code: string): string {
+  if (LANGS[code]) return LANGS[code];
+  if (names === undefined) {
+    try {
+      names = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
+    } catch {
+      names = null;
+    }
+  }
+  try {
+    const n = names?.of(code);
+    if (n && n.toLowerCase() !== code.toLowerCase()) return n;
+  } catch {
+    /* not a valid BCP 47 tag */
+  }
+  return code.toUpperCase();
+}
 export function langName(code: string | null | undefined): string {
   if (!code) return "—";
-  return `${LANGS[code] ?? code.toUpperCase()} (${code})`;
+  return `${langLabel(code)} (${code})`;
 }
 
 export function plural(n: number, one: string, many = one + "s"): string {
@@ -176,12 +195,14 @@ export function deletionSummary(w: { audio: number; transcripts: number; documen
 }
 
 /** Language for job meta and History (decision 2a): "Arabic (auto-detected)", "Arabic (ar)", "detecting language…". */
-export function jobLanguage(j: { language: string | null; language_source?: "detected" | "chosen" | null; language_confidence?: "unsure" | null; language_req: string; status: string }): string {
+export function jobLanguage(j: { language: string | null; language_source?: "detected" | "chosen" | null; language_confidence?: "unsure" | null; language_req: string; status: string; segment_count?: number }): string {
+  // Phone pass (2 Nov): a finished job with no speech has no language worth naming.
+  if (j.status === "done" && j.segment_count === 0) return "No speech";
   // Change 36: a link still downloading shows the language that was requested ("Auto"), not "—".
   if (j.status === "fetching" && !j.language) return j.language_req === "auto" ? "Auto" : langName(j.language_req);
   if (j.language) {
     // Bug batch: the backend marks an Auto vote that fell back (default language / ar-en lean) as "unsure".
-    if (j.language_source === "detected") return `${LANGS[j.language] ?? j.language.toUpperCase()} (auto-detected)${j.language_confidence === "unsure" ? " · unsure" : ""}`;
+    if (j.language_source === "detected") return `${langLabel(j.language)} (auto-detected)${j.language_confidence === "unsure" ? " · unsure" : ""}`;
     return langName(j.language);
   }
   if (j.language_req === "auto") return j.status === "running" ? "detecting language…" : j.status === "queued" ? "auto language" : "—";

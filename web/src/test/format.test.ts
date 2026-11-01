@@ -73,7 +73,7 @@ describe("chunks", () => {
   });
 });
 
-import { jobLanguage } from "../lib/format";
+import { jobLanguage, langLabel } from "../lib/format";
 describe("language source (2a)", () => {
   it("labels detected, chosen and detecting", () => {
     expect(jobLanguage({ language: "ar", language_source: "detected", language_req: "auto", status: "done" })).toBe("Arabic (auto-detected)");
@@ -83,5 +83,18 @@ describe("language source (2a)", () => {
     expect(jobLanguage({ language: "en", language_source: "chosen", language_confidence: "unsure", language_req: "en", status: "done" })).toBe("English (en)");
     expect(jobLanguage({ language: "en", language_source: "chosen", language_req: "en", status: "done" })).toBe("English (en)");
     expect(jobLanguage({ language: null, language_source: null, language_req: "auto", status: "running" })).toBe("detecting language…");
+  });
+
+  it("phone pass (2 Nov): other codes are named, and a finished job with no speech says so", () => {
+    expect(jobLanguage({ language: "nn", language_source: "detected", language_req: "auto", status: "done", segment_count: 3 })).toBe("Norwegian Nynorsk (auto-detected)");
+    expect(jobLanguage({ language: "nn", language_source: "chosen", language_req: "nn", status: "done" })).toBe("Norwegian Nynorsk (nn)");
+    expect(jobLanguage({ language: "nn", language_source: "detected", language_req: "auto", status: "done", segment_count: 0 })).toBe("No speech");
+    // a running job's zero is "not yet", not "no speech"
+    expect(jobLanguage({ language: null, language_req: "auto", status: "running", segment_count: 0 })).toBe("detecting language…");
+    // a failed job with 0 segments failed; it is not "no speech"
+    expect(jobLanguage({ language: null, language_req: "auto", status: "failed", segment_count: 0 })).toBe("—");
+    expect(jobLanguage({ language: "en", language_source: "detected", language_req: "auto", status: "failed", segment_count: 0 })).toBe("English (auto-detected)");
+    expect(langLabel("xx-notreal-zz")).toBe("XX-NOTREAL-ZZ");
+    expect(langLabel("ar")).toBe("Arabic");
   });
 });

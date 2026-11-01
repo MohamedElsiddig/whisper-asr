@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, urls } from "../api/client";
 import { loadDetail, removeJob, upsertJob, useStore } from "../api/store";
 import type { Job, JobDetail, Segment } from "../api/types";
-import { audioDeletedNote, jobLanguage, fmtAudio, fmtChip, fmtClock, fmtLeft, fmtProgressBytes, fmtSec, plural, relTime } from "../lib/format";
+import { audioDeletedNote, jobLanguage, langLabel, fmtAudio, fmtChip, fmtClock, fmtLeft, fmtProgressBytes, fmtSec, plural, relTime } from "../lib/format";
 import { healthView } from "../lib/health";
 import { fetchPct, linkSite } from "../lib/link";
 import { hrefFor, JOB_TABS, navigate, type JobTab } from "../lib/router";
@@ -113,7 +113,7 @@ function Stats({ job }: { job: Job }) {
       <div><div className="micro">Audio</div><b>{dur(job.audio_sec, 1)}</b></div>
       <div><div className="micro">Processed</div><b>{dash ? "—" : dur(job.processing_sec, 2)}</b></div>
       <div><div className="micro">Speed</div><b>{!dash && job.speed_x != null ? <>{job.speed_x.toFixed(1)}<small>×</small></> : "—"}</b></div>
-      <div><div className="micro">Language</div><b>{job.language ?? "—"}</b></div>
+      <div><div className="micro">Language</div><b>{job.status === "done" && job.segment_count === 0 ? "No speech" : job.language ? langLabel(job.language) : "—"}</b></div>
       <div><div className="micro">Segments</div><b>{dash && !job.segment_count ? "—" : job.segment_count}</b></div>
     </div>
   );
@@ -295,7 +295,8 @@ export function RerunButton({ job }: { job: Job }) {
   const m = useProviderMenu();
   const [busy, setBusy] = useState<RerunLang | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  if (!canRerun(job)) return null;
+  // Phone pass (2 Nov): a recording with no speech has no language to correct, so no re-run button.
+  if (!canRerun(job) || job.segment_count === 0) return null;
   const [first, second] = rerunOrder(job, defaultLang);
   const run = async (l: RerunLang) => {
     m.setOpen(false);
@@ -314,7 +315,8 @@ export function RerunButton({ job }: { job: Job }) {
   return (
     <span className="rerun">
       {err && <span className="note rrerr" role="alert">{err}</span>}
-      <span className="split" ref={m.wrap}>
+      {/* Phone pass (2 Nov): the same soft split as `Upload another` beside it — one split style per header. */}
+      <span className="split soft" ref={m.wrap}>
         <button
           type="button"
           className="btn sm"

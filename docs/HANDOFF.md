@@ -25,6 +25,13 @@
 
 ## Laptop results
 
+### Phone design fixes from the owner's screenshot — COMMITTED (LAPTOP-B, 2 Nov, owner-approved captures)
+Job tab bar scrolls inside its track (inset, 44 px, "Compare" short label on phones); Generate split halves disabled
+together; a no-speech job shows "No speech" (meta line, Language stat, History) and disables Copy/Download/Generate with
+one line (aria-describedby); re-run hidden for no-speech jobs; re-run split = the soft style; model picker value aligned;
+language names via Intl.DisplayNames; meta line wraps; stats footnote separators never end a line; Machines & models
+pill wraps at 320 px. Review: approved (W1 accessibility fixed). Captures: design/whisper-ui/review-out/job-tabs-phone/.
+
 ### Proxy refinements — COMMITTED (LAPTOP-B, 2 Nov)
 A no-`model` chat resolves the model for the handover (single loaded LLM, else the sole listed one; body unchanged), so
 speech is freed and the model released; stopping the app drains pending releases (no model left in LM Studio); explicit

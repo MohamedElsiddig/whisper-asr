@@ -412,7 +412,9 @@ describe("52f: the phone rules (the measurements themselves are the browser pass
     expect(css).toMatch(/\.jtabs \{[^}]*overflow-x: auto/);
     expect(css).toMatch(/\.jtabs \.sttabs \{[^}]*flex-wrap: nowrap/);
     const phone = css.slice(css.indexOf("@media (max-width: 700px) {\n  /* -- 52a: four phone tabs"));
-    expect(phone).toContain(".jtabs .sttabs [role=tab] { flex: 0 0 auto; height: 40px;");
+    expect(phone).toContain(".jtabs .sttabs [role=tab] { flex: 1 0 auto; height: 44px;");
+    // Phone fit (2 Nov): the rounded track itself scrolls, so no tab spills past its edge.
+    expect(css).toMatch(/\.jtabs \.sttabs \{ max-width: 100%; overflow-x: auto;[^}]*scrollbar-width: none/);
   });
 
   it("the 30/26 px targets on the job page are 40 px on a phone", () => {

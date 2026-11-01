@@ -63,3 +63,44 @@ describe("failed regenerate keeps the earlier documents (QA 2026-10-21)", () => 
     expect(screen.queryAllByRole("link")).toHaveLength(0);
   });
 });
+
+describe("phone pass (2 Nov): a finished job with no speech", () => {
+  it("disables Copy, Download and both halves of Generate alike, and says why once", () => {
+    const p: Provider = { id: "p1", kind: "opencode_go", label: "OpenCode Go", base_url: null, model: "m", has_key: true, key_hint: null, is_default: true, enabled: true, last_test: null };
+    act(() => setStateForTests({ providers: [p] }));
+    const empty = { ...job({ status: "none", files: [] }), segments: [], segment_count: 0 } as unknown as JobDetail;
+    render(<ExportBar job={empty} view={null} onView={() => {}} />);
+    expect(screen.getByRole("button", { name: /^Copy/ })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: /^Download/ })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Generate · OpenCode Go" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Choose provider" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText(/No speech in this recording — nothing to copy, download or summarise\./)).toBeInTheDocument();
+  });
+  it("review (2 Nov): the four stay focusable, point at the reason, and ignore clicks", () => {
+    const p: Provider = { id: "p1", kind: "opencode_go", label: "OpenCode Go", base_url: null, model: "m", has_key: true, key_hint: null, is_default: true, enabled: true, last_test: null };
+    act(() => setStateForTests({ providers: [p] }));
+    const spy = vi.spyOn(api, "documents");
+    const empty = { ...job({ status: "none", files: [] }), segments: [], segment_count: 0 } as unknown as JobDetail;
+    render(<ExportBar job={empty} view={null} onView={() => {}} />);
+    const why = screen.getByText(/No speech in this recording/);
+    expect(why.id).toBeTruthy();
+    for (const b of [screen.getByRole("button", { name: /^Copy/ }), screen.getByRole("button", { name: /^Download/ }), screen.getByRole("button", { name: "Generate · OpenCode Go" }), screen.getByRole("button", { name: "Choose provider" })]) {
+      expect(b).not.toHaveAttribute("disabled");
+      expect(b).toHaveAttribute("aria-disabled", "true");
+      expect(b).toHaveAttribute("aria-describedby", why.id);
+      expect(b).toHaveAccessibleDescription(/No speech in this recording/);
+      fireEvent.click(b);
+    }
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
+  });
+  it("a job with lines keeps all of them enabled and shows no reason", () => {
+    const p: Provider = { id: "p1", kind: "opencode_go", label: "OpenCode Go", base_url: null, model: "m", has_key: true, key_hint: null, is_default: true, enabled: true, last_test: null };
+    act(() => setStateForTests({ providers: [p] }));
+    render(<ExportBar job={{ ...job({ status: "none", files: [] }), segment_count: 1 } as unknown as JobDetail} view={null} onView={() => {}} />);
+    expect(screen.getByRole("button", { name: /^Download/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Generate · OpenCode Go" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Choose provider" })).toBeEnabled();
+    expect(screen.queryByText(/No speech in this recording/)).toBeNull();
+  });
+});

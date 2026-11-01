@@ -160,19 +160,23 @@ export function PortalMenu({ anchor, onClose, children, width = 280, align = "en
   );
 }
 
+const NO_SPEECH_WHY = "No speech in this recording — nothing to copy, download or summarise.";
+
 /** "Generate documents · <default>" + ▾ menu of other keyed providers + "Manage providers…" */
-function GenerateSplit({ disabled, busy, onGenerate, regenerate = false }: { disabled: boolean; busy: boolean; onGenerate: (p?: Provider) => void; regenerate?: boolean }) {
+function GenerateSplit({ disabled, busy, onGenerate, regenerate = false, whyId }: { disabled: boolean; busy: boolean; onGenerate: (p?: Provider) => void; regenerate?: boolean; whyId?: string }) {
   const providers = useStore((s) => s.providers);
   const def = defaultProvider(providers);
   const others = (providers ?? []).filter((p) => usable(p) && p.id !== def?.id);
   const m = useProviderMenu();
   return (
     <span className="split soft" ref={m.wrap}>
-      <button type="button" className="btn sm" disabled={disabled || busy} onClick={() => onGenerate(def ?? undefined)}>
+      {/* Phone pass (2 Nov): both halves share one state — a disabled main half never sits beside a live ▾. */}
+      {/* With a reason (`whyId`) both halves stay focusable: aria-disabled + aria-describedby, clicks ignored. */}
+      <button type="button" className="btn sm" disabled={whyId ? undefined : disabled || busy} aria-disabled={whyId ? true : undefined} aria-describedby={whyId} onClick={() => !whyId && onGenerate(def ?? undefined)}>
         {busy ? <span className="spin" aria-hidden="true" /> : <Icon name="doc" />}
         {(regenerate ? "Regenerate" : "Generate") + (def ? ` · ${def.label}` : " documents")}
       </button>
-      <button ref={m.toggle} type="button" className="btn sm" aria-label="Choose provider" aria-haspopup="menu" aria-expanded={m.open} onClick={() => m.setOpen((o) => !o)}>
+      <button ref={m.toggle} type="button" className="btn sm" aria-label="Choose provider" aria-haspopup="menu" aria-expanded={m.open} disabled={whyId ? undefined : disabled} aria-disabled={whyId ? true : undefined} aria-describedby={whyId} onClick={() => !whyId && m.setOpen((o) => !o)}>
         <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
       </button>
       {m.open && (
@@ -387,11 +391,14 @@ export interface MenuItem {
 }
 
 /** Change 18: one button + portal menu (keyboard: ↑↓ Esc Tab), used for Copy ▾ and Download ▾. */
-export function MenuButton({ icon, label, title, items, disabled, chevron = true, ariaLabel, header }: { icon: ReactNode; label: ReactNode; title: string; items: MenuItem[]; disabled?: boolean; chevron?: boolean; ariaLabel?: string; header?: ReactNode }) {
+export function MenuButton({ icon, label, title, items, disabled, chevron = true, ariaLabel, header, whyId }: { icon: ReactNode; label: ReactNode; title: string; items: MenuItem[]; disabled?: boolean; chevron?: boolean; ariaLabel?: string; header?: ReactNode; whyId?: string }) {
   const m = useProviderMenu();
+  // Review (2 Nov): with a reason (`whyId`) the button stays focusable — aria-disabled + aria-describedby, the
+  // click ignored — so keyboard and screen-reader users reach it and hear why (the IdleBlock pattern).
+  const off = !!whyId;
   return (
     <span className="mbtn" ref={m.wrap}>
-      <button ref={m.toggle} type="button" className="btn sm" aria-haspopup="menu" aria-expanded={m.open} aria-label={ariaLabel} disabled={disabled} onClick={() => m.setOpen((o) => !o)}>
+      <button ref={m.toggle} type="button" className="btn sm" aria-haspopup="menu" aria-expanded={m.open} aria-label={ariaLabel} disabled={off ? undefined : disabled} aria-disabled={off || undefined} aria-describedby={whyId} onClick={() => !off && m.setOpen((o) => !o)}>
         {icon}
         {label}
         {chevron && <svg className="i chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>}
@@ -491,6 +498,9 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
   const staleLines = cleanup?.cleanup?.status === "stale" ? Math.max(0, cleanup.cleanup.lines_edited) : 0;
   const stale = staleLines > 0;
   const progress = cleanup ? cleanupProgress(cleanup.cleanup) : null;
+  // A finished job with no speech: nothing to copy, download or summarise (the actions say so, all alike).
+  const noSpeech = done && job.segment_count === 0 && segs.length === 0;
+  const whyId = `acts-why-${job.id}`;
 
   useEffect(() => {
     if (!copied) return;
@@ -617,6 +627,7 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
               label={copied ?? "Copy"}
               title="Copy"
               disabled={!shownSegs.length}
+              whyId={noSpeech ? whyId : undefined}
               items={[
                 { key: "text", label: "Copy text", onSelect: () => copy("text") },
                 { key: "ts", label: job.channels === 2 ? "Copy with timestamps and speakers" : "Copy with timestamps", onSelect: () => copy("ts") },
@@ -627,7 +638,8 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
               icon={<Icon name="dl" />}
               label="Download"
               title="Download"
-              disabled={!done}
+              disabled={!done || noSpeech}
+              whyId={noSpeech ? whyId : undefined}
               header={
                 cleanedMode ? (
                   <div className="mh">
@@ -650,9 +662,11 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
             <span className="tlab" aria-hidden="true">
               Documents{cleanedMode && <span className="clchip">· cleaned{stale ? " · out of date" : ""}</span>}
             </span>
-            <GenerateSplit disabled={!done || segs.length === 0} busy={posting || docsRunning} onGenerate={generate} regenerate={hasDocs} />
+            <GenerateSplit disabled={!done || segs.length === 0} busy={posting || docsRunning} onGenerate={generate} regenerate={hasDocs} whyId={noSpeech ? whyId : undefined} />
           </span>
         </div>
+        {/* Phone pass (2 Nov): the disabled Copy, Download and Generate say why, in one line under them. */}
+        {noSpeech && <p className="acts-why" id={whyId}>{NO_SPEECH_WHY}</p>}
         {/* Stage A1: the run's own warning, directly under the picker that produced it. */}
         <CleanupRisk text={cleanupRisk(cleanup?.cleanup ?? null)} />
       </div>

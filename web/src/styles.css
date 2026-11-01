@@ -1232,10 +1232,10 @@ table.dt td.muted { color: var(--muted); }
 /* Documents split: soft primary (primary-soft fill, primary text + border) */
 .split.soft > .btn { background: var(--primary-soft); border-color: var(--soft-btn-border); color: var(--primary); }
 @media (hover: hover) {
-  .split.soft > .btn:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 14%, var(--surface)); border-color: var(--primary); }
+  .split.soft > .btn:hover:not(:disabled):not([aria-disabled=true]) { background: color-mix(in srgb, var(--primary) 14%, var(--surface)); border-color: var(--primary); }
 }
 
-.split.soft > .btn:disabled { background: var(--inset); border-color: var(--border); color: var(--faint); }
+.split.soft > .btn:disabled, .split.soft > .btn[aria-disabled=true] { background: var(--inset); border-color: var(--border); color: var(--faint); cursor: not-allowed; }
 .menu.tbmenu a, .menu.tbmenu button { gap: 10px; }
 .menu.tbmenu .ext { font: 600 12px var(--mono); font-feature-settings: normal; min-width: 42px; color: var(--text); }
 .menu.tbmenu .ext + span { color: var(--muted); }
@@ -2207,7 +2207,7 @@ table.dt td.muted { color: var(--muted); }
   .acts.tb .tgrp-text .pkwrap { flex: 1 1 100%; }
   .acts.tb .tgrp-text .cpick { height: 40px; max-width: none; width: 100%; }
   .acts.tb .tgrp-text .cpick .sep { display: none; }
-  .acts.tb .tgrp-text .cpick .nm { flex: 1 1 auto; }
+  .acts.tb .tgrp-text .cpick .nm { flex: 1 1 auto; text-align: start; }
   .acts.tb .tgrp-docs .split { width: 100%; }
   .acts.tb .tgrp-docs .split > .btn:first-child { flex: 1 1 auto; }
   .cunote { padding: 10px 14px; }
@@ -2737,7 +2737,7 @@ table.dt td.muted { color: var(--muted); }
   .cpair .ch .end .pkwrap { order: -1; flex: 1 1 100%; }
   .cpair .ch .cpick { max-width: none; width: 100%; }
   .cpair .ch .cpick .sep { display: none; }
-  .cpair .ch .cpick .nm { flex: 1 1 auto; }
+  .cpair .ch .cpick .nm { flex: 1 1 auto; text-align: start; }
   .cpair .ch .end .btn.primary { flex: 1 1 auto; height: 44px; }
   .cpair .ch .end .mbtn { flex: 0 0 44px; }
   .cpair .ch .end .mbtn .btn { width: 44px; height: 44px; justify-content: center; }
@@ -2812,6 +2812,10 @@ table.dt td.muted { color: var(--muted); }
 /* -- 52c: the transcript hub — tabs under the job header, the panels inside the card ------ */
 .jtabs { display: flex; align-items: center; gap: 10px; padding: 10px 13px; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .jtabs .sttabs { flex-wrap: nowrap; flex: none; }
+/* Phone fit (2 Nov): the rounded track is its own scroller — the tabs scroll sideways inside it, never past its
+   edge (the old max-width cap let `Summary` spill out of the box). No visible scrollbar; the cut-off tab is the cue. */
+.jtabs .sttabs { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.jtabs .sttabs::-webkit-scrollbar { display: none; }
 .jtabs .sttabs [role=tab] { height: 34px; padding: 0 14px; font-size: 13.5px; }
 .jtabs .tdot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
 .jpanel { min-width: 0; display: flex; flex-direction: column; }
@@ -2896,10 +2900,14 @@ table.dt td.muted { color: var(--muted); }
   #p-history .dt tr.sn td[colspan] .snip { min-height: 44px; }
   #p-history .dt tr.sn td[colspan] .sg-more { margin-left: 0; }
 
-  /* -- 52c: the tab strip scrolls in one row (never wraps), 40 px tabs ------------------- */
-  .jtabs { padding: 8px 12px; }
-  .jtabs .sttabs { width: auto; flex: none; flex-wrap: nowrap; }
-  .jtabs .sttabs [role=tab] { flex: 0 0 auto; height: 40px; padding: 0 12px; }
+  /* -- 52c: the tab strip scrolls in one row (never wraps) ------------------------------- */
+  /* Phone fit (2 Nov): the strip starts on the header's 14 px inset and the track spans the card's inner width;
+     the tabs share it (they grow to fill) and keep 44 px touch height. `Compare models` reads `Compare` here
+     (its accessible name stays whole); below ~390 px the track scrolls inside itself. */
+  .jtabs { padding: 8px 14px; }
+  .jtabs .sttabs { width: 100%; flex: 1 1 auto; flex-wrap: nowrap; }
+  .jtabs .sttabs [role=tab] { flex: 1 0 auto; height: 44px; padding: 0 7px; justify-content: center; }
+  .jtabs .sttabs .tlx { display: none; }
   .paneltools { padding: 10px 14px; }
   .paneltools .cmpacts .btn { height: 40px; }
   /* W5: the warning under the row keeps the row's own 14 px gutter on a phone. */
@@ -2948,7 +2956,7 @@ table.dt td.muted { color: var(--muted); }
   /* The panel's picker is a 40 px target on a phone, like every other control there. */
   .paneltools .cpick { height: 40px; max-width: none; flex: 1 1 auto; }
   .paneltools .cpick .sep { display: none; }
-  .paneltools .cpick .nm { flex: 1 1 auto; }
+  .paneltools .cpick .nm { flex: 1 1 auto; text-align: start; }
   /* The job header's `Upload another` is the icon + ▾ on a phone, so the filename keeps its width. */
   .jh .split .btn .lbl { display: none; }
   .jh .split > .btn:first-child { width: 40px; padding: 0; justify-content: center; }
@@ -3728,6 +3736,36 @@ table.dt td.muted { color: var(--muted); }
   /* the Parakeet sub-line ("gpu-laptop · → Turbo if Parakeet is slow or unavailable") wraps under the engine on a phone */
   .ha tr.ha-main td.ha-meta[data-l="Engine"] small { display: block; margin: 2px 0 0 78px; white-space: normal; }
 }
+
+/* ===================== JOB PAGE PHONE PASS (2 Nov 2026) =====================
+   Owner screenshot, 390 px: the meta line truncated the key facts, the runtime footnote mixed a 14 px gap with
+   `·`, and the disabled actions on a no-speech job did not say why. */
+@media (max-width: 1180px) {
+  /* The transcript tabs are 44 px touch targets on every touch width (34 px is the desktop density). */
+  .jtabs .sttabs [role=tab] { height: 44px; }
+}
+@media (max-width: 700px) {
+  /* The status line under the file name wraps instead of hiding the language and the segment count. */
+  .jh .fname small { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.45; }
+  /* …so the icon and the header's split sit on the file name's line, not in the middle of a taller block. */
+  .ch.jh { align-items: flex-start; }
+  .ch.jh .fic { margin-top: 2px; }
+  /* The runtime footnote is one line of facts joined by ` · ` (it wraps like text), then the limits line. */
+  .runtime { display: block; }
+  /* Each fact is one unbreakable item with its dot as a ::before in the 12 px gap to its left, so a wrap breaks
+     before the dot and no line ends on a dangling " ·" (owner, 2 Nov). The group is pulled 12 px left and clipped
+     back to the column, so the dot of an item that starts a line is cut away and every line starts flush. */
+  .runtime .grp { display: block; margin-left: -12px; clip-path: inset(0 0 0 12px); }
+  .runtime .grp span { display: inline-block; white-space: nowrap; position: relative; margin-left: 12px; }
+  .runtime .grp span::before { content: "·"; position: absolute; left: -8px; }
+  .runtime .grp span.up { display: none; }
+  .runtime .right { display: block; margin-top: 2px; }
+  /* System → Machines & models: the long "model · engine · dtype" pill wraps instead of widening the page. */
+  .kv dd > .pill.model { max-width: 100%; height: auto; min-height: 24px; padding-top: 3px; padding-bottom: 3px; white-space: normal; overflow-wrap: anywhere; }
+}
+/* The reason under a no-speech job's disabled Copy / Download / Generate. */
+.acts-why { margin: 0; padding: 0 13px 10px; font-size: 12px; color: var(--muted); }
+@media (max-width: 700px) { .acts-why { padding: 0 14px 10px; font-size: 12.5px; } }
 
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the

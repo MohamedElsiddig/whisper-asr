@@ -10,6 +10,11 @@ export interface SectionTab<T extends string> {
   dot?: boolean;
   /** The tab's accessible name when the visible label alone would hide state ("Clean up, running"). */
   a11y?: string;
+  /**
+   * Phone fit (2 Nov): a leading part of `label` that is enough on a narrow screen ("Compare" of "Compare
+   * models"). The rest is wrapped in `.tlx`, which the phone CSS hides; the accessible name stays the full label.
+   */
+  short?: string;
 }
 
 /**
@@ -74,11 +79,11 @@ export function TabStrip<T extends string>({
             id={`${idPrefix}-${t.id}`}
             aria-selected={on}
             aria-controls={`${panelPrefix}-${t.id}`}
-            aria-label={t.a11y ?? (count != null ? `${t.label}, ${count}` : undefined)}
+            aria-label={t.a11y ?? (count != null ? `${t.label}, ${count}` : t.short ? t.label : undefined)}
             tabIndex={on ? 0 : -1}
             onClick={() => onChange(t.id)}
           >
-            {t.label}
+            {t.short && t.label.startsWith(t.short) ? <span>{t.short}<span className="tlx">{t.label.slice(t.short.length)}</span></span> : t.label}
             {count != null && <span className="stcnt" aria-hidden="true">{count}</span>}
             {t.dot && <span className="tdot" aria-hidden="true" />}
           </button>
