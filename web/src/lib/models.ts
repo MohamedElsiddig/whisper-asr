@@ -5,7 +5,7 @@
  */
 import { useRef } from "react";
 import { useStore } from "../api/store";
-import type { DownloadState, Health, ModelKey, Settings, WorkerInfo, WorkerModel } from "../api/types";
+import type { DownloadState, Health, Job, Lang, ModelKey, Settings, WorkerInfo, WorkerModel, WorkerModelRow } from "../api/types";
 import { fmtBytes } from "./format";
 
 export interface ModelMeta {
@@ -17,23 +17,51 @@ export interface ModelMeta {
   speed: string;
   /** Job meta / pill text: "turbo", "large-v3" */
   short: string;
+  /** P11: the languages it transcribes (null = every language). Parakeet v2: English only. */
+  languages: readonly string[] | null;
+  /** P11: takes a word list / prompt (the Dictionary). Parakeet v2 can't. */
+  promptable: boolean;
+  /** P11 (#57a): the credit line under the speed (Parakeet's CC-BY-4.0 asks for attribution). */
+  licence?: string;
 }
 
+export const PARAKEET: ModelKey = "parakeet-v2";
+/** The CUDA worker's own id for Parakeet (downloads, unload, remove, `/api/workers` → `models[].id`). */
+export const PARAKEET_ID = "parakeet-tdt-0.6b-v2";
+
 export const MODELS: Record<ModelKey, ModelMeta> = {
-  turbo: { key: "turbo", label: "Turbo", name: "whisper-large-v3-turbo", repo: "mlx-community/whisper-large-v3-turbo", size: 1_610_000_000, speed: "fast · ~35–45× realtime", short: "turbo" },
-  "large-v3": { key: "large-v3", label: "Large-v3", name: "whisper-large-v3", repo: "mlx-community/whisper-large-v3-mlx", size: 3_090_000_000, speed: "more accurate, slower · ~10–15×", short: "large-v3" },
+  turbo: { key: "turbo", label: "Turbo", name: "whisper-large-v3-turbo", repo: "mlx-community/whisper-large-v3-turbo", size: 1_610_000_000, speed: "fast · ~35–45× realtime", short: "turbo", languages: null, promptable: true },
+  "large-v3": { key: "large-v3", label: "Large-v3", name: "whisper-large-v3", repo: "mlx-community/whisper-large-v3-mlx", size: 3_090_000_000, speed: "more accurate, slower · ~10–15×", short: "large-v3", languages: null, promptable: true },
+  "parakeet-v2": { key: "parakeet-v2", label: "Parakeet v2", name: PARAKEET_ID, repo: PARAKEET_ID, size: 2_500_000_000, speed: "fastest · English recordings", short: "parakeet-v2", languages: ["en"], promptable: false, licence: "NVIDIA Parakeet TDT 0.6B v2 · CC-BY-4.0" },
 };
+/** The two Whisper models (every language). The Mac banner, the missing-model banner and `otherModel` use only these. */
 export const MODEL_KEYS: ModelKey[] = ["turbo", "large-v3"];
+/** P11: every speech model the console knows, in row order (Parakeet only shows when the worker offers it). */
+export const ALL_MODEL_KEYS: ModelKey[] = ["turbo", "large-v3", "parakeet-v2"];
+/** P11: the fallback Whisper model for a recording that asked for Parakeet and isn't English. */
+export const FALLBACK_KEYS = ["large-v3", "turbo"] as const;
+export type FallbackKey = (typeof FALLBACK_KEYS)[number];
 export const otherModel = (k: ModelKey): ModelKey => (k === "turbo" ? "large-v3" : "turbo");
 
-/** "large-v3-turbo", "whisper-large-v3-turbo", "mlx-community/whisper-large-v3-mlx", "large-v3" → key. */
+export const isEnglishOnly = (k: ModelKey | null | undefined): boolean => !!k && MODELS[k].languages?.length === 1 && MODELS[k].languages![0] === "en";
+export const isWhisper = (k: ModelKey | null | undefined): boolean => k === "turbo" || k === "large-v3";
+
+/** "large-v3-turbo", "whisper-large-v3-turbo", "mlx-community/whisper-large-v3-mlx", "large-v3", "parakeet-tdt-0.6b-v2" → key. */
 export function modelKeyOf(s: string | null | undefined): ModelKey | null {
   if (!s) return null;
   const v = s.toLowerCase();
+  if (v.includes("parakeet")) return "parakeet-v2";
   if (v.includes("turbo")) return "turbo";
   if (v.includes("large-v3")) return "large-v3";
   return null;
 }
+
+/** P11 (#57b/#57d): the model a non-English recording that asked for Parakeet runs on. */
+export const fallbackOf = (settings: Settings | null | undefined): FallbackKey => (settings?.parakeet_fallback_model === "turbo" ? "turbo" : "large-v3");
+
+/** P11 (#57f): Parakeet runs live only when the language is English; anything else puts Live on Turbo. */
+export const liveModelFor = (model: ModelKey, language: Lang | string | null | undefined): ModelKey =>
+  isEnglishOnly(model) && language !== "en" ? "turbo" : model;
 
 /** Model size in the app's format: 1.6 GB / 3.1 GB (owner decision 31a: one decimal, not 1.61/3.09). */
 export const modelGb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : fmtBytes(b));
@@ -44,13 +72,38 @@ export interface ModelView extends WorkerModel {
   pct: number;
   /** Resident on the GPU right now (only the CUDA worker reports it per model). */
   loaded: boolean;
+  /**
+   * P11: the model worker can run this model at all. Always true for Whisper; Parakeet only when the worker lists
+   * it (health `models[]` key `parakeet-v2`, or the model worker's own `/api/workers` row). False = "update the worker".
+   */
+  offered: boolean;
+  /** P11 (#57a / owner Q3): where Parakeet runs, read-only (`auto` = commands on the processor, recordings on the card). */
+  provider?: "cuda" | "cpu" | "auto" | null;
+  cpu_max_audio_s?: number | null;
 }
 
-/** Both models with installed/download state. */
-export function workerModels(h: Health | null): ModelView[] {
+/** The model worker's own Parakeet row (`/api/workers` → `models[]`), when it lists one. */
+function parakeetRow(owner: WorkerInfo | null | undefined): WorkerModelRow | null {
+  return owner?.models?.find((r) => r.engine === "parakeet" || modelKeyOf(r.id) === PARAKEET) ?? null;
+}
+
+/**
+ * P11: does a Parakeet row belong in the list? Only on a worker that manages models and is not the native
+ * (MLX) worker — the backend routes Parakeet nowhere else (models.supports). Native/none → hidden.
+ */
+export function parakeetHome(owner: WorkerInfo | null | undefined): "none" | "missing" | "listed" {
+  if (!owner || owner.kind === "native" || !owner.models_capable) return "none";
+  return parakeetRow(owner) ? "listed" : "missing";
+}
+
+/**
+ * The Whisper models with installed/download state, plus Parakeet when `workers` names a model worker that can
+ * run it (P11). `workers` is optional so older callers keep the two Whisper rows.
+ */
+export function workerModels(h: Health | null, workers?: WorkerInfo[] | null): ModelView[] {
   const w = h?.worker;
   const list = w?.models;
-  const make = (key: ModelKey, m: Partial<WorkerModel>): ModelView => {
+  const make = (key: ModelKey, m: Partial<WorkerModel>, offered = true): ModelView => {
     const meta = MODELS[key];
     const d = m.download ?? null;
     const total = d?.total || m.size_bytes || meta.size;
@@ -71,13 +124,39 @@ export function workerModels(h: Health | null): ModelView[] {
       meta,
       downloading,
       pct: downloading && total ? Math.min(100, Math.round((d!.bytes / total) * 100)) : 0,
+      offered,
     };
   };
+  const owner = workers ? modelWorker(workers) : null;
+  const home = parakeetHome(owner);
+  /** P11: the Parakeet row from health (`parakeet-v2`, when the app lists it) or the model worker's own row. */
+  const parakeet = (): ModelView[] => {
+    const fromHealth = list?.find((x) => x.key === PARAKEET);
+    const row = parakeetRow(owner);
+    if (!fromHealth && home === "none") return [];
+    const dl = w?.download && modelKeyOf(w.download.model_id) === PARAKEET && w.download.status !== "idle" ? w.download : null;
+    const base: Partial<WorkerModel> = fromHealth ?? {
+      model_id: row?.id ?? PARAKEET_ID,
+      size_bytes: row?.size_bytes ?? undefined,
+      installed: !!row?.present,
+      loaded: !!row?.loaded,
+      download: dl,
+      ...(row?.disk_mb !== undefined ? { disk_mb: row.disk_mb } : {}),
+      ...(row?.can_remove !== undefined ? { can_remove: row.can_remove } : {}),
+      ...(row?.remove_reason !== undefined ? { remove_reason: row.remove_reason } : {}),
+      ...(row?.remove_blocked_reason !== undefined ? { remove_blocked_reason: row.remove_blocked_reason } : {}),
+    };
+    const v = make(PARAKEET, { ...base, download: base.download ?? dl }, !!fromHealth || home === "listed");
+    return [{ ...v, provider: row?.provider ?? null, cpu_max_audio_s: row?.cpu_max_audio_s ?? null }];
+  };
   if (list?.length) {
-    return MODEL_KEYS.map((k) => {
-      const m = list.find((x) => x.key === k);
-      return make(k, m ?? {});
-    });
+    return [
+      ...MODEL_KEYS.map((k) => {
+        const m = list.find((x) => x.key === k);
+        return make(k, m ?? {});
+      }),
+      ...parakeet(),
+    ];
   }
   // Pre-P3.7 backend: the worker's single model is Turbo.
   const d = w?.download;
@@ -90,12 +169,101 @@ export function workerModels(h: Health | null): ModelView[] {
 
 export function useWorkerModels(): ModelView[] {
   const h = useStore((s) => s.health);
-  const ref = useRef<{ h: Health | null; v: ModelView[] } | null>(null);
-  if (!ref.current || ref.current.h !== h) ref.current = { h, v: workerModels(h) };
+  const workers = useStore((s) => s.workers);
+  const ref = useRef<{ h: Health | null; w: WorkerInfo[] | null; v: ModelView[] } | null>(null);
+  if (!ref.current || ref.current.h !== h || ref.current.w !== workers) ref.current = { h, w: workers, v: workerModels(h, workers) };
   return ref.current.v;
 }
 
 export const isInstalled = (list: ModelView[], k: ModelKey) => !!list.find((m) => m.key === k)?.installed;
+/** P11: the worker lists this model (Whisper always; Parakeet only on a worker that offers it). */
+export const isOffered = (list: ModelView[], k: ModelKey) => !!list.find((m) => m.key === k)?.offered;
+
+/** Lang code → the word the notes use ("Arabic", "English"; anything else upper-cased). */
+export function langName(code: string | null | undefined): string | null {
+  if (!code) return null;
+  if (code === "ar") return "Arabic";
+  if (code === "en") return "English";
+  return code.toUpperCase();
+}
+
+/**
+ * P11 (#57b + owner Q2): the job page's one neutral line when a Parakeet job ran (partly) on Whisper.
+ * `Asked for Parakeet v2 · Arabic detected · transcribed with Large-v3` /
+ * `Asked for Parakeet v2 · 2 of 3 parts English · the rest transcribed with Large-v3`. null = no strip.
+ */
+export function fallbackNote(j: Pick<Job, "model" | "model_requested" | "fallback_reason" | "model_parts" | "language" | "language_source">): { asked: string; why: string; ran: string } | null {
+  const asked = modelKeyOf(j.model_requested);
+  if (!asked || !isEnglishOnly(asked) || !j.fallback_reason) return null;
+  const parts = j.model_parts ?? [];
+  const pk = parts.filter((p) => modelKeyOf(p.model) === asked);
+  const other = parts.find((p) => modelKeyOf(p.model) !== asked);
+  const ranKey = modelKeyOf(other?.model) ?? (modelKeyOf(j.model) !== asked ? modelKeyOf(j.model) : null);
+  const ranLabel = ranKey ? MODELS[ranKey].label : "Whisper";
+  const label = MODELS[asked].label;
+  const pkChunks = pk.reduce((n, p) => n + (p.chunks || 0), 0);
+  const total = parts.reduce((n, p) => n + (p.chunks || 0), 0);
+  if (pkChunks > 0 && total > pkChunks) {
+    return { asked: `Asked for ${label}`, why: `${pkChunks} of ${total} parts English`, ran: `the rest transcribed with ${ranLabel}` };
+  }
+  const lang = langName(j.language);
+  const why =
+    j.fallback_reason === "not_english"
+      ? lang && j.language !== "en"
+        ? `${lang} ${j.language_source === "chosen" ? "chosen" : "detected"}`
+        : "not clearly English"
+      : j.fallback_reason === "timeout"
+        ? `${label} took too long`
+        : `${label} isn't available on this worker`;
+  return { asked: `Asked for ${label}`, why, ran: `transcribed with ${ranLabel}` };
+}
+
+/** P11 (#57i + owner Q2): History's Model column — `Parakeet v2 + Large-v3` for a mixed job. */
+export function jobModelLabel(j: Pick<Job, "model" | "model_parts">): string | null {
+  const parts = (j.model_parts ?? []).map((p) => modelKeyOf(p.model)).filter((k): k is ModelKey => !!k);
+  const uniq = [...new Set(parts)];
+  if (uniq.length > 1) {
+    const order = uniq.sort((a, b) => (isEnglishOnly(a) ? -1 : isEnglishOnly(b) ? 1 : 0));
+    return order.map((k) => MODELS[k].label).join(" + ");
+  }
+  const k = modelKeyOf(j.model);
+  return k ? MODELS[k].label : null;
+}
+
+/** P11 (#57i): `fallback from Parakeet v2` under the model when NO audio ran on Parakeet. */
+export function fallbackFrom(j: Pick<Job, "model_requested" | "fallback_reason" | "model_parts">): string | null {
+  const asked = modelKeyOf(j.model_requested);
+  if (!asked || !isEnglishOnly(asked) || !j.fallback_reason) return null;
+  if ((j.model_parts ?? []).some((p) => modelKeyOf(p.model) === asked && p.chunks > 0)) return null;
+  return `fallback from ${MODELS[asked].label}`;
+}
+
+/** P11 (#57e): one entry of Compare's `Compare with` picker; `why` = the reason it is greyed out. */
+export interface CompareChoice {
+  key: ModelKey;
+  why: string | null;
+}
+
+/**
+ * P11 (#57e): every model the recording can be compared with — the offered models except A, each greyed with the
+ * reason: not downloaded, or English only on a recording that isn't known to be English (the backend 409s it).
+ */
+export function compareChoices(a: ModelKey, models: ModelView[], job: Pick<Job, "language">): CompareChoice[] {
+  return ALL_MODEL_KEYS.filter((k) => k !== a && isOffered(models, k)).map((k) => {
+    if (isEnglishOnly(k) && job.language !== "en") {
+      const lang = langName(job.language);
+      return { key: k, why: lang ? `English only — this recording is ${lang}` : "English only — this recording's language isn't known" };
+    }
+    if (!isInstalled(models, k)) return { key: k, why: "not downloaded" };
+    return { key: k, why: null };
+  });
+}
+
+/** #57e default pick: Parakeet for an English job when it can run, else the other Whisper model. */
+export function defaultCompare(a: ModelKey, choices: CompareChoice[]): ModelKey {
+  const ok = choices.filter((c) => !c.why);
+  return ok.find((c) => isEnglishOnly(c.key))?.key ?? (choices.some((c) => c.key === otherModel(a)) ? otherModel(a) : ok[0]?.key ?? choices[0]?.key ?? otherModel(a));
+}
 
 /**
  * The worker that owns the models: the native "This Mac" on the Mac (builtin first, then the default native
@@ -173,7 +341,7 @@ export function missingModel(models: ModelView[], settings: Settings | null): Mo
   const order = [...wanted].sort((a, b) => (a === "large-v3" ? -1 : b === "large-v3" ? 1 : 0));
   for (const k of order) {
     const m = models.find((x) => x.key === k);
-    const other = models.find((x) => x.key !== k && x.installed);
+    const other = models.find((x) => x.key !== k && x.installed && isWhisper(x.key));
     if (!m || m.installed || !other) continue;
     const d = m.download;
     const total = d?.total || m.size_bytes;

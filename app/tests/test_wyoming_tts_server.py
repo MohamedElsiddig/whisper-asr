@@ -13,12 +13,12 @@ from wyoming.ping import Ping
 from wyoming.tts import Synthesize, SynthesizeChunk, SynthesizeStart, SynthesizeStop, SynthesizeVoice
 
 from test_wyoming_server import FakeEngine, describe, one_request, quiet_disconnect, tone, wait_until
-from tts_fakes import SENTINEL, FakeTts, fake_lfm3, fake_supertonic
+from tts_fakes import SENTINEL, FakeTts, fake_supertonic
 from whisper_app.wyoming_server import ConnBudget, ListenerConfig, ListenerServer
 from whisper_app.wyoming_tts import TtsListenerServer
 
 ALL_VOICES = [("paradee", "af_heart"), ("paradee", "am_puck"), ("paradee", "bm_fable"),
-              ("paradee", "bf_isabella"), ("lfm3", "en_female"), ("lfm3", "en_male"), ("supertonic", "ar_female")]
+              ("paradee", "bf_isabella"), ("supertonic", "ar_female")]
 
 
 @pytest.fixture
@@ -68,7 +68,7 @@ def audio(events) -> bytes:
 # ---------------------------------------------------------------- voices
 @pytest.mark.parametrize("engine,voice", ALL_VOICES)
 async def test_each_voice_name_selects_it(speak, engine, voice):
-    eng = {"paradee": FakeTts, "supertonic": fake_supertonic}.get(engine, fake_lfm3)()
+    eng = {"paradee": FakeTts, "supertonic": fake_supertonic}[engine]()
     srv = await speak(eng)
     evs = await synth(srv.port, "Hello there.", voice)
     assert evs[-1].type == "audio-stop" and eng.calls == [("Hello there.", voice)]

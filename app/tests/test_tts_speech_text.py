@@ -3,7 +3,6 @@ console sample read Arabic digits as words, before the text is split; English an
 import pytest
 from wyoming.client import AsyncTcpClient  # noqa: F401 - keeps the wyoming import error early
 
-from test_tts_dr1_lfm3_english import TtsWorkerFake, worker_with
 from test_wyoming_tts_server import speak, synth  # noqa: F401 - the `speak` fixture
 from tts_fakes import Companion, FakeTts, StCompanion, fake_supertonic, tts_app
 from whisper_app.tts import TtsVoice, speech_language, speech_text, split_parts
@@ -71,28 +70,17 @@ async def test_wyoming_listener_without_language_uses_the_voice(speak):
 
 
 # ---------------------------------------------------------------- REST
-class SpyWorker(TtsWorkerFake):
-    def __init__(self):
-        super().__init__()
-        self.texts: list[tuple[str, str]] = []
-
-    async def tts_speak(self, text, voice, lang, seed=424242, **kw):
-        self.texts.append((text, lang))
-        yield b"\x01\x00" * 2400
-
-
 @pytest.mark.parametrize("fmt", ["wav", "pcm"])
 async def test_speech_endpoint_reads_arabic_digits_as_words(tts_settings, fmt):
-    spy, comp = SpyWorker(), StCompanion()
-    async with tts_app(tts_settings, companion=comp, worker=worker_with(spy)) as h:
+    comp = StCompanion()
+    async with tts_app(tts_settings, companion=comp) as h:
         r = await h.client.post("/v1/audio/speech", json={"model": "supertonic", "input": DIGITS,
                                                           "response_format": fmt})
         assert r.status_code == 200
         r = await h.client.post("/openai/v1/audio/speech", json={"model": "lfm3", "input": "5 minutes 3 apples",
                                                                  "voice": "en_female", "response_format": fmt})
-        assert r.status_code == 200
+        assert r.status_code == 404                                  # LFM3 is retired from the app (S5)
     assert [b["text"] for b in comp.st_bodies] == [EXPECT + " مساءً"]
-    assert spy.texts == [("5 minutes 3 apples", "en")]
 
 
 async def test_speech_endpoint_digits_only_input_is_not_empty(tts_settings):
@@ -113,3 +101,10 @@ async def test_sample_is_passed_through_the_arabic_normaliser(tts_settings, monk
     assert r.status_code == 200 and seen == ["ar"]
     from whisper_app.tts import SAMPLE
     assert [b["text"] for b in comp.st_bodies] == [SAMPLE["ar"]]   # the fixed sentence has no digits: unchanged
+
+
+def test_speech_text_strips_markdown_all_languages():
+    assert speech_text("This is **bold** and `code`", "en") == "This is bold and code"
+    assert speech_text("# عنوان\n- **أول**", "ar") == "عنوان.\nأول."
+    assert speech_text("**الساعة 9**", "ar") == "الساعة التاسعة"
+    assert speech_text("snake_case 2*3", "en") == "snake_case 2*3"

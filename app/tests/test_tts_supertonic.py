@@ -7,7 +7,6 @@ import re
 import httpx
 import pytest
 
-from test_tts_dr1_lfm3_english import worker_with, TtsWorkerFake
 from test_tts_api import wait_row
 from test_voice_models import A, Hub, fake_model
 from tts_fakes import SENTINEL, Companion, StCompanion, tts_app
@@ -52,8 +51,8 @@ def test_registry_row_and_pins():
     assert vm.ENGINE_MODEL["supertonic"] == ST and vm.SUPERTONIC_ID == ST
 
 
-def test_lfm3_is_english_only_in_the_registry():
-    assert vm.REGISTRY[vm.LFM3_ID].languages == ("en",)
+def test_lfm3_is_gone_from_the_registry():
+    assert not hasattr(vm, "LFM3_ID") and all(m.engine != "lfm3" for m in vm.REGISTRY.values())
 
 
 # ---------------------------------------------------------------- the engine
@@ -245,7 +244,7 @@ async def test_engines_state_has_a_supertonic_block(tts_settings):
         eng = (await h.client.get("/api/wyoming")).json()["engines"]["tts"]
     assert eng["supertonic"] == {"available": True, "model_present": False, "companion_up": True,
                                  "supported": True, "loaded": False}
-    assert set(eng) == {"paradee", "supertonic", "lfm3"}
+    assert set(eng) == {"paradee", "supertonic"}
 
 
 async def test_engines_state_old_companion_and_offline(tts_settings):
@@ -325,13 +324,11 @@ async def test_the_spoken_text_never_reaches_a_log(tts_settings, caplog):
     assert SENTINEL not in caplog.text
 
 
-# ---------------------------------------------------------------- LFM3 lost Arabic through the API too
-async def test_lfm3_refuses_arabic_voices_and_listener_language(tts_settings):
-    tts = TtsWorkerFake()
-    async with tts_app(tts_settings, companion=Companion(loaded=False), worker=worker_with(tts)) as h:
+# ---------------------------------------------------------------- LFM3 is retired from the API (S5)
+async def test_lfm3_is_refused_as_a_model_and_as_a_listener_engine(tts_settings):
+    async with tts_app(tts_settings, companion=Companion(loaded=False)) as h:
         r = await h.client.post("/v1/audio/speech", json={"model": "lfm3", "input": "x", "voice": "ar_female"})
-        assert r.status_code == 422
+        assert r.status_code == 404 and r.json()["error"]["code"] == "model_not_found"
         r = await h.client.post("/api/wyoming/listeners", json={"type": "tts", "name": "Old", "port": FROM,
                                                                 "engine": "lfm3", "language": "ar"})
-        assert r.status_code == 422 and r.json()["code"] == "bad_language"
-    assert tts.speak_calls == []
+        assert r.status_code == 422 and r.json()["code"] == "bad_engine"

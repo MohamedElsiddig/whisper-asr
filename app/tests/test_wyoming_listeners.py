@@ -105,7 +105,8 @@ async def manager_for(db):
         st = ListenerStore(db, net=net(**(net_kw or {})), max_listeners=(limits or Limits()).max_listeners,
                            worker_exists=lambda w: w in WORKERS)
         eng = FakeEngine()
-        m = WyomingManager(st, engines=engines if engines is not None else {("stt", "whisper"): lambda _c: eng},
+        m = WyomingManager(st, engines=engines if engines is not None else {("stt", "whisper"): lambda _c: eng,
+                                                                                      ("stt", "parakeet"): lambda _c: eng},
                            net=st.net, limits=limits or Limits(), on_result=on_result, platform=platform,
                            gateway_fn=lambda: gateway, server_cls=server_cls or ListenerServer)
         m.fake_engine = eng
@@ -240,13 +241,13 @@ def test_create_tts_refuses_with_code_and_field(store, change, code, field):
     assert (e.value.code, e.value.field) == (code, field)
 
 
-def test_supertonic_tts_takes_arabic_and_lfm3_is_english_only(store):
+def test_supertonic_tts_takes_arabic_and_lfm3_is_retired(store):
     row = store.create({"type": "tts", "name": "Speak AR", "port": TEST_FROM + 6, "engine": "supertonic",
                         "language": "ar", "voice": "ar_female"})
     assert (row["engine"], row["language"], row["model"]) == ("supertonic", "ar", "supertonic-3")
     with pytest.raises(ListenerInvalid) as e:
         store.create({"type": "tts", "name": "Old AR", "port": TEST_FROM + 7, "engine": "lfm3", "language": "ar"})
-    assert (e.value.code, e.value.field) == ("bad_language", "language")
+    assert (e.value.code, e.value.field) == ("bad_engine", "engine")        # S5
 
 
 @pytest.mark.parametrize("change,code,field", [b for b in BAD if b[1] != "bad_type"] + [
@@ -432,7 +433,7 @@ async def test_tts_rows_are_stored_but_never_bind(manager_for, db):
     assert not presets["speak_en"]["available"] and not presets["speak_ar"]["available"]
     # BUG-9: the test range (47100-47199) holds none of the defaults, so the presets take its lowest free ports,
     # skipping the listener on TEST_FROM + 4
-    assert [p["port"] for p in m.presets()] == [TEST_FROM, TEST_FROM + 1, TEST_FROM + 2, TEST_FROM + 3, TEST_FROM + 5]
+    assert [p["port"] for p in m.presets()] == [TEST_FROM, TEST_FROM + 1, TEST_FROM + 2, TEST_FROM + 3]
 
 
 async def test_edit_restarts_only_that_listener(manager_for, db):
@@ -634,7 +635,8 @@ async def test_ring_and_counters_survive_a_restart(manager_for, db):
     assert len(pub["recent"]) == 1 and pub["recent"][0]["heard"] == "hello there 1"
     assert pub["recent"][0]["chars"] == len("hello there 1") and pub["recent"][0]["peer"] == HA
     assert set(pub["recent"][0]) == {"at", "peer", "audio_sec", "language", "engine", "model", "worker",
-                                     "fallback_from", "latency_ms", "outcome", "chars", "heard", "gpu"}
+                                     "fallback_from", "latency_ms", "outcome", "chars", "heard", "gpu",
+                                     "model_requested", "fallback_reason", "language_probability"}
     # delete forgets them
     st.delete(a["id"])
     await m.remove(a["id"])
@@ -747,13 +749,13 @@ async def test_self_test_describe_and_silence(manager_for, db):
 
 def test_presets_match_the_owner_decisions():
     by = {p["key"]: p for p in PRESETS}
-    assert (by["assist_en"]["port"], by["assist_en"]["model"], by["assist_en"]["language"]) == (10310, "turbo", "en")
+    assert (by["assist_en"]["port"], by["assist_en"]["model"], by["assist_en"]["language"]) == (10310, "parakeet-v2", "en")   # P11 S3
     assert (by["assist_ar"]["port"], by["assist_ar"]["model"], by["assist_ar"]["language"]) == (10312, "large-v3",
                                                                                                "ar")
     assert (by["speak_en"]["engine"], by["speak_en"]["voice"]) == ("paradee", "af_heart")
     assert (by["speak_ar"]["engine"], by["speak_ar"]["voice"], by["speak_ar"]["port"]) == ("supertonic", "ar_female",
                                                                                                 10316)
-    assert by["speak_ar"]["model"] == "supertonic-3" and by["speak_en_lfm3"]["engine"] == "lfm3"
+    assert by["speak_ar"]["model"] == "supertonic-3" and "speak_en_lfm3" not in by   # S5
 
 
 # ---------------------------------------------------------------- BUG-9: preset ports follow WYOMING_PORTS
@@ -769,23 +771,21 @@ def test_preset_ports_move_off_ports_listeners_use():
     n = net(port_from=10310, port_to=10319)
     got = preset_ports(n, {10310, 10314})
     # the others keep their defaults; the two displaced presets take the lowest free ports, in preset order
-    assert got == {"assist_en": 10311, "assist_ar": 10312, "speak_en": 10313, "speak_en_lfm3": 10315,
-                   "speak_ar": 10316}
+    assert got == {"assist_en": 10311, "assist_ar": 10312, "speak_en": 10313, "speak_ar": 10316}
 
 
 def test_preset_ports_follow_a_range_without_the_defaults():
     """The owner's laptop: WYOMING_PORTS=10200-10302, listeners on 10200, 10201, 10300 and 10302."""
     n = net(port_from=10200, port_to=10302)
     got = preset_ports(n, {10200, 10201, 10300, 10302})
-    assert got == {"assist_en": 10202, "assist_ar": 10203, "speak_en": 10204, "speak_en_lfm3": 10205,
-                   "speak_ar": 10206}
+    assert got == {"assist_en": 10202, "assist_ar": 10203, "speak_en": 10204, "speak_ar": 10205}
     assert preset_ports(n, {10200, 10201, 10300, 10302}) == got                  # deterministic
 
 
 def test_preset_ports_skip_reserved_ports():
     n = net(port_from=9000, port_to=9006, app_host_port=9002, proxy_port=9004)    # 9000/9001 are always reserved
     assert preset_ports(n, {9003}) == {"assist_en": 9005, "assist_ar": 9006, "speak_en": None,
-                                       "speak_en_lfm3": None, "speak_ar": None}
+                                       "speak_ar": None}
     # a default that is reserved is not kept either
     n = net(port_from=10310, port_to=10319, app_host_port=10312)
     assert preset_ports(n, set())["assist_ar"] == 10311
@@ -794,7 +794,7 @@ def test_preset_ports_skip_reserved_ports():
 def test_a_full_range_lists_presets_unavailable_with_no_free_port():
     n = net(port_from=10310, port_to=10312)
     assert preset_ports(n, {10311}) == {"assist_en": 10310, "assist_ar": 10312, "speak_en": None,
-                                        "speak_en_lfm3": None, "speak_ar": None}
+                                        "speak_ar": None}
 
 
 async def test_overview_presets_report_in_range_ports(manager_for, db):
@@ -803,7 +803,7 @@ async def test_overview_presets_report_in_range_ports(manager_for, db):
         st.create(body(name=f"L{i}", port=port, enabled=False))
     m = await manager_for(net_kw={"port_from": 10200, "port_to": 10302}, start=False)
     ps = m.overview()["presets"]
-    assert [p["port"] for p in ps] == [10202, 10203, 10204, 10205, 10206]
+    assert [p["port"] for p in ps] == [10202, 10203, 10204, 10205]
     for p in ps:                                       # the form can save every port the API hands out
         assert 10200 <= p["port"] <= 10302 and p["port"] not in m.net.reserved_ports
 
@@ -815,9 +815,9 @@ async def test_overview_presets_without_room_are_unavailable(manager_for, db):
     by = {p["key"]: p for p in m.presets()}
     assert (by["assist_en"]["port"], by["assist_en"]["available"], by["assist_en"]["reason"]) == (TEST_FROM + 1,
                                                                                                    True, None)
-    rest = [by[k] for k in ("assist_ar", "speak_en", "speak_en_lfm3", "speak_ar")]
+    rest = [by[k] for k in ("assist_ar", "speak_en", "speak_ar")]
     assert all(p["available"] is False and p["reason"] == "no_free_port" for p in rest)
-    assert [p["port"] for p in rest] == [10312, 10314, 10315, 10316]       # the preset default, never saveable here
+    assert [p["port"] for p in rest] == [10312, 10314, 10316]       # the preset default, never saveable here
 
 
 # ---------------------------------------------------------------- logs

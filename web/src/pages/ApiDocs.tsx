@@ -100,7 +100,18 @@ export function ApiDocsPage() {
               <table className="params">
                 <tbody>
                   <tr><td><code>file</code><span className="req">required</span><span className="ty">file</span></td><td>{FORMATS_LABEL}, {fmtLimit(maxMb)} max</td></tr>
-                  <tr><td><code>model</code><span className="ty">string</span></td><td><span className="chip">{model}</span></td></tr>
+                  <tr>
+                    <td><code>model</code><span className="ty">string</span></td>
+                    <td>
+                      <span className="chip">{model}</span>
+                      {/* #57k (text only): the ids /v1/models lists, with Parakeet's limits */}
+                      <ul className="p57-ids" aria-label="Model ids">
+                        <li><code>large-v3-turbo</code> · any language · fast</li>
+                        <li><code>large-v3</code> · any language · more accurate</li>
+                        <li><code>parakeet-tdt-0.6b-v2</code> · English only · no prompt — other languages use the fallback Whisper model</li>
+                      </ul>
+                    </td>
+                  </tr>
                   <tr><td><code>language</code><span className="ty">string</span></td><td>ISO code such as <span className="chip">ar</span> or <span className="chip">en</span>. Leave out to auto-detect.</td></tr>
                   <tr><td><code>prompt</code><span className="ty">string</span></td><td>Names and terms, helps spelling.</td></tr>
                   <tr><td><code>response_format</code><span className="ty">string</span></td><td><span className="chip">json</span><span className="chip">text</span><span className="chip">srt</span><span className="chip">vtt</span><span className="chip">verbose_json</span> &nbsp;default json</td></tr>
@@ -153,11 +164,11 @@ export function ApiDocsPage() {
         <section className="card" aria-labelledby="h-get">
           <div className="ch"><span className="method get">GET</span><h2 id="h-get" className="mono">/v1/models</h2></div>
           <div className="ep">
-            <div><p className="lead" style={{ margin: 0 }}>Lists the loaded model. Use its id as <code>model</code> above.</p></div>
+            <div><p className="lead" style={{ margin: 0 }}>Lists the local models. Use an id as <code>model</code> above.</p></div>
             <div>
               <pre><F>curl</F> {base}/models</pre>
               <div className="subh">Response</div>
-              <pre>{`{\n  "object": "list",\n  "data": [ { "id": "${model}", "object": "model", "owned_by": "local" } ]\n}`}</pre>
+              <pre>{`{\n  "object": "list",\n  "data": [\n    { "id": "large-v3-turbo", "object": "model", "owned_by": "local" },\n    { "id": "large-v3", "object": "model", "owned_by": "local" },\n    { "id": "parakeet-tdt-0.6b-v2", "object": "model", "owned_by": "local" }\n  ]\n}`}</pre>
             </div>
           </div>
         </section>

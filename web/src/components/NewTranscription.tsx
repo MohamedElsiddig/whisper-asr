@@ -12,8 +12,9 @@ import { Icon } from "./Icons";
 import { RecorderPanel } from "./Recorder";
 import { MicPicker } from "./MicPicker";
 import { defaultWorker, WorkerSelect } from "./Workers";
-import { LiveModelSeg, liveModelHint, ModelSelect } from "./Models";
-import { isInstalled, MODELS, setupMissing, useWorkerModels } from "../lib/models";
+import { LiveModelSeg, liveModelHint, ModelSelect, parakeetLiveHint } from "./Models";
+import { fallbackOf, isEnglishOnly, isInstalled, isOffered, MODELS, setupMissing, useWorkerModels } from "../lib/models";
+import { hrefFor } from "../lib/router";
 import { isLinux, useHostPlatform } from "../lib/platform";
 import { isQuietTake } from "../lib/quiet";
 import { api } from "../api/client";
@@ -202,9 +203,18 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   // ---- the one summary line: what the next job will use, so nothing is hidden silently.
   const langLabel = LANGS.find((l) => l.v === lang)?.label ?? "Auto";
   const workerLabel = target ? (workerId ? target.name : `Default · ${target.name}`) : "Default";
-  const finalKey = (settings?.final_model ?? "turbo") as ModelKey;
-  const modelLabel = showModel ? (modelOut && MODELS[modelOut as ModelKey] ? MODELS[modelOut as ModelKey].label : `Default · ${MODELS[finalKey].label}`) : "Worker's model";
+  const finalKey = (MODELS[settings?.final_model as ModelKey] ? settings?.final_model : "turbo") as ModelKey;
+  // #57c: what the job will ask for — the picked model, else the default for final transcripts.
+  const asked: ModelKey | null = showModel ? ((modelOut as ModelKey | null) ?? finalKey) : null;
+  const pk = !!asked && isEnglishOnly(asked) && isOffered(models, asked);
+  const fb = MODELS[fallbackOf(settings)].label;
+  /** English-only routing in words: Auto → "Parakeet v2, else Large-v3", Arabic → the fallback, English → Parakeet. */
+  const routed = (k: ModelKey) => (!pk ? MODELS[k].label : lang === "en" ? MODELS[k].label : lang === "auto" ? `${MODELS[k].label}, else ${fb}` : fb);
+  const modelLabel = showModel ? (modelOut && MODELS[modelOut as ModelKey] ? routed(modelOut as ModelKey) : `Default · ${routed(finalKey)}`) : "Worker's model";
+  // #57g: with English + Parakeet no chunk takes a word list, so the names field says so instead of pretending.
+  const namesOff = pk && lang === "en";
   const sourceLabel = mode === "call" && CALL_OK ? "Mic + call audio" : "Mic only";
+  const pkLive = parakeetLiveHint(models, lang, recCtx.liveModel);
   const liveLabel = recCtx.liveOn ? "Live on" : "Live off";
 
   // The controls behind Options. The same block is inline on a desktop and inside the phone's sheet.
@@ -222,12 +232,40 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
         <WorkerSelect value={workerId} onChange={setWorkerId} disabled={noSetup} />
         {/* 31c: wide only on Linux — the Mac header layout stays exactly as reviewed in change 26. */}
         {showModel && <ModelSelect value={model} onChange={setModel} disabled={noSetup} wide={linux} />}
-        <label className="field">
+        <label className={`field${namesOff ? " p57-off" : ""}`} title={namesOff ? "Parakeet v2 can't take a word list. Pick a Whisper model to use names and terms." : undefined}>
           <Icon name="tag" />
           <span className="sr">Names and terms</span>
-          <input type="text" placeholder="Names & terms (helps spelling)" value={prompt} onChange={(e) => setPrompt(e.target.value)} maxLength={500} />
+          <input
+            type="text"
+            placeholder={namesOff ? "Names & terms — Parakeet v2 doesn't use them" : "Names & terms (helps spelling)"}
+            value={prompt}
+            readOnly={namesOff}
+            aria-describedby={namesOff ? "p57-nn" : undefined}
+            onChange={(e) => setPrompt(e.target.value)}
+            maxLength={500}
+          />
         </label>
       </div>
+      {pk && lang === "auto" && (
+        <p className="p57-note" role="note">
+          <Icon name="alert" />
+          <span>
+            <b>Auto:</b> English → {MODELS[asked!].label} · anything else → {fb}. <a className="p57-a" href={hrefFor.systemTab("workers")}>Change</a>
+          </span>
+        </p>
+      )}
+      {pk && lang === "ar" && (
+        <p className="p57-note" role="note">
+          <Icon name="alert" />
+          <span><b>Arabic uses {fb}</b> — {MODELS[asked!].label} is English only.</span>
+        </p>
+      )}
+      {namesOff && (
+        <p className="p57-note" role="note">
+          <Icon name="alert" />
+          <span id="p57-nn"><b>Dictionary not used</b> — {MODELS[asked!].label} can't take a word list. Pick a Whisper model if names matter.</span>
+        </p>
+      )}
       <div className="ropts" role="group" aria-label="Recording options">
         {/* Change 27b: which microphone is You (remembered) */}
         <div className="orow">
@@ -262,8 +300,11 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
         {recCtx.liveOn && (
           <div className="orow sub">
             <span className="olab" id="opt-lmodel">Live model</span>
-            <span className="octl"><LiveModelSeg labelledBy="opt-lmodel" /></span>
-            <span className="ohint">{liveModelHint(models)}</span>
+            <span className="octl"><LiveModelSeg labelledBy="opt-lmodel" language={lang} hintId="p57-lh" /></span>
+            <span className="ohint">
+              {liveModelHint(models)}
+              {pkLive && <span className="p57-lh" id="p57-lh">{pkLive}</span>}
+            </span>
           </div>
         )}
       </div>

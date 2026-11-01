@@ -7,9 +7,8 @@ import pytest
 from wyoming.event import Event as LibEvent
 from wyoming.info import Info, TtsProgram, TtsVoice
 
-from tts_fakes import FakeTts, fake_lfm3, fake_supertonic
+from tts_fakes import FakeTts, fake_supertonic
 from whisper_app import wyoming as wy
-from whisper_app.tts_lfm3 import Lfm3Engine
 from whisper_app.tts_paradee import ParadeeEngine
 from whisper_app.tts_supertonic import SupertonicEngine
 from whisper_app.wyoming_server import ListenerConfig
@@ -17,7 +16,6 @@ from whisper_app.wyoming_tts import TtsListenerServer
 
 PARADEE = [("af_heart", "American English — female"), ("am_puck", "American English — male"),
            ("bm_fable", "British English — male"), ("bf_isabella", "British English — female")]
-LFM3 = [("en_female", "English — female"), ("en_male", "English — male")]
 SUPERTONIC = [("ar_female", "Arabic — female")]
 
 
@@ -45,15 +43,6 @@ def test_paradee_info_lists_the_four_voices(engine):
     for v in prog.voices:
         assert v.languages == ["en"] and v.installed is True and v.version
         assert v.attribution.name == "Paradee" and v.attribution.url == prog.attribution.url
-
-
-@pytest.mark.parametrize("engine", [Lfm3Engine(pool=None), fake_lfm3()])
-def test_lfm3_info_lists_the_two_english_voices(engine):
-    info = info_of(engine, "Speak EN", "en")
-    prog = info.tts[0]
-    assert prog.name == "Speak EN" and prog.installed and not prog.supports_synthesize_streaming
-    assert [(v.name, v.description) for v in prog.voices] == LFM3
-    assert all(v.languages == ["en"] and v.installed and v.version for v in prog.voices)
 
 
 @pytest.mark.parametrize("engine", [SupertonicEngine("http://127.0.0.1:9"), fake_supertonic()])

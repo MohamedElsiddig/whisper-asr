@@ -15,7 +15,7 @@
     DELETE /api/wyoming/network/pending          drop a change that waits for running jobs (204 / 404)
 
 Stage MT: every listener carries `engine_state` ({ready, reason} for tts, null for stt) and the overview gains
-`engines.tts` (Paradee companion + LFM3 worker state).
+`engines.tts` (the Paradee and Supertonic companion state).
 
 Behind the access password like every `/api`; the writes refuse a cross-site browser request (`check_origin`, 403).
 Errors: `{error, detail, code, field?}`.

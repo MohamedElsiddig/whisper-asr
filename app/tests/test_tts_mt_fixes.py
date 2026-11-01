@@ -11,13 +11,12 @@ from starlette.requests import Request
 from wyoming.client import AsyncTcpClient
 from wyoming.tts import Synthesize
 
-from test_voice_models import SPEAK_AR, Hub, TtsWorker, fake_model, models
+from test_voice_models import Hub, fake_model, models
 from test_wyoming_server import quiet_disconnect
 from test_wyoming_tts_server import speak  # noqa: F401 - the fixture
 from tts_fakes import SENTINEL, Companion, FakeTts, tts_app
 from whisper_app import tts, voice_models as vm, wyoming_listeners
 from whisper_app.tts import split_parts, stream_part
-from whisper_app.tts_lfm3 import Lfm3Engine
 from whisper_app.tts_paradee import ParadeeEngine
 from whisper_app.utterance import EngineError
 from whisper_app.voice_models import VoiceDownloader, VoiceError
@@ -181,49 +180,6 @@ async def test_w2_tts_speak_between_chunks_keeps_the_short_wait():
     assert stream.closed
 
 
-class _Lfm3Client:
-    def __init__(self, loaded):
-        self.loaded, self.first = loaded, "unset"
-
-    async def tts_status(self):
-        return {"supported": True, "installed": True, "loaded": self.loaded, "state": "ready" if self.loaded
-                else "stopped"}
-
-    async def tts_speak(self, text, voice, lang, seed=0, model_id=None, timeout=None, first_byte_timeout=None):
-        self.first = first_byte_timeout
-        yield b"\x01\x00"
-
-
-class _Pool:
-    def __init__(self, client):
-        self._c = client
-        self.store = type("S", (), {"rows": lambda s: [{"id": "w1", "name": "gpu-laptop", "enabled": True}],
-                                    "row": lambda s, wid: None})()
-
-    def client(self, row):
-        return self._c
-
-
-@pytest.mark.parametrize("loaded,expected", [(False, 75.0), (True, None)])
-async def test_w2_lfm3_asks_for_the_long_wait_only_when_not_loaded(monkeypatch, loaded, expected):
-    monkeypatch.delenv("TTS_FIRST_BYTE_SEC", raising=False)
-    monkeypatch.delenv("TTS_ENGINE_TIMEOUT_SEC", raising=False)
-    client = _Lfm3Client(loaded)
-    assert [c async for c in Lfm3Engine(_Pool(client)).synthesize("مرحبا", "en_female")] == [b"\x01\x00"]
-    assert client.first == expected
-
-
-# ---------------------------------------------------------------- W3: LFM3 cancel with nothing running
-async def test_w3_lfm3_cancel_not_running_is_not_downloading(tmp_path):
-    class Idle(TtsWorker):
-        async def tts_cancel_download(self):
-            raise WorkerTtsError("not_running", 409, {"error": "not_running"})
-    vms, _p = models(tmp_path, workers={"w1": Idle()})
-    with pytest.raises(VoiceError) as e:
-        await vms.cancel("lfm3-audio-2b-q8")
-    assert (e.value.status, e.value.code) == (409, "not_downloading")
-
-
 # ---------------------------------------------------------------- W4: stop when the client has gone
 @pytest.mark.parametrize("path,body", [
     ("/v1/audio/speech", {"model": "paradee", "input": " ".join(["A long English sentence here."] * 30)}),
@@ -293,29 +249,6 @@ async def test_qa_mt2_delete_during_the_post_verify_load_is_not_downloading(tmp_
         await vms.aclose()
 
 
-# ---------------------------------------------------------------- N1: refused force-remove restores listeners
-async def test_n1_refused_force_remove_reenables_the_listeners(tmp_path):
-    class Speaking(TtsWorker):
-        async def tts_delete(self, model_id, unload=False):
-            raise WorkerTtsError("downloading", 409, {"error": "downloading"})
-    vms, _p = models(tmp_path, listeners=[SPEAK_AR], workers={"w1": Speaking()})
-    with pytest.raises(VoiceError) as e:
-        await vms.delete("lfm3-audio-2b-q8", force=True)
-    assert (e.value.status, e.value.code) == (409, "downloading")
-    assert vms.listeners.rows()[0]["enabled"] is True
-    assert vms.manager.applied == ["l2", "l2"]                            # stopped, then started again
-
-
-# ---------------------------------------------------------------- N2: LFM3 already installed
-async def test_n2_lfm3_download_already_installed_is_200(tmp_path):
-    class Installed(TtsWorker):
-        async def tts_download(self, model_id):
-            return {"download": {"status": "done", "model_id": model_id}}
-    vms, _p = models(tmp_path, workers={"w1": Installed()})
-    status, row = await vms.download("lfm3-audio-2b-q8")
-    assert status == 200 and row["state"] == "present"
-
-
 # ---------------------------------------------------------------- N3: never drop text past the part cap
 def test_n3_split_parts_refuses_more_parts_than_the_cap():
     text = "Short sentence here. " * 100
@@ -349,24 +282,6 @@ async def test_n5_align_s16_closes_its_upstream_on_early_stop():
         finally:
             closed.append(True)
     gen = align_s16(upstream())
-    assert await gen.__anext__() == b"\x01\x00"
-    await gen.aclose()
-    assert closed == [True]
-
-
-async def test_n5_lfm3_cancel_closes_the_worker_stream():
-    closed = []
-
-    class Client(_Lfm3Client):
-        async def tts_speak(self, *a, **kw):
-            try:
-                while True:
-                    yield b"\x01\x00"
-                    await asyncio.sleep(0.01)
-            finally:
-                closed.append(True)
-
-    gen = Lfm3Engine(_Pool(Client(True))).synthesize("مرحبا", "en_female")
     assert await gen.__anext__() == b"\x01\x00"
     await gen.aclose()
     assert closed == [True]

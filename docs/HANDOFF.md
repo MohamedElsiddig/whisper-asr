@@ -25,6 +25,22 @@
 
 ## Laptop results
 
+### Supertonic S5 + P11 S3/S4/S5 — LFM3 retired, Parakeet in Home Assistant and the console — COMMITTED (LAPTOP-B, 1 Nov)
+- **S5:** LFM3 TTS removed from the app (engine, registry row, preset, `GpuShare.prepare_need`, console cards); old lfm3
+  listeners migrate to Paradee (English) / Supertonic (Arabic); `/v1/audio/speech` lfm3 → 404. Worker /tts/* unchanged.
+- **P11 S3 (owner decision: no language check):** an English Parakeet listener runs Parakeet directly (deadline 6 s, 10 s
+  cold); Turbo (or Large-v3) answers on timeout/unavailable with the Dictionary prompt; Recent records model /
+  model_requested / fallback_reason; the stray mid-sentence "." is removed on Parakeet answers. Assist EN preset =
+  Parakeet + Turbo fallback for new listeners. QA live: **Parakeet p50 0.30 s / p95 0.49 s vs Turbo 0.34 s**, no check
+  call; cold first command 1.6 s; fallbacks via a stub.
+- **P11 S4 (#57a–k, Q2/Q3 A):** Parakeet row ("Commands on the processor · recordings on the graphics card"), defaults +
+  "Other languages use Large-v3", Transcribe options notes, the job strip (mixed jobs worded), Compare picker, Live
+  English-only, History model column + "Fell back to Whisper" filter, Dictionary note, API ids.
+- **P11 S5 (#64i–m):** pick Parakeet v2 on an English listener with a Turbo/Large-v3 fallback, How this works, amber
+  "on fallback", fallback tags in the row and Recent.
+QA: app 3147 passed, web 1441 passed; review committable (W1–W3 fixed). Stage 6 (comparison report): offered to drop.
+**Owner test next:** Connections → Assist EN → Parakeet v2; an English HA command; choose Parakeet in the console.
+
 ### Supertonic S3 — Supertonic 3 is the Arabic voice (engine, download, listeners, console) — COMMITTED (LAPTOP-B, 1 Nov)
 Registry `supertonic-3` (18 pinned files, 401 MB, CPU) with the app's downloader (nothing auto-downloads); engine
 `tts_supertonic.SupertonicEngine` (150-char parts, F1 as `ar_female`, no GPU handover; an old companion is never asked to
@@ -75,6 +91,13 @@ unchanged), own semaphore + lock, parts > 280 chars split at whitespace, emoji-o
 telemetry off at import. Weights (401 MB, 18 pinned files) arrive only via the app's downloader (S3). Image +0.3 MB;
 `mem_limit` 2560m (measured peak 1.16 GB). QA: 51 tests; real weights: s02 0.57 s, 1,800 unpunctuated chars → 168 s
 audio in 26.7 s, English ≤ 67 ms while Arabic speaks, no network, no text in logs. Review: committable.
+
+### P11 HA listener — owner decision (1 Nov): Parakeet WITHOUT the language check
+QA measured the as-built HA path (Turbo check, then Parakeet on the CPU) at p50 0.92 s vs Turbo alone 0.37 s. Owner:
+"Use parakeet without language check as it's for English only" → an English Parakeet listener runs Parakeet directly
+(~0.5 s, no GPU memory); Turbo only as the fallback on timeout/unavailable; no not_english path on that listener.
+Also fix the stray mid-sentence full stop when Parakeet returns two segments. Owner can't select Parakeet in the
+listener UI yet → P11 S5 (HA screens #64i–m) started now, together with the P11 S4 console screens QA.
 
 ### P11 Parakeet routing — plan + owner answers (1 Nov): all A
 Plan: session scratchpad p11-plan.md (architect). Owner: **Q1 A** — HA voice commands (≤ 30 s) run Parakeet on the CPU
@@ -138,6 +161,12 @@ a generic Whisper unload error reads "busy or claimed"; `_warm` may wait up to 3
 
 ### Parallel plan (owner, 31 Oct): after the bug batch passes QA, **Supertonic and Parakeet (P11) run side by side**
 (separate LOCKs; edits to `wyoming_listeners.py` and the HA screens in `web/` go one at a time).
+
+### Owner request (1 Nov) — live UI updates, after P8.1
+After downloading Supertonic 3 in Voices, the Connections (Home Assistant) page only showed it after a manual refresh.
+Owner: make the console auto-update and reflect changes everywhere without a refresh. Planned **after P8.1** (owner).
+Idea for the architect: one app-wide change feed (SSE or WebSocket, e.g. /api/events) that pushes model/download/
+listener/worker/settings changes, with pages re-fetching on events instead of each card polling on its own.
 
 ### Order after MI (owner, 31 Oct): **one bug batch** — BUG-10 + BUG-11 + the BUG-8 review together, in one stage
 (plan → build → QA → review → commit), before the Supertonic build. Then Supertonic → proxy refinements → #66 → P11 →

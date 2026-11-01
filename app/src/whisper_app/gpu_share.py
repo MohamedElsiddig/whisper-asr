@@ -1293,48 +1293,6 @@ class GpuShare:
             log.warning("gpu share: could not make room for the speech model %s", model_id, exc_info=True)
             return None
 
-    async def prepare_need(self, *, worker_id, need_mb, model, task="tts", policy=None,
-                           allow=None) -> dict | None:
-        """Make room for a model the worker loads itself that its `models` list does not carry (the TTS child).
-
-        The owner's pipeline is voice → STT → answer → **TTS**, and on 8 GB the spoken reply never fits beside the
-        chat model that is still resident right after the answer. Same rules as `prepare_speech`: best effort,
-        bounded (a clean-up holding the domain lock means "no decision", never a delay), only models on the
-        may-unload list, and the worker's own Whisper is counted as room it will give back. A failure here never
-        fails the sentence.
-        """
-        try:
-            return await self._prepare_need(worker_id=worker_id, need_mb=need_mb, model=model, task=task,
-                                            policy=policy, allow=allow)
-        except Exception:                    # a GPU-sharing decision is an improvement, never a reason to fail speech
-            log.warning("gpu share: could not make room for %s", model, exc_info=True)
-            return None
-
-    async def _prepare_need(self, *, worker_id, need_mb, model, task, policy, allow) -> dict | None:
-        pol = self.policy(policy)
-        if pol == "off" or self.worker_setting() == "none":
-            return None
-        base_url = self._lm_base_url()
-        if not base_url or not isinstance(need_mb, int) or need_mb <= 0:
-            return None                      # no size to plan with: nothing is decided
-        allowance = self._allowance(allow)       # an empty list still frees ours (BUG-11), never a foreign one
-        await self.prime(worker_id, base_url)
-        domain = self.domain_for(worker_id, base_url)
-        if domain is None or not domain.shared or not domain.worker_id:
-            return None
-        lock = self._lock(domain.key)
-        try:
-            await asyncio.wait_for(lock.acquire(), SPEECH_LOCK_TIMEOUT_SEC)
-        except TimeoutError:
-            log.info("gpu share: %s needs %s, but a clean-up holds the domain lock — making no room", task, model)
-            return None
-        try:
-            return await self._decide_speech(domain, model_id=None, task=task, audio_s=None,
-                                             allowance=allowance, pol=pol,
-                                             need=Need("tts", model, int(need_mb)))
-        finally:
-            lock.release()
-
     async def _prepare_speech(self, *, worker_id, model_id, task, audio_s, policy, allow) -> dict | None:
         pol = self.policy(policy)
         if pol == "off" or self.worker_setting() == "none":

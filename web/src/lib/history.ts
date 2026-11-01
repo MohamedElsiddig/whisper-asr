@@ -1,5 +1,5 @@
 import type { Job, JobQuery, JobStatus } from "../api/types";
-import { modelKeyOf } from "./models";
+import { fallbackFrom, jobModelLabel, modelKeyOf } from "./models";
 import { parseSearchFilters, type SearchLang, type SearchRange } from "./search";
 
 /**
@@ -11,7 +11,8 @@ import { parseSearchFilters, type SearchLang, type SearchRange } from "./search"
  * filter set or a meaning search is bookmarkable and `#/search?q=…` (change 35a, retired) redirects here.
  */
 export type SourceFilter = "" | "upload" | "record" | "call" | "link" | "api";
-export type ModelFilter = "" | "turbo" | "large-v3" | "other";
+/** P11 (#57i): `parakeet-v2` = some audio ran on Parakeet; `fallback` = asked for Parakeet, Whisper ran (some of) it. */
+export type ModelFilter = "" | "turbo" | "large-v3" | "parakeet-v2" | "fallback" | "other";
 
 export const SOURCE_OPTIONS: readonly { value: SourceFilter; label: string }[] = [
   { value: "", label: "Any source" },
@@ -26,6 +27,8 @@ export const MODEL_OPTIONS: readonly { value: ModelFilter; label: string }[] = [
   { value: "", label: "Any model" },
   { value: "turbo", label: "Turbo" },
   { value: "large-v3", label: "Large-v3" },
+  { value: "parakeet-v2", label: "Parakeet v2" },
+  { value: "fallback", label: "Fell back to Whisper" },
   { value: "other", label: "Other model" },
 ];
 
@@ -33,7 +36,7 @@ export const isSourceFilter = (v: string | null | undefined): v is Exclude<Sourc
   v === "upload" || v === "record" || v === "call" || v === "link" || v === "api";
 
 export const isModelFilter = (v: string | null | undefined): v is Exclude<ModelFilter, ""> =>
-  v === "turbo" || v === "large-v3" || v === "other";
+  v === "turbo" || v === "large-v3" || v === "parakeet-v2" || v === "fallback" || v === "other";
 
 export const isJobStatusFilter = (v: string | null | undefined): v is JobStatus =>
   v === "queued" || v === "running" || v === "fetching" || v === "done" || v === "failed" || v === "cancelled";
@@ -84,12 +87,23 @@ export const SOURCE_LABEL: Record<Exclude<SourceFilter, "">, string> = {
   api: "API",
 };
 
-/** The Model column: the local model's short name ("Turbo" / "Large-v3"), else the backend's own string. */
-export function modelLabelOf(j: Pick<Job, "model">): string {
+/**
+ * The Model column: the local model's short name ("Turbo" / "Large-v3" / "Parakeet v2"), `Parakeet v2 + Large-v3`
+ * for a job that ran on both (P11, owner Q2), else the backend's own string.
+ */
+export function modelLabelOf(j: Pick<Job, "model"> & Partial<Pick<Job, "model_parts">>): string {
+  return jobModelLabel({ model: j.model, model_parts: j.model_parts ?? null }) ?? j.model ?? "—";
+}
+
+/** #57i: the small `fallback from Parakeet v2` under the Model cell (null = none). */
+export const modelFallbackOf = (j: Partial<Pick<Job, "model_requested" | "fallback_reason" | "model_parts">>): string | null =>
+  fallbackFrom({ model_requested: j.model_requested ?? null, fallback_reason: j.fallback_reason ?? null, model_parts: j.model_parts ?? null });
+
+/** Every model key that ran audio for the job (`model_parts` when present, else `model`). */
+function ranKeys(j: Job): string[] {
+  const parts = (j.model_parts ?? []).filter((p) => (p.chunks ?? 0) > 0 || (p.audio_sec ?? 0) > 0).map((p) => modelKeyOf(p.model));
   const k = modelKeyOf(j.model);
-  if (k === "turbo") return "Turbo";
-  if (k === "large-v3") return "Large-v3";
-  return j.model ?? "—";
+  return [...parts, k].filter((x): x is NonNullable<typeof x> => !!x);
 }
 
 /** Does one job pass the two filters the API cannot answer (model and source)? */
@@ -97,7 +111,10 @@ export function passesLocalFilters(j: Job, f: Pick<HistoryFilters, "model" | "so
   if (f.source && sourceOf(j) !== f.source) return false;
   if (f.model) {
     const k = modelKeyOf(j.model);
-    if (f.model === "other" ? k != null || !j.model : k !== f.model) return false;
+    if (f.model === "fallback") return !!j.fallback_reason;
+    if (f.model === "other") return k == null && !!j.model;
+    // a mixed job (Parakeet + Large-v3) is found under both of its models
+    if (!ranKeys(j).includes(f.model)) return false;
   }
   return true;
 }

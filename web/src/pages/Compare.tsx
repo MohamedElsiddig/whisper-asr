@@ -3,7 +3,7 @@
  * local model (B), side by side in one table (rows scroll together), word-level diff, All / Only differences.
  * Keep A = discard the variant; Use B = the variant becomes the job's transcript.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { loadDetail, upsertJob, useStore } from "../api/store";
 import type { JobDetail, ModelKey, Variant } from "../api/types";
@@ -11,7 +11,7 @@ import { Icon } from "../components/Icons";
 import { textDir } from "../components/Transcript";
 import { alignRows, summarize, type Tok } from "../lib/compare";
 import { fmtAudio, fmtChip, fmtLeft, fmtSpeed } from "../lib/format";
-import { isInstalled, MODELS, modelKeyOf, otherModel, useWorkerModels } from "../lib/models";
+import { compareChoices, defaultCompare, isInstalled, MODELS, modelKeyOf, useWorkerModels, type CompareChoice } from "../lib/models";
 import { hrefFor, navigate } from "../lib/router";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -54,7 +54,14 @@ export function ComparePanel({ jobId }: { jobId: string }) {
   const w = workers?.find((x) => x.id === job?.worker_id);
   const canCompare = !w || w.kind === "native" || !!w.models_capable;
   const a: ModelKey = modelKeyOf(job?.model) ?? settings?.final_model ?? "turbo";
-  const b = otherModel(a);
+  // #57e: B is a choice once there are three models. A variant that already ran (or runs) keeps its model;
+  // otherwise Parakeet for an English recording when it can run, else the other Whisper model.
+  const choices = useMemo(() => compareChoices(a, models, { language: job?.language ?? null }), [a, models, job?.language]);
+  const [pick, setPick] = useState<ModelKey | null>(null);
+  const started = variants?.find((x) => x.model !== a && (x.status === "queued" || x.status === "running"))
+    ?? variants?.find((x) => x.model !== a && x.status === "done");
+  const b: ModelKey = pick ?? started?.model ?? defaultCompare(a, choices);
+  const bWhy = choices.find((c) => c.key === b)?.why ?? null;
   const v = variants?.find((x) => x.model === b) ?? null;
   const running = v && (v.status === "queued" || v.status === "running");
 
@@ -198,12 +205,21 @@ export function ComparePanel({ jobId }: { jobId: string }) {
               <p>This worker picks its own model for every job, so a second model can't be run on this recording.</p>
             ) : !job.audio_available ? (
               <p>The audio for this recording was deleted (retention), so it can't be transcribed again.</p>
+            ) : bWhy && bWhy !== "not downloaded" ? (
+              <>
+                <ComparePick choices={choices} value={b} onChange={setPick} />
+                <p>{MODELS[b].label} can't be compared on this recording: {bWhy}.</p>
+              </>
             ) : !isInstalled(models, b) ? (
-              <p>
-                {B.label} isn't downloaded yet. <a className="btn sm" href={hrefFor.systemTab("workers")}>Open System → Models</a>
-              </p>
+              <>
+                <ComparePick choices={choices} value={b} onChange={setPick} />
+                <p>
+                  {B.label} isn't downloaded yet. <a className="btn sm" href={hrefFor.systemTab("workers")}>Open System → Models</a>
+                </p>
+              </>
             ) : (
               <>
+                <ComparePick choices={choices} value={b} onChange={setPick} />
                 <p>Transcribe this recording again with <b>{B.label}</b> ({B.speed}) and compare it with your {A.label} transcript line by line. Nothing leaves this machine.</p>
                 <button type="button" className="btn primary" disabled={busy === "start"} onClick={start}>
                   {busy === "start" ? <span className="spin" aria-hidden="true" /> : <Icon name="restart" />}
@@ -214,6 +230,24 @@ export function ComparePanel({ jobId }: { jobId: string }) {
           </div>
         )}
     </section>
+  );
+}
+
+/** #57e: `Compare with [model ▾]` — the offered models except A; greyed ones keep their reason in words. */
+function ComparePick({ choices, value, onChange }: { choices: CompareChoice[]; value: ModelKey; onChange: (k: ModelKey) => void }) {
+  const uid = useId();
+  if (choices.length < 2) return null;
+  return (
+    <div className="p57-cmpsel">
+      <label htmlFor={`${uid}-b`}>Compare with</label>
+      <select id={`${uid}-b`} className="sel" value={value} onChange={(e) => onChange(e.target.value as ModelKey)}>
+        {choices.map((c) => (
+          <option key={c.key} value={c.key} disabled={!!c.why && c.key !== value}>
+            {MODELS[c.key].label}{c.why ? ` · ${c.why}` : ""}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }
 

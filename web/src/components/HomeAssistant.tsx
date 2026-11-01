@@ -21,12 +21,14 @@ import {
   engineLabel,
   engineSub,
   errInfo,
+  fallbackTag,
   fmtAudioSec,
   fmtMs,
   headerPill,
   isBindAll,
   langLabel,
   listenerStatus,
+  modelShort,
   netView,
   requestsHint,
   stripText,
@@ -202,11 +204,6 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
     const w = id ? workers.find((x) => x.id === id) : workers.find((x) => x.is_default);
     return w ? w.name : id ? "a removed worker" : "the default worker";
   };
-  /** #65e: the GPU worker an LFM3-Audio row speaks on (its own, else the one the overview names); null if unknown. */
-  const gpuWorkerName = (l: WyListener) => {
-    const id = l.worker_id ?? ov?.engines?.tts?.lfm3?.worker_id ?? null;
-    return id ? workers.find((w) => w.id === id)?.name ?? null : null;
-  };
   const patchRow = (l: WyListener) => {
     bump();
     setOv((o) => (o ? { ...o, listeners: o.listeners.map((x) => (x.id === l.id ? l : x)) } : o));
@@ -281,9 +278,8 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
   const hp = headerPill(ls);
   const full = ls.length >= (ov.limits?.max_listeners ?? 8);
   const addDisabled = !!form || panelOpen || full;
-  const ttsEng = ov.engines?.tts;
-  const presetOk = (p: WyOverview["presets"][number]) => p.available && !(p.type === "tts" && p.engine === "lfm3" && ttsEng?.lfm3 && !ttsEng.lfm3.available);
-  const presets = ov.presets.filter(presetOk);
+  // Supertonic S5 (owner Q1 = B): LFM3-Audio is retired, so an old `lfm3` preset from a stale API is never offered.
+  const presets = ov.presets.filter((p) => p.available && !(p.type === "tts" && p.engine === "lfm3"));
   const openForm = (editing: WyListener | null, seed: FormSeed | null = null, focus: "port" | "allow" | null = null) => {
     // S5: an open form is never thrown away by another Edit / strip button.
     if (form) return;
@@ -389,14 +385,22 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
                           key={p.key}
                           className={`btn${p.type === "tts" ? " tts-speak" : ""}`}
                           disabled={panelOpen}
-                          onClick={() => openForm(null, { type: p.type, name: p.name, port: p.port, language: p.language, model: p.model, voice: p.voice, engine: p.engine })}
+                          onClick={() => openForm(null, { type: p.type, name: p.name, port: p.port, language: p.language, model: p.model, voice: p.voice, engine: p.engine, fallback_model: p.fallback_model ?? null })}
                         >
                           {presetLabel(p)} <small>:{p.port}</small>
                         </button>
                       ))}
                     </div>
                   )}
-                  <p className="hint2" style={{ marginTop: 10 }}>Presets fill in the form for your pipelines. Speak gives Assist a voice.</p>
+                  <p className="hint2" style={{ marginTop: 10 }}>
+                    Presets fill in the form for your pipelines.
+                    {(() => {
+                      // #64i: the English preset on Parakeet names its fallback.
+                      const pk = presets.find((p) => p.type === "stt" && p.engine === "parakeet");
+                      return pk ? ` ${langLabel(pk.language)} falls back to ${engineLabel({ type: "stt", engine: "whisper", model: pk.fallback_model ?? "turbo" })}.` : "";
+                    })()}{" "}
+                    Speak gives Assist a voice.
+                  </p>
                 </div>
               )}
               {formEl}
@@ -438,7 +442,12 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
                               </>
                             )}
                             {(strip.kind === "port" || strip.kind === "bind") && <button type="button" className="btn sm" disabled={!!form} onClick={() => openForm(l, null, "port")}>Edit port</button>}
-                            {strip.kind === "engine" && <button type="button" className="btn sm" onClick={openWorkersModels}>Open Workers &amp; models</button>}
+                            {(strip.kind === "engine" || strip.kind === "fallback") &&
+                              (l.engine === "parakeet" && l.engine_state?.reason === "not_supported" ? (
+                                <button type="button" className="btn sm" disabled={!!form} onClick={() => openForm(l)}>Pick another worker</button>
+                              ) : (
+                                <button type="button" className="btn sm" onClick={openWorkersModels}>Open Workers &amp; models</button>
+                              ))}
                           </div>,
                         );
                       }
@@ -477,7 +486,7 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
                           isOpen={isOpen}
                           testing={!!t?.busy}
                           busy={rowBusy.has(l.id)}
-                          engineSubText={engineSub(l, workerName, l.engine === "lfm3" ? gpuWorkerName(l) : null)}
+                          engineSubText={engineSub(l, workerName)}
                           sub={hasSub ? <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{subs}</div> : null}
                           onToggle={() => void toggle(l)}
                           onTest={() => void test(l)}
@@ -521,6 +530,9 @@ function ListenerRows({
 }) {
   const tts = l.type === "tts";
   const lastSub = last ? (tts ? fmtMs((last as WyRecentTts).gen_ms) : fmtMs((last as WyRecentStt).latency_ms)) : null;
+  // #64l / P11 S5: a Parakeet listener's last request names the model that answered, tagged when it fell back.
+  const lastStt = !tts && l.engine === "parakeet" ? (last as WyRecentStt | undefined) : undefined;
+  const lastTag = lastStt?.outcome === "ok" ? fallbackTag(lastStt) : undefined;
   return (
     <>
       <tr className={`ha-main${tts ? " tts-tts" : ""}${sub ? " ha-hasSub" : ""}`}>
@@ -546,7 +558,18 @@ function ListenerRows({
         </td>
         <td className="ha-st"><Pill tone={st.tone} icon={st.icon} text={st.text} /></td>
         <td className="ha-meta" data-l="Last request">
-          {last ? <>{relTime(last.at)}<small>{lastSub}</small></> : <span style={{ color: "var(--muted)" }}>none yet</span>}
+          {last ? (
+            <>
+              {relTime(last.at)}
+              <small>
+                {lastSub}
+                {lastStt?.model && ` · ${modelShort(lastStt.model)}`}
+                {lastTag && <span className="ha-fb" title={lastTag}>fallback</span>}
+              </small>
+            </>
+          ) : (
+            <span style={{ color: "var(--muted)" }}>none yet</span>
+          )}
         </td>
         <td className="ha-on">
           <span className="sw2">
@@ -632,6 +655,9 @@ function Details({ l, host, lan }: { l: WyListener; host: string | null; lan: bo
               Settings → <b>Voice assistants</b> → <b>{langLabel(l.language)}</b> → {tts ? <>Text-to-speech: <b>{l.name}</b> · Voice: <b>{voiceShort(l.voice)}</b></> : <>Speech-to-text: <b>{l.name}</b></>}
             </span>
           </li>
+          {l.engine === "parakeet" && (
+            <li><span>Home Assistant lists <b>Parakeet v2 (English)</b> for this entry; the {modelShort(l.fallback_model ?? "turbo")} fallback isn't listed.</span></li>
+          )}
         </ol>
         <div className="hint">
           {tts
@@ -681,7 +707,7 @@ function Details({ l, host, lan }: { l: WyListener; host: string | null; lan: bo
                       <td className="mono">{clockOf(r.at)}</td>
                       <td className="mono">{r.peer}</td>
                       <td className="num mono">{fmtAudioSec(r.audio_sec)}</td>
-                      <td>{r.model ? engineLabel({ type: "stt", engine: "whisper", model: r.model }).replace("Whisper ", "") : "–"}</td>
+                      <td>{modelShort(r.model)}</td>
                       <td className="num mono">{fmtMs(r.latency_ms)}</td>
                       <td><span className={`tres ${o.ok ? "ok" : "bad"}`}>{o.text}</span>{o.tag && <span className="ha-fb">{o.tag}</span>}</td>
                       <td className="ha-txt">{r.heard ? `“${r.heard}”` : <span style={{ color: "var(--faint)" }}>–</span>}</td>

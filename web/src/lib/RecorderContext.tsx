@@ -13,7 +13,7 @@ import { useRecorder, type ChunkInfo, type RecMode, type Recorder, type RecResul
 import { startUpload } from "./upload";
 import { useStore } from "../api/store";
 import type { ModelKey } from "../api/types";
-import { saveLiveDelay } from "./models";
+import { liveModelFor, saveLiveDelay } from "./models";
 import { createLiveTap, type LiveTap } from "./liveTap";
 import { LiveSession } from "./liveSession";
 import { readMicId, readMicLabel, saveMic } from "./mics";
@@ -142,7 +142,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
   const [latStored, setLatStored] = useState<LiveLatency | null>(() => readPref(LAT_KEY, ["faster", "balanced", "accurate"] as const));
   const liveOn = liveStored ? liveStored === "on" : !!settings?.live_default; // default OFF
   const latency: LiveLatency = latStored ?? settings?.live_latency ?? "balanced";
-  const [liveModelStored, setLiveModelStored] = useState<ModelKey | null>(() => readPref(LMODEL_KEY, ["turbo", "large-v3"] as const));
+  const [liveModelStored, setLiveModelStored] = useState<ModelKey | null>(() => readPref(LMODEL_KEY, ["turbo", "large-v3", "parakeet-v2"] as const));
   const liveModel: ModelKey = liveModelStored ?? settings?.live_model ?? "turbo";
   const liveModelRef = useRef(liveModel);
   liveModelRef.current = liveModel;
@@ -218,7 +218,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
   }, []);
   const beginLive = useCallback(
     (opts: SessionOpts, channels: 1 | 2, elapsed: () => number) => {
-      const ls = new LiveSession({ channels, language: opts.language, prompt: opts.prompt, workerId: opts.workerId, model: liveModelRef.current }, elapsed);
+      const ls = new LiveSession({ channels, language: opts.language, prompt: opts.prompt, workerId: opts.workerId, model: liveModelFor(liveModelRef.current, opts.language) }, elapsed);
       liveRef.current = ls;
       setLive(ls);
       void ls.start();

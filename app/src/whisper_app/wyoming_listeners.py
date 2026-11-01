@@ -7,7 +7,7 @@ WyomingManager  starts/stops one ListenerServer per enabled row. One asyncio.Loc
 
 One table holds speech-to-text (`stt`) and text-to-speech (`tts`) rows. A row whose (type, engine) has no engine
 factory is stored but never binds: state `error`, reason `engine_unavailable`. From MT, `tts` rows are served by
-TtsListenerServer (wyoming_tts.py) with the Paradee (English) or LFM3-Audio (Arabic or English, DR-1) engine; the
+TtsListenerServer (wyoming_tts.py) with the Paradee (English) or Supertonic (Arabic) engine; the
 accept path (allowlist, caps, lifetime) is BaseListenerServer's and the manager only picks the class. A tts row's
 `model` is its engine's model id (set by the store) and its `voice` one of the engine's voices for the row's language
 (the language's default when omitted; a language change without a voice moves to the new language's default). A TTS
@@ -38,9 +38,8 @@ from typing import Callable
 
 from .db import Database
 from .ids import now_iso, ulid
-from .models import ModelInvalid, check_model
+from .models import FALLBACK_MODELS, PARAKEET, ModelInvalid, check_model
 from .tts import SAMPLE, audio_sec, language_default, split_parts, voices_for, wav_bytes
-from .tts_lfm3 import MODEL_ID as LFM3_MODEL, VOICES as LFM3_VOICES
 from .tts_paradee import MODEL_ID as PARADEE_MODEL, VOICES as PARADEE_VOICES
 from .tts_supertonic import MODEL_ID as SUPERTONIC_MODEL, VOICES as SUPERTONIC_VOICES
 from .utterance import MAX_UTTERANCE_SEC
@@ -53,19 +52,17 @@ from .wyoming_tts import TtsListenerServer
 log = logging.getLogger("whisper_app.wyoming")
 
 TYPES = ("stt", "tts")
-ENGINES = {"stt": ("whisper",), "tts": ("paradee", "supertonic", "lfm3")}
+ENGINES = {"stt": ("whisper", "parakeet"), "tts": ("paradee", "supertonic")}
 LANGUAGES = {"stt": ("en", "ar", "auto"), "tts": ("en", "ar")}
-# engines narrower than their type; the first is a new listener's language. Supertonic S3: Arabic is Supertonic's,
-# LFM3 is English only.
-ENGINE_LANGUAGES = {"paradee": ("en",), "supertonic": ("ar",), "lfm3": ("en",)}
-ENGINE_VOICES = {"paradee": PARADEE_VOICES, "supertonic": SUPERTONIC_VOICES, "lfm3": LFM3_VOICES}
+# engines narrower than their type; the first is a new listener's language. Supertonic S3: Arabic is Supertonic's;
+# S5: LFM3 is retired from the app, English is Paradee's.
+ENGINE_LANGUAGES = {"paradee": ("en",), "supertonic": ("ar",), "parakeet": ("en",)}
+ENGINE_VOICES = {"paradee": PARADEE_VOICES, "supertonic": SUPERTONIC_VOICES}
 # Text-to-speech engines: the model id a row gets and the voices it may pick (the first default one if omitted).
 TTS_CATALOG = {"paradee": {"model": PARADEE_MODEL, "voices": tuple(v.name for v in PARADEE_VOICES),
                            "default": next(v.name for v in PARADEE_VOICES if v.default)},
                "supertonic": {"model": SUPERTONIC_MODEL, "voices": tuple(v.name for v in SUPERTONIC_VOICES),
-                              "default": next(v.name for v in SUPERTONIC_VOICES if v.default)},
-               "lfm3": {"model": LFM3_MODEL, "voices": tuple(v.name for v in LFM3_VOICES),
-                        "default": next(v.name for v in LFM3_VOICES if v.default)}}
+                              "default": next(v.name for v in SUPERTONIC_VOICES if v.default)}}
 DEFAULT_PORTS = (10310, 10319)
 MAX_PORT_SPAN = 128                # 30 Oct: 100 -> 128 so HA's usual 10200-10302 fits (103 ports)
 MAX_NAME = 40
@@ -79,13 +76,15 @@ PROXY_PORT_DEFAULT = 10320
 FIELDS = ("type", "name", "enabled", "port", "language", "engine", "model", "worker_id", "fallback_model", "voice",
           "allow", "allow_any", "keep_in_history", "vocabulary")
 RECENT_KEYS = ("at", "peer", "audio_sec", "language", "engine", "model", "worker", "fallback_from", "latency_ms",
-               "outcome", "chars", "heard", "gpu")
+               "outcome", "chars", "heard", "gpu",
+               # P11 S3: `model` answered; what was asked, why the fallback answered, the language check's score
+               "model_requested", "fallback_reason", "language_probability")
 # a text-to-speech request: never the text (requested_voice / error only when they apply)
 TTS_RECENT_KEYS = ("at", "peer", "chars", "voice", "voice_source", "requested_voice", "parts", "audio_sec", "gen_ms",
                    "first_audio_ms", "engine", "outcome", "error")
 ENGINE_STATE_TIMEOUT_SEC = 5
 TEST_TIMEOUT_SEC = 10
-TTS_TEST_MARGIN_SEC = 15           # a Test = the first-byte wait (a cold LFM3 load, TTS_FIRST_BYTE_SEC) + this
+TTS_TEST_MARGIN_SEC = 15           # a Test = the first-byte wait (a cold engine load, TTS_FIRST_BYTE_SEC) + this
 
 
 def tts_test_timeout() -> float:
@@ -95,29 +94,22 @@ def tts_test_timeout() -> float:
 # The card's one-click presets (owner decisions #56/#60, tech lead 30 Oct). A tts preset is `available` once its
 # engine has a factory (MT).
 PRESETS = (
-    {"key": "assist_en", "type": "stt", "name": "Assist EN", "port": 10310, "language": "en", "engine": "whisper",
-     "model": "turbo", "voice": None},
+    # P11 S3: English on Parakeet v2 with Turbo as the safety net. Only a NEW listener starts from this; a listener
+    # saved from the old preset (Whisper Turbo) is never migrated.
+    {"key": "assist_en", "type": "stt", "name": "Assist EN", "port": 10310, "language": "en", "engine": "parakeet",
+     "model": PARAKEET, "fallback_model": "turbo", "voice": None},
     {"key": "assist_ar", "type": "stt", "name": "Assist AR", "port": 10312, "language": "ar", "engine": "whisper",
      "model": "large-v3", "voice": None},
     {"key": "speak_en", "type": "tts", "name": "Speak EN", "port": 10314, "language": "en", "engine": "paradee",
      "model": PARADEE_MODEL, "voice": "af_heart"},
-    # DR-1 (owner-approved 30 Oct): LFM3 for English too, so Home Assistant can pick per pipeline. 10315 sits between
-    # Paradee EN (10314) and LFM3 AR (10316). Like every preset it only fills in the form: nothing is created,
-    # enabled or downloaded until the owner saves (and a model downloads only on its own Download).
-    {"key": "speak_en_lfm3", "type": "tts", "name": "Speak EN (LFM3)", "port": 10315, "language": "en",
-     "engine": "lfm3", "model": LFM3_MODEL, "voice": "en_female"},
     {"key": "speak_ar", "type": "tts", "name": "Speak AR", "port": 10316, "language": "ar",
      "engine": "supertonic", "model": SUPERTONIC_MODEL, "voice": "ar_female"},
 )
-# DR-1 gate: while the console's listener form could not save an English LFM3 listener (it picked the engine from
-# the language), `speak_en_lfm3` was listed with `available: false, reason: "console_update_pending"`. #65 (30 Oct)
-# shipped the form's engine choice, so the gate is open. Stored listeners and the API itself were never affected.
-LFM3_EN_PRESET_READY = True
 PRESET_PENDING = "console_update_pending"
 
 
 def _preset_gate(key: str) -> str | None:
-    return PRESET_PENDING if key == "speak_en_lfm3" and not LFM3_EN_PRESET_READY else None
+    return None                      # every preset is available (the S5 LFM3 preset is gone)
 
 
 PRESET_NO_PORT = "no_free_port"
@@ -281,6 +273,7 @@ class ListenerStore:
         self.worker_exists = worker_exists or (lambda _wid: False)
         self._migrate_lfm3_language()
         self._migrate_lfm3_arabic_to_supertonic()
+        self._migrate_lfm3_english_to_paradee()
 
     def _migrate_lfm3_language(self) -> int:
         """QA-DR1-1, one-time and idempotent: before DR-1 an LFM3 row could be stored without a language, i.e. with
@@ -307,6 +300,18 @@ class ListenerStore:
             " WHERE type='tts' AND engine='lfm3' AND language='ar'", (SUPERTONIC_MODEL,)).rowcount
         if n:
             log.info("wyoming: %d Arabic LFM3 listener(s) moved to Supertonic 3", n)
+        return n
+
+    def _migrate_lfm3_english_to_paradee(self) -> int:
+        """Supertonic S5 (Q1 = B), one-time and idempotent: LFM3 is retired from the app, so every tts row still on
+        engine lfm3 (English; Arabic ones were moved by the step above) becomes engine paradee, model paradee-8m-v1.2,
+        voice the Paradee default. `enabled`, port, name and the allow-list are kept; the worker pin goes (Paradee
+        runs in the app's companion). Returns how many rows changed; logged once."""
+        n = self.db.execute(
+            "UPDATE wyoming_listeners SET engine='paradee', model=?, worker_id=NULL, language='en', voice=?"
+            " WHERE type='tts' AND engine='lfm3'", (PARADEE_MODEL, TTS_CATALOG["paradee"]["default"])).rowcount
+        if n:
+            log.info("wyoming: %d LFM3 listener(s) moved to Paradee (LFM3 is retired from the app)", n)
         return n
 
     # --- read ---
@@ -369,6 +374,9 @@ class ListenerStore:
                 changes = {"voice": None, **changes, "model": changes.get("model")}
             elif current["type"] == "tts" and "model" not in changes:
                 changes["model"] = None             # the engine decides (a row from MW2 has none stored)
+            elif current["type"] == "stt" and changes.get("engine", current["engine"]) != current["engine"]:
+                # whisper <-> parakeet: the other engine's model, and the fallback only Parakeet has
+                changes = {"model": None, "fallback_model": None, **changes}
             if current["type"] == "tts" and "voice" not in changes and \
                     changes.get("language", current["language"]) != current["language"]:
                 # another language (DR-1: LFM3 speaks two): keep the voice only when it speaks the new one
@@ -438,9 +446,12 @@ class ListenerStore:
         model = r.get("model")
         if typ == "stt":
             try:
-                model = check_model(model, "turbo")
+                model = check_model(model, PARAKEET if engine == "parakeet" else "turbo")
             except ModelInvalid as e:
                 raise ListenerInvalid("bad_model", "model", str(e)) from None
+            if (model == PARAKEET) != (engine == "parakeet"):
+                raise ListenerInvalid("bad_model", "model", "parakeet listeners use model parakeet-v2; "
+                                                            "whisper listeners turbo or large-v3")
         else:
             want = TTS_CATALOG[engine]["model"]
             if model is not None and model != want:
@@ -449,7 +460,13 @@ class ListenerStore:
         worker_id = r.get("worker_id") or None
         if worker_id is not None and (not isinstance(worker_id, str) or not self.worker_exists(worker_id)):
             raise ListenerInvalid("unknown_worker", "worker_id", "unknown worker")
-        if r.get("fallback_model") is not None:
+        fallback = r.get("fallback_model")
+        if engine == "parakeet":                      # P11 S3: required, turbo by default, never "none"
+            fallback = "turbo" if fallback in (None, "") else fallback
+            if fallback not in FALLBACK_MODELS:
+                raise ListenerInvalid("bad_fallback_model", "fallback_model",
+                                      f"fallback_model must be one of {', '.join(FALLBACK_MODELS)}")
+        elif fallback is not None:
             raise ListenerInvalid("not_applicable", "fallback_model", f"{engine} has no fallback model")
         voice = r.get("voice")
         if typ == "stt" and voice is not None:
@@ -476,7 +493,7 @@ class ListenerStore:
                     raise ListenerInvalid("not_for_tts", k, f"{k} is for speech-to-text listeners only")
         allow = _check_allow(r.get("allow"))
         return {"type": typ, "name": name, "port": port, "engine": engine, "language": language, "model": model,
-                "worker_id": worker_id, "fallback_model": None, "voice": voice, "allow": allow, **flags}
+                "worker_id": worker_id, "fallback_model": fallback, "voice": voice, "allow": allow, **flags}
 
 
 def _known(body: dict) -> dict:
@@ -485,8 +502,8 @@ def _known(body: dict) -> dict:
 
 def _defaults_for(typ, engine=None, voice=None) -> dict:
     """Create defaults: Dictionary on for speech-to-text, off (not applicable) for text-to-speech; a text-to-speech
-    listener speaks its engine's first language (Paradee English, Supertonic Arabic, LFM3 English) unless the body names one, or names a
-    voice of that engine that speaks exactly one language (`lfm3` + `en_female` without a language -> en)."""
+    listener speaks its engine's first language (Paradee English, Supertonic Arabic) unless the body names one, or names a
+    voice of that engine that speaks exactly one language (`supertonic` + `ar_female` without a language -> ar)."""
     language = ENGINE_LANGUAGES.get(engine, ("en",))[0] if typ == "tts" else "en"
     if typ == "tts" and isinstance(voice, str):
         v = next((x for x in ENGINE_VOICES.get(engine, ()) if x.name == voice), None)
@@ -701,7 +718,11 @@ class WyomingManager:
         return factory(ListenerConfig.from_row(row)) if factory is not None else None
 
     async def engine_state(self, row: dict) -> dict | None:
-        """tts rows: {ready, reason} from the engine (model_missing | offline | not_supported | loading); stt: None."""
+        """tts rows: {ready, reason} from the engine (model_missing | offline | not_supported | loading); stt Parakeet
+        rows: {ready, reason, fallback_ready} (addon_missing | not_supported | model_missing | offline; the listener
+        stays listening on its fallback); stt Whisper rows: None."""
+        if row["type"] == "stt":
+            return await self._parakeet_state(row) if row["engine"] == "parakeet" else None
         if row["type"] != "tts":
             return None
         engine = self.engine_for(row)
@@ -715,6 +736,18 @@ class WyomingManager:
             log.warning("wyoming listener=%s engine state failed (%s)", row["id"], type(e).__name__)
             return {"ready": False, "reason": "offline"}
         return {"ready": bool(ready), "reason": reason}
+
+    async def _parakeet_state(self, row: dict) -> dict:
+        engine = self.engine_for(row)
+        if engine is None or not hasattr(engine, "state"):
+            return {"ready": False, "reason": "not_supported", "fallback_ready": False}
+        try:
+            ready, reason, fb = await asyncio.wait_for(
+                engine.state(worker_id=row["worker_id"], fallback=row["fallback_model"]), ENGINE_STATE_TIMEOUT_SEC)
+        except Exception as e:                              # noqa: BLE001 - a view never fails on one engine
+            log.warning("wyoming listener=%s engine state failed (%s)", row["id"], type(e).__name__)
+            return {"ready": False, "reason": "offline", "fallback_ready": False}
+        return {"ready": bool(ready), "reason": reason, "fallback_ready": bool(fb)}
 
     async def with_engine_states(self, listeners: list[dict]) -> list[dict]:
         states = await asyncio.gather(*(self.engine_state(r) for r in listeners))

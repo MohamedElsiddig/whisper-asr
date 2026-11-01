@@ -72,9 +72,9 @@ async def test_overview_when_empty(wy):
                             "max_conn_sec": 300, "max_utterance_sec": 30}
     assert {9000, 9001, 10320, 10400, 1234} <= set(ov["reserved_ports"])
     assert not {10200, 10201} & set(ov["reserved_ports"])     # 30 Oct: free for HA's usual Wyoming ports
-    assert [p["key"] for p in ov["presets"]] == ["assist_en", "assist_ar", "speak_en", "speak_en_lfm3", "speak_ar"]
-    # MT: tts engines exist; #65: the console form saves an English LFM3 listener, so speak_en_lfm3 is no longer gated
-    assert [(p["available"], p["reason"]) for p in ov["presets"]] == [(True, None)] * 5
+    assert [p["key"] for p in ov["presets"]] == ["assist_en", "assist_ar", "speak_en", "speak_ar"]
+    # MT: tts engines exist; S5: the LFM3 preset is gone, none is gated
+    assert [(p["available"], p["reason"]) for p in ov["presets"]] == [(True, None)] * 4
     assert ov["listeners"] == []
 
 

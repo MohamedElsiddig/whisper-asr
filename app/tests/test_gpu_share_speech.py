@@ -237,47 +237,6 @@ def test_the_workers_own_swap_counts_as_room():
                 worker_frees_mb=room).actions[0].model == TURBO
 
 
-# ---------------------------------------------------------------- prepare_need: the TTS child (2026-10-30)
-async def test_tts_need_frees_the_chat_model_the_answer_left_resident(tmp_path):
-    """Owner's pipeline: voice → STT → answer → **spoken reply**. Right after the answer the chat model is still
-    resident (the proxy keeps it 5 s), and LFM3 needs ~3.3 GB — the console showed "No room on the GPU"."""
-    worker = CudaWorker(free=(FREE_WITH_CHAT, FREE_WITHOUT), loaded=())
-    share, tm, worker, lm, st = build(tmp_path, worker=worker, lm=lm_with_chat())
-    st.data["gpu_share_may_unload"] = [CHAT]
-    ev = await share.prepare_need(worker_id="w1", need_mb=3300, model="tts:lfm3-audio-2b-q8", task="tts")
-    assert lm.unloads() == ["chat-1"]                           # by instance id, never by model name
-    assert ev["task"] == "tts" and ev["kind"] == "tts"
-    assert ev["need"] == {"model": "tts:lfm3-audio-2b-q8", "mb": 3300, "resident": False}
-    assert ev["outcome"] == "freed" and ev["fits"] is True
-
-
-async def test_tts_need_makes_no_call_when_the_card_has_room(tmp_path):
-    share, tm, worker, lm, st = build(tmp_path, worker=CudaWorker(free=(6000,)), lm=lm_with_chat())
-    st.data["gpu_share_may_unload"] = [CHAT]
-    assert await share.prepare_need(worker_id="w1", need_mb=3300, model="tts:x") is None
-    assert lm.calls == [] and share.events() == []
-
-
-async def test_tts_need_counts_the_whisper_the_worker_will_unload(tmp_path):
-    """The worker now drops Whisper for the TTS child, so its **weights** count as room: 2400 + 1500 − 600 = 3300
-    ≥ 3300, and the chat model is left alone."""
-    worker = CudaWorker(free=(2400,), loaded=(TURBO,), registry={LARGE: NEED_LARGE, TURBO: 2400})
-    share, tm, worker, lm, st = build(tmp_path, worker=worker, lm=lm_with_chat())
-    st.data["gpu_share_may_unload"] = [CHAT]
-    assert await share.prepare_need(worker_id="w1", need_mb=3300, model="tts:x") is None
-    assert lm.calls == [] and lm.unloads() == []
-
-
-async def test_tts_need_does_nothing_without_a_size_or_an_allowlist(tmp_path):
-    share, tm, worker, lm, st = build(tmp_path, worker=CudaWorker(free=(FREE_WITH_CHAT,)), lm=lm_with_chat())
-    st.data["gpu_share_may_unload"] = [CHAT]
-    assert await share.prepare_need(worker_id="w1", need_mb=None, model="tts:x") is None
-    st.data["gpu_share_may_unload"] = []
-    st.data["gpu_share_protected"] = [CHAT]                    # the owner keeps it: still nothing is freed
-    ev = await share.prepare_need(worker_id="w1", need_mb=3300, model="tts:x")
-    assert ev is not None and ev["actions"] == [] and lm.unloads() == []
-
-
 def test_the_speech_event_line_says_the_model_could_not_load():
     assert event_line({"outcome": "didnt-fit", "kind": "speech", "actions": []}) == \
         "didn't fit — the speech model could not load"

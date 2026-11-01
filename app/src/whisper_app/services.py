@@ -28,7 +28,7 @@ from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
 from .jobs import (SOURCE_HOMEASSISTANT, JobStore, MarksInvalid, TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, parse_marks,
                    remove_file)
 from .live import LiveManager
-from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, PARAKEET, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, ModelInvalid,
+from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, ENGINE, PARAKEET, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, ModelInvalid,
                      check_fallback, check_model, for_task, models_capable, translate_missing, worker_id_for)
 from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
@@ -36,10 +36,9 @@ from .runner import JobRunner
 from .search import SearchIndex
 from .text_models import BUILTIN_NO_BLOCK, BUILTIN_OFFLINE, TextModelService
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
-from .tts_lfm3 import Lfm3Engine
 from .tts_paradee import ParadeeEngine
 from .tts_supertonic import SupertonicEngine
-from .utterance import WhisperEngine
+from .utterance import ParakeetEngine, WhisperEngine
 from .voice_models import SampleCache, VoiceModels
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
 from .worker_client import (IDLE_KINDS, TranscriptionWorker, WorkerBusy, WorkerError, WorkerOffline,
@@ -216,13 +215,12 @@ class Services:
                                     cleanup=self.cleanup, runner=self.runner, fetch=self.fetch,
                                     health=self.health)
         # P10 MW2: Wyoming listeners for Home Assistant (one table for speech-to-text and text-to-speech).
-        # Stage MT: Paradee (English, the tts-paradee companion) , Supertonic 3 (Arabic, the same companion) and LFM3-Audio (English, a CUDA worker)
-        # voices.
+        # Stage MT: Paradee (English, the tts-paradee companion) , Supertonic 3 (Arabic, the same companion).
         self.whisper_engine = WhisperEngine(self.pool, self.runtime_settings, self.vocabulary, self.tmp,
                                             gpu_share=self.gpu_share)   # BUG-7: the speech-side decision too
+        self.parakeet_engine = ParakeetEngine(self.whisper_engine)   # P11 S3: Home Assistant English on Parakeet
         self.paradee = ParadeeEngine(settings.tts_paradee_url, transport=tts_transport)
         self.supertonic = SupertonicEngine(settings.tts_paradee_url, transport=tts_transport)   # same companion
-        self.lfm3_factory = lambda worker_id: Lfm3Engine(self.pool, worker_id, gpu_share=self.gpu_share)
         self.tts_samples = SampleCache()
         wy_net = NetConfig.from_settings(settings)
         wy_limits = Limits.from_settings(settings)
@@ -230,13 +228,13 @@ class Services:
                                                worker_exists=lambda wid: self.workers.row(wid) is not None)
         self.wyoming = WyomingManager(self.wyoming_listeners,
                                       engines={("stt", "whisper"): lambda _cfg: self.whisper_engine,
+                                               ("stt", "parakeet"): lambda _cfg: self.parakeet_engine,
                                                ("tts", "paradee"): lambda _cfg: self.paradee,
-                                               ("tts", "supertonic"): lambda _cfg: self.supertonic,
-                                               ("tts", "lfm3"): lambda cfg: self.lfm3_factory(cfg.worker_id)},
+                                               ("tts", "supertonic"): lambda _cfg: self.supertonic},
                                       net=wy_net, limits=wy_limits, on_result=self.store_utterance_job,
                                       platform=lambda: self.host.host_file().get("platform"))
-        self.voice_models = VoiceModels(settings.tts_models_dir, paradee=self.paradee, pool=self.pool,
-                                        listeners=self.wyoming_listeners, lfm3_factory=self.lfm3_factory,
+        self.voice_models = VoiceModels(settings.tts_models_dir, paradee=self.paradee,
+                                        listeners=self.wyoming_listeners,
                                         supertonic=self.supertonic,
                                         transport=tts_download_transport)
         self.voice_models.manager = self.wyoming
@@ -382,7 +380,8 @@ class Services:
                 language_source="chosen" if cfg.language in ("en", "ar") else "detected",
                 text=result.text, audio_path=path, audio_mime=EXT_MIME["wav"], model=model,
                 worker_id=result.worker_id, worker_label=result.worker_name,
-                transcribed_by=f"Whisper {DISPLAY.get(model, model)}" if model else None,
+                transcribed_by=(f"{'Parakeet' if ENGINE.get(model) == 'parakeet' else 'Whisper'} "
+                                f"{DISPLAY.get(model, model)}" if model else None),
                 processing_sec=max(result.latency_ms, 1) / 1000, vocabulary=cfg.vocabulary,
                 created_at=rec.at.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
         except Exception as e:                              # noqa: BLE001 - never the message (may carry text)

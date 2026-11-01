@@ -30,8 +30,8 @@ ERROR_TEXT = {
     "model_missing": "The transcription model is not installed on the worker.",
     "timeout": "The transcription engine did not answer in time.",
     "error": "The transcription failed.",
+    "no_vram": "The transcription engine has no free GPU memory right now; try again.",
     # stage MT: TTS-only codes (the STT wording above is never used for them)
-    "no_vram": "The speech engine has no free GPU memory right now; try again.",
     "engine_unavailable": "The speech engine is not available.",
     "text_too_long": "The text is too long to speak.",
 }
@@ -45,6 +45,7 @@ TTS_ERROR_TEXT = {
     "timeout": "The speech engine did not answer in time.",
     "error": "The speech could not be made.",
     "unknown_voice": "That voice is not available.",
+    "no_vram": "The speech engine has no free GPU memory right now; try again.",
 }
 
 ASR_LANGUAGES = {"en": ["en"], "ar": ["ar"], "auto": ["ar", "en"]}
@@ -146,7 +147,7 @@ def info_languages(language: str) -> list[str]:
 
 
 def info_data(*, program_name: str, model_name: str, model_description: str, languages: list[str],
-              version: str) -> dict:
+              version: str, model_attribution: dict | None = None, description: str | None = None) -> dict:
     """`info` for one listener (WYOMING-PLAN §2.3). `installed` is always true while the listener runs, so Home
     Assistant keeps the entity even when the engine is offline (a request then gets an `error`)."""
     return {
@@ -154,11 +155,11 @@ def info_data(*, program_name: str, model_name: str, model_description: str, lan
             "name": program_name,
             "attribution": {"name": "Whisper ASR console", "url": WHISPER_URL},
             "installed": True,
-            "description": "Local Whisper via the Whisper ASR console",
+            "description": description or "Local Whisper via the Whisper ASR console",
             "version": version,
             "models": [{
                 "name": model_name,
-                "attribution": {"name": "OpenAI", "url": WHISPER_URL},
+                "attribution": dict(model_attribution or {"name": "OpenAI", "url": WHISPER_URL}),
                 "installed": True,
                 "description": model_description,
                 "version": None,

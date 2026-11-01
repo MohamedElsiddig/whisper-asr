@@ -3360,7 +3360,6 @@ table.dt td.muted { color: var(--muted); }
 .ha .ha-eng .ha-d{font-size:11.5px;color:var(--muted)}
 .ha .ha-eng .ha-d.bad{color:var(--red);font-weight:500}
 .ha .tag.ha-en{background:var(--inset);border:1px solid var(--border-strong);color:var(--text-2);margin-left:0}
-.ha .tag.ha-opt{background:transparent;border:1px solid var(--border);color:var(--muted);margin-left:0}
 .ha .ha-allow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:32px}
 .ha .ha-allow .chip{height:26px;font-size:12px;padding:0 4px 0 8px;gap:4px}
 .ha .ha-allow .chip button{width:20px;height:20px;border:0;background:none;color:var(--muted);cursor:pointer;border-radius:4px;display:grid;place-items:center;padding:0}
@@ -3598,52 +3597,6 @@ table.dt td.muted { color: var(--muted); }
   .p58pop .p58pl { max-height: min(360px, 55vh); }
 }
 
-/* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
-   The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the
-   same controls sit at 30–33 px on a desktop. This block raises the measured ones to ≥44 px (40 px for a
-   control inside the 60 px top bar) and is deliberately last: it has to beat the phone's own 36/40 px
-   rules, which were written as dense-desktop values first. Everything is inside `@media (max-width:
-   1180px)`, so a desktop at ≥1181 keeps its density, its paddings and its hit areas untouched. */
-@media (max-width: 1180px) {
-  /* Pages: the sidebar is still on screen from 701 to 1180; the bottom tabs only on a phone. */
-  .nav a { height: 44px; }
-  .mtabs a { height: 44px; }
-
-  /* Top bar: the theme toggle (30×30) and the resident-model Unload pill (24 px). The icon stays 18 px. */
-  .top .iconbtn { width: 44px; height: 44px; }
-  .top .iconbtn svg.i { width: 18px; height: 18px; }
-  .top .unl { height: 40px; padding: 0 12px; }
-
-  /* History: the language chips (34 px at 390) and the "Include filtered lines" row (30 px). */
-  #p-history .sfilt .seg button { height: 40px; }
-  #p-history .sfilt .sw-lab { min-height: 44px; }
-
-  /* History rows: the file-name link is an 18 px line inside a 40 px table row. The row becomes the link's
-     own target (a stretched link), so the whole row is one ≥44 px tap and nothing moves: the name still
-     truncates with an ellipsis, the row keeps its height, and the row's own menu button is lifted above
-     the stretched area so it still wins its own tap. Snippet rows below a recording are left alone. */
-  #p-history .dt tbody tr:not(.sn) td { height: 44px; }
-  #p-history .dt tbody tr:not(.sn) { position: relative; }
-  #p-history .dt td.wrap .fcell a::after { content: ""; position: absolute; inset: 0; }
-  #p-history .dt td:last-child { position: relative; z-index: 1; }
-
-  /* Wording: the source pills (36 px at 390), Test / Refresh in the card header and Save / Reload in its
-     footer (all 36 px at 390). */
-  .tmseg .seg button { height: 40px; }
-  .tmodel .ch .end .btn { height: 40px; }
-  .tmodel .fbar .cbtns .btn { height: 40px; }
-
-  /* System cards: Open app / Turn off, Change, Remove dictation… — 36 px at 390 and 28 px on an iPad. */
-  .dict .ch .end .btn,
-  .dict .rmrow .btn,
-  .hist .histrow .btn,
-  .tmodel .kv dd > .btn,
-  .tmodel .kv dd > .btn.rmbtn,
-  .p44fix .btn,
-  .p47ctx-acts .btn,
-  .p47ctx-fix .cbtns .btn { height: 40px; }
-}
-
 /* ===================== #56n / #56n3 / #64a–h CONVERSATION PROXY (LM Studio) (approved 2026-10-29/30) ===================== */
 /* Ported from changes/56-home-assistant.js (p56- proxy rules) and changes/64-proxy-parakeet-idle.js (p64-), renamed lmp-.
    Shipped classes reused: .card .ch .pill .btn .kv .sw2 .radio .sel .chip .wtest .tres .tag .confirm .subh .hint,
@@ -3719,9 +3672,111 @@ table.dt td.muted { color: var(--muted); }
 }
 
 /* #65a/65c (approved 2026-10-30): the English text-to-speech engine cards above the status line. */
-.ha .ha-eng.tts-ech{margin-bottom:8px}
 .ha .ha-eng .ha-d.amb{color:var(--amber);font-weight:600}
 .ha .tts-hint{display:block;margin-top:6px;font-size:12px;color:var(--muted)}
 
 /* S3: a stopped listener in a Voices row's "used by" tag. */
 .tag .tts-off { color: var(--muted); font-weight: 400; }
+
+/* ---- P11 S4 (#57a–k, approved 2026-10-29): Parakeet v2 in the console. Shipped classes + this p57- block. */
+.p57-lic { display: block; font: 11px var(--mono); color: var(--faint); margin-top: 2px; font-feature-settings: normal; }
+.ktag.p57-en { margin-left: 0; color: var(--text-2); }
+.mrow .p57-dev { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); padding-top: 2px; }
+.mrow .p57-dev b { color: var(--text); font-weight: 600; }
+.p57-note { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; padding: 8px 10px; border-radius: var(--r-ctl); background: var(--inset); border: 1px solid var(--border); font-size: 12px; color: var(--text-2); line-height: 1.45; }
+.p57-note svg { width: 14px; height: 14px; flex: none; margin-top: 1px; color: var(--primary); }
+.p57-note b { font-weight: 600; color: var(--text); }
+.p57-note .p57-a { color: var(--primary); font-weight: 600; text-decoration: none; white-space: nowrap; }
+@media (hover: hover) { .p57-note .p57-a:hover { text-decoration: underline; } }
+.p57-note .p57-a:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
+.mdef .p57-fb { flex-basis: 100%; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: -2px 0 2px 134px; font-size: 12px; color: var(--muted); }
+.mdef .p57-fb .sel { height: 28px; }
+.p57-strip { display: flex; align-items: flex-start; gap: 8px; line-height: 1.45; margin: 0 13px 10px; padding: 7px 10px; border-radius: var(--r-ctl); background: var(--inset); border: 1px solid var(--border); font-size: 12px; color: var(--text-2); }
+.p57-strip svg { width: 14px; height: 14px; color: var(--primary); flex: none; margin-top: 2px; }
+.p57-strip > span { min-width: 0; }
+.p57-strip b { font-weight: 600; color: var(--text); }
+.p57-strip .p57-sep { color: var(--faint); }
+.p57-cmpsel { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 12.5px; font-weight: 600; }
+.p57-cmpsel .sel { height: 30px; min-width: 220px; }
+.p57-hfb { display: block; font-size: 11px; color: var(--faint); }
+.p57-dnote { display: block; margin-top: 4px; color: var(--muted); }
+.field.p57-off { background: var(--inset); }
+.field.p57-off input::placeholder { color: var(--muted); }
+.p57-lh { display: block; font-size: 11px; color: var(--faint); margin-top: 2px; }
+.p57-ids { margin: 6px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.p57-ids li { margin: 2px 0; }
+@media (max-width: 760px) {
+  .mrow .mid:has(.ktag) { flex-wrap: wrap; row-gap: 4px; }
+  .mdef .p57-fb { margin-left: 0; }
+  .mrow .p57-dev { order: 4; }
+  .p57-cmpsel { display: flex; flex-direction: column; align-items: stretch; width: 100%; }
+  .p57-cmpsel .sel { height: 40px; font-size: 16px; min-width: 0; width: 100%; }
+  .mdef .p57-fb .sel { height: 36px; font-size: 16px; }
+}
+
+/* ---- P11 S5 (#64i–m, approved 2026-10-30): Parakeet v2 in a Home Assistant listener — "How this works". */
+.ha .ha-form .ha-how { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 5px; max-width: 760px; padding: 10px 12px; border: 1px solid var(--primary-soft-border); border-radius: var(--r-ctl); background: var(--primary-soft); font-size: 12px; line-height: 1.5; color: var(--text-2); }
+.ha .ha-form .ha-how h4 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.ha .ha-form .ha-how ul { margin: 0; padding: 0 0 0 16px; }
+.ha .ha-form .ha-how b { color: var(--text); font-weight: 600; }
+.ha .ha-form .ha-i { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0; border: 0; background: none; color: var(--primary); font: 500 11.5px var(--sans); cursor: pointer; vertical-align: middle; }
+.ha .ha-form .ha-i svg { width: 13px; height: 13px; }
+.ha .ha-form .ha-i:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
+@media (hover: hover) { .ha .ha-form .ha-i:hover { text-decoration: underline; } }
+.ha .ha-meta small .ha-fb { margin-left: 6px; }
+@container syscard (max-width: 760px) {
+  /* the Parakeet sub-line ("gpu-laptop · → Turbo if Parakeet is slow or unavailable") wraps under the engine on a phone */
+  .ha tr.ha-main td.ha-meta[data-l="Engine"] small { display: block; margin: 2px 0 0 78px; white-space: normal; }
+}
+
+/* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
+   The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the
+   same controls sit at 30–33 px on a desktop. This block raises the measured ones to ≥44 px (40 px for a
+   control inside the 60 px top bar) and is deliberately last: it has to beat the phone's own 36/40 px
+   rules, which were written as dense-desktop values first. Everything is inside `@media (max-width:
+   1180px)`, so a desktop at ≥1181 keeps its density, its paddings and its hit areas untouched. */
+@media (max-width: 1180px) {
+  /* Pages: the sidebar is still on screen from 701 to 1180; the bottom tabs only on a phone. */
+  .nav a { height: 44px; }
+  .mtabs a { height: 44px; }
+
+  /* Top bar: the theme toggle (30×30) and the resident-model Unload pill (24 px). The icon stays 18 px. */
+  .top .iconbtn { width: 44px; height: 44px; }
+  .top .iconbtn svg.i { width: 18px; height: 18px; }
+  .top .unl { height: 40px; padding: 0 12px; }
+
+  /* History: the language chips (34 px at 390) and the "Include filtered lines" row (30 px). */
+  #p-history .sfilt .seg button { height: 40px; }
+  #p-history .sfilt .sw-lab { min-height: 44px; }
+
+  /* History rows: the file-name link is an 18 px line inside a 40 px table row. The row becomes the link's
+     own target (a stretched link), so the whole row is one ≥44 px tap and nothing moves: the name still
+     truncates with an ellipsis, the row keeps its height, and the row's own menu button is lifted above
+     the stretched area so it still wins its own tap. Snippet rows below a recording are left alone. */
+  #p-history .dt tbody tr:not(.sn) td { height: 44px; }
+  #p-history .dt tbody tr:not(.sn) { position: relative; }
+  #p-history .dt td.wrap .fcell a::after { content: ""; position: absolute; inset: 0; }
+  #p-history .dt td:last-child { position: relative; z-index: 1; }
+
+  /* Wording: the source pills (36 px at 390), Test / Refresh in the card header and Save / Reload in its
+     footer (all 36 px at 390). */
+  .tmseg .seg button { height: 40px; }
+  .tmodel .ch .end .btn { height: 40px; }
+  .tmodel .fbar .cbtns .btn { height: 40px; }
+
+  /* System cards: Open app / Turn off, Change, Remove dictation… — 36 px at 390 and 28 px on an iPad. */
+  .dict .ch .end .btn,
+  .dict .rmrow .btn,
+  .hist .histrow .btn,
+  .tmodel .kv dd > .btn,
+  .tmodel .kv dd > .btn.rmbtn,
+  .p44fix .btn,
+  .p47ctx-acts .btn,
+  .p47ctx-fix .cbtns .btn { height: 40px; }
+
+  /* P11 S4/S5 (review W2): the Parakeet selects and links on the Models card and the HA listener form. */
+  .p57-cmpsel .sel,
+  .mdef .p57-fb .sel { height: 44px; }
+  .ha .ha-form .ha-i { min-height: 44px; }
+  .p57-note .p57-a { display: inline-flex; align-items: center; min-height: 44px; }
+}

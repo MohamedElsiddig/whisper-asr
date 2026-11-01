@@ -41,7 +41,7 @@ const overview = (o: Partial<WyOverview> = {}): WyOverview => ({
   reserved_ports: [1234, 9000, 9001, 10320, 10400],
   presets: PRESETS,
   listeners: [],
-  engines: { tts: { paradee: { available: true, model_present: true, companion_up: true, loaded: true }, supertonic: { available: true, model_present: true, companion_up: true, supported: true, loaded: false }, lfm3: { available: false, worker_id: null, model_present: false, loaded: false, vram_mb: 3300, reason: "not_supported" } } },
+  engines: { tts: { paradee: { available: true, model_present: true, companion_up: true, loaded: true }, supertonic: { available: true, model_present: true, companion_up: true, supported: true, loaded: false } } },
   ...o,
 });
 
@@ -64,10 +64,11 @@ const PARADEE: VoiceModelRow = {
   ],
   state: "present", reason: null, download: null, used_by: [], engine_state: { ready: true, reason: null },
 };
-// Supertonic S3: LFM3-Audio is English-only (and unavailable on this machine); Arabic is Supertonic 3 on the CPU.
-const LFM3: VoiceModelRow = {
-  ...PARADEE, id: "lfm3-audio-2b-q8", engine: "lfm3", label: "LFM3-Audio 2B", languages: ["en"], runs_on: "gpu", host: null, size_bytes: null, vram_mb: 3300,
-  voices: [{ name: "en_female", label: "English — female", languages: ["en"], default: false }, { name: "en_male", label: "English — male", languages: ["en"], default: false }],
+// Supertonic S3: Arabic is Supertonic 3 on the CPU (S5: LFM3-Audio is retired). Here: not available on this machine.
+const SUPERTONIC: VoiceModelRow = {
+  ...PARADEE, id: "supertonic-3", engine: "supertonic", label: "Supertonic 3", languages: ["ar"], size_bytes: 401215488,
+  licence: "OpenRAIL-M", repo: "Supertone/supertonic-3", revision: "724fb5ab00000000000000000000000000000000",
+  voices: [{ name: "ar_female", label: "Arabic — female", languages: ["ar"], default: true }],
   state: "unavailable", reason: "not_supported", engine_state: { ready: false, reason: "not_supported" },
 };
 
@@ -164,7 +165,7 @@ describe("lib/wyoming", () => {
 
 describe("Home Assistant card — empty, presets and the form", () => {
   it("shows No listeners yet with the presets this machine can run (Speak AR on Supertonic 3 even without the GPU worker)", async () => {
-    mockApi({ "GET /api/wyoming": () => json(overview()), "GET /api/tts/models": () => json({ models: [PARADEE, LFM3], sample: { en: "Hello", ar: "مرحبًا" } }) });
+    mockApi({ "GET /api/wyoming": () => json(overview()), "GET /api/tts/models": () => json({ models: [PARADEE, SUPERTONIC], sample: { en: "Hello", ar: "مرحبًا" } }) });
     render(<HomeAssistantCard />);
     expect(await screen.findByText("No listeners yet")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Home Assistant (Wyoming)" })).toBeInTheDocument();
@@ -180,7 +181,7 @@ describe("Home Assistant card — empty, presets and the form", () => {
   it("a preset fills in the form; Add listener is disabled while it is open (one primary)", async () => {
     mockApi({
       "GET /api/wyoming": () => json(overview()),
-      "GET /api/tts/models": () => json({ models: [PARADEE, LFM3], sample: { en: "Hello", ar: "x" } }),
+      "GET /api/tts/models": () => json({ models: [PARADEE, SUPERTONIC], sample: { en: "Hello", ar: "x" } }),
       "POST /api/wyoming/listeners": (b) => json(listener({ ...b, id: "new" }), 201),
     });
     render(<HomeAssistantCard />);
@@ -199,7 +200,7 @@ describe("Home Assistant card — empty, presets and the form", () => {
   });
 
   it("56e: Arabic keeps the English-only engines off and moves to Large-v3", async () => {
-    mockApi({ "GET /api/wyoming": () => json(overview()), "GET /api/tts/models": () => json({ models: [PARADEE, LFM3], sample: { en: "", ar: "" } }) });
+    mockApi({ "GET /api/wyoming": () => json(overview()), "GET /api/tts/models": () => json({ models: [PARADEE, SUPERTONIC], sample: { en: "", ar: "" } }) });
     render(<HomeAssistantCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Add listener" }));
     const form = screen.getByRole("form", { name: "New listener" });
@@ -208,8 +209,9 @@ describe("Home Assistant card — empty, presets and the form", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Arabic" }));
     expect(within(eng).getByRole("radio", { name: /Whisper Large-v3/ })).toBeChecked();
     expect(within(eng).getByRole("radio", { name: /Parakeet v2/ })).toBeDisabled();
-    expect(within(eng).getByRole("radio", { name: /LFM3-Audio/ })).toBeDisabled();
-    expect(within(eng).getAllByText("English only: pick Whisper for Arabic")).toHaveLength(2);
+    expect(within(eng).queryByRole("radio", { name: /LFM3-Audio/ })).toBeNull(); // Supertonic S5: LFM3 retired
+    expect(within(eng).getAllByRole("radio")).toHaveLength(3);
+    expect(within(eng).getAllByText("English only: pick Whisper for Arabic")).toHaveLength(1);
   });
 
   it("56d: client validation marks the fields in red; a server 422 lands on its field", async () => {
@@ -243,7 +245,7 @@ describe("Home Assistant card — empty, presets and the form", () => {
   it("60a/60c: a Text-to-speech listener has voice cards with Play, no Dictionary or History, and posts the voice", async () => {
     mockApi({
       "GET /api/wyoming": () => json(overview()),
-      "GET /api/tts/models": () => json({ models: [PARADEE, LFM3], sample: { en: "Hello, I'm your Home Assistant voice. The kitchen light is on.", ar: "" } }),
+      "GET /api/tts/models": () => json({ models: [PARADEE, SUPERTONIC], sample: { en: "Hello, I'm your Home Assistant voice. The kitchen light is on.", ar: "" } }),
       "POST /api/wyoming/listeners": (b) => json(speak(b), 201),
     });
     render(<HomeAssistantCard />);
@@ -487,14 +489,15 @@ describe("60b Voices group", () => {
   it("lists the voice models with size, licence and voices; removing one in use asks first, then forces", async () => {
     const used = { ...PARADEE, used_by: [{ id: "t1", name: "Speak EN", enabled: true }] };
     mockApi({
-      "GET /api/tts/models": () => json({ models: [used, LFM3], sample: { en: "", ar: "" } }),
+      "GET /api/tts/models": () => json({ models: [used, SUPERTONIC], sample: { en: "", ar: "" } }),
       "DELETE /api/tts/models/paradee-8m-v1.2": () => json({ removed: true, stopped: [{ id: "t1", name: "Speak EN" }] }),
     });
     render(<VoiceModelsGroup />);
     expect(await screen.findByText("Voices · text-to-speech")).toBeInTheDocument();
     expect(screen.getByText("8.46 MB")).toBeInTheDocument();
     expect(screen.getByText("used by Speak EN")).toBeInTheDocument();
-    expect(screen.getByText("needs the Linux GPU worker")).toBeInTheDocument();
+    expect(screen.getByText("not available here")).toBeInTheDocument();
+    expect(screen.queryByText(/Linux GPU worker|LFM3/)).toBeNull();
     expect(screen.getByText(/Paradee · Apache-2.0 · rev ed2934d/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Remove Paradee from disk" }));
     expect(screen.getByRole("alertdialog")).toHaveTextContent("This will stop Speak EN.");

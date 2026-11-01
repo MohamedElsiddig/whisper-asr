@@ -6,7 +6,6 @@ import json
 import httpx
 
 from whisper_app.tts import CHANNELS, RATE, WIDTH, TtsVoice
-from whisper_app.tts_lfm3 import VOICES as LFM3_VOICES
 from whisper_app.tts_paradee import ATTRIBUTION, DESCRIPTION, VOICES as PARADEE_VOICES
 from whisper_app.tts_supertonic import (ATTRIBUTION as ST_ATTRIBUTION, DESCRIPTION as ST_DESCRIPTION,
                                         MODEL_ID as ST_MODEL, VOICES as SUPERTONIC_VOICES)
@@ -24,11 +23,9 @@ class FakeTts:
     def __init__(self, engine="paradee", *, voices=None, max_part_chars=350, per_part=10_000, chunk=3_000,
                  fail=None, fail_at=0, delay=0.0, ready=(True, None), model_id=None):
         self.engine = engine
-        self.model_id = model_id or {"paradee": "paradee-8m-v1.2", "supertonic": ST_MODEL}.get(
-            engine, "lfm3-audio-2b-q8")
+        self.model_id = model_id or {"paradee": "paradee-8m-v1.2", "supertonic": ST_MODEL}[engine]
         self._voices = list(voices if voices is not None else {"paradee": PARADEE_VOICES,
-                                                               "supertonic": SUPERTONIC_VOICES}.get(engine,
-                                                                                                    LFM3_VOICES))
+                                                               "supertonic": SUPERTONIC_VOICES}[engine])
         self.max_part_chars, self.per_part, self.chunk = max_part_chars, per_part, chunk
         self.fail, self.fail_at, self.delay, self.ready = fail, fail_at, delay, ready
         self.calls: list[tuple[str, str]] = []
@@ -40,10 +37,7 @@ class FakeTts:
     def program(self, listener_name):
         if self.engine == "paradee":
             return {"attribution": dict(ATTRIBUTION), "description": DESCRIPTION, "version": "1.2"}
-        if self.engine == "supertonic":
-            return {"attribution": dict(ST_ATTRIBUTION), "description": ST_DESCRIPTION, "version": "3"}
-        return {"attribution": {"name": "Liquid AI", "url": "https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF"},
-                "description": "LFM3-Audio 2B (English voices)", "version": "Q8_0"}
+        return {"attribution": dict(ST_ATTRIBUTION), "description": ST_DESCRIPTION, "version": "3"}
 
     async def state(self):
         return self.ready
@@ -61,10 +55,6 @@ class FakeTts:
                 yield data[i:i + self.chunk]
         finally:
             self.closed += 1
-
-
-def fake_lfm3(**kw) -> FakeTts:
-    return FakeTts("lfm3", max_part_chars=300, **kw)
 
 
 def fake_supertonic(**kw) -> FakeTts:
@@ -162,4 +152,4 @@ async def tts_app(settings, *, companion=None, hub=None, worker=None):
         await life.__aexit__(None, None, None)
 
 
-__all__ = ["FakeTts", "fake_lfm3", "fake_supertonic", "StCompanion", "SENTINEL", "TtsVoice", "Companion", "tts_app"]
+__all__ = ["FakeTts", "fake_supertonic", "StCompanion", "SENTINEL", "TtsVoice", "Companion", "tts_app"]

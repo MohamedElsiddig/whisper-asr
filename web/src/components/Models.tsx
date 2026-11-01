@@ -5,9 +5,9 @@
 import { useId, useState } from "react";
 import { api } from "../api/client";
 import { pollResidency, setSettings, useStore } from "../api/store";
-import type { ModelKey, Settings, WorkerInfo } from "../api/types";
+import type { Lang, ModelKey, Settings, WorkerInfo } from "../api/types";
 import { fmtLeft, fmtProgressBytes } from "../lib/format";
-import { isInstalled, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, managedWorker, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type ModelView } from "../lib/models";
+import { ALL_MODEL_KEYS, fallbackOf, FALLBACK_KEYS, isEnglishOnly, isInstalled, isOffered, liveModelFor, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, managedWorker, PARAKEET, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type FallbackKey, type ModelView } from "../lib/models";
 import { useRecorderCtx } from "../lib/RecorderContext";
 import { CopyButton } from "./ExportBar";
 import { Icon } from "./Icons";
@@ -73,8 +73,25 @@ function delayText(m: ModelView): string | null {
   return d != null ? `live ~${Math.max(1, Math.round(d))} s behind (measured)` : null;
 }
 
-async function saveModelSetting(p: Pick<Settings, "final_model"> | Pick<Settings, "live_model">) {
+type ModelPatch = Pick<Settings, "final_model"> | Pick<Settings, "live_model"> | Pick<Settings, "parakeet_fallback_model">;
+async function saveModelSetting(p: ModelPatch) {
   setSettings(await api.saveSettings(p));
+}
+
+/** #57a: `English only` — a neutral chip (never a warning colour); the title says what happens to the rest. */
+function EnglishOnlyChip() {
+  return <span className="ktag p57-en" title="Transcribes English only; other languages use Whisper">English only</span>;
+}
+
+/**
+ * #57a + owner Q3 (1 Nov): where Parakeet runs is NOT a switch — one read-only line in the switch's place.
+ * `auto` (the worker default): short clips (voice commands) on the processor, longer recordings on the card.
+ */
+export function runsOnText(provider: ModelView["provider"]): string | null {
+  if (provider === "auto") return "Commands on the processor · recordings on the graphics card";
+  if (provider === "cpu") return "On the processor · no graphics memory";
+  if (provider === "cuda") return "On the graphics card";
+  return null;
 }
 
 /** One model row: name · size · speed · status/tags, plus the download error or the VRAM-short block. */
@@ -154,9 +171,17 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading, owner,
       {e ? "Retry download" : m.download?.status === "cancelled" ? "Download again" : "Download"}
     </button>
   );
+  const englishOnly = isEnglishOnly(m.key);
+  // QA S1: from the model worker's Parakeet row (`provider`), whatever the host platform is.
+  const runsOn = englishOnly ? runsOnText(m.provider) : null;
+  // Parakeet's `auto` copy may sit in RAM (a short clip ran on the processor), so "in VRAM" would be a guess.
+  const memWord = englishOnly && m.provider !== "cuda" ? "loaded" : "in VRAM";
   let status;
   if (offline) {
     status = <span className="wsdot off"><span className="dot" />not available</span>;
+  } else if (!m.offered) {
+    // #57h: the model worker doesn't list Parakeet (an older CUDA worker): no Download that can't work.
+    status = <span className="wsdot off"><span className="dot" />{`Not available on ${owner?.name ?? "this worker"} — update the worker`}</span>;
   } else if (noSetup) {
     status = <span className="wsdot warn"><span className="dot" />not set up</span>;
   } else if (m.downloading) {
@@ -166,7 +191,7 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading, owner,
       <>
         <span className="wsdot ok"><span className="dot" />installed</span>
         {uses.map((u) => <span className="tag" key={u}>{u}</span>)}
-        {linux && m.loaded && <span className="mem"><span className="dot" />in VRAM</span>}
+        {linux && m.loaded && <span className="mem"><span className="dot" />{memWord}</span>}
         {manageable && m.loaded && (
           <button
             type="button"
@@ -203,13 +228,23 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading, owner,
   }
   return (
     <li className="mrow">
-      <div className="mid"><code>{m.meta.name}</code><span className="mnm">{m.meta.label}</span></div>
+      <div className="mid"><code>{m.meta.name}</code><span className="mnm">{m.meta.label}</span>{englishOnly && <EnglishOnlyChip />}</div>
       <span className="msz">{modelGb(m.size_bytes)}</span>
       <span className="mspd">
         {m.meta.speed}
         {delay && <span className="mdelay"> · {delay}</span>}
+        {m.meta.licence && <small className="p57-lic">{m.meta.licence}</small>}
       </span>
       <span className="mst">{status}</span>
+      {runsOn && m.offered && (
+        <div
+          className="p57-dev"
+          title={m.provider === "auto" && m.cpu_max_audio_s ? `Clips up to ${m.cpu_max_audio_s} s run on the processor (no graphics memory); longer ones on the graphics card` : undefined}
+        >
+          <b>Runs on</b>
+          <span>{runsOn}</span>
+        </div>
+      )}
       {confirming && (
         <div
           className="confirm mrm"
@@ -265,7 +300,7 @@ export function ModelsSection() {
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const uid = useId();
-  const save = async (p: Pick<Settings, "final_model"> | Pick<Settings, "live_model">) => {
+  const save = async (p: ModelPatch) => {
     setSaving(true);
     setErr(null);
     try {
@@ -306,13 +341,24 @@ export function ModelsSection() {
         ))}
       </ul>
       {owner?.kind === "native" && <p className="mnote">Managed by LM Studio — remove it there.</p>}
-      <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })} />
+      <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })}>
+        {finalM === PARAKEET && isOffered(models, PARAKEET) && (
+          <FallbackPick value={fallbackOf(settings)} models={models} disabled={saving || noSetup} onChange={(v) => save({ parakeet_fallback_model: v })} />
+        )}
+      </DefaultRadios>
       <DefaultRadios legend="Live:" name={`${uid}-live`} value={liveM} models={models} disabled={saving || noSetup} onChange={(v) => save({ live_model: v })} />
       <p className="mnote">
         {linux
-          ? "Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
+          ? isOffered(models, PARAKEET)
+            ? "Only one Whisper model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
+            : "Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
           : "Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record."}
       </p>
+      {isOffered(models, PARAKEET) && (finalM === PARAKEET || liveM === PARAKEET) && (
+        <p className="mnote">
+          {`Parakeet v2 is English only: Arabic, and anything Auto doesn't hear as English, uses the model you pick here. Live uses Parakeet only when you set the language to English.`}
+        </p>
+      )}
       {err && <p className="merr" role="alert">{err}</p>}
       {/* #60b (MU56): the Voices group sits under the Final/Live defaults, so those radios stay about transcription */}
       <VoiceModelsGroup />
@@ -320,22 +366,47 @@ export function ModelsSection() {
   );
 }
 
-function DefaultRadios({ legend, name, value, models, disabled, onChange }: { legend: string; name: string; value: ModelKey; models: ModelView[]; disabled: boolean; onChange: (v: ModelKey) => void }) {
+function DefaultRadios({ legend, name, value, models, disabled, onChange, children }: { legend: string; name: string; value: ModelKey; models: ModelView[]; disabled: boolean; onChange: (v: ModelKey) => void; children?: React.ReactNode }) {
+  // Parakeet is opt-in: it never joins the "download … first" nag, its own radio says it in a title.
   const missing = MODEL_KEYS.filter((k) => !isInstalled(models, k));
+  const keys = ALL_MODEL_KEYS.filter((k) => isOffered(models, k));
   return (
     <fieldset className="mdef">
       <legend>{legend}</legend>
-      {MODEL_KEYS.map((k) => {
+      {keys.map((k) => {
         const off = !isInstalled(models, k);
+        const en = isEnglishOnly(k);
         return (
-          <label className={`radio${off ? " off" : ""}`} key={k}>
+          <label className={`radio${off ? " off" : ""}`} key={k} title={off && en ? `Download ${MODELS[k].label} first` : undefined}>
             <input type="radio" name={name} checked={value === k} disabled={disabled || off} onChange={() => onChange(k)} />
-            <span>{MODELS[k].label}</span>
+            <span>
+              {MODELS[k].label}
+              {en && <span className="muted"> (English)</span>}
+            </span>
           </label>
         );
       })}
       {missing.length > 0 && <span className="muted">download {missing.map((k) => MODELS[k].label).join(" and ")} first</span>}
+      {children}
     </fieldset>
+  );
+}
+
+/** #57d: with Parakeet as Final, `Other languages use [Large-v3 ▾]` (`parakeet_fallback_model`). */
+function FallbackPick({ value, models, disabled, onChange }: { value: FallbackKey; models: ModelView[]; disabled: boolean; onChange: (v: FallbackKey) => void }) {
+  const uid = useId();
+  return (
+    <span className="p57-fb">
+      <label htmlFor={`${uid}-fb`}>Other languages use</label>
+      <select id={`${uid}-fb`} className="sel" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value as FallbackKey)}>
+        {FALLBACK_KEYS.map((k) => (
+          <option key={k} value={k} disabled={!isInstalled(models, k) && k !== value}>
+            {MODELS[k].label}{isInstalled(models, k) ? "" : " · not downloaded"}
+          </option>
+        ))}
+      </select>
+      <span>· Auto picks Parakeet only when it's clearly English</span>
+    </span>
   );
 }
 
@@ -344,7 +415,13 @@ export function ModelSelect({ value, onChange, disabled, wide }: { value: string
   const settings = useStore((s) => s.settings);
   const models = useWorkerModels();
   const uid = useId();
-  const def = MODELS[settings?.final_model ?? "turbo"];
+  const def = MODELS[settings?.final_model ?? "turbo"] ?? MODELS.turbo;
+  const whisperOptions = (
+    <>
+      <option value="turbo" disabled={!isInstalled(models, "turbo")}>Turbo (fast){isInstalled(models, "turbo") ? "" : " · not downloaded"}</option>
+      <option value="large-v3" disabled={!isInstalled(models, "large-v3")}>Large-v3 (more accurate){isInstalled(models, "large-v3") ? "" : " · not downloaded"}</option>
+    </>
+  );
   return (
     <label className={`wsel${wide ? " wide" : ""}`} htmlFor={`${uid}-m`}>
       <span className="lab">Model</span>
@@ -357,30 +434,63 @@ export function ModelSelect({ value, onChange, disabled, wide }: { value: string
         onChange={(e) => onChange(e.target.value)}
       >
         <option value="">Default · {def.label}</option>
-        <option value="turbo" disabled={!isInstalled(models, "turbo")}>Turbo (fast){isInstalled(models, "turbo") ? "" : " · not downloaded"}</option>
-        <option value="large-v3" disabled={!isInstalled(models, "large-v3")}>Large-v3 (more accurate){isInstalled(models, "large-v3") ? "" : " · not downloaded"}</option>
+        {isOffered(models, PARAKEET) ? (
+          <>
+            {/* #57c: grouped by what each model can read; greyed options keep their reason in words */}
+            <optgroup label="Any language">{whisperOptions}</optgroup>
+            <optgroup label="English only">
+              <option value={PARAKEET} disabled={!isInstalled(models, PARAKEET)}>
+                Parakeet v2 (English only){isInstalled(models, PARAKEET) ? "" : " · not downloaded"}
+              </option>
+            </optgroup>
+          </>
+        ) : (
+          whisperOptions
+        )}
       </select>
     </label>
   );
 }
 
-/** Recorder options panel (change 25 layout): "Live model  [Turbo | Large-v3]" with the measured delay as hint. */
-export function LiveModelSeg({ labelledBy }: { labelledBy?: string }) {
+/**
+ * Recorder options panel (change 25 layout): "Live model  [Turbo | Large-v3 | Parakeet v2]" with the measured
+ * delay as hint. #57f: Parakeet is offered only when the worker has it, and only enabled with English — any
+ * other language puts Live on Turbo (`liveModelFor`), so the pressed button is what will really run.
+ */
+export function LiveModelSeg({ labelledBy, language = "auto", hintId }: { labelledBy?: string; language?: Lang; hintId?: string }) {
   const { liveOn, liveModel, setLiveModel, active } = useRecorderCtx();
   const models = useWorkerModels();
   if (!liveOn) return null;
+  const runs = liveModelFor(liveModel, language);
+  const keys = ALL_MODEL_KEYS.filter((k) => isOffered(models, k));
   return (
     <div className="seg sm" role="group" aria-labelledby={labelledBy} aria-label={labelledBy ? undefined : "Live model"}>
-      {MODEL_KEYS.map((k) => {
-        const off = !isInstalled(models, k);
+      {keys.map((k) => {
+        const missing = !isInstalled(models, k);
+        const notEn = isEnglishOnly(k) && language !== "en";
+        const off = missing || notEn;
+        const title = missing
+          ? `Download ${MODELS[k].label} first (System → Models)`
+          : notEn
+            ? `Set the language to English to use ${MODELS[k].label} live`
+            : active
+              ? "Applies to the next recording"
+              : undefined;
         return (
-          <button key={k} type="button" aria-pressed={liveModel === k} disabled={off || active} title={off ? `Download ${MODELS[k].label} first (System → Models)` : active ? "Applies to the next recording" : undefined} onClick={() => setLiveModel(k)}>
+          <button key={k} type="button" aria-pressed={runs === k} disabled={off || active} title={title} aria-describedby={notEn && !missing ? hintId : undefined} onClick={() => setLiveModel(k)}>
             {MODELS[k].label}
           </button>
         );
       })}
     </div>
   );
+}
+
+/** #57f: the Parakeet line under the Live model hint (null when Parakeet isn't offered or can't run). */
+export function parakeetLiveHint(models: ModelView[], language: Lang, liveModel: ModelKey): string | null {
+  if (!isOffered(models, PARAKEET) || !isInstalled(models, PARAKEET)) return null;
+  if (language !== "en") return "Parakeet v2: set the language to English to use it live";
+  return liveModel === PARAKEET ? "Parakeet v2: English only, shortest delay · switching the language back to Auto or Arabic puts Live on Turbo" : null;
 }
 
 /**

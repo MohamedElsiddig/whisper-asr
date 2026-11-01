@@ -40,7 +40,7 @@ from typing import Awaitable, Callable
 import numpy as np
 
 from . import __version__
-from .models import DISPLAY
+from .models import DISPLAY, PARAKEET
 from .utterance import MAX_UTTERANCE_SEC, AudioFormat, Engine, EngineError, EngineRequest, EngineResult, to_mono16k
 from .wyoming import (MAX_HEADER_BYTES, FrameError, error_data, info_data, info_languages, pong_data, read_event,
                       transcript_data, write_event)
@@ -57,7 +57,12 @@ DENY_LOG_PEERS = 256             # peers remembered by the rate limiter (oldest 
 CLOSE_SEC = 2                    # a close that cannot flush within this is aborted
 MAX_STREAM_SEC = 2 * MAX_UTTERANCE_SEC   # wall clock from audio-start before an unstopped stream is finished
 LANGUAGES = ("en", "ar", "auto")
-MODEL_DESCRIPTION = {"turbo": "Whisper Large-v3 Turbo", "large-v3": "Whisper Large-v3"}
+MODEL_DESCRIPTION = {"turbo": "Whisper Large-v3 Turbo", "large-v3": "Whisper Large-v3",
+                     PARAKEET: "NVIDIA Parakeet TDT 0.6B v2 (English)"}
+# Parakeet v2 is CC-BY-4.0: credit NVIDIA in `info` (what Home Assistant shows for the model)
+PARAKEET_ATTRIBUTION = {"model_attribution": {"name": "NVIDIA (CC-BY-4.0)",
+                                              "url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2"},
+                        "description": "Local Parakeet v2 (Whisper fallback) via the Whisper ASR console"}
 
 
 # ---------------------------------------------------------------- config
@@ -72,7 +77,7 @@ class ListenerConfig:
     engine: str = "whisper"
     model: str = "turbo"                     # whisper: turbo | large-v3
     worker_id: str | None = None             # None = the default worker
-    fallback_model: str | None = None        # LFM3-Audio only (later stage)
+    fallback_model: str | None = None        # parakeet: turbo | large-v3 (what answers when Parakeet cannot)
     allow: list[str] = field(default_factory=list)
     allow_any: bool = False
     keep_in_history: bool = False
@@ -443,7 +448,8 @@ class SttListenerServer(BaseListenerServer):
             pcm = await to_mono16k(bytes(req.audio), fmt)
             result = await self.engine.transcribe(EngineRequest(pcm=pcm, language=language, model=self.cfg.model,
                                                                 worker_id=self.cfg.worker_id,
-                                                                vocabulary=self.cfg.vocabulary))
+                                                                vocabulary=self.cfg.vocabulary,
+                                                                fallback_model=self.cfg.fallback_model))
         except EngineError as e:
             code = e.code
         except Exception as e:                              # noqa: BLE001 - logged by type only
@@ -458,7 +464,8 @@ class SttListenerServer(BaseListenerServer):
         worker = result.worker_name if result is not None else None
         log.info("wyoming done listener=%s peer=%s audio_sec=%.2f latency_ms=%d engine=%s model=%s worker=%s "
                  "outcome=%s chars=%d", self.cfg.id, peer, audio_sec, latency_ms,
-                 result.engine if result is not None else self.cfg.engine, self.cfg.model, worker, outcome,
+                 result.engine if result is not None else self.cfg.engine,
+                 (result.model if result is not None else None) or self.cfg.model, worker, outcome,
                  len(text or ""))
         self.recent.add(self._entry(peer, allowed=True, outcome=outcome, at=at, audio_sec=audio_sec,
                                     language=(result.language if result is not None else None) or language,
@@ -480,7 +487,14 @@ class SttListenerServer(BaseListenerServer):
         return {"at": (at or datetime.now(timezone.utc)).isoformat(timespec="milliseconds"), "peer": peer,
                 "allowed": allowed, "audio_sec": round(audio_sec, 3), "language": language,
                 "engine": result.engine if result is not None else (self.cfg.engine if allowed else None),
-                "model": self.cfg.model if allowed else None,
+                # the model that answered (Parakeet routing: may be the fallback) and what the listener asked for
+                "model": ((result.model if result is not None else None) or self.cfg.model) if allowed else None,
+                "model_requested": (result.model_requested if result is not None else None) or
+                                   (self.cfg.model if allowed else None),
+                "fallback_reason": result.fallback_reason if result is not None else None,
+                "language_probability": (round(result.language_probability, 3)
+                                         if result is not None and result.language_probability is not None
+                                         else None),
                 "worker": result.worker_name if result is not None else None,
                 "fallback_from": result.fallback_from if result is not None else None,
                 "latency_ms": latency_ms, "outcome": outcome,
@@ -489,6 +503,10 @@ class SttListenerServer(BaseListenerServer):
 
     def _info(self) -> dict:
         model = self.cfg.model
+        if self.cfg.engine == "parakeet":              # P11 S3: Home Assistant lists Parakeet v2, English only
+            return info_data(program_name=self.cfg.name, model_name=DISPLAY.get(model, model),
+                             model_description=MODEL_DESCRIPTION[PARAKEET], languages=info_languages("en"),
+                             version=self.version, **PARAKEET_ATTRIBUTION)
         return info_data(program_name=self.cfg.name, model_name=DISPLAY.get(model, model),
                          model_description=MODEL_DESCRIPTION.get(model, model),
                          languages=info_languages(self.cfg.language if self.cfg.language in LANGUAGES else "auto"),

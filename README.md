@@ -148,16 +148,12 @@ and an app image that is already built.
 speak Assist's answers: `Speak EN` (English, **Paradee**, four voices, CPU) and `Speak AR` (Arabic, **Supertonic 3**,
 one female voice, on the CPU in the same companion), e.g. on 10314 / 10316 inside the same range. 10200/10201 are no longer
 reserved (30 Oct), so a range such as `10200-10302` (at most 128 ports) lets Home Assistant's existing Wyoming
-entries be reused once the old Piper / voice containers are stopped; a port still in use is refused (`port_in_use`). LFM3-Audio is English only now (`en_female`,
-`en_male`; its Arabic voices moved to Supertonic, and an old Arabic LFM3 listener such as `Speak AR` on 10201 is moved to Supertonic 3 on start-up, keeping its port, name and on/off state): the `Speak EN (LFM3)` preset puts them on 10315 so a Home Assistant pipeline can choose LFM3 for English
-(Paradee stays the English default — ~15× faster and no GPU memory; LFM3 needs ~3.3 GB of the GPU). Paradee runs in the small always-on `tts-paradee`
+entries be reused once the old Piper / voice containers are stopped; a port still in use is refused (`port_in_use`). LFM3-Audio is retired from the app (Supertonic S5): English is Paradee, Arabic is Supertonic 3; a stored English LFM3 listener is moved to Paradee (voice `af_heart`, on/off state kept) and an Arabic one to Supertonic 3 on start-up. Paradee runs in the small always-on `tts-paradee`
 container next to the app (no published port). It is optional: `make up` starts it after the app (`make tts-up` alone builds/restarts it; a failed build is only a note), while a plain `docker compose up -d app` leaves it out (compose profile `tts`) — the app then runs normally and English speech answers `offline`. Download the voice models first —
-`POST /api/tts/models/paradee-8m-v1.2/download` (8.46 MB), `…/supertonic-3/download` (401 MB, Arabic) and, on the laptop, `…/lfm3-audio-2b-q8/download`
-(2.42 GB) — each is pinned and checked against its sha256. Nothing downloads a voice model except that request
+`POST /api/tts/models/paradee-8m-v1.2/download` (8.46 MB), `…/supertonic-3/download` (401 MB, Arabic) — each is pinned and checked against its sha256. Nothing downloads a voice model except that request
 (not startup, a listener, a preset or a Test). Home Assistant lists every voice of a listener (in its language) and
 the one picked there wins. `POST /api/tts/sample` plays a fixed sentence; `POST /v1/audio/speech` speaks any text (up
-to 5000 characters) for OpenAI-style clients. The text to speak is never logged or stored. The first LFM3
-sentence after the model was idle waits for the worker to load it (up to `TTS_FIRST_BYTE_SEC`, 75 s); later audio
+to 5000 characters) for OpenAI-style clients. The text to speak is never logged or stored. The first sentence after a model was idle may wait for the companion to load it (up to `TTS_FIRST_BYTE_SEC`, 75 s); later audio
 must keep coming within `TTS_ENGINE_TIMEOUT_SEC` (20 s). The companion is capped at 2.5 GB RAM, 4 CPUs and 256
 processes (1.5 GB before Supertonic). **Arabic (Supertonic 3):** the companion can also load
 Supertonic 3 (`model: "supertonic"` on `/load`, `/unload`, `/synthesize`; no `model` still means Paradee) on the CPU:

@@ -19,7 +19,7 @@ import { LiveList } from "./Live";
 import { useRecorderCtxOptional } from "../lib/RecorderContext";
 import { liveBlocksEditing, useLiveState } from "../lib/liveSession";
 import { useLineEditor } from "./LineEdit";
-import { modelKeyOf, MODELS } from "../lib/models";
+import { fallbackNote, modelKeyOf, MODELS } from "../lib/models";
 import { quietChip } from "../lib/quiet";
 import { QuietChip } from "./Quiet";
 
@@ -69,6 +69,34 @@ function JobHeader({ job, children }: { job: JobDetail; children?: React.ReactNo
       {qchip && <div className="qline"><QuietChip chip={qchip} /></div>}
       <div className="right">{children}</div>
     </div>
+  );
+}
+
+/**
+ * P11 (#57b + #57g + owner Q2): one neutral strip between the job header and the tabs — why the model in the meta
+ * line is not the one asked for, and that Parakeet skipped the Dictionary. Not a warning: nothing went wrong.
+ */
+export function ModelNotes({ job }: { job: Job }) {
+  const fb = fallbackNote(job);
+  const skipped = job.vocab_skipped === "parakeet_no_prompt";
+  if (!fb && !skipped) return null;
+  return (
+    <>
+      {fb && (
+        <div className="p57-strip" role="note">
+          <Icon name="alert" />
+          <span>
+            <b>{fb.asked}</b> <span className="p57-sep">·</span> {fb.why} <span className="p57-sep">·</span> {fb.ran}
+          </span>
+        </div>
+      )}
+      {skipped && (
+        <div className="p57-strip" role="note">
+          <Icon name="alert" />
+          <span><b>Dictionary not used</b> — {MODELS["parakeet-v2"].label} can't take a word list.</span>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -721,6 +749,7 @@ function DoneCard({
           <RerunButton job={job} />
           <UploadAnother onNew={onNew} />
         </JobHeader>
+        <ModelNotes job={job} />
         {tabs}
         {JOB_TABS.map((id) => (
           <div key={id} className="jpanel" role="tabpanel" id={`jpanel-${id}`} aria-labelledby={`jtab-${id}`} tabIndex={0} hidden={id !== tab}>
@@ -735,6 +764,7 @@ function DoneCard({
         <RerunButton job={job} />
         <UploadAnother onNew={onNew} />
       </JobHeader>
+      <ModelNotes job={job} />
       {transcript}
     </section>
   );

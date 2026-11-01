@@ -1,7 +1,7 @@
 /**
  * #60b (MU56, approved 2026-10-30): System → Machines & models → Worker → Models → **Voices · text-to-speech**.
- * One row per voice model from `GET /api/tts/models` (Paradee and, Supertonic S3, Supertonic 3 for Arabic on this
- * machine's processor; LFM3-Audio, English only now, on the CUDA worker):
+ * One row per voice model from `GET /api/tts/models` (Paradee for English and Supertonic 3 for Arabic, both on this
+ * machine's processor; Supertonic S5: LFM3-Audio is retired and a stale `lfm3` row is never listed):
  * download (pinned revision + sha256 checked by the app), progress + Cancel, a failed checksum, Remove. Removing a
  * model an **enabled** listener uses asks first ("This will stop Speak EN.", owner 30 Oct) and then sends `force=1`.
  */
@@ -14,10 +14,9 @@ import { diskSize as size, errInfo, languagesTag, voicesFor, voiceShort } from "
 const SPEED: Record<string, string> = {
   paradee: "CPU · ~14× realtime (Pi 5) · no GPU memory",
   supertonic: "this machine's processor · about 1 s for a short sentence · no GPU memory",
-  lfm3: "GPU · about 3.3 GB of GPU memory while speaking",
 };
 
-/** Only the voices of the languages the model speaks (Supertonic S3: LFM3-Audio's old Arabic voices are not listed). */
+/** Only the voices of the languages the model speaks. */
 const rowVoices = (m: VoiceModelRow) => [...new Set(m.languages.flatMap((l) => voicesFor(m, l)))];
 
 function voicesLine(m: VoiceModelRow) {
@@ -120,7 +119,7 @@ function VoiceRow({ m, onChange, anyDownloading }: { m: VoiceModelRow; onChange:
     status = (
       <span className="wsdot off" title={m.reason ?? undefined}>
         <span className="dot" />
-        {m.reason === "host_offline" ? "worker offline" : m.engine === "lfm3" ? "needs the Linux GPU worker" : "not available here"}
+        {m.reason === "host_offline" ? "worker offline" : "not available here"}
       </span>
     );
   } else {
@@ -144,7 +143,6 @@ function VoiceRow({ m, onChange, anyDownloading }: { m: VoiceModelRow; onChange:
       <span className="msz">{size(m.size_bytes)}</span>
       <span className="mspd">
         {SPEED[m.engine] ?? (m.runs_on === "gpu" ? "GPU" : "CPU")}
-        {m.host && m.engine === "lfm3" ? ` · ${m.host}` : ""}
         <small className="tts-lic">{[m.label, m.licence, rev ? `rev ${rev}` : null].filter(Boolean).join(" · ")}</small>
       </span>
       <span className="mst">{status}</span>
@@ -209,7 +207,7 @@ export function VoiceModelsGroup() {
         <span className="fold">Paradee (English) and Supertonic 3 (Arabic) run inside the app on this machine's processor</span>
       </div>
       <ul className="mlist" aria-labelledby="tts-vh">
-        {data.map((m) => <VoiceRow key={m.id} m={m} onChange={() => void load()} anyDownloading={downloading} />)}
+        {data.filter((m) => m.engine !== "lfm3").map((m) => <VoiceRow key={m.id} m={m} onChange={() => void load()} anyDownloading={downloading} />)}
       </ul>
       <p className="mnote">Checked against the pinned file after every download. Used by Speak listeners (System → Connections) and the API.</p>
     </div>

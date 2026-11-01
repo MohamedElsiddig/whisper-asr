@@ -58,8 +58,7 @@ async def test_models_list(tts_settings):
                                                                          "Apache-2.0")
     assert p["engine_state"] == {"ready": False, "reason": "model_missing"}
     assert [v["name"] for v in p["voices"]] == ["af_heart", "am_puck", "bm_fable", "bf_isabella"]
-    lf = by["lfm3-audio-2b-q8"]
-    assert (lf["state"], lf["reason"], lf["runs_on"]) == ("unavailable", "not_supported", "gpu")
+    assert set(by) == {"paradee-8m-v1.2", "supertonic-3"}                 # S5: no LFM3 row
 
 
 async def test_download_then_delete_in_use_then_force(tts_settings, monkeypatch):
@@ -90,8 +89,7 @@ async def test_download_then_delete_in_use_then_force(tts_settings, monkeypatch)
 async def test_download_refusals(tts_settings):
     async with tts_app(tts_settings) as h:
         assert (await h.client.post("/api/tts/models/nope/download")).status_code == 404
-        r = await h.client.post("/api/tts/models/lfm3-audio-2b-q8/download")
-        assert r.status_code == 409 and r.json()["code"] == "not_supported"
+        assert (await h.client.post("/api/tts/models/lfm3-audio-2b-q8/download")).status_code == 404   # retired (S5)
         r = await h.client.post("/api/tts/models/paradee-8m-v1.2/download/cancel")
         assert r.status_code == 409 and r.json()["code"] == "not_downloading"
         r = await h.client.post("/api/tts/models/paradee-8m-v1.2/download", headers={"Origin": "http://evil.example"})
@@ -116,7 +114,7 @@ async def test_sample_is_a_wav_and_cached(tts_settings, monkeypatch):
 
 @pytest.mark.parametrize("body,status,code", [({"model": "paradee", "voice": "alloy"}, 422, "unknown_voice"),
                                               ({"model": "nope"}, 404, "not_found"),
-                                              ({"model": "lfm3"}, 409, "not_supported")])
+                                              ({"model": "lfm3"}, 404, "not_found")])
 async def test_sample_refusals(tts_settings, body, status, code):
     async with tts_app(tts_settings) as h:
         r = await h.client.post("/api/tts/sample", json=body)
@@ -165,7 +163,8 @@ async def test_speech_wav_and_pcm(tts_settings):
     ({"model": "tts-1", "input": "hi"}, 404, "model_not_found"),
     ({"model": "paradee", "input": "hi", "response_format": "mp3"}, 400, "unsupported_format"),
     ({"model": "paradee", "input": "   "}, 400, "empty_input"),
-    ({"model": "lfm3", "input": "مرحبا"}, 409, "not_supported")])
+    ({"model": "lfm3", "input": "مرحبا"}, 404, "model_not_found"),
+    ({"model": "lfm3-audio-2b-q8", "input": "hi"}, 404, "model_not_found")])
 async def test_speech_refusals(tts_settings, body, status, code):
     async with tts_app(tts_settings) as h:
         r = await h.client.post("/v1/audio/speech", json=body)

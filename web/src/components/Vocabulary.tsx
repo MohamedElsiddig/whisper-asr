@@ -3,6 +3,7 @@ import { api, urls } from "../api/client";
 import type { VocabularyTerm } from "../api/types";
 import { Icon } from "./Icons";
 import { Suggestions, type AddedSuggestions } from "./Suggestions";
+import { isOffered, PARAKEET, useWorkerModels } from "../lib/models";
 import {
   VOCAB_BUDGET,
   normalizeVocabulary,
@@ -179,6 +180,7 @@ export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
   }
 
   const ready = status === "ready";
+  const pkOffered = isOffered(useWorkerModels(), PARAKEET);
   const q = filter.trim().toLowerCase();
   const matched = q ? terms.filter((t) => t.term.toLowerCase().includes(q)) : terms;
   const shown = cutOnly ? matched.filter((t) => omitted.has(String(t.id))) : matched;
@@ -500,7 +502,11 @@ export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
       {ready && (
         <div className="hint top voc-foot">
           {on ? (
-            <>Sent with every final transcript and the next Live session. API clients on <code>/v1</code> keep their own prompt.</>
+            <>
+              Sent with every final transcript and the next Live session. API clients on <code>/v1</code> keep their own prompt.
+              {/* #57g: LFM3-Audio's clause is left out until it is a console engine (it isn't offered yet). */}
+              {pkOffered && <span className="p57-dnote">Whisper models use these words. Parakeet v2 can't take a word list.</span>}
+            </>
           ) : (
             "Vocabulary is off in Settings — saved terms are kept but not sent."
           )}

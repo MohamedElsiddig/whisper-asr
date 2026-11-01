@@ -12,7 +12,7 @@ from wyoming.tts import Synthesize
 
 from test_wyoming_listeners import TEST_FROM, db, manager_for, store, store_for  # noqa: F401 - fixtures
 from test_wyoming_server import FakeEngine, describe, quiet_disconnect
-from tts_fakes import SENTINEL, Companion, FakeTts, fake_lfm3, fake_supertonic, tts_app
+from tts_fakes import SENTINEL, Companion, FakeTts, fake_supertonic, tts_app
 from whisper_app.tts import SAMPLE
 from whisper_app.wyoming_listeners import PRESETS, TTS_CATALOG, ListenerInvalid
 from whisper_app.wyoming_tts import TtsListenerServer
@@ -30,17 +30,14 @@ def test_tts_defaults_from_the_engine(store):
     assert (en["language"], en["model"], en["voice"]) == ("en", "paradee-8m-v1.2", "af_heart")
     ar = store.create(tts_body(name="Speak AR", port=TEST_FROM + 6, engine="supertonic"))
     assert (ar["language"], ar["model"], ar["voice"]) == ("ar", "supertonic-3", "ar_female")
-    lf = store.create(tts_body(name="Speak EN LFM3", port=TEST_FROM + 7, engine="lfm3"))      # English only now
-    assert (lf["language"], lf["model"], lf["voice"]) == ("en", "lfm3-audio-2b-q8", "en_female")
 
 
 @pytest.mark.parametrize("change,code,field", [
-    ({"voice": "ar_female"}, "bad_voice", "voice"),                  # an LFM3 voice on Paradee
+    ({"voice": "ar_female"}, "bad_voice", "voice"),                  # a Supertonic voice on Paradee
     ({"voice": "alloy"}, "bad_voice", "voice"),
     ({"model": "lfm3-audio-2b-q8"}, "bad_model", "model"),
-    ({"engine": "lfm3", "language": "fr"}, "bad_language", "language"),
-    ({"engine": "lfm3", "language": "en", "voice": "ar_male"}, "bad_voice", "voice"),   # LFM3 has no Arabic voice
-    ({"engine": "lfm3", "language": "ar"}, "bad_language", "language"),                 # Supertonic S3
+    ({"engine": "lfm3"}, "bad_engine", "engine"),                                       # retired (S5)
+    ({"engine": "lfm3", "language": "en", "voice": "en_female"}, "bad_engine", "engine"),
     ({"engine": "supertonic", "language": "en"}, "bad_language", "language"),
     ({"engine": "supertonic", "language": "ar", "voice": "ar_male"}, "bad_voice", "voice"),  # female only
     ({"engine": "supertonic", "language": "ar", "model": "lfm3-audio-2b-q8"}, "bad_model", "model"),
@@ -66,8 +63,6 @@ def test_switching_engine_resets_model_and_voice(store):
     row = store.create(tts_body(voice="bm_fable"))
     out = store.update(row["id"], {"engine": "supertonic", "language": "ar"})
     assert (out["model"], out["voice"]) == ("supertonic-3", "ar_female")
-    out = store.update(row["id"], {"engine": "lfm3", "language": "en"})
-    assert (out["model"], out["voice"]) == ("lfm3-audio-2b-q8", "en_female")
     out = store.update(row["id"], {"engine": "paradee", "language": "en", "voice": "am_puck"})
     assert (out["model"], out["voice"]) == ("paradee-8m-v1.2", "am_puck")
     assert store.update(row["id"], {"name": "Speak Kitchen"})["model"] == "paradee-8m-v1.2"
@@ -86,11 +81,10 @@ def test_presets_carry_the_models():
 
 
 # ---------------------------------------------------------------- manager
-def engines(paradee=None, lfm3=None, supertonic=None):
+def engines(paradee=None, supertonic=None):
     stt = FakeEngine()
-    return {("stt", "whisper"): lambda _c: stt, ("tts", "paradee"): lambda _c: paradee or FakeTts(),
-            ("tts", "supertonic"): lambda _c: supertonic or fake_supertonic(),
-            ("tts", "lfm3"): lambda _c: lfm3 or fake_lfm3()}
+    return {("stt", "whisper"): lambda _c: stt, ("stt", "parakeet"): lambda _c: stt, ("tts", "paradee"): lambda _c: paradee or FakeTts(),
+            ("tts", "supertonic"): lambda _c: supertonic or fake_supertonic()}
 
 
 async def test_manager_serves_tts_rows_with_the_tts_server(manager_for, db):
@@ -105,8 +99,7 @@ async def test_manager_serves_tts_rows_with_the_tts_server(manager_for, db):
     info = await describe(TEST_FROM + 6)
     assert info.tts[0].name == "Speak AR" and [v.name for v in info.tts[0].voices] == ["ar_female"]
     assert {p["key"]: p["available"] for p in m.presets()} == {"assist_en": True, "assist_ar": True,
-                                                                "speak_en": True, "speak_en_lfm3": True,
-                                                                "speak_ar": True}
+                                                                "speak_en": True, "speak_ar": True}
 
 
 async def test_absent_model_keeps_listening_and_says_why(manager_for, db):
@@ -146,8 +139,8 @@ async def test_tts_self_test(manager_for, db):
 
 async def test_tts_self_test_reports_the_engine_error(manager_for, db):
     st = store_for(db)
-    row = st.create(tts_body(name="Speak AR", engine="lfm3"))
-    m = await manager_for(engines=engines(lfm3=fake_lfm3(fail="no_vram")))
+    row = st.create(tts_body(name="Speak AR", port=TEST_FROM + 6, engine="supertonic"))
+    m = await manager_for(engines=engines(supertonic=fake_supertonic(fail="no_vram")))
     out = await m.self_test(row["id"])
     assert out["ok"] is False and out["error"] == "no_vram" and out["audio_url"] is None
     assert m.test_wav(row["id"]) is None
@@ -192,6 +185,6 @@ async def test_api_test_engine_states_and_no_text_anywhere(wy_settings, caplog):
                                      "first_audio_ms", "engine", "outcome"}
     tts = body["engines"]["tts"]
     assert tts["paradee"] == {"available": True, "model_present": False, "companion_up": True, "loaded": True}
-    assert tts["lfm3"]["available"] is False and tts["lfm3"]["reason"] == "not_supported"
+    assert "lfm3" not in tts and set(tts) == {"paradee", "supertonic"}
     for text in (ov.text, one.text, models.text, json.dumps(lst["recent"]), caplog.text):
         assert SENTINEL not in text and "zebra" not in text

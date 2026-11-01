@@ -1,14 +1,12 @@
 """Voice (text-to-speech) models: the pinned registry, the app-side downloader and the rows the console shows
-(P10 stage MT, decisions #60b + the owner's 30 Oct LFM3 note: every model is downloadable by the system).
+(P10 stage MT, decisions #60b: every model is downloadable by the system).
 
 paradee-8m-v1.2   runs in the app's companion container (CPU). The app downloads the two pinned files from Hugging
                   Face into the `tts-models` volume (/tts-models), checks size + sha256 while writing, writes the
                   verified marker last, then asks the companion to `/load` them.
 supertonic-3      runs in the same companion (CPU): Arabic, 18 pinned files (401 MB) from Supertone/supertonic-3, the same
                   downloader and marker (Supertonic S3). The companion's `/load`, `/unload` take `model: "supertonic"`.
-lfm3-audio-2b-q8  runs on a CUDA worker (GPU); English voices only since Supertonic S3 (Arabic moved to Supertonic). Download, cancel and delete
-                  are the worker's own `/tts/*` routes, proxied through its worker client; a worker without them
-                  (the Mac's native one, an old CUDA image) is `not_supported` ("update the worker").
+LFM3-Audio is retired from the app (Supertonic S5, owner Q1 = B): there is no registry row and no worker path.
 
 `used_by` = the text-to-speech listeners whose model is the row's id. Never logs spoken text (there is none here).
 
@@ -31,7 +29,6 @@ import httpx
 from .tts import SAMPLE
 from .tts_paradee import MODEL_ID as PARADEE_ID
 from .tts_supertonic import MODEL_ID as SUPERTONIC_ID
-from .worker_client import WorkerAuthError, WorkerBusy, WorkerError, WorkerOffline, WorkerTtsError
 
 log = logging.getLogger(__name__)
 
@@ -40,11 +37,6 @@ MARKER = ".verified"
 CHECKSUM_FAILED = "Download failed — the file didn't match its checksum."
 UNREACHABLE = "Download failed — Hugging Face could not be reached."
 WRITE_FAILED = "Download failed — the file could not be written."
-WORKER_TOO_OLD = "This worker has no text-to-speech — update the worker."
-# The CUDA worker's download states are `idle | running | done | failed | cancelled` (BUG-4: it never says
-# "downloading"); "downloading" stays accepted for a worker that might.
-WORKER_DL_RUNNING = frozenset({"running", "downloading"})
-LFM3_ID = "lfm3-audio-2b-q8"
 CHUNK = 1 << 16
 
 
@@ -62,7 +54,7 @@ class VoiceModel:
     label: str
     languages: tuple[str, ...]
     runs_on: str                    # cpu | gpu
-    location: str                   # app | worker
+    location: str                   # app
     licence: str
     licence_url: str
     repo: str
@@ -84,10 +76,6 @@ REGISTRY: dict[str, VoiceModel] = {
         files=(VoiceFile("onnx/paradee_int8.onnx", 8462119,
                          "a6989796692ac173597e15d405c971989202d5c73cfad65f22e90bd7b6c97da1"),
                VoiceFile("config.json", 1827, "002535cf8dd08a434cdddb13372da8a7b4844152bdf9b5b4e7342e12ec30bcfb"))),
-    LFM3_ID: VoiceModel(
-        id=LFM3_ID, engine="lfm3", label="LFM3-Audio 2B", languages=("en",), runs_on="gpu", location="worker",
-        licence="LFM Open License v1.0", licence_url="https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF",
-        repo="LiquidAI/LFM3-Audio-2B-GGUF", revision="02355c1a141e464a064f2ab2c276638dbcb7f38a", vram_mb=3300),
     SUPERTONIC_ID: VoiceModel(
         id=SUPERTONIC_ID, engine="supertonic", label="Supertonic 3", languages=("ar",), runs_on="cpu", location="app",
         licence="OpenRAIL-M", licence_url="https://huggingface.co/Supertone/supertonic-3",
@@ -342,10 +330,10 @@ class VoiceDownloader:
 class VoiceModels:
     """Rows + actions for GET/POST/DELETE /api/tts/models. `manager` (WyomingManager) is set by Services."""
 
-    def __init__(self, root: str, *, paradee, pool, listeners, lfm3_factory, supertonic, transport=None,
+    def __init__(self, root: str, *, paradee, listeners, supertonic, transport=None,
                  hf_base: str = HF_BASE):
         self.root = root
-        self.paradee, self.pool, self.listeners, self.lfm3_factory = paradee, pool, listeners, lfm3_factory
+        self.paradee, self.listeners = paradee, listeners
         self.supertonic = supertonic                  # the same companion as Paradee; Services owns and closes it
         self.manager = None
         self.downloader = VoiceDownloader(root, transport=transport, base_url=hf_base,
@@ -371,8 +359,7 @@ class VoiceModels:
         return self.supertonic if model.engine == "supertonic" else self.paradee
 
     async def _verified(self, model: VoiceModel) -> None:
-        if model.location == "app":
-            await self._companion_engine(model).load()
+        await self._companion_engine(model).load()
 
     async def start(self) -> None:
         await asyncio.to_thread(self.downloader.sweep)
@@ -397,35 +384,6 @@ class VoiceModels:
                 out.append({"id": r["id"], "name": r["name"], "enabled": r["enabled"]})
         return out
 
-    async def _worker(self) -> tuple[dict, object]:
-        """The CUDA worker that hosts LFM3: an LFM3 listener's own worker first, else the first worker whose
-        `/health` says it has text-to-speech. VoiceError 409 not_supported / 503 host_offline otherwise."""
-        wid = next((r["worker_id"] for r in self.listeners.rows()
-                    if r["type"] == "tts" and r["engine"] == "lfm3" and r.get("worker_id")), None)
-        rows = [self.pool.store.row(wid)] if wid else self.pool.store.rows()
-        unsupported = False
-        for row in rows:
-            if row is None or not row["enabled"]:
-                continue
-            client = self.pool.client(row)
-            if not hasattr(client, "tts_status"):
-                unsupported = True
-                continue
-            try:
-                block = await client.tts_status()
-            except WorkerTtsError as e:
-                unsupported = unsupported or e.code == "not_supported"
-                continue
-            except WorkerError as e:
-                log.info("tts: worker %s status unavailable (%s)", row["name"], type(e).__name__)
-                continue
-            if isinstance(block, dict) and block.get("supported") is True:
-                return row, client
-            unsupported = True
-        if unsupported:
-            raise VoiceError(409, "not_supported", WORKER_TOO_OLD)
-        raise VoiceError(503, "host_offline", "No worker with text-to-speech is reachable.")
-
     # --- rows ---
     async def rows(self) -> list[dict]:
         return [await self.row(mid) for mid in REGISTRY]
@@ -433,103 +391,44 @@ class VoiceModels:
     def _base(self, m: VoiceModel) -> dict:
         voices = self._voices(m)
         return {"id": m.id, "engine": m.engine, "label": m.label, "languages": list(m.languages),
-                "runs_on": m.runs_on, "host": "app" if m.location == "app" else None, "size_bytes": m.total or None,
+                "runs_on": m.runs_on, "host": "app", "size_bytes": m.total or None,
                 "vram_mb": m.vram_mb, "licence": m.licence, "licence_url": m.licence_url, "repo": m.repo,
                 "revision": m.revision, "voices": voices, "state": "absent", "reason": None,
                 "download": None, "used_by": self.used_by(m.id), "engine_state": {"ready": False, "reason": None}}
 
     def _voices(self, m: VoiceModel) -> list[dict]:
-        engine = self._companion_engine(m) if m.location == "app" else self.lfm3_factory(None)
+        engine = self._companion_engine(m)
         return [{"name": v.name, "label": v.description, "description": v.description,
                  "languages": list(v.languages), "default": v.default} for v in engine.voices()]
 
     async def row(self, model_id: str) -> dict:
         m = self.model(model_id)
         out = self._base(m)
-        if m.location == "app":
-            dl = self.downloader.state if self.downloader.state["model_id"] == m.id else None
-            out["download"] = dict(dl) if dl else None
-            if dl and dl["status"] == "downloading":
-                out["state"] = "downloading"
-            elif self.downloader.present(m):
-                out["state"] = "present"
-            elif dl and dl["status"] == "failed":
-                out["state"], out["reason"] = "failed", dl["error"]
-            ready, reason = await self._companion_engine(m).state()
-            out["engine_state"] = {"ready": ready, "reason": reason}
-            return out
-        try:
-            row, client = await self._worker()
-            info = await client.tts_models()
-        except VoiceError as e:
-            out["state"], out["reason"] = "unavailable", e.code
-            out["engine_state"] = {"ready": False, "reason": "not_supported" if e.code == "not_supported"
-                                   else "offline"}
-            return out
-        except WorkerError as e:
-            out["state"], out["reason"] = "unavailable", "host_offline"
-            out["engine_state"] = {"ready": False, "reason": "offline"}
-            log.info("tts: worker models unavailable (%s)", type(e).__name__)
-            return out
-        out["host"] = row["name"]
-        wm = next((x for x in info.get("models") or [] if isinstance(x, dict) and x.get("id") == m.id), {})
-        out["size_bytes"] = wm.get("size_bytes") or out["size_bytes"]
-        out["vram_mb"] = wm.get("vram_mb") or m.vram_mb
-        dl = info.get("download") if isinstance(info.get("download"), dict) else None
-        if dl and dl.get("model_id") not in (None, m.id):
-            dl = None
-        out["download"] = {k: (dl or {}).get(k) for k in ("status", "bytes", "total", "error", "started_at",
-                                                           "finished_at")} if dl else None
-        st = dl.get("status") if dl else None
-        if isinstance(st, str) and st in WORKER_DL_RUNNING:       # a worker's odd status must not 500 the list
+        dl = self.downloader.state if self.downloader.state["model_id"] == m.id else None
+        out["download"] = dict(dl) if dl else None
+        if dl and dl["status"] == "downloading":
             out["state"] = "downloading"
-        elif wm.get("installed"):
+        elif self.downloader.present(m):
             out["state"] = "present"
-        elif dl and dl.get("status") == "failed":
-            out["state"], out["reason"] = "failed", dl.get("error")
-        out["loaded"] = bool(wm.get("loaded"))
-        ready, reason = await self.lfm3_factory(row["id"]).state()
+        elif dl and dl["status"] == "failed":
+            out["state"], out["reason"] = "failed", dl["error"]
+        ready, reason = await self._companion_engine(m).state()
         out["engine_state"] = {"ready": ready, "reason": reason}
         return out
 
     # --- actions ---
     async def download(self, model_id: str) -> tuple[int, dict]:
         m = self.model(model_id)
-        if m.location == "app":
-            if self.downloader.present(m) and not self.downloader.running:
-                return 200, await self.row(m.id)
-            self.downloader.start(m)
-            return 202, await self.row(m.id)
-        _row, client = await self._worker()
-        try:
-            out = await client.tts_download(m.id)
-        except WorkerTtsError as e:
-            raise self._worker_refusal(e) from None
-        except WorkerBusy:
-            raise VoiceError(409, "busy", "The worker is busy with another download.") from None
-        except (WorkerOffline, WorkerAuthError):
-            raise VoiceError(503, "host_offline", "The worker could not be reached.") from None
-        dl = out.get("download") if isinstance(out, dict) else None
-        if isinstance(dl, dict) and dl.get("status") == "done":       # the worker's 200: already installed
+        if self.downloader.present(m) and not self.downloader.running:
             return 200, await self.row(m.id)
+        self.downloader.start(m)
         return 202, await self.row(m.id)
 
     async def cancel(self, model_id: str) -> dict:
         m = self.model(model_id)
-        if m.location == "app":
-            if self.downloader.state["model_id"] != m.id:
-                raise VoiceError(409, "not_downloading", "Nothing is downloading.")
-            await self.downloader.cancel()
-            return await self.row(m.id)
-        _row, client = await self._worker()
-        try:
-            await client.tts_cancel_download()
-        except WorkerTtsError as e:
-            if e.code == "not_running":                          # the worker's 409: nothing to cancel
-                raise VoiceError(409, "not_downloading", "Nothing is downloading.") from None
-            raise self._worker_refusal(e) from None
-        except (WorkerOffline, WorkerAuthError):
-            raise VoiceError(503, "host_offline", "The worker could not be reached.") from None
+        if self.downloader.state["model_id"] != m.id:
+            raise VoiceError(409, "not_downloading", "Nothing is downloading.")
+        await self.downloader.cancel()
         return await self.row(m.id)
 
     async def delete(self, model_id: str, force: bool = False) -> dict:
@@ -539,10 +438,8 @@ class VoiceModels:
             names = " and ".join(u["name"] for u in using)
             raise VoiceError(409, "model_in_use", f"This will stop {names}.",
                              listeners=[{"id": u["id"], "name": u["name"]} for u in using])
-        if m.location == "app" and self.downloader.running and self.downloader.state["model_id"] == m.id:
+        if self.downloader.running and self.downloader.state["model_id"] == m.id:
             raise VoiceError(409, "downloading", "Cancel the download first.")
-        # the worker first: an unreachable worker must not leave the listeners stopped with nothing removed
-        client = (await self._worker())[1] if m.location == "worker" else None
         stopped = []
         for u in using:
             self.listeners.set_enabled(u["id"], False)
@@ -550,34 +447,19 @@ class VoiceModels:
                 await self.manager.apply(u["id"])
             stopped.append({"id": u["id"], "name": u["name"]})
             log.info("tts: listener %s stopped and disabled to remove %s", u["id"], m.id)
-        if m.location == "app":
-            await self._companion_engine(m).unload()      # the companion's /unload {model}
-            try:
-                removed = await asyncio.to_thread(self.downloader.delete, m)
-            except OSError as e:                       # a file that can't be removed: nothing stays stopped
-                log.warning("tts: could not remove %s (%s)", m.id, type(e).__name__)
-                await self._restart(stopped, m.id)
-                raise VoiceError(500, "write_failed", "The voice model could not be removed.") from None
-            if self.downloader.state["model_id"] == m.id and not self.downloader.running:
-                self.downloader.state.update(status="idle", error=None)
-            return {"removed": removed, "stopped": stopped}
+        await self._companion_engine(m).unload()      # the companion's /unload {model}
         try:
-            await client.tts_delete(m.id, unload=True)
-        except WorkerTtsError as e:
-            if e.code == "not_found":
-                return {"removed": False, "stopped": stopped}
+            removed = await asyncio.to_thread(self.downloader.delete, m)
+        except OSError as e:                       # a file that can't be removed: nothing stays stopped
+            log.warning("tts: could not remove %s (%s)", m.id, type(e).__name__)
             await self._restart(stopped, m.id)
-            raise self._worker_refusal(e) from None
-        except WorkerBusy:
-            await self._restart(stopped, m.id)
-            raise VoiceError(409, "busy", "The worker is speaking; try again in a moment.") from None
-        except (WorkerOffline, WorkerAuthError):
-            await self._restart(stopped, m.id)
-            raise VoiceError(503, "host_offline", "The worker could not be reached.") from None
-        return {"removed": True, "stopped": stopped}
+            raise VoiceError(500, "write_failed", "The voice model could not be removed.") from None
+        if self.downloader.state["model_id"] == m.id and not self.downloader.running:
+            self.downloader.state.update(status="idle", error=None)
+        return {"removed": removed, "stopped": stopped}
 
     async def _restart(self, stopped: list[dict], model_id: str) -> None:
-        """The worker refused the removal after force stopped these listeners: put them back as they were
+        """The removal failed after force stopped these listeners: put them back as they were
         (all were enabled — only enabled listeners are stopped)."""
         for u in stopped:
             try:
@@ -589,39 +471,12 @@ class VoiceModels:
                 continue
             log.info("tts: listener %s re-enabled (%s was not removed)", u["id"], model_id)
 
-    @staticmethod
-    def _worker_refusal(e: WorkerTtsError) -> VoiceError:
-        if e.code == "not_supported":
-            return VoiceError(409, "not_supported", WORKER_TOO_OLD)
-        if e.code == "refused":
-            return VoiceError(409, "refused", "This worker's GPU is too small for this model.")
-        if e.code in ("loaded", "downloading", "busy"):
-            return VoiceError(409, e.code, {"loaded": "The model is loaded on the worker.",
-                                            "downloading": "The model is downloading on the worker.",
-                                            "busy": "The worker is busy."}[e.code])
-        return VoiceError(502, "worker_error", "The worker refused the request.")
-
     # --- /api/wyoming engines.tts ---
     async def engines_state(self) -> dict:
         h = await self.paradee.health()
         paradee = {"available": True, "model_present": self.downloader.present(REGISTRY[PARADEE_ID]),
                    "companion_up": h is not None, "loaded": bool(h and h.get("loaded"))}
-        lfm3 = {"available": False, "worker_id": None, "model_present": False, "loaded": False,
-                "vram_mb": REGISTRY[LFM3_ID].vram_mb, "reason": None}
-        try:
-            row, client = await self._worker()
-            info = await client.tts_models()
-            wm = next((x for x in info.get("models") or [] if isinstance(x, dict) and x.get("id") == LFM3_ID), {})
-            lfm3.update(available=True, worker_id=row["id"], model_present=bool(wm.get("installed")),
-                        loaded=bool(wm.get("loaded")), vram_mb=wm.get("vram_mb") or lfm3["vram_mb"])
-            if not wm.get("installed"):
-                lfm3["reason"] = "model_missing"
-        except VoiceError as e:
-            lfm3["reason"] = "not_supported" if e.code == "not_supported" else "offline"
-        except WorkerError as e:
-            lfm3["reason"] = "offline"
-            log.info("tts: worker models unavailable (%s)", type(e).__name__)
-        return {"paradee": paradee, "supertonic": await self._supertonic_state(), "lfm3": lfm3}
+        return {"paradee": paradee, "supertonic": await self._supertonic_state()}
 
     async def _supertonic_state(self) -> dict:
         """`supported` is False for an old companion image (no `supertonic` block): the console says to update it."""
@@ -657,11 +512,10 @@ class SampleCache:
 
 
 def sample_text(model: VoiceModel, voice=None) -> str:
-    """The fixed sample sentence in the voice's language (DR-1: an LFM3 English voice speaks the English one), else
-    in the model's first language."""
+    """The fixed sample sentence in the voice's language else in the model's first language."""
     lang = voice.languages[0] if voice is not None and voice.languages else model.languages[0]
     return SAMPLE.get(lang, SAMPLE["en"])
 
 
 __all__ = ["REGISTRY", "ENGINE_MODEL", "VoiceModel", "VoiceFile", "VoiceDownloader", "VoiceModels", "VoiceError",
-           "SampleCache", "sample_text", "MARKER", "CHECKSUM_FAILED", "LFM3_ID", "SUPERTONIC_ID", "HF_BASE"]
+           "SampleCache", "sample_text", "MARKER", "CHECKSUM_FAILED", "SUPERTONIC_ID", "HF_BASE"]

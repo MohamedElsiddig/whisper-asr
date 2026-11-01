@@ -9,13 +9,13 @@
                                                   it; force=1 stops + disables them first -> {removed, stopped}
     POST   /api/tts/sample {model, voice}         audio/wav (24 kHz mono s16) of the fixed sentence in the voice's
                                                   language (the client never sends text); X-Audio-Sec, X-Gen-Ms
-    POST   /v1/audio/speech                       {model: paradee|supertonic|lfm3, input, voice, response_format: wav|pcm}
+    POST   /v1/audio/speech                       {model: paradee|supertonic, input, voice, response_format: wav|pcm}
            /openai/v1/audio/speech
 
 Behind the access password like every route; the console's writes refuse a cross-site browser (`check_origin`). The
 input text is never logged, stored or echoed (errors carry fixed sentences). Input that is not valid Unicode text
 (e.g. a lone surrogate) is 400 `invalid_input` before any engine call. The first part's first audio may take
-TTS_FIRST_BYTE_SEC (a cold LFM3 load), every next block TTS_ENGINE_TIMEOUT_SEC. A WAV answer (and the sample) stops
+TTS_FIRST_BYTE_SEC (a cold engine load), every next block TTS_ENGINE_TIMEOUT_SEC. A WAV answer (and the sample) stops
 between parts once the client has gone (nothing is sent back; logged as `outcome=client_gone`).
 """
 import logging
@@ -78,7 +78,7 @@ def _voice_error(e: VoiceError) -> JSONResponse:
 
 
 def _model_for(name: str):
-    """A registry id or an engine name ("paradee", "supertonic", "lfm3") -> the VoiceModel, or None."""
+    """A registry id or an engine name ("paradee", "supertonic") -> the VoiceModel, or None."""
     if name in REGISTRY:
         return REGISTRY[name]
     mid = ENGINE_MODEL.get(name)
@@ -86,9 +86,7 @@ def _model_for(name: str):
 
 
 def _engine(svc, model):
-    engines = {"paradee": lambda: svc.paradee, "supertonic": lambda: svc.supertonic,
-               "lfm3": lambda: svc.lfm3_factory(None)}
-    return engines[model.engine]()
+    return {"paradee": svc.paradee, "supertonic": svc.supertonic}[model.engine]
 
 
 class ClientGone(Exception):
@@ -202,7 +200,7 @@ def build_speech_router(prefix: str) -> APIRouter:
             return oai_error(401, "invalid API key", code="invalid_api_key")
         model = _model_for(body.model)
         if model is None:
-            return oai_error(404, "unknown model; use paradee, supertonic or lfm3", "model", "model_not_found")
+            return oai_error(404, "unknown model; use paradee or supertonic", "model", "model_not_found")
         if body.response_format not in ("wav", "pcm"):
             return oai_error(400, "response_format must be wav or pcm", "response_format", "unsupported_format")
         if not encodable(body.input):

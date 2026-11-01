@@ -1,13 +1,13 @@
 /**
  * #56d / #56e / #60a / #60c (MU56, approved): the inline Add / Edit listener form (`.wform`, like Workers → Edit).
- * Kind (speech-to-text | text-to-speech), name, port in the published range, language, engine (four cards with the
- * English-only guard) or the voice cards with Play, allowed addresses, Allow any, Dictionary and Keep in History.
+ * Kind (speech-to-text | text-to-speech), name, port in the published range, language, engine (three cards with the
+ * English-only guard; text-to-speech: one read-only engine line per language, #60a) or the voice cards with Play, allowed addresses, Allow any, Dictionary and Keep in History.
  * Writes are POST/PATCH /api/wyoming/listeners; a 422 lands on its field (docs/API-CONTRACT.md "Validation").
  */
 import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { VoiceInfo, VoiceModelRow, WorkerInfo, WyKind, WyListener, WyListenerBody, WyOverview } from "../api/types";
-import { diskSize, errInfo, freePort, gbOf, isIpOrCidr, isLan, languageDefault, nameError, portError, portHint, serverFieldError, ttsDefaultEngine, ttsEngineFor, TTS_ENGINE_LABEL, UTMOS, voiceAccent, voicesFor, voiceShort } from "../lib/wyoming";
+import { diskSize, errInfo, freePort, isIpOrCidr, isLan, isParakeetModel, languageDefault, nameError, PARAKEET_MODEL, parakeetCardWhy, portError, portHint, serverFieldError, ttsDefaultEngine, ttsEngineFor, TTS_ENGINE_LABEL, UTMOS, voiceAccent, voicesFor, voiceShort } from "../lib/wyoming";
 
 export interface FormSeed {
   type: WyKind;
@@ -16,12 +16,15 @@ export interface FormSeed {
   language: string;
   model?: string | null;
   voice?: string | null;
-  /** #65a: a preset's engine (`speak_en_lfm3` is English LFM3-Audio); without it the language default is used. */
+  /** #65a: a preset's engine; without it the language default is used (Supertonic S5: one engine per language). */
   engine?: string | null;
+  /** P11 S5 (#64j): a Parakeet preset's fallback (`assist_en`: turbo). */
+  fallback_model?: string | null;
 }
 
 /** W5: the backend accepts aliases; compare on one spelling. `null` stays null (the default model). */
-export const normModel = (m: string | null | undefined) => (m == null ? null : m === "large-v3-turbo" ? "turbo" : m === "large" ? "large-v3" : m);
+export const normModel = (m: string | null | undefined) =>
+  m == null ? null : m === "large-v3-turbo" ? "turbo" : m === "large" ? "large-v3" : isParakeetModel(m) ? PARAKEET_MODEL : m;
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -242,10 +245,16 @@ export function ListenerForm({
   // null to the Turbo card. A new listener starts on Turbo (what the card shows).
   const [model, setModel] = useState<string | null>(editing ? (editing.type === "stt" ? editing.model : null) : seed?.type === "stt" ? seed.model ?? "turbo" : "turbo");
   const shownModel = normModel(model) ?? "turbo";
+  // P11 S5 (#64j): Parakeet's fallback, turbo (recommended) or large-v3; there is no "no fallback".
+  const [fallback, setFallback] = useState<string>(() => {
+    const f = editing ? editing.fallback_model : seed?.fallback_model;
+    return f === "large-v3" ? "large-v3" : "turbo";
+  });
+  const [howOpen, setHowOpen] = useState(false);
   const [worker, setWorker] = useState<string>(editing?.worker_id ?? "");
   const [voice, setVoice] = useState<string | null>(init?.voice ?? null);
   // #65a: the text-to-speech engine comes from the listener or the preset, else the language default (en → Paradee).
-  // Supertonic S3: an engine that no longer speaks the language (an old LFM3-Audio Arabic row) opens on the default.
+  // Supertonic S3/S5: an engine that no longer speaks the language (or is retired) opens on the language default.
   const [ttsEngine, setTtsEngine] = useState<string>(() =>
     ttsEngineFor(editing ? (editing.type === "tts" ? editing.engine : null) : seed?.type === "tts" ? seed.engine : null, init?.language ?? "en"),
   );
@@ -269,22 +278,15 @@ export function ListenerForm({
   }, [focus]);
 
   const tts = kind === "tts";
-  const engine = tts ? ttsEngine : "whisper";
+  // W1 (P11 S5): a Parakeet listener is engine "parakeet" with model parakeet-v2 (else 422 bad_model).
+  const parakeet = !tts && shownModel === PARAKEET_MODEL;
+  const engine = tts ? ttsEngine : parakeet ? "parakeet" : "whisper";
   const rowOf = (e: string) => voices?.models.find((m) => m.engine === e) ?? null;
   const vrow = tts ? rowOf(engine) : null;
-  const lfmRow = rowOf("lfm3");
-  const lfmEng = ov.engines?.tts?.lfm3;
-  // #65a (owner Q1): where LFM3-Audio can't run (this Mac) its English card is greyed with the reason, not hidden.
-  const lfmOff = lfmEng?.available === false || lfmRow?.state === "unavailable";
   // #65b: only the chosen engine's voices that speak the listener's language; "default" = that language's default.
   const vlist = voicesFor(vrow, lang);
   const vdefault = languageDefault(vrow, lang);
   const chosenVoice = voice && vlist.some((v) => v.name === voice) ? voice : vdefault;
-  /** #65a/65e: the GPU worker LFM3-Audio runs on (the listener's own, else the one the overview names). */
-  const lfmWorkerId = (editing?.engine === "lfm3" ? editing.worker_id : null) ?? lfmEng?.worker_id ?? null;
-  const gpuName =
-    (lfmWorkerId ? workers.find((w) => w.id === lfmWorkerId)?.name : null) ?? (lfmRow?.host && lfmRow.host !== "app" ? lfmRow.host : null) ?? "the GPU worker";
-  const lfmGb = gbOf(lfmRow?.vram_mb ?? lfmEng?.vram_mb);
   const lanBind = isLan(ov.bind);
   // BUG-12: never offer a worker that can't run on this host (the builtin "This Mac" on Linux)
   const enabledWorkers = workers.filter((w) => w.enabled && w.available !== false);
@@ -299,8 +301,14 @@ export function ListenerForm({
       setTtsEngine(e);
       setVoice(languageDefault(rowOf(e), l));
     } else setVoice(null);
-    // 56e: Arabic → Large-v3 (best for Arabic); English-only engines are never selectable for Arabic.
-    if (!tts && !editing) setModel(l === "ar" ? "large-v3" : "turbo");
+    // 56e: Arabic → Large-v3 (best for Arabic); English-only engines are never selectable for Arabic, so an edited
+    // Parakeet listener moves to Large-v3 too.
+    // Review S3: a new listener back on English gets its seed again (the English preset is Parakeet + its fallback).
+    if (!tts && (!editing || (l !== "en" && shownModel === PARAKEET_MODEL))) {
+      const seedPk = !editing && l === "en" && seed?.type === "stt" && isParakeetModel(seed.model);
+      setModel(l === "ar" ? "large-v3" : seedPk ? PARAKEET_MODEL : "turbo");
+      if (seedPk) setFallback(seed?.fallback_model === "large-v3" ? "large-v3" : "turbo");
+    }
   };
   const setKindTo = (k: WyKind) => {
     setKind(k);
@@ -309,14 +317,6 @@ export function ListenerForm({
     if (k === "tts") setTtsEngine(ttsDefaultEngine(lang));
     if (!editing && !name.trim()) setName("");
     if (!editing && !port.trim()) setPort(String(freePort(ctx)));
-  };
-
-  /** #65a/65b: another engine → its default voice for the language. */
-  const setEngineTo = (e: string) => {
-    if (e === ttsEngine) return;
-    setTtsEngine(e);
-    setVoice(languageDefault(rowOf(e), lang));
-    setErrs((x) => ({ ...x, voice: undefined, form: undefined }));
   };
 
   const addAllow = () => {
@@ -348,7 +348,9 @@ export function ListenerForm({
       allow: pendingAllow,
       allow_any: any,
       // #65b: a voice the engine can't speak in this language is never sent (it would be 422 bad_voice).
-      ...(tts ? { voice: voice != null && vrow && !vlist.some((v) => v.name === voice) ? vdefault : voice } : { model, worker_id: worker || null, vocabulary: vocab, keep_in_history: hist }),
+      ...(tts
+        ? { voice: voice != null && vrow && !vlist.some((v) => v.name === voice) ? vdefault : voice }
+        : { model, ...(parakeet ? { fallback_model: fallback } : {}), worker_id: worker || null, vocabulary: vocab, keep_in_history: hist }),
     };
     let body: WyListenerBody = full;
     if (editing) {
@@ -359,6 +361,11 @@ export function ListenerForm({
       }
       // W5: aliases ("large-v3-turbo" = "turbo") and an untouched null default are not a change.
       if ("model" in body && normModel(editing.model) === normModel(model)) delete body.model;
+      // P11 S5: whisper <-> parakeet always sends the engine with its model and fallback (the API resets both otherwise).
+      if (!tts && body.engine !== undefined) {
+        body.model = model;
+        body.fallback_model = parakeet ? fallback : null;
+      }
       // #65a: a new engine or language is always sent with its engine and an explicit voice.
       if (tts && (body.engine !== undefined || body.language !== undefined)) {
         body.engine = engine;
@@ -409,31 +416,32 @@ export function ListenerForm({
   const eid = (k: string) => `${uid}-${k}-e`;
   const en1 = <span className="tag ha-en">English only</span>;
   const ar = lang === "ar";
-  const engineCard = ({ id, label, d, tags, off, offWhy }: { id: string; label: string; d: string; tags?: React.ReactNode; off?: boolean; offWhy?: string }) => {
+  const engineCard = ({ id, label, d, tags, off, offWhy, amb }: { id: string; label: string; d: string; tags?: React.ReactNode; off?: boolean; offWhy?: string; amb?: boolean }) => {
     const on = !off && shownModel === id;
     return (
       <label key={id} className={`${on ? "on" : ""}${off ? " off" : ""}`}>
         <input type="radio" name={`${uid}-eng`} checked={on} disabled={off} onChange={() => setModel(id)} />
         <b>{label}{tags}</b>
-        <span className="ha-d">{off ? offWhy : d}</span>
+        <span className={`ha-d${amb && !off ? " amb" : ""}`}>{off ? offWhy : d}</span>
       </label>
     );
   };
-  // #65a: a GPU engine shows the GPU memory it uses (vram_mb), never its disk size.
-  const sizeMb = vrow?.runs_on !== "gpu" && vrow?.size_bytes ? diskSize(vrow.size_bytes) : null;
+  const workerLabel = (() => {
+    const w = worker ? workers.find((x) => x.id === worker) : workers.find((x) => x.is_default);
+    return w?.name ?? "the worker";
+  })();
+  // #64m: while editing a Parakeet listener that can't answer, its card says why in amber (it stays selectable).
+  const pkWhy = editing?.engine === "parakeet" && editing.engine_state && !editing.engine_state.ready && (editing.worker_id ?? "") === worker ? parakeetCardWhy(editing.engine_state.reason, workerLabel) : null;
+  const fbLabel = fallback === "large-v3" ? "Whisper Large-v3" : "Whisper Turbo";
+  const sizeMb = vrow?.size_bytes ? diskSize(vrow.size_bytes) : null;
   const vstate = vrow?.state;
   const pctOf = (r: typeof vrow) => (r?.download?.total ? Math.min(100, Math.round((r.download.bytes / r.download.total) * 100)) : null);
   const vpct = pctOf(vrow);
-  // #65c: LFM3-Audio not downloaded / downloading stays selectable; the button only opens Voices (never downloads).
-  const lfmMissing = lfmRow?.state === "absent" || lfmRow?.state === "downloading";
-  const lfmPct = pctOf(lfmRow);
-  const lfmMissingText = lfmRow?.state === "downloading" ? `Downloading${lfmPct != null ? ` · ${lfmPct} %` : ""}` : "Not downloaded yet";
-  // Supertonic S3: Supertonic 3 (Arabic) gets the same not-downloaded / downloading line and button as LFM3-Audio.
-  const vMissing = (engine === "lfm3" && lfmMissing) || (engine === "supertonic" && (vstate === "absent" || vstate === "downloading"));
+  // #65c / Supertonic S3: Supertonic 3 not downloaded / downloading stays savable; the button only opens Voices.
+  const vMissing = engine === "supertonic" && (vstate === "absent" || vstate === "downloading");
   const vLabel = vrow?.label ?? TTS_ENGINE_LABEL[engine] ?? engine;
   // W2: the running voice companion predates Supertonic (backend `engines.tts.supertonic.supported === false`).
   const stOld = engine === "supertonic" && ov.engines?.tts?.supertonic?.supported === false;
-  const lfmUse = `Uses ${lfmGb ? `about ${lfmGb} GB of ` : ""}${gpuName}'s GPU, shared with Whisper`;
   const vstateDot =
     vstate === "present" ? <span className="wsdot ok"><span className="dot" />installed</span>
     : vstate === "downloading" ? <span className="wsdot warn"><span className="dot" />downloading{vpct != null ? ` · ${vpct} %` : ""}</span>
@@ -482,25 +490,9 @@ export function ListenerForm({
         <>
           <div className="fl ha-wide">
             <span id={`${uid}-tel`}>Engine</span>
-            {!ar && (
-              <div className="ha-eng tts-ech" role="radiogroup" aria-labelledby={`${uid}-tel`}>
-                <label className={engine === "paradee" ? "on" : ""}>
-                  <input type="radio" name={`${uid}-teng`} checked={engine === "paradee"} onChange={() => setEngineTo("paradee")} />
-                  <b>Paradee{" "}<span className="tag">default</span></b>
-                  <span className="ha-d">About 15× faster · uses no GPU memory</span>
-                </label>
-                <label className={`${engine === "lfm3" && !lfmOff ? "on" : ""}${lfmOff ? " off" : ""}`}>
-                  <input type="radio" name={`${uid}-teng`} checked={engine === "lfm3"} disabled={lfmOff} onChange={() => setEngineTo("lfm3")} />
-                  <b>LFM3-Audio</b>
-                  <span className="ha-d">{lfmOff ? "Runs on the Linux GPU worker — not available here" : lfmUse}</span>
-                  {!lfmOff && lfmMissing && <span className="ha-d amb">{lfmMissingText}</span>}
-                </label>
-              </div>
-            )}
             <div className="tts-eng">
-              {engine === "lfm3" ? (
-                <span><b>LFM3-Audio</b> · on {gpuName}'s GPU</span>
-              ) : engine === "supertonic" ? (
+              {/* #60a / Supertonic S5 (owner Q1 = B): one read-only engine line per language, no engine choice. */}
+              {engine === "supertonic" ? (
                 <span><b>{TTS_ENGINE_LABEL.supertonic}</b> · this machine's processor{sizeMb ? ` · ${sizeMb}` : ""}</span>
               ) : (
                 <span><b>Paradee</b> · this machine's CPU{sizeMb ? ` · ${sizeMb}` : ""}</span>
@@ -512,8 +504,8 @@ export function ListenerForm({
             {vMissing && !stOld && (
               <span className="tts-hint">
                 {vrow?.state === "downloading"
-                  ? `Downloading on ${engine === "lfm3" ? gpuName : "this machine"}. You can save now; it speaks once the download finishes.`
-                  : `Nothing downloads by itself. You can save now; it speaks once ${engine === "lfm3" ? "LFM3-Audio" : vLabel} is downloaded.`}
+                  ? `Downloading on this machine. You can save now; it speaks once the download finishes.`
+                  : `Nothing downloads by itself. You can save now; it speaks once ${vLabel} is downloaded.`}
               </span>
             )}
           </div>
@@ -522,7 +514,7 @@ export function ListenerForm({
               model={vrow.id}
               voices={vlist}
               defaultName={vdefault}
-              madeOn={engine === "lfm3" ? gpuName : "this machine"}
+              madeOn="this machine"
               value={chosenVoice}
               onChange={(v) => setVoice(v)}
               sample={(ar ? voices?.sample.ar : voices?.sample.en) ?? ""}
@@ -540,12 +532,26 @@ export function ListenerForm({
           <div className="fl ha-wide">
             <span>Engine</span>
             <div className="ha-eng" role="radiogroup" aria-label="Engine">
-              {engineCard({ id: "parakeet", label: "Parakeet v2", d: "", tags: en1, off: true, offWhy: ar ? "English only: pick Whisper for Arabic" : "fastest for English · arrives in a later update" })}
+              {engineCard({ id: PARAKEET_MODEL, label: "Parakeet v2", d: pkWhy ?? "fastest for English · no word list", amb: !!pkWhy, tags: en1, off: lang !== "en", offWhy: ar ? "English only: pick Whisper for Arabic" : "English only: set the language to English" })}
               {engineCard({ id: "turbo", label: "Whisper Turbo", d: "fast · GPU · any language" })}
               {engineCard({ id: "large-v3", label: "Whisper Large-v3", d: "most accurate · best for Arabic · GPU" })}
-              {engineCard({ id: "lfm3", label: "LFM3-Audio", d: "", tags: <>{en1}<span className="tag ha-opt">optional</span></>, off: true, offWhy: ar ? "English only: pick Whisper for Arabic" : "arrives in a later update" })}
             </div>
           </div>
+          {parakeet && (
+            <div className="fl">
+              <label htmlFor={`${uid}-fb`}>If Parakeet v2 can't answer</label>
+              <select id={`${uid}-fb`} className="sel" value={fallback} aria-describedby={`${uid}-fbh`} onChange={(e) => setFallback(e.target.value)}>
+                <option value="turbo">Use Whisper Turbo (recommended)</option>
+                <option value="large-v3">Use Whisper Large-v3</option>
+              </select>
+              <span className="fh" id={`${uid}-fbh`}>
+                Answers when Parakeet v2 is too slow or unavailable.{" "}
+                <button type="button" className="ha-i" aria-expanded={howOpen} aria-controls={howOpen ? `${uid}-how` : undefined} onClick={() => setHowOpen((o) => !o)}>
+                  {I.info}How this works
+                </button>
+              </span>
+            </div>
+          )}
           <label className="fl">
             <span>Runs on</span>
             <select className="sel" value={worker} onChange={(e) => setWorker(e.target.value)}>
@@ -558,8 +564,18 @@ export function ListenerForm({
                 return <option value={worker}>{w ? `${w.name} (disabled)` : "A removed worker"}</option>;
               })()}
             </select>
-            <span className="fh">{shownModel === "large-v3" ? "Large-v3 swaps in on the worker's GPU the first time (a few seconds)." : "Turbo answers fastest."}</span>
+            <span className="fh">{parakeet ? "Parakeet v2 and its fallback run here." : shownModel === "large-v3" ? "Large-v3 swaps in on the worker's GPU the first time (a few seconds)." : "Turbo answers fastest."}</span>
           </label>
+          {parakeet && howOpen && (
+            <div className="ha-how" id={`${uid}-how`} role="region" aria-label="How Parakeet v2 and the fallback work">
+              <h4>How Parakeet v2 and the fallback work</h4>
+              <ul>
+                <li><b>Parakeet v2 answers every English command</b> on this listener, straight away. There is no language check, so speak English to it.</li>
+                <li>If it is <b>too slow</b> (no answer in 6 s, or 10 s for the first command after it was unloaded) or <b>unavailable</b>, {fbLabel} answers instead, so nothing is lost.</li>
+                <li>Home Assistant lists this entry as <b>Parakeet v2 (English)</b>. Last requests show which engine answered and why.</li>
+              </ul>
+            </div>
+          )}
         </>
       )}
 
@@ -604,7 +620,7 @@ export function ListenerForm({
             <>
               <label className="chk">
                 <input type="checkbox" checked={vocab} onChange={(e) => setVocab(e.target.checked)} />
-                <span>Use Dictionary terms<small>Your names and words are sent as hints to Whisper.</small></span>
+                <span>Use Dictionary terms<small>{parakeet ? "Parakeet v2 can't take a word list — only the Whisper fallback uses it." : "Your names and words are sent as hints to Whisper."}</small></span>
               </label>
               <label className="chk">
                 <input type="checkbox" checked={hist} onChange={(e) => setHist(e.target.checked)} />

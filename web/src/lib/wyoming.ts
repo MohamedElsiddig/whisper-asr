@@ -26,14 +26,28 @@ export function errInfo(e: unknown): { status: number; code: string | null; fiel
 
 export const langLabel = (code: string | null | undefined) => (code === "ar" ? "Arabic" : code === "en" ? "English" : code === "auto" ? "Auto" : code ?? "–");
 
-/** The text-to-speech engines' names (#65; Supertonic S3: `supertonic` is the Arabic engine, on the processor). */
-export const TTS_ENGINE_LABEL: Record<string, string> = { paradee: "Paradee", lfm3: "LFM3-Audio", supertonic: "Supertonic 3" };
+/** The text-to-speech engines' names (#65; Supertonic S3: `supertonic` is the Arabic engine; S5: LFM3-Audio retired). */
+export const TTS_ENGINE_LABEL: Record<string, string> = { paradee: "Paradee", supertonic: "Supertonic 3" };
 
-const MODEL_LABEL: Record<string, string> = { turbo: "Whisper Turbo", "large-v3-turbo": "Whisper Turbo", "large-v3": "Whisper Large-v3" };
+/** P11 S3: the Parakeet listener's model key (`parakeet-tdt-0.6b-v2` is what the worker and Home Assistant show). */
+export const PARAKEET_MODEL = "parakeet-v2";
+const MODEL_LABEL: Record<string, string> = {
+  turbo: "Whisper Turbo",
+  "large-v3-turbo": "Whisper Turbo",
+  "large-v3": "Whisper Large-v3",
+  [PARAKEET_MODEL]: "Parakeet v2",
+  "parakeet-tdt-0.6b-v2": "Parakeet v2",
+};
+export const isParakeetModel = (m: string | null | undefined) => m === PARAKEET_MODEL || m === "parakeet-tdt-0.6b-v2";
 export function engineLabel(l: Pick<WyListener, "type" | "engine" | "model">): string {
   if (l.type === "tts") return TTS_ENGINE_LABEL[l.engine] ?? l.engine;
+  if (l.engine === "parakeet") return "Parakeet v2";
   return MODEL_LABEL[l.model ?? "turbo"] ?? `Whisper ${l.model}`;
 }
+/** A model's short name in Last requests: "Parakeet v2", "Turbo", "Large-v3". */
+export const modelShort = (m: string | null | undefined) => (m ? (MODEL_LABEL[m] ?? m).replace(/^Whisper /, "") : "–");
+/** #64j: a Parakeet listener's fallback model ("turbo" when unset). */
+export const listenerFallback = (l: Pick<WyListener, "fallback_model">) => (l.fallback_model === "large-v3" ? "large-v3" : "turbo");
 
 /** Paradee's voices carry the model card's naturalness score (UTMOS, out of 5) — #60c, shown faint. */
 export const UTMOS: Record<string, string> = { af_heart: "4.40", am_puck: "4.32", bm_fable: "4.18", bf_isabella: "4.06" };
@@ -48,24 +62,29 @@ export function voiceShort(name: string | null | undefined): string {
 export const voiceAccent = (v: Pick<VoiceInfo, "label" | "description">) => (v.label || v.description || "").replace(/\s+—\s+/, " · ");
 
 /**
- * The engine sub-line: the worker (speech-to-text) or the voice and device (text-to-speech). #65e: an LFM3-Audio row
- * also names its GPU worker (`voice: Female · GPU · gpu-laptop`) when it is known. Paradee and Supertonic 3 run on
- * this machine's processor: `voice: Female · CPU`.
+ * The engine sub-line: the worker (speech-to-text) or the voice and device (text-to-speech). Paradee and Supertonic 3
+ * run on this machine's processor: `voice: Female · CPU` (Supertonic S5: no GPU text-to-speech engine is left).
  */
-export function engineSub(l: WyListener, workerName: (id: string | null) => string, gpuWorker?: string | null): string {
-  if (l.type === "tts") return `voice: ${voiceShort(l.voice)} · ${l.engine === "lfm3" ? `GPU${gpuWorker ? ` · ${gpuWorker}` : ""}` : "CPU"}`;
+export function engineSub(l: WyListener, workerName: (id: string | null) => string): string {
+  if (l.type === "tts") return `voice: ${voiceShort(l.voice)} · CPU`;
+  // #64l / P11 S5 (owner, 1 Nov: no language check): the fallback only answers when Parakeet is slow or unavailable.
+  if (l.engine === "parakeet") {
+    const fb = modelShort(listenerFallback(l));
+    if (l.engine_state && l.engine_state.fallback_ready === false) return `${workerName(l.worker_id)} · no fallback: ${fb} isn't installed`;
+    return `${workerName(l.worker_id)} · → ${fb} if Parakeet is slow or unavailable`;
+  }
   return workerName(l.worker_id);
 }
 
 /**
  * #65a: each language's default text-to-speech engine. Supertonic S3 (owner, 31 Oct): Arabic has exactly one engine,
- * Supertonic 3 on the processor; English defaults to Paradee (LFM3-Audio is English-only now).
+ * Supertonic 3 on the processor; English has exactly one engine too, Paradee (Supertonic S5: LFM3-Audio retired).
  */
 export const TTS_LANG_DEFAULT_ENGINE: Record<string, TtsEngine> = { en: "paradee", ar: "supertonic" };
 export const ttsDefaultEngine = (lang: string) => TTS_LANG_DEFAULT_ENGINE[lang] ?? "paradee";
 /** The languages each engine speaks (the API's `ENGINE_LANGUAGES`): a row's own `languages` win when it is listed. */
-export const TTS_ENGINE_LANGUAGES: Record<string, string[]> = { paradee: ["en"], lfm3: ["en"], supertonic: ["ar"] };
-/** The engine to use for `lang`: `engine` when it speaks the language, else the language default (an old lfm3/ar row → Supertonic 3). */
+export const TTS_ENGINE_LANGUAGES: Record<string, string[]> = { paradee: ["en"], supertonic: ["ar"] };
+/** The engine to use for `lang`: `engine` when it speaks the language, else the language default (a retired engine → the default). */
 export function ttsEngineFor(engine: string | null | undefined, lang: string, rowLangs?: string[] | null): string {
   const langs = rowLangs?.length ? rowLangs : engine ? TTS_ENGINE_LANGUAGES[engine] : null;
   return engine && langs?.includes(lang) ? engine : ttsDefaultEngine(lang);
@@ -97,8 +116,6 @@ export function languagesTag(langs: string[]): string {
 export const diskSize = (b: number | null | undefined) =>
   b == null ? "–" : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e8 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e6).toFixed(2)} MB`;
 
-/** `3300` MB → "3.3" (GB, the GPU memory a voice uses; never the disk size). */
-export const gbOf = (mb: number | null | undefined) => (mb ? (mb / 1000).toFixed(1) : null);
 
 export type Tone = "ok" | "idle" | "bad" | "warn";
 export interface StatusView {
@@ -106,7 +123,7 @@ export interface StatusView {
   icon: "dot" | "stop" | "warn";
   text: string;
   /** The strip under the row (56f / 56j), when the state needs a way out. */
-  strip?: { tone: "red" | "amber"; kind: "refused" | "port" | "engine" | "bind" | "offline" | "loading" };
+  strip?: { tone: "red" | "amber"; kind: "refused" | "port" | "engine" | "bind" | "offline" | "loading" | "fallback" };
 }
 
 /** 56c / 56j / 60a: the status pill and its strip, from `state` + `reason` + the tts `engine_state`. */
@@ -123,6 +140,12 @@ export function listenerStatus(l: WyListener): StatusView {
     if (es.reason === "model_missing" || es.reason === "not_supported") return { tone: "bad", icon: "stop", text: "Engine missing", strip: { tone: "red", kind: "engine" } };
     if (es.reason === "offline") return { tone: "warn", icon: "warn", text: "Listening · engine offline", strip: { tone: "amber", kind: "offline" } };
     if (es.reason === "loading") return { tone: "ok", icon: "dot", text: "Listening · loading" };
+  }
+  // #64m: Parakeet can't answer. With its fallback ready the listener still answers (amber); without one it is red.
+  if (l.type === "stt" && l.engine === "parakeet" && es && !es.ready) {
+    if (es.reason === "offline") return { tone: "warn", icon: "warn", text: "Listening · worker offline", strip: { tone: "amber", kind: "offline" } };
+    if (es.fallback_ready === false) return { tone: "bad", icon: "stop", text: "Engine missing", strip: { tone: "red", kind: "engine" } };
+    return { tone: "warn", icon: "warn", text: "Listening · on fallback", strip: { tone: "amber", kind: "fallback" } };
   }
   return { tone: "ok", icon: "dot", text: "Listening" };
 }
@@ -152,19 +175,48 @@ export function stripText(l: WyListener, kind: NonNullable<StatusView["strip"]>[
         rest: " Check Network access, or pick another port.",
       };
     case "offline":
-      return l.engine === "lfm3"
-        ? { b: "The GPU worker isn't answering.", rest: " Home Assistant gets an error until it is back." }
-        : { b: "The voice engine isn't running.", rest: " Home Assistant gets an error until it is back (run make up)." };
+      if (l.type === "stt") return { b: `${o.workerName} isn't answering.`, rest: " Home Assistant gets an error until it is back." };
+      return { b: "The voice engine isn't running.", rest: " Home Assistant gets an error until it is back (run make up)." };
+    case "fallback":
+      return parakeetWhy(l, o.workerName, true);
     case "loading":
       return { b: "Loading the voice…", rest: "" };
     case "engine":
     default:
       if (l.type === "tts") {
         if (l.engine_state?.reason === "not_supported" || l.reason === "engine_unavailable")
-          return { b: `${engineLabel(l)} isn't available here.`, rest: l.engine === "lfm3" ? " It runs on the Linux GPU worker: update or add that worker." : " Update the app." };
-        return { b: `${engineLabel(l)} isn't downloaded on ${l.engine === "lfm3" ? o.workerName : "this machine"}.`, rest: " Home Assistant gets an error until you download it." };
+          return { b: `${engineLabel(l)} isn't available here.`, rest: " Update the app." };
+        return { b: `${engineLabel(l)} isn't downloaded on this machine.`, rest: " Home Assistant gets an error until you download it." };
       }
+      if (l.engine === "parakeet" && l.engine_state && !l.engine_state.ready) return parakeetWhy(l, o.workerName, false);
       return { b: `${engineLabel(l)} isn't available on ${o.workerName}.`, rest: " Home Assistant gets an error until you install it." };
+  }
+}
+
+/** #64m: why Parakeet v2 can't answer on this listener, and what happens meanwhile (`fb`: its fallback answers). */
+function parakeetWhy(l: WyListener, worker: string, fb: boolean): { b: string; rest: string } {
+  const fbName = engineLabel({ type: "stt", engine: "whisper", model: listenerFallback(l) });
+  const b =
+    l.engine_state?.reason === "model_missing" ? `Parakeet v2 isn't downloaded on ${worker}.`
+    : l.engine_state?.reason === "addon_missing" ? `Parakeet v2 isn't available on ${worker} — update the worker.`
+    : `${worker} can't run Parakeet v2.`;
+  if (fb) return { b, rest: ` ${fbName} answers meanwhile.` };
+  return { b, rest: ` ${fbName}, its fallback, isn't installed either, so Home Assistant gets an error until you download one of them.` };
+}
+
+/** #64m: the Parakeet engine card's amber sub-line while editing a listener whose Parakeet can't answer. */
+export function parakeetCardWhy(reason: string | null | undefined, worker: string): string | null {
+  switch (reason) {
+    case "model_missing":
+      return `not downloaded on ${worker} · Workers & models`;
+    case "addon_missing":
+      return `not on ${worker} · update the worker`;
+    case "not_supported":
+      return `${worker} can't run it · pick another worker`;
+    case "offline":
+      return `${worker} isn't answering`;
+    default:
+      return null;
   }
 }
 
@@ -266,7 +318,7 @@ export const clockOf = (iso: string) => {
 export function sttOutcome(r: WyRecentStt): { ok: boolean; text: string; tag?: string } {
   switch (r.outcome) {
     case "ok":
-      return { ok: true, text: "Answered", tag: r.fallback_from ? "fallback" : undefined };
+      return { ok: true, text: "Answered", tag: fallbackTag(r) };
     case "silent":
       return { ok: true, text: "Nothing heard" };
     case "busy":
@@ -281,6 +333,20 @@ export function sttOutcome(r: WyRecentStt): { ok: boolean; text: string; tag?: s
       return { ok: false, text: "Audio format not supported · error" };
     default:
       return { ok: false, text: "Error" };
+  }
+}
+
+/** #64l: the tag when the fallback answered: from `fallback_reason` (Parakeet listeners), else the worker fallback. */
+export function fallbackTag(r: Pick<WyRecentStt, "fallback_reason" | "fallback_from">): string | undefined {
+  switch (r.fallback_reason) {
+    case "timeout":
+      return "fallback · Parakeet too slow";
+    case "unavailable":
+      return "fallback · Parakeet unavailable";
+    case "not_english":
+      return "fallback · not English";
+    default:
+      return r.fallback_reason ? "fallback" : r.fallback_from ? "fallback" : undefined;
   }
 }
 

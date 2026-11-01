@@ -1,5 +1,5 @@
 """Stage MT: voice models — the pinned registry, the app-side downloader (fake Hugging Face over MockTransport, no
-network) and the rows / actions of VoiceModels, with fake workers for LFM3."""
+network) and the rows / actions of VoiceModels. LFM3 is retired from the app (Supertonic S5)."""
 import asyncio
 import hashlib
 import json
@@ -8,12 +8,11 @@ import os
 import httpx
 import pytest
 
-from tts_fakes import FakeTts, fake_lfm3
+from tts_fakes import FakeTts
 from whisper_app import voice_models as vm
 from whisper_app.tts_supertonic import VOICES as SUPERTONIC_VOICES
 from whisper_app.voice_models import (CHECKSUM_FAILED, MARKER, REGISTRY, VoiceDownloader, VoiceError, VoiceFile,
                                       VoiceModel, VoiceModels)
-from whisper_app.worker_client import WorkerOffline, WorkerTtsError
 
 A, B = b"onnx-weights" * 100, b'{"vocab": {}}'
 
@@ -64,10 +63,9 @@ def test_registry_pins():
         ("onnx/paradee_int8.onnx", 8462119, "a6989796692ac173597e15d405c971989202d5c73cfad65f22e90bd7b6c97da1"),
         ("config.json", 1827, "002535cf8dd08a434cdddb13372da8a7b4844152bdf9b5b4e7342e12ec30bcfb")]
     assert p.total == 8462119 + 1827
-    lf = REGISTRY["lfm3-audio-2b-q8"]
-    assert (lf.engine, lf.runs_on, lf.location, lf.languages) == ("lfm3", "gpu", "worker", ("en",))
-    assert vm.ENGINE_MODEL == {"paradee": "paradee-8m-v1.2", "supertonic": "supertonic-3",
-                               "lfm3": "lfm3-audio-2b-q8"}
+    assert set(REGISTRY) == {"paradee-8m-v1.2", "supertonic-3"}            # S5: no LFM3 row
+    assert vm.ENGINE_MODEL == {"paradee": "paradee-8m-v1.2", "supertonic": "supertonic-3"}
+    assert {m.location for m in REGISTRY.values()} == {"app"}
 
 
 # ---------------------------------------------------------------- downloader
@@ -157,57 +155,6 @@ async def test_marker_of_another_revision_is_not_present(tmp_path):
 
 
 # ---------------------------------------------------------------- VoiceModels
-class Store:
-    def __init__(self, rows):
-        self._rows = rows
-
-    def rows(self):
-        return list(self._rows)
-
-    def row(self, wid):
-        return next((r for r in self._rows if r["id"] == wid), None)
-
-
-class TtsWorker:
-    def __init__(self, supported=True, installed=True, offline=False):
-        self.supported, self.installed, self.offline = supported, installed, offline
-        self.calls = []
-
-    async def tts_status(self):
-        if self.offline:
-            raise WorkerOffline("down")
-        return {"supported": self.supported, "installed": self.installed, "loaded": False, "state": "idle"}
-
-    async def tts_models(self):
-        self.calls.append("models")
-        return {"supported": True, "models": [{"id": "lfm3-audio-2b-q8", "size_bytes": 2_420_000_000,
-                                               "installed": self.installed, "vram_mb": 3300, "loaded": False}],
-                "download": {"status": "idle", "model_id": None}}
-
-    async def tts_download(self, model_id):
-        self.calls.append(("download", model_id))
-        return {"download": {"status": "running", "model_id": model_id}}     # the worker's real 202 body
-
-    async def tts_cancel_download(self):
-        self.calls.append("cancel")
-        return {}
-
-    async def tts_delete(self, model_id, unload=False):
-        self.calls.append(("delete", model_id, unload))
-        if not self.installed:
-            raise WorkerTtsError("not_found", 404, {"error": "not_found"})
-        return {"ok": True}
-
-
-class Pool:
-    def __init__(self, clients):
-        self.store = Store([{"id": wid, "name": f"gpu-laptop-{wid}", "enabled": True} for wid in clients])
-        self.clients = clients
-
-    def client(self, row):
-        return self.clients[row["id"]]
-
-
 class Listeners:
     def __init__(self, rows=()):
         self._rows = [dict(r) for r in rows]
@@ -263,17 +210,15 @@ class FakeSupertonic(FakeParadee):
         return {"loaded": False}
 
 
-def models(tmp_path, *, listeners=(), workers=None, hub=None):
+def models(tmp_path, *, listeners=(), hub=None):
     p = FakeParadee()
-    vms = VoiceModels(str(tmp_path), paradee=p, supertonic=FakeSupertonic(), pool=Pool(workers or {}), listeners=Listeners(listeners),
-                      lfm3_factory=lambda wid: fake_lfm3(), transport=(hub or Hub()).transport())
+    vms = VoiceModels(str(tmp_path), paradee=p, supertonic=FakeSupertonic(), listeners=Listeners(listeners),
+                      transport=(hub or Hub()).transport())
     vms.manager = Manager()
     return vms, p
 
 
 SPEAK_EN = {"id": "l1", "name": "Speak EN", "type": "tts", "engine": "paradee", "model": "paradee-8m-v1.2",
-            "enabled": True, "worker_id": None}
-SPEAK_AR = {"id": "l2", "name": "Speak AR", "type": "tts", "engine": "lfm3", "model": "lfm3-audio-2b-q8",
             "enabled": True, "worker_id": None}
 
 
@@ -321,36 +266,6 @@ async def test_delete_in_use_asks_first_then_force_stops_and_disables(tmp_path, 
     assert (await vms.row("paradee-8m-v1.2"))["state"] == "absent"
 
 
-async def test_lfm3_row_through_the_worker(tmp_path):
-    w = TtsWorker()
-    vms, _p = models(tmp_path, listeners=[SPEAK_AR], workers={"w1": w})
-    row = await vms.row("lfm3-audio-2b-q8")
-    assert row["state"] == "present" and row["runs_on"] == "gpu" and row["host"] == "gpu-laptop-w1"
-    assert row["size_bytes"] == 2_420_000_000 and row["vram_mb"] == 3300
-    assert [(v["name"], v["label"], v["languages"], v["default"]) for v in row["voices"]] == [
-        ("en_female", "English — female", ["en"], True), ("en_male", "English — male", ["en"], False)]
-    assert (await vms.download("lfm3-audio-2b-q8"))[0] == 202 and ("download", "lfm3-audio-2b-q8") in w.calls
-    await vms.cancel("lfm3-audio-2b-q8")
-    with pytest.raises(VoiceError) as e:
-        await vms.delete("lfm3-audio-2b-q8")
-    assert e.value.code == "model_in_use" and e.value.message == "This will stop Speak AR."
-    out = await vms.delete("lfm3-audio-2b-q8", force=True)
-    assert out["removed"] is True and ("delete", "lfm3-audio-2b-q8", True) in w.calls
-
-
-@pytest.mark.parametrize("workers,state,reason,status,code", [
-    ({}, "unavailable", "host_offline", 503, "host_offline"),
-    ({"w1": TtsWorker(supported=False)}, "unavailable", "not_supported", 409, "not_supported"),
-    ({"w1": TtsWorker(offline=True)}, "unavailable", "host_offline", 503, "host_offline")])
-async def test_lfm3_without_a_tts_worker(tmp_path, workers, state, reason, status, code):
-    vms, _p = models(tmp_path, workers=workers)
-    row = await vms.row("lfm3-audio-2b-q8")
-    assert (row["state"], row["reason"]) == (state, reason)
-    with pytest.raises(VoiceError) as e:
-        await vms.download("lfm3-audio-2b-q8")
-    assert (e.value.status, e.value.code) == (status, code)
-
-
 async def test_unknown_model_is_404(tmp_path):
     vms, _p = models(tmp_path)
     with pytest.raises(VoiceError) as e:
@@ -359,51 +274,7 @@ async def test_unknown_model_is_404(tmp_path):
 
 
 async def test_engines_state(tmp_path):
-    vms, _p = models(tmp_path, workers={"w1": TtsWorker(installed=False)})
+    vms, _p = models(tmp_path)
     st = await vms.engines_state()
     assert st["paradee"] == {"available": True, "model_present": False, "companion_up": True, "loaded": False}
-    assert st["lfm3"]["available"] is True and st["lfm3"]["worker_id"] == "w1"
-    assert st["lfm3"]["model_present"] is False and st["lfm3"]["reason"] == "model_missing"
-
-
-async def test_lfm3_force_remove_with_the_worker_gone_stops_nothing(tmp_path):
-    vms, _p = models(tmp_path, listeners=[SPEAK_AR], workers={"w1": TtsWorker(offline=True)})
-    with pytest.raises(VoiceError) as e:
-        await vms.delete("lfm3-audio-2b-q8", force=True)
-    assert e.value.code == "host_offline" and vms.listeners.disabled == [] and vms.manager.applied == []
-
-
-class DownloadingWorker(TtsWorker):
-    """A worker whose `/tts/models` reports a download in the CUDA worker's own vocabulary
-    (`idle | running | done | failed | cancelled`, never "downloading") — BUG-4."""
-
-    def __init__(self, status, installed=False, model_id="lfm3-audio-2b-q8"):
-        super().__init__(installed=installed)
-        self.dl = {"status": status, "model_id": model_id, "bytes": 1_600_000_000, "total": 2_417_083_104,
-                   "error": "network" if status == "failed" else None}
-
-    async def tts_models(self):
-        out = await super().tts_models()
-        out["download"] = dict(self.dl)
-        return out
-
-
-@pytest.mark.parametrize("status,installed,state", [
-    ("running", False, "downloading"),       # bytes climbing on the worker: never "absent"
-    ("done", True, "present"),
-    ("failed", False, "failed"),
-    ("cancelled", False, "absent"),
-    ("idle", False, "absent")])
-async def test_worker_download_status_maps_to_row_state(tmp_path, status, installed, state):
-    vms, _p = models(tmp_path, workers={"w1": DownloadingWorker(status, installed=installed)})
-    row = await vms.row("lfm3-audio-2b-q8")
-    assert row["state"] == state
-    assert row["download"]["status"] == status and row["download"]["bytes"] == 1_600_000_000
-    if status == "failed":
-        assert row["reason"] == "network"
-
-
-async def test_worker_download_of_another_model_is_not_this_rows(tmp_path):
-    vms, _p = models(tmp_path, workers={"w1": DownloadingWorker("running", model_id="other-model")})
-    row = await vms.row("lfm3-audio-2b-q8")
-    assert row["state"] == "absent" and row["download"] is None
+    assert set(st) == {"paradee", "supertonic"}                         # S5: no lfm3 block

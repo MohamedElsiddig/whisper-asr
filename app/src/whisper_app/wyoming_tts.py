@@ -4,7 +4,7 @@ The accept path (allowlist before any byte, caps, idle timeout, lifetime cap, co
 The lifetime cap is checked between events, so one long `synthesize` is bounded by the per-part waits instead:
 TTS_FIRST_BYTE_SEC for the first audio, then TTS_ENGINE_TIMEOUT_SEC per block, at most tts.MAX_PARTS parts.
 Events: `describe` -> `info` with the engine's voices for the listener's language (all TtsProgram/TtsVoice
-fields, or Home Assistant finds zero voices; DR-1: an LFM3 listener lists only its own language's voices, so Home
+fields, or Home Assistant finds zero voices; an engine lists only its own language's voices, so Home
 Assistant offers each port for one language), `ping` -> `pong`, `synthesize{text, voice{name}}` -> audio-start
 (24000/2/1) when the first bytes exist, audio-chunk (<= 4096 bytes each), audio-stop. The streaming events
 (`synthesize-start/-chunk/-stop`) are ignored: `info` says `supports_synthesize_streaming: false`, and a streaming
@@ -178,7 +178,7 @@ class TtsListenerServer(BaseListenerServer):
 
     def _stream(self, part: str, voice: str, *, first: bool = False):
         """One part's PCM, each next block within the engine timeout (else EngineError timeout). The first part's
-        first block may take TTS_FIRST_BYTE_SEC (a cold LFM3 load); an explicit `engine_timeout_sec` without
+        first block may take TTS_FIRST_BYTE_SEC (a cold engine load); an explicit `engine_timeout_sec` without
         `first_byte_sec` governs both."""
         wait = self.engine_timeout_sec if self.engine_timeout_sec is not None else engine_timeout()
         if not first:
