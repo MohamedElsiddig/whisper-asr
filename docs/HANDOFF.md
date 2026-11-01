@@ -162,6 +162,12 @@ a generic Whisper unload error reads "busy or claimed"; `_warm` may wait up to 3
 ### Parallel plan (owner, 31 Oct): after the bug batch passes QA, **Supertonic and Parakeet (P11) run side by side**
 (separate LOCKs; edits to `wyoming_listeners.py` and the HA screens in `web/` go one at a time).
 
+### L11 — parked as a future note (owner, 1 Nov)
+Owner: "everything is working in Home Assistant" (STT Assist EN on Parakeet, Assist AR on Whisper, Speak EN Paradee,
+Speak AR Supertonic — tested by hand 1 Nov). The HA cut-over part of L11 is done. **Future:** build `qa/wyoming_e2e.py`
+— a repeatable Wyoming client run against throwaway listeners with real/synthetic clips: STT p50 ≤ 0.5 s / p95 ≤ 0.9 s,
+EN+AR STT and TTS, deny (allowlist) / busy / bad-format paths — and use it as the standard check after HA-related changes.
+
 ### Owner request (1 Nov) — live UI updates, after P8.1
 After downloading Supertonic 3 in Voices, the Connections (Home Assistant) page only showed it after a manual refresh.
 Owner: make the console auto-update and reflect changes everywhere without a refresh. Planned **after P8.1** (owner).
@@ -2945,6 +2951,8 @@ backend: clean-up guards, history, tone per app, edit-by-voice, assistant key, s
 app half, after the current laptop track. Each P8.1 API goes into `docs/API-CONTRACT.md` first with a "Mac task" note,
 so the Mac can start its Swift side as soon as the contract is there.
 
+- **LOCK app/src/whisper_app/lm_proxy.py, docs/API-CONTRACT.md (proxy notes) — LAPTOP-B — proxy refinements A–D — since 2026-11-01 20:40 +04**
+- **LOCK worker/cuda/{textruntime,textmodels,server,llamaserver,Dockerfile.api,requirements*,docker-compose.yaml,README.md} — LAPTOP-B — L13 (text model on llama-server, smaller image) — since 2026-11-01 20:40 +04**
 ### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
 Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:
 (a) everything LAPTOP-A did — LAPTOP REQUIRED work (CUDA worker image/deploys, GPU spikes, real LAN/HA, KDE/GTK
