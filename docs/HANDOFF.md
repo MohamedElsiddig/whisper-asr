@@ -25,6 +25,23 @@
 
 ## Laptop results
 
+### Supertonic S2 — Supertonic 3 inside the Paradee companion — COMMITTED (LAPTOP-B, 1 Nov)
+`tts/paradee/server.py`: optional `model` on /load, /unload, /synthesize (default Paradee — old requests unchanged);
+Supertonic built from its ONNX sessions directly (never the SDK's auto-downloading `TTS`), 2 intra threads, spinning off,
+per-call seed 424242 (identical output), F1 female, 8 steps, speed 1.05, 44.1→24 kHz numpy resample (app contract
+unchanged), own semaphore + lock, parts > 280 chars split at whitespace, emoji-only → 422, SDK source-hash guard,
+telemetry off at import. Weights (401 MB, 18 pinned files) arrive only via the app's downloader (S3). Image +0.3 MB;
+`mem_limit` 2560m (measured peak 1.16 GB). QA: 51 tests; real weights: s02 0.57 s, 1,800 unpunctuated chars → 168 s
+audio in 26.7 s, English ≤ 67 ms while Arabic speaks, no network, no text in logs. Review: committable.
+
+### P11 Parakeet routing — plan + owner answers (1 Nov): all A
+Plan: session scratchpad p11-plan.md (architect). Owner: **Q1 A** — HA voice commands (≤ 30 s) run Parakeet on the CPU
+(`PARAKEET_PROVIDER=auto`: ≤ 30 s CPU int8, longer GPU fp32), Turbo stays loaded; **Q2 A** — mixed-language jobs use the
+approved strip with wording ("2 of 3 parts English · the rest with Large-v3"), no new mockup; **Q3 A** — no CPU/GPU
+switch, a read-only "Commands on the processor · recordings on the graphics card" line (57h's "Run it on the CPU" dropped).
+Stages: S1c worker auto provider → S2 app routing core → S3 HA engine (after Supertonic S3) → S4 console screens → S5 HA
+screens (after Supertonic S3) → S6 compare + close-out.
+
 ### Owner test of the bug batch (1 Nov) + decisions
 - Owner: 3 (Auto → Arabic) and 4 ("This Mac" gone) fine. Decisions: **keep the worker timers at 1/1/1**; **default
   language stays Auto** (no extra "when unsure" setting); **"This machine" on Linux** is approved (vs #63 "This Mac").
@@ -35,7 +52,7 @@
 - Owner (1 Nov): **skip QA for these two fixes only** — the owner checks them himself (a one-off; code-reviewer still reviews).
 - **Built + committed (1 Nov):** Protected list = a dropdown with checkboxes (`ProtectPicker.tsx`, summary, filter > 6 models,
   44 px rows, "Saving…"); BUG-13 fixed — History ⋯ menu renders through the shared portal (above every row), menu-padding
-  clicks no longer open the job, the panel re-places after filtering. Review: committable after W1/W2 (fixed). Owner to check.
+  clicks no longer open the job, the panel re-places after filtering. Review: committable after W1/W2 (fixed). **Owner-checked 1 Nov: "both fixes are fine".**
 
 ### Bug batch — BUG-10, BUG-11, BUG-8 review, BUG-12 + "any idle model, except protected" — COMMITTED (LAPTOP-B, 1 Nov)
 - **BUG-10:** the worker returns `language_probability` + top-5 `language_probs`; console jobs (upload/record/link/compare)
@@ -2858,7 +2875,8 @@ app half, after the current laptop track. Each P8.1 API goes into `docs/API-CONT
 so the Mac can start its Swift side as soon as the contract is there.
 
 - **LOCK app/src/whisper_app/{ar_numbers,tts,wyoming_tts,tts_api}.py — LAPTOP-B — Supertonic S1 (Arabic number normaliser) — since 2026-11-01 09:10 +04**
-- **LOCK tts/paradee/, docker-compose.yml (tts-paradee service) — LAPTOP-B — Supertonic S2 (Supertonic in the companion) — since 2026-11-01 09:10 +04**
+- **LOCK worker/cuda/{models,modelcache,server,downloader}.py, worker/cuda/docker-compose.yaml — LAPTOP-B — P11 S1c (Parakeet auto provider) — since 2026-11-01 09:25 +04**
+- **LOCK app/src/whisper_app/{models,runner,services,api,db,jobs,variants,live,openai_api,mcp_tools,workers,gpu_share}.py, docs/API-CONTRACT.md (Parakeet section) — LAPTOP-B — P11 S2 (routing core) — since 2026-11-01 09:25 +04**
 ### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
 Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:
 (a) everything LAPTOP-A did — LAPTOP REQUIRED work (CUDA worker image/deploys, GPU spikes, real LAN/HA, KDE/GTK

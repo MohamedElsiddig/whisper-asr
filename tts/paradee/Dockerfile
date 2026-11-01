@@ -17,6 +17,10 @@ RUN python -m pip install --prefix=/install --require-hashes --no-deps -r /build
 # hash-checked, so it goes in on its own, --no-deps (its dependencies are in the lock above).
 RUN python -m pip install --prefix=/install --no-deps \
       "paradee @ git+https://github.com/sahilmahendrakar/paradee@aae3cc46657bc69c6dbf9573bba556fb233f6bc0"
+# Supertonic 3 (Arabic, stage S2): supertonic==1.3.1 is in requirements.lock (hash-checked, --no-deps, pure Python on the
+# pinned onnxruntime/numpy; ~0.3 MB). Only its core/loader modules are used: server.py builds the ONNX sessions itself
+# and never uses the SDK's `TTS` class, which can auto-download. The 18 weight files (401 MB) are NOT in the image: the
+# app's downloader puts them, checked, into the tts-models volume.
 # misaki's G2P needs spaCy's en_core_web_sm and would call spacy.cli.download() at runtime (pip + network) if it
 # were missing, so it is baked in, pinned by URL and sha256.
 RUN python -m pip install --prefix=/install --no-deps \
@@ -40,7 +44,7 @@ RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin paradee \
  && mkdir -p /tts-models && chown paradee:paradee /tts-models
 # The model is downloaded and checked by the app (into the shared tts-models volume, mounted read-only here);
 # this service never reaches Hugging Face.
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 HF_HUB_DISABLE_XET=1 PARADEE_THREADS=4 \
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 HF_HUB_DISABLE_XET=1 PARADEE_THREADS=4 SUPERTONIC_THREADS=2 \
     PARADEE_MODELS_ROOT=/tts-models PARADEE_PORT=8080
 WORKDIR /srv
 COPY server.py /srv/server.py

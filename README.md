@@ -158,8 +158,14 @@ container next to the app (no published port). It is optional: `make up` starts 
 the one picked there wins. `POST /api/tts/sample` plays a fixed sentence; `POST /v1/audio/speech` speaks any text (up
 to 5000 characters) for OpenAI-style clients. The text to speak is never logged or stored. The first Arabic
 sentence after the model was idle waits for the worker to load it (up to `TTS_FIRST_BYTE_SEC`, 75 s); later audio
-must keep coming within `TTS_ENGINE_TIMEOUT_SEC` (20 s). The companion is capped at 1.5 GB RAM, 4 CPUs and 256
-processes, and its Python dependencies are installed from a hash-checked lock (`tts/paradee/requirements.lock`; to
+must keep coming within `TTS_ENGINE_TIMEOUT_SEC` (20 s). The companion is capped at 2.5 GB RAM, 4 CPUs and 256
+processes (1.5 GB before Supertonic). **Arabic (Supertonic 3, stage S2, companion half):** the companion can also load
+Supertonic 3 (`model: "supertonic"` on `/load`, `/unload`, `/synthesize`; no `model` still means Paradee) on the CPU:
+voice F1, 8 steps, 2 ONNX threads (`SUPERTONIC_THREADS`, 1-8, spinning off, so English stays fast), one synthesis at a
+time, audio resampled from 44.1 kHz to the same `audio/L16;rate=24000`. Its 18 weight files (401 MB, pinned
+`Supertone/supertonic-3@724fb5ab`) are never in the image and the companion never downloads them; the app's downloader
+(stage S3) puts them into the `tts-models` volume. The engine, registry and listener wiring land in S3. Its Python
+dependencies are installed from a hash-checked lock (`tts/paradee/requirements.lock`; to
 refresh it, build the `builder` stage, `pip freeze --path /install/lib/python3.12/site-packages` inside it and hash
 the result from PyPI). See docs/API-CONTRACT.md → "Text-to-speech".
 

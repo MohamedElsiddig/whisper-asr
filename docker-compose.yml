@@ -87,6 +87,8 @@ services:
     restart: unless-stopped
     environment:
       PARADEE_THREADS: ${PARADEE_THREADS:-4}
+      # Supertonic 3 (Arabic): 2 intra-op threads, spinning off, so English stays ~60-90 ms while Arabic synthesises
+      SUPERTONIC_THREADS: ${SUPERTONIC_THREADS:-2}
     volumes:
       - tts-models:/tts-models:ro
     read_only: true
@@ -98,8 +100,10 @@ services:
     cap_drop:
       - ALL
     # Measured on the Mac (2026-10-30, model loaded, 2 syntheses at once): 673 MiB peak with the app's 350-char
-    # parts, 790 MiB at the companion's 2000-char maximum, 31 pids; so 1.5 GB leaves about half free.
-    mem_limit: 1536m
+    # parts, 790 MiB at the companion's 2000-char maximum, 31 pids. Supertonic 3 (Arabic, 401 MB of weights, ORT arenas)
+    # adds roughly 1 GB while loaded. QA measured both models loaded and synthesising: peak RSS 1.16 GB (cgroup 1.14 GB),
+    # so 2.5 GB (was 1.5 GB) leaves more than half free. cpus stays 4: 2 threads for Arabic leave room for English.
+    mem_limit: 2560m
     cpus: 4
     pids_limit: 256
 
