@@ -114,7 +114,7 @@ class ModelCache:
     def __init__(self, gpu_lock: threading.Lock, device: str, compute_type: str,
                  max_loaded: int = 1, idle_unload_min: float | None = 5.0,
                  loader=None, free_mb=None, sibling_unload=None,
-                 cpu_lock=None, parakeet_loader=None, extra_holders=None):
+                 cpu_lock=None, parakeet_loader=None, extra_holders=None, parakeet_cpu_loader=None):
         self.gpu = gpu_lock
         self.device = device
         self.compute_type = compute_type
@@ -131,6 +131,9 @@ class ModelCache:
         self._load_ms: dict[str, int] = {}     # GS-2: each model's last load time (GPU sharing's reload hint)
         self._loader = loader or self._load
         self._parakeet_loader = parakeet_loader or self._load_parakeet
+        # `auto`'s CPU session (`models.cpu_twin` key). A test that injects only `parakeet_loader` gets it here
+        # too; the default always builds a CPU/int8 engine, whatever `PARAKEET_PROVIDER` says.
+        self._parakeet_cpu_loader = parakeet_cpu_loader or parakeet_loader or self._load_parakeet_cpu
         self._free_mb = free_mb or free_vram_mb
         # A model outside this cache that also holds VRAM and may be dropped when Whisper does not fit (the
         # built-in clean-up model, #44). It must **not** take `gpu`: the pre-flight already holds it, and a
@@ -175,8 +178,12 @@ class ModelCache:
 
     def _load_parakeet(self, path: str):
         """onnx-asr engine for the files at `path`; the VAD comes from its own cache folder."""
-        return parakeet.ParakeetEngine(path, models.parakeet_provider(),
-                                       vad_path=models.vad_snapshot()).load()
+        provider = "cpu" if models.parakeet_provider() == "cpu" else "cuda"      # `auto`'s GPU side is cuda
+        return parakeet.ParakeetEngine(path, provider, vad_path=models.vad_snapshot()).load()
+
+    def _load_parakeet_cpu(self, path: str):
+        """`auto`'s CPU session: the int8 files on the CPU EP, never touching the card."""
+        return parakeet.ParakeetEngine(path, "cpu", vad_path=models.vad_snapshot()).load()
 
     def need_mb(self, model_id: str, audio_s: float | None = None) -> int:
         """What a load (or a run of `audio_s` seconds) needs free before it starts.
@@ -414,11 +421,12 @@ class ModelCache:
                 self._stamp(model_id)
                 return model
 
-        path = models.snapshot(model_id)
+        path = models.snapshot(models.base_id(model_id))
         if path is None:
-            raise models.NotInstalled(model_id)
+            raise models.NotInstalled(models.base_id(model_id))
         t0 = time.time()
-        model = self._parakeet_loader(str(path))      # a CPU model is always Parakeet (models.runs_on_cpu)
+        loader = self._parakeet_cpu_loader if models.is_cpu_twin(model_id) else self._parakeet_loader
+        model = loader(str(path))      # a CPU model is always Parakeet (models.runs_on_cpu)
         elapsed = time.time() - t0
         # One slot: the previous CPU model is dropped before the new one is published, so RAM never holds
         # two copies and `_used` never describes a model that is gone.
@@ -526,7 +534,7 @@ class ModelCache:
             stamps = [(self._used[mid], self._used_wall.get(mid)) for mid in ids if mid in self._used]
         latest = max(stamps, key=lambda p: p[0]) if stamps else None
         return {
-            "models": ids,
+            "models": list(dict.fromkeys(models.base_id(mid) for mid in ids)),   # never the internal @cpu key
             "loaded": bool(ids),
             "vram_mb": sum(self.need_mb(mid) for mid in vram_ids),
             "idle_for_s": (now - latest[0]) if latest else None,

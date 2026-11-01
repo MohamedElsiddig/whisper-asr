@@ -25,6 +25,14 @@
 
 ## Laptop results
 
+### P11 S1c — Parakeet `auto` provider on the CUDA worker — COMMITTED (LAPTOP-B, 1 Nov)
+`PARAKEET_PROVIDER=auto` (compose default): ≤ 30 s → CPU int8 (own cache/lock, whisper idle timer), longer or unknown →
+GPU fp32 (need_mb_long 5450 > 120 s); both pinned file sets (+0.66 GB) verified by sha256 (a mismatch removes only the bad
+files); /health Parakeet row gains provider/need_mb_long/long_audio_s/cpu_max_audio_s; the `@cpu` key never leaves the
+worker. QA live (worker `a9626aab87c7`): pins match the real blobs; 5 s English with Turbo loaded → p50 440 ms, Turbo kept,
+VRAM unchanged; 37.9 s / 132.5 s → GPU; idle unload + unload/remove of both copies OK. Review: committable. Worker
+suite 664 OK. The contract subsection ships with the S2 commit.
+
 ### Supertonic S2 — Supertonic 3 inside the Paradee companion — COMMITTED (LAPTOP-B, 1 Nov)
 `tts/paradee/server.py`: optional `model` on /load, /unload, /synthesize (default Paradee — old requests unchanged);
 Supertonic built from its ONNX sessions directly (never the SDK's auto-downloading `TTS`), 2 intra threads, spinning off,
@@ -2875,7 +2883,6 @@ app half, after the current laptop track. Each P8.1 API goes into `docs/API-CONT
 so the Mac can start its Swift side as soon as the contract is there.
 
 - **LOCK app/src/whisper_app/{ar_numbers,tts,wyoming_tts,tts_api}.py — LAPTOP-B — Supertonic S1 (Arabic number normaliser) — since 2026-11-01 09:10 +04**
-- **LOCK worker/cuda/{models,modelcache,server,downloader}.py, worker/cuda/docker-compose.yaml — LAPTOP-B — P11 S1c (Parakeet auto provider) — since 2026-11-01 09:25 +04**
 - **LOCK app/src/whisper_app/{models,runner,services,api,db,jobs,variants,live,openai_api,mcp_tools,workers,gpu_share}.py, docs/API-CONTRACT.md (Parakeet section) — LAPTOP-B — P11 S2 (routing core) — since 2026-11-01 09:25 +04**
 ### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
 Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:

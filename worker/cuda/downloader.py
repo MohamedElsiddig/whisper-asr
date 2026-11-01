@@ -168,6 +168,45 @@ class Downloader:
         if os.path.realpath(dest).startswith(root):
             shutil.rmtree(dest, ignore_errors=True)
 
+    def _still_running(self) -> bool:
+        with self._lock:
+            return self._state["status"] == "running"
+
+    @staticmethod
+    def _verify(model_id: str) -> list[str]:
+        """Pinned files that do not hash to their sha256 (Parakeet); a bad folder is deleted, never kept.
+
+        A model whose files fail the check must not stay on disk looking `present()`, so the folder goes and
+        the owner is told to download again. A cancelled download is skipped by the caller.
+        """
+        try:
+            bad = models.verify_sha256(model_id)
+        except Exception:  # noqa: BLE001 - an unreadable file is a failed check, not a crashed thread
+            log.exception("sha256 check of %s failed", model_id)
+            bad = ["unreadable"]
+        if bad:
+            log.error("download %s: sha256 mismatch on %s; removing those files", model_id, ", ".join(bad))
+            Downloader._remove_files(model_id, bad)
+        return bad
+
+    @staticmethod
+    def _remove_files(model_id: str, names: list[str]) -> None:
+        """Delete only the named files (the snapshot link and its blob), never the folder: the good set stays."""
+        root = models.repo_dir(model_id)
+        folders = [root, *sorted((root / "snapshots").glob("*"))]
+        for folder in folders:
+            for name in names:
+                link = folder / name
+                if "/" in name or not (link.is_symlink() or link.is_file()):
+                    continue
+                try:
+                    blob = link.resolve()
+                    link.unlink()
+                    if blob != link and blob.is_file() and root.resolve() in blob.parents:
+                        blob.unlink()          # the cache blob behind the link, so the next download refetches it
+                except OSError:
+                    log.warning("could not remove %s", link, exc_info=True)
+
     def _download_child(self, specs: list[dict], cache_root: str) -> tuple[int, str]:
         """Run one model's downloads in a child process (terminable from `cancel`)."""
         env = {**os.environ, "HF_HUB_DISABLE_XET": "1"}
@@ -206,10 +245,14 @@ class Downloader:
             log.info("download %s (%s) -> %s", model_id, ", ".join(s["repo_id"] for s in specs),
                      models.repo_dir(model_id))
             code, err = self._runner(specs, models.MODELS_ROOT)
+            bad = self._verify(model_id) if code == 0 and self._still_running() else []   # hash outside the lock
             with self._lock:
                 if self._state["status"] == "cancelled":
                     return
-                if code == 0 and models.present(model_id):
+                if bad:
+                    self._state.update(status="failed", finished_at=_now(),
+                                       error=f"sha256 mismatch, bad files removed: {', '.join(bad)}"[:500])
+                elif code == 0 and models.present(model_id):
                     self._state.update(status="done", bytes=models.bytes_on_disk(models.repo_dir(model_id)),
                                        finished_at=_now())
                 else:

@@ -170,7 +170,9 @@ class FakeRequest:
 # ---------------------------------------------------------------- the worker surface
 
 
-class ParakeetTest(unittest.TestCase):
+class ParakeetHarness(unittest.TestCase):
+    """The fixture and helpers only (no tests), shared with `test_parakeet_auto`."""
+
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="parakeet-")
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
@@ -190,6 +192,7 @@ class ParakeetTest(unittest.TestCase):
             patch.object(models, "KNOWN", self.known),
             patch.object(models, "PARAKEET_FILES", SMALL_PARAKEET_FILES),
             patch.object(models, "VAD_FILES", SMALL_VAD_FILES),
+            patch.object(models, "PARAKEET_SHA256", {}),         # the stand-in files are not the pinned ones
             patch.object(server, "JOBS_FILE", os.path.join(self.root, "jobs.jsonl")),
             patch.object(server, "DATA_DIR", self.root),
             patch.object(server, "WORKER_TOKEN", ""),
@@ -267,6 +270,8 @@ class ParakeetTest(unittest.TestCase):
     def body(response):
         return json.loads(response.body)
 
+
+class ParakeetTest(ParakeetHarness):
     # ---------------------------------------------------------------- the registry row
     def test_row_values(self):
         """The frozen contract (PARAKEET-PLAN §5): engine, languages, licence and the provider."""

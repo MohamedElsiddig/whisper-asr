@@ -62,9 +62,12 @@ services:
       # P11: the Parakeet rows are in the default too, together with the Silero VAD its download fetches
       # (`istupakov/silero-vad-onnx`): a list without that repo answers 403 for the Parakeet model, by design.
       WHISPER_DOWNLOAD_ALLOWLIST: ${WHISPER_DOWNLOAD_ALLOWLIST:-mobiuslabsgmbh/faster-whisper-large-v3-turbo,Systran/faster-whisper-large-v3,istupakov/parakeet-tdt-0.6b-v2-onnx,istupakov/silero-vad-onnx}
+      # P11 S1c: `auto` (default) runs a clip up to PARAKEET_CPU_MAX_S seconds (a voice command) on a CPU int8
+      # copy so Turbo stays on the card, and longer audio on the GPU (fp32); it keeps both file sets (+0.7 GB).
       # P11 S1a: `cuda` loads the fp32 file set on the CUDA EP (26 ms p50 on a 5 s clip, 134x realtime on
       # 900 s — L1 decision 4); `cpu` loads int8 and needs no VRAM at all (own lock, never waits for Whisper).
-      PARAKEET_PROVIDER: ${PARAKEET_PROVIDER:-cuda}
+      PARAKEET_PROVIDER: ${PARAKEET_PROVIDER:-auto}
+      PARAKEET_CPU_MAX_S: ${PARAKEET_CPU_MAX_S:-30}
       WHISPER_MODEL_DIR: /models
       HF_HOME: /models
       DATA_DIR: /data

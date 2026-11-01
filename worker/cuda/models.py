@@ -18,6 +18,7 @@ Parakeet the provider's file set plus the Silero VAD — which catches a partial
 `remove()` is the other direction (#48): `DELETE /models/{id}` deletes exactly one `models--<org>--<name>`
 folder and nothing else — never the cache root, never `models/text` beside it, never `DATA_DIR`.
 """
+import hashlib
 import logging
 import os
 import shutil
@@ -79,45 +80,161 @@ PARAKEET_PATTERNS = {
 
 # `cpu` loads int8 (661 MB, no CUDA stack), `cuda` the fp32 files. L1 (decision 4) chose cuda: 26 ms p50
 # on a 5 s clip and 134x realtime on 900 s, where int8 on the CPU EP misses our 15x bar at 9.8x.
+#
+# `auto` (P11 S1c, owner Q1 = A) runs both: a clip up to `PARAKEET_CPU_MAX_S` (default 30 s, a voice command)
+# goes to a CPU int8 session so Turbo stays on the card, anything longer to the GPU fp32 session. It needs
+# both file sets on disk (+661 MB). The CPU session is cached under its own key (`cpu_twin`), so it has its
+# own slot, its own lock and its own idle entry, independent of the GPU one.
 PARAKEET_PROVIDER_DEFAULT = "cuda"
+PARAKEET_CPU_MAX_S_DEFAULT = 30
+CPU_TWIN_SUFFIX = "@cpu"
 _PROVIDER_WARNED: set[str] = set()
+
+# Pinned download (P11 S1c): the repo revision the sizes below were measured on, and the sha256 of every LFS
+# file in either set (the Hub's own `lfs.oid`, which is also the cache blob's name). The three small text
+# files are covered by their size. `verify_sha256` hashes what a download wrote before it counts as done.
+PARAKEET_REVISION = "0bbb45a3365852604aef28b538a8f066f4ccaa85"
+PARAKEET_SHA256 = {
+    "encoder-model.int8.onnx": "3e0581fda6ab843888b51e56d7ee78b6d5bc3237ec113af1f732d1d5286aa155",
+    "decoder_joint-model.int8.onnx": "a449f49acd68979d418651dd2dcb737cc0f1bf0225e009e29ee326354edbf7d3",
+    "encoder-model.onnx": "3987bcd28175d829d12888a996a84e8f62a0e374d9ffd640662c1515adc679d3",
+    "encoder-model.onnx.data": "4dab7362d4874d85965045b1e41b2d61dd2cc0fb25671a7f6b3dc47bf120cc41",
+    "decoder_joint-model.onnx": "cbb52a07bd70ab5b67f8439d4b3cd8704b18467b4430bcacb5adabe154b8d191",
+}
 
 
 def parakeet_provider() -> str:
-    """`PARAKEET_PROVIDER` as `cpu` or `cuda` (default `cuda`). An unknown value warns once and uses it."""
+    """`PARAKEET_PROVIDER` as `cpu`, `cuda` or `auto` (default `cuda`). An unknown value warns once."""
     raw = (os.environ.get("PARAKEET_PROVIDER") or PARAKEET_PROVIDER_DEFAULT).strip().lower()
-    if raw in ("cpu", "cuda"):
+    if raw in ("cpu", "cuda", "auto"):
         return raw
     if raw not in _PROVIDER_WARNED:
         _PROVIDER_WARNED.add(raw)
-        log.warning("PARAKEET_PROVIDER=%r is not cpu|cuda; using %s", raw, PARAKEET_PROVIDER_DEFAULT)
+        log.warning("PARAKEET_PROVIDER=%r is not cpu|cuda|auto; using %s", raw, PARAKEET_PROVIDER_DEFAULT)
     return PARAKEET_PROVIDER_DEFAULT
 
 
+def parakeet_cpu_max_s() -> float:
+    """`PARAKEET_CPU_MAX_S`: the longest clip `auto` sends to the CPU session (default 30 s, never negative)."""
+    raw = (os.environ.get("PARAKEET_CPU_MAX_S") or "").strip()
+    if not raw:
+        return PARAKEET_CPU_MAX_S_DEFAULT
+    try:
+        value = float(raw)
+    except ValueError:
+        value = float("nan")
+    if not value >= 0 or value == float("inf"):          # NaN, negative and infinite are all refused
+        log.warning("PARAKEET_CPU_MAX_S=%r is not a number >= 0; using %g", raw, PARAKEET_CPU_MAX_S_DEFAULT)
+        return PARAKEET_CPU_MAX_S_DEFAULT
+    return int(value) if value == int(value) else value      # 30, not 30.0: the contract shows a whole number
+
+
 def parakeet_quantization() -> str:
-    """The file set this worker downloads and loads: `int8` on the CPU provider, `fp32` on CUDA."""
+    """The file set the plain model's own session loads: `int8` on the CPU provider, `fp32` on CUDA and auto."""
     return "int8" if parakeet_provider() == "cpu" else "fp32"
 
 
+def parakeet_quantizations() -> tuple[str, ...]:
+    """Every file set this worker keeps on disk: both under `auto`, else the one provider's."""
+    return ("int8", "fp32") if parakeet_provider() == "auto" else (parakeet_quantization(),)
+
+
+def _union(table: dict, quants: tuple[str, ...]) -> tuple:
+    out: dict = {}
+    for quant in quants:
+        for item in table[quant]:
+            out.setdefault(item[0] if isinstance(item, tuple) else item, item)       # shared files once
+    return tuple(out.values())
+
+
 def parakeet_files() -> tuple[tuple[str, int], ...]:
-    return PARAKEET_FILES[parakeet_quantization()]
+    """`(name, size)` of every file a complete download holds (both sets under `auto`)."""
+    return _union(PARAKEET_FILES, parakeet_quantizations())
 
 
 def parakeet_patterns() -> tuple[str, ...]:
-    return PARAKEET_PATTERNS[parakeet_quantization()]
+    return _union(PARAKEET_PATTERNS, parakeet_quantizations())
 
 
 def parakeet_bytes() -> int:
+    """What a download occupies on disk."""
     return sum(size for _name, size in parakeet_files())
 
 
+def parakeet_weights_bytes() -> int:
+    """What the plain model's own session holds (one set), so `loaded_bytes` never counts the unused one."""
+    return sum(size for _name, size in PARAKEET_FILES[parakeet_quantization()])
+
+
+def cpu_twin(model_id: str) -> str:
+    """The cache key of Parakeet's CPU session under `auto` (never a model id a client can send)."""
+    return base_id(model_id) + CPU_TWIN_SUFFIX
+
+
+def is_cpu_twin(model_id: str) -> bool:
+    return model_id.endswith(CPU_TWIN_SUFFIX)
+
+
+def base_id(model_id: str) -> str:
+    """The model id behind a cache key: a CPU twin's key maps back to its model."""
+    return model_id[: -len(CPU_TWIN_SUFFIX)] if is_cpu_twin(model_id) else model_id
+
+
+def cache_ids(model_id: str) -> tuple[str, ...]:
+    """Every cache key one model can be resident under: Parakeet has a second (CPU) one under `auto`."""
+    if model_id == PARAKEET_ID and parakeet_provider() == "auto":
+        return (model_id, cpu_twin(model_id))
+    return (model_id,)
+
+
+def route(model_id: str, audio_s: float | None) -> str:
+    """The cache key that serves `audio_s` seconds of this model.
+
+    Only Parakeet under `auto` routes: a clip of known length up to `parakeet_cpu_max_s()` takes the CPU
+    session, everything else (longer, or a length nobody could read) the GPU one.
+    """
+    if model_id == PARAKEET_ID and parakeet_provider() == "auto" and audio_s is not None \
+            and audio_s <= parakeet_cpu_max_s():
+        return cpu_twin(model_id)
+    return model_id
+
+
 def runs_on_cpu(model_id: str) -> bool:
-    """True for a model that holds RAM instead of VRAM (Parakeet on the CPU provider).
+    """True for a model that holds RAM instead of VRAM (Parakeet on the CPU provider, or `auto`'s CPU session).
 
     Such a model must never wait for the GPU lock, never appear in the VRAM figures and never be a victim
     of the 507 pre-flight — see `modelcache.ModelCache` and the two locks in `server.py`.
     """
-    return engine(model_id) == "parakeet" and parakeet_provider() == "cpu"
+    return engine(model_id) == "parakeet" and (is_cpu_twin(model_id) or parakeet_provider() == "cpu")
+
+
+def verify_sha256(model_id: str) -> list[str]:
+    """Names of the pinned files whose content does not hash to the pinned sha256 (empty = all good).
+
+    Streams each file (1 MiB reads), so a 2.4 GB blob never sits in memory. Only Parakeet is pinned; every
+    file of the sets this worker keeps is checked, a missing one counts as bad.
+    """
+    if engine(model_id) != "parakeet":
+        return []
+    folder = snapshot(model_id)
+    if folder is None:
+        return [name for name, _size in parakeet_files() if name in PARAKEET_SHA256]
+    bad = []
+    for name, _size in parakeet_files():
+        want = PARAKEET_SHA256.get(name)
+        if want is None:
+            continue
+        digest = hashlib.sha256()
+        try:
+            with open(folder / name, "rb") as fh:
+                for block in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(block)
+        except OSError:
+            bad.append(name)
+            continue
+        if digest.hexdigest() != want:
+            bad.append(name)
+    return bad
 
 
 KNOWN: dict[str, Model] = {
@@ -125,7 +242,7 @@ KNOWN: dict[str, Model] = {
                             1_621_668_947, 1_617_884_929, licence="mit"),
     "large-v3": Model("Systran/faster-whisper-large-v3", "large-v3",
                       3_090_839_273, 3_087_284_237, licence="mit"),
-    PARAKEET_ID: Model(PARAKEET_REPO, PARAKEET_ID, parakeet_bytes(), parakeet_bytes(),
+    PARAKEET_ID: Model(PARAKEET_REPO, PARAKEET_ID, parakeet_bytes(), parakeet_weights_bytes(),
                        engine="parakeet", languages=("en",), licence="cc-by-4.0"),
 }
 
@@ -195,7 +312,7 @@ def name(model_id: str) -> str:
 
 def engine(model_id: str) -> str:
     """`whisper` (default) or `parakeet`: which runtime loads and runs this model."""
-    known = KNOWN.get(model_id)
+    known = KNOWN.get(base_id(model_id))        # a CPU twin's cache key runs its model's engine
     return known.engine if known else "whisper"
 
 
@@ -372,13 +489,15 @@ def download_specs(model_id: str) -> list[dict]:
     """What `downloader.Downloader` hands its child: one `snapshot_download` per repo.
 
     A per-model allow pattern list matters: the Parakeet repo holds *both* file sets (661 MB int8 and
-    2.51 GB fp32), so a plain `snapshot_download` would fetch 3.17 GB on either provider.
+    2.51 GB fp32), so a plain `snapshot_download` would fetch 3.17 GB on either provider. `cpu` and `cuda`
+    fetch their own set; `auto` fetches both (3.17 GB), at the pinned revision.
     """
     specs = []
     for index, repo_id in enumerate(download_repos(model_id)):
         spec = {"repo_id": repo_id}
         if index == 0 and engine(model_id) == "parakeet":
             spec["allow_patterns"] = list(parakeet_patterns())
+            spec["revision"] = PARAKEET_REVISION
         specs.append(spec)
     return specs
 

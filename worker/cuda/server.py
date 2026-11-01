@@ -126,6 +126,7 @@ holds the token.
 """
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -982,15 +983,16 @@ def _models_info() -> list[dict]:
     loaded = set(CACHE.loaded_ids())
     out = []
     for model_id in models.ids():
+        resident = any(key in loaded for key in models.cache_ids(model_id))     # P11: `auto`'s CPU copy counts
         present = models.present(model_id)
         expected = models.size_bytes(model_id)
         on_disk = models.folder_bytes(model_id)          # the folder's real bytes, one walk, present or stale
-        can_remove, blocked, reason = _remove_state(model_id, on_disk, loaded)
+        can_remove, blocked, reason = _remove_state(model_id, on_disk, loaded | ({model_id} if resident else set()))
         row = {
             "id": model_id,
             "name": models.name(model_id),
             "present": present,
-            "loaded": model_id in loaded,
+            "loaded": resident,
             "size_bytes": on_disk if present and on_disk else expected,
             "default": model_id == DEFAULT_MODEL,
             "downloadable": models.downloadable(model_id),
@@ -1010,7 +1012,13 @@ def _models_info() -> list[dict]:
             "licence": models.licence(model_id),
         }
         if row["engine"] == "parakeet":
-            row["provider"] = models.parakeet_provider()      # "cuda" | "cpu"
+            provider = models.parakeet_provider()
+            row["provider"] = provider                        # "cuda" | "cpu" | "auto" (P11 S1c)
+            # The app plans with these instead of hard-coding them: the VRAM a long clip needs and where
+            # "long" starts, and (auto only) the length up to which a clip runs on the CPU copy.
+            row["need_mb_long"] = modelcache.PARAKEET_LONG_MB
+            row["long_audio_s"] = int(modelcache.PARAKEET_LONG_AUDIO_S)
+            row["cpu_max_audio_s"] = models.parakeet_cpu_max_s() if provider == "auto" else None
         out.append(row)
     return out
 
@@ -1058,6 +1066,33 @@ def _lock_for(model_id: str) -> threading.Lock:
     work and serialises on `_model_lock`.
     """
     return _parakeet_lock if models.runs_on_cpu(model_id) else _model_lock
+
+
+@contextlib.contextmanager
+def _locks_held(model_id: str, timeout: float):
+    """Hold every lock a model's cache keys use (GPU first, then the CPU one), or yield False after `timeout`.
+
+    A plain model has one key and one lock; Parakeet under `auto` also has a CPU copy behind
+    `_parakeet_lock`, and removing or unloading the model has to wait for a request on either.
+    """
+    wanted = []
+    for key in models.cache_ids(model_id):
+        lock = _lock_for(key)
+        if lock not in wanted:
+            wanted.append(lock)
+    wanted.sort(key=lambda lk: lk is _parakeet_lock)            # a fixed order: GPU lock before the CPU one
+    taken = []
+    deadline = time.monotonic() + max(0.0, timeout)          # one budget for all the locks, not one each
+    try:
+        for lock in wanted:
+            if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+                yield False
+                return
+            taken.append(lock)
+        yield True
+    finally:
+        for lock in reversed(taken):
+            lock.release()
 
 
 def _acquire(model_id: str, audio_s: float | None = None) -> tuple[object, bool]:
@@ -1631,24 +1666,31 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
     """
     global _waiting
     engine = models.engine(served)
-    # A CPU model holds RAM, not the card: it never waits behind a Whisper chunk and is not part of the GPU
-    # queue, so it neither counts in `_waiting` nor holds `_model_lock` (P11 S1a).
-    gpu = not models.runs_on_cpu(served)
-    # Parakeet plans its VRAM by the clip's length: a 900 s chunk needs 5,450 MB where a command needs 3,800
-    # (L1), and a wrong guess is either a needless eviction or an OOM. An unreadable duration is planned as
-    # the long case — the honest 507 beats letting CUDA abort the worker.
+    # Parakeet under `auto` (P11 S1c) picks its session by the clip's length: up to `PARAKEET_CPU_MAX_S` the
+    # CPU copy (own cache key, own lock), longer the GPU one. `served` stays the public id (meta, response);
+    # `key` is what the cache, the lock and the idle clock see.
+    key = served
     audio_s = None
-    if engine == "parakeet" and gpu:
+    if engine == "parakeet" and (models.parakeet_provider() == "auto" or not models.runs_on_cpu(served)):
+        # Parakeet plans its VRAM by the clip's length: a 900 s chunk needs 5,450 MB where a command needs
+        # 3,800 (L1), and a wrong guess is either a needless eviction or an OOM. An unreadable duration is
+        # planned as the long case (and is never sent to the CPU) — the honest 507 beats letting CUDA abort.
         audio_s = parakeet.audio_seconds(path)
         if audio_s is None:
             audio_s = modelcache.PARAKEET_LONG_AUDIO_S + 1
+        key = models.route(served, audio_s)
+    # A CPU model holds RAM, not the card: it never waits behind a Whisper chunk and is not part of the GPU
+    # queue, so it neither counts in `_waiting` nor holds `_model_lock` (P11 S1a).
+    gpu = not models.runs_on_cpu(key)
+    if not gpu:
+        audio_s = None
     if gpu:
         _waiting += 1
     queued = gpu
     t0 = time.time()
     live = None                         # our `active` snapshot once published; see `_clear_active`
     try:
-        with _lock_for(served):
+        with _lock_for(key):
             if queued:
                 _waiting -= 1
                 queued = False
@@ -1656,7 +1698,7 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
             meta = {"job_id": job_id, "source": "api", "model": served, "task": kind,
                     "t0": t0, "started_at": _now()}
             live = _in_flight(**meta)       # the dashboard shows "loading model" until segments arrive
-            wm, evicted_text = _acquire(served, audio_s=audio_s)
+            wm, evicted_text = _acquire(key, audio_s=audio_s)
             try:
                 for attempt in (0, 1):
                     try:
@@ -1673,16 +1715,16 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
                         reason = f"{type(exc).__name__}: {exc}"[:300]
                         live = _in_flight(**meta)     # the dashboard shows "loading model" through the reload
                         wm = None                # our own reference would keep the dead context's buffers alive
-                        recovered = _recover_dead_context(served, reason, audio_s, evicted_text)
+                        recovered = _recover_dead_context(key, reason, audio_s, evicted_text)
                         if recovered is None:     # a model this process did not load is never touched
                             raise
                         wm, evicted_text = recovered
             finally:
                 # The idle time counts from the end of the request (MI), a failed one too (W2). A model that is
                 # no longer resident (dropped by the dead-context recovery) is ignored by `touch`.
-                CACHE.touch(served)
+                CACHE.touch(key)
             if CACHE.effective_idle_min() == 0:
-                CACHE.unload(served, "idle_unload_min=0")
+                CACHE.unload(key, "idle_unload_min=0")
         elapsed = time.time() - t0
     finally:
         _clear_active(live)                 # only ours: the next request may own `active` by now (F1)
@@ -2002,9 +2044,11 @@ def model_delete(model_id: str):
     if known is None:
         return JSONResponse({"error": f"model_not_found: {model_id}", "model_not_found": True,
                              "model_id": model_id, "known": list(models.KNOWN)}, status_code=404)
-    lock = _lock_for(known)               # P11: a CPU Parakeet is guarded by `_parakeet_lock`
-    gpu = not models.runs_on_cpu(known)
-    if not lock.acquire(timeout=max(0.0, MODEL_DELETE_WAIT_S)):
+    # P11: a CPU Parakeet is guarded by `_parakeet_lock`, and `auto` has both a GPU and a CPU copy
+    gpu = any(not models.runs_on_cpu(key) for key in models.cache_ids(known))
+    held = contextlib.ExitStack()
+    if not held.enter_context(_locks_held(known, MODEL_DELETE_WAIT_S)):
+        held.close()
         return JSONResponse({"error": "busy: the GPU is transcribing right now; remove models when the job "
                                       "finishes", "busy": True, "reason": "transcribing",
                              "message": REMOVE_JOB_RUNNING}, status_code=409)
@@ -2016,8 +2060,10 @@ def model_delete(model_id: str):
             return JSONResponse({"error": "busy: the GPU has a transcription queued; remove models when the "
                                           "job finishes", "busy": True, "reason": "transcribing",
                                  "message": REMOVE_JOB_RUNNING}, status_code=409)
-        if CACHE.is_loaded(known):
-            return JSONResponse({"error": f"model_loaded: {known} is in VRAM; " + (
+        if any(CACHE.is_loaded(key) for key in models.cache_ids(known)):
+            where = "in VRAM" if any(CACHE.is_loaded(k) and not models.runs_on_cpu(k)
+                                     for k in models.cache_ids(known)) else "loaded on the processor"
+            return JSONResponse({"error": f"model_loaded: {known} is {where}; " + (
                                      "idle unload is off (never); unload it, then remove it"
                                      if CACHE.idle_unload_min is None else
                                      f"it unloads after {CACHE.idle_unload_min:g} minutes idle, then remove it"),
@@ -2043,7 +2089,7 @@ def model_delete(model_id: str):
                 return JSONResponse({"error": f"could not remove {known}: {exc}"}, status_code=500)
             DOWNLOAD.forget(known)                  # `done` would otherwise describe bytes that are gone
     finally:
-        lock.release()
+        held.close()
     freed_mb = int(round(freed / modelcache.MB))
     log.info("removed model %s from disk (%d bytes, %s MB freed)", known, freed, freed_mb)
     # Re-probe instead of patching a cached list: the next `/health`, `/api/system` and `text_model` block
@@ -2074,20 +2120,22 @@ def model_unload(model_id: str):
                              "model_id": model_id, "known": list(models.KNOWN)}, status_code=404)
     # The model's own lock (P11): a CPU Parakeet runs behind `_parakeet_lock`, so taking the GPU's would
     # neither wait for it nor stop it being dropped mid-request.
-    lock = _lock_for(known)
-    if not lock.acquire(timeout=max(0.0, MODEL_UNLOAD_WAIT_S)):
+    held = contextlib.ExitStack()
+    if not held.enter_context(_locks_held(known, MODEL_UNLOAD_WAIT_S)):
+        held.close()
         return JSONResponse({"error": "busy: the GPU is transcribing right now; unload it when the job "
                                       "finishes", "busy": True, "reason": "transcribing",
                              "model_id": known}, status_code=409)
     try:
-        loaded = CACHE.is_loaded(known)
+        resident = [key for key in models.cache_ids(known) if CACHE.is_loaded(key)]   # `auto`: GPU and CPU copy
+        loaded = bool(resident)
         before = modelcache.free_vram_mb()
-        if loaded:
-            CACHE.unload(known, "requested (POST /models/{id}/unload)")
+        for key in resident:
+            CACHE.unload(key, "requested (POST /models/{id}/unload)")
         after = modelcache.free_vram_mb()
         freed = (after - before) if (loaded and before is not None and after is not None) else 0
     finally:
-        lock.release()
+        held.close()
     log.info("unload %s: %s (%d MB freed)", known, "released" if loaded else "was not resident", max(0, freed))
     return {"ok": True, "unloaded": known, "was_loaded": loaded, "freed_mb": max(0, freed),
             "models": _models_info()}
@@ -3123,9 +3171,9 @@ def _parakeet_probe() -> None:
     """
     try:
         provider = models.parakeet_provider()
-        info = parakeet.ParakeetEngine.probe(provider)
+        info = parakeet.ParakeetEngine.probe("cuda" if provider == "auto" else provider)
         log.info("parakeet: present=%s provider=%s files=%s probe=%s",
-                 models.present(models.PARAKEET_ID), provider, models.parakeet_quantization(), info)
+                 models.present(models.PARAKEET_ID), provider, "+".join(models.parakeet_quantizations()), info)
     except Exception:  # noqa: BLE001 - a broken engine must not stop the worker from starting
         log.warning("parakeet probe failed", exc_info=True)
 

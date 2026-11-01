@@ -450,7 +450,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "X-Worker-Token: $WORKER_TOKEN" -F f
   -F model=parakeet-tdt-0.6b-v2 -F language=ar http://127.0.0.1:9000/v1/audio/transcriptions   # 400
 ```
 
-**`PARAKEET_PROVIDER`** (compose default `cuda`, from L1's decision 4) picks the file set and the execution
+**`PARAKEET_PROVIDER`** (`cuda` and `cpu` as below; the compose default is now `auto`, next paragraph; `cuda` was L1's decision 4) picks the file set and the execution
 providers — `cuda` loads **fp32** (2.51 GB, `encoder-model.onnx` + its `.data`) on `CUDAExecutionProvider`
 with the CPU EP as the fallback for unsupported ops; `cpu` loads **int8** (661 MB) on the CPU EP only.
 Measured 2026-10-29 here: fp32/CUDA peaks at **3.7 GB** of VRAM for a command and up to **5.4 GB** on a 900 s
@@ -458,6 +458,17 @@ chunk (that is why a long Parakeet run evicts Whisper first and answers `507 vra
 `detail: "parakeet_long_audio"` instead of letting CUDA abort); `int8`/CPU uses **no VRAM at all**, lives in
 its own single-slot cache and its own lock (`_parakeet_lock`), so an English dictation command answers while
 a Large-v3 meeting chunk is still running.
+
+**`PARAKEET_PROVIDER=auto`** (P11 S1c, the compose default since 2026-11-01; owner Q1 = A). A clip up to
+`PARAKEET_CPU_MAX_S` seconds (default **30**, e.g. a Home Assistant voice command) runs on a **CPU int8** session:
+no VRAM, no eviction, so a resident Turbo stays loaded, and it has its own lock and cache slot. Longer audio runs on
+the **GPU fp32** session through the normal VRAM plan (3,800 MB, 5,450 MB above 120 s). The duration comes from the
+container header; an unreadable one is planned as long (GPU). The CPU copy follows the `whisper` idle timer, and
+unload/remove act on both copies. `auto` keeps **both file sets** on disk (3.17 GB, +0.66 GB over `cuda`) and
+`POST /download` fetches both at the pinned revision, then verifies the sha256 of every large file (a mismatch fails
+the download and deletes only the mismatching files). No new pip package. The `/health` Parakeet row publishes `provider: "auto"`,
+`need_mb_long: 5450`, `long_audio_s: 120` and `cpu_max_audio_s: 30`, so the app never hard-codes them. Switching an
+existing worker to `auto` shows Parakeet as "not downloaded" until the int8 set is fetched (click Download).
 
 **Two findings from building this stage — do not "simplify" them away:**
 
