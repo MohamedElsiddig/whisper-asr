@@ -33,7 +33,7 @@ listeners (the owner's 10201, kept OFF; ar_male → ar_female, worker pin droppe
 Console (#65f, owner Q3 A — wording only): "Supertonic 3 · this machine's processor · 401 MB", Female only, Arabic no
 longer greyed on the Mac, MB units match, "(off)" on stopped used-by tags. QA: app 3215 passed (known test_mcp), web 1404;
 throwaway stack — real download → verified → loaded, migration, Speak AR first audio 1.35 s for s10, digits spoken as words,
-delete leaves Paradee. Review: committable. **Owner test next:** download Supertonic 3, enable Speak AR, ask HA in Arabic.
+delete leaves Paradee. Review: committable. **Owner-tested 1 Nov:** downloaded Supertonic 3, Speak AR on, Home Assistant Arabic replies — *"The Arabic is working way better than LFM3"*.
 Minor follow-ups: a missing model on an old companion can still give a generic 422; light "(off)" contrast is 4.51:1.
 
 ### P11 S2 — Parakeet routing core in the app — COMMITTED (LAPTOP-B, 1 Nov)
