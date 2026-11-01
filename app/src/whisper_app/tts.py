@@ -2,7 +2,7 @@
 part splitter, voice resolution and the WAV wrapper shared by the Wyoming TTS listener, the console's sample and
 `/v1/audio/speech`.
 
-Engines (`tts_paradee.ParadeeEngine`, `tts_lfm3.Lfm3Engine`) stream raw PCM s16le 24 kHz mono for one *part* at a
+Engines (`tts_paradee.ParadeeEngine`, `tts_supertonic.SupertonicEngine`) stream raw PCM s16le 24 kHz mono for one *part* at a
 time; callers split the text with `split_parts` first so a long answer starts speaking after its first sentence.
 Errors are `utterance.EngineError(code)` with a fixed sentence, never an engine's own text.
 
@@ -15,6 +15,7 @@ import struct
 from dataclasses import dataclass
 from typing import AsyncIterator, Protocol
 
+from .tts_markdown import strip_markdown
 from .ar_numbers import normalize as _ar_normalize
 from .utterance import EngineError
 
@@ -50,12 +51,12 @@ class TtsVoice:
 
 
 class TtsEngine(Protocol):
-    engine: str            # "paradee" | "supertonic" | "lfm3"
-    model_id: str          # "paradee-8m-v1.2" | "lfm3-audio-2b-q8"
+    engine: str            # "paradee" | "supertonic"
+    model_id: str          # "paradee-8m-v1.2" | "supertonic-3"
     rate: int              # 24000
     width: int             # 2
     channels: int          # 1
-    max_part_chars: int    # paradee 350, lfm3 300
+    max_part_chars: int    # paradee 350
 
     def voices(self) -> list[TtsVoice]: ...
 
@@ -79,9 +80,10 @@ def encodable(text) -> bool:
 
 # ---------------------------------------------------------------- speech text
 def speech_text(text: str, language: str | None) -> str:
-    """The text as it is spoken: for Arabic ("ar", "ar-SA"), digits become words (ar_numbers: times, dates, money,
+    """The text as it is spoken: Markdown formatting is removed for every language (tts_markdown); for Arabic ("ar", "ar-SA"), digits become words (ar_numbers: times, dates, money,
     gender agreement). Call it BEFORE `split_parts`, so a part never cuts a number. Any other language, or text
     without digits, comes back unchanged; it never raises and never logs the text."""
+    text = strip_markdown(text)
     if isinstance(language, str) and language.strip().lower().split("-")[0].split("_")[0] == "ar":
         return _ar_normalize(text)
     return text
@@ -168,7 +170,7 @@ def split_parts(text: str, max_chars: int, max_parts: int = MAX_PARTS) -> list[s
 
 # ---------------------------------------------------------------- voices
 def voices_for(voices, language: str | None) -> list[TtsVoice]:
-    """The voices that speak `language` (DR-1: LFM3 has English and Arabic ones; a listener speaks one language).
+    """The voices that speak `language` (a listener speaks one language).
     No language, or none tagged with it -> every voice, so a listener never ends up with nothing to offer."""
     match = [v for v in voices if language in v.languages]
     return match if match else list(voices)
