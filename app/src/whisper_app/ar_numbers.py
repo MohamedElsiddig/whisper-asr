@@ -10,8 +10,10 @@ Decisions (the ambiguous bits of Arabic grammar):
   noun comes from a small lexicon, else a trailing ة means feminine, else masculine;
 - 1 and 2 before a known noun reorder to noun + number (ساعة واحدة, ساعتان); unknown nouns keep the plain word;
 - a year or other number after عام/سنة takes that noun's gender;
-- no marker: 12:xx reads ظهرًا, 13-15 ظهرًا, 16-23 مساءً, 0:xx ليلًا; 1-11 get no period word;
-- decimals other than .5 are read digit by digit after فاصلة;
+- no marker: 12:xx reads ظهرًا, 13-15 ظهرًا, 16-23 مساءً, 0:xx (and "الساعة 0/24") بعد منتصف الليل; an H:MM time
+  with hour 1-11 reads صباحًا; a bare "الساعة N" gets no period word for 1-12; an explicit marker always wins;
+- decimals other than .5 are read digit by digit after فاصلة; in a percentage every decimal (even .5) uses فاصلة;
+- space-grouped thousands in exact 3-digit groups ("10 000", "12 345 678") read as one number;
 - a number next to a Latin word (iPhone 15, 5 minutes) or inside a Latin token (A4, 3D, 192.168.1.1) is left alone.
 
 Never raises (returns the input unchanged on any internal error) and never logs text.
@@ -269,7 +271,7 @@ def _lookup(word: str) -> _Noun:
     return _Noun(k, k.endswith("ة"), False, None, False, False)
 
 
-def _number_words(num: str, fem: bool = False, cardinal_long: bool = False) -> str | None:
+def _number_words(num: str, fem: bool = False, cardinal_long: bool = False, half_word: bool = False) -> str | None:
     """Words for a digit string (grouping commas, optional decimals); None when it is left alone."""
     grouped = "," in num
     whole, _, frac = num.replace(",", "").partition(".")
@@ -282,7 +284,7 @@ def _number_words(num: str, fem: bool = False, cardinal_long: bool = False) -> s
         head = cardinal(int(whole), fem and not frac)
     if not frac:
         return head
-    if frac == "5":
+    if frac == "5" and not half_word:
         return "نصف" if int(whole) == 0 and len(whole) == 1 else f"{head} ونصف"
     return f"{head} فاصلة {_digits_words(frac)}"
 
@@ -313,7 +315,8 @@ _PERCENT = re.compile(rf"(?<![A-Za-z0-9_.,])({_NUM})\s?%")
 _GENERAL = re.compile(rf"(?<![A-Za-z0-9_])(?<!\d[.,:])(?<![A-Za-z][/:])({_NUM})(?![\dA-Za-z_]|[.,:]\d)"
                       rf"(?:(\s*)([{_AR}ً-ٰٟ]+))?")
 _PHONE_PLUS = re.compile(r"(?<![\w.,:/+\-])\+(\d{1,4}(?:[ \-]?\d{2,4}){1,5})(?![\d]|[.,:/]\d)")
-_PHONE_ZERO = re.compile(r"(?<![\w.,:/+\-])(0\d{1,3}(?:[ \-]\d{2,4}){1,4})(?![\d]|[.,:/]\d)")
+_PHONE_ZERO = re.compile(r"(?<![\w.,:/+\-])(?<!\d[ \u00a0\u202f])(0\d{1,3}(?:[ \-]\d{2,4}){1,4})(?![\d]|[.,:/]\d)")
+_SPACED = re.compile(r"(?:(?<![\w.,:/+\-−])|(?<=(?<![\w.,:/+\-−])[-−]))(?<!\d[ \u00a0\u202f])([1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+)(?![\d]|[ \u00a0\u202f]\d|[.,:/]\d)")
 _WINDOW = 40
 _LATIN_AFTER = re.compile(r"\s*[A-Za-z]")
 _LATIN_BEFORE = re.compile(r"[A-Za-z][A-Za-z0-9'’\-]*\s*$")
@@ -325,13 +328,14 @@ def _hour_ordinal(h: int) -> str:
     return ordinal(h, fem=True)
 
 
-def _clock(h: int, m: int, s: int | None, period: str | None) -> str | None:
+def _clock(h: int, m: int, s: int | None, period: str | None, timed: bool = False) -> str | None:
     if h > 24 or m > 59 or (s is not None and s > 59) or (h == 24 and (m or s)):
         return None
     h %= 24
     h12 = h - 12 if h > 12 else (12 if h == 0 else h)
     if period is None:
-        period = "ظهرًا" if 12 <= h <= 15 else "مساءً" if h > 15 else "ليلًا" if h == 0 else None
+        period = ("ظهرًا" if 12 <= h <= 15 else "مساءً" if h > 15 else "بعد منتصف الليل" if h == 0
+                  else "صباحًا" if timed else None)
     out = _hour_ordinal(h12)
     if m == 15:
         out += " والربع"
@@ -352,7 +356,8 @@ def _sub_time(m: re.Match) -> str:
         period = "صباحًا" if m.group("pa") == "ص" else "مساءً"
     elif m.group("pe"):
         period = "صباحًا" if m.group("pe") in "Aa" else "مساءً"
-    out = _clock(int(m.group(1)), int(m.group(2)), int(m.group(3)) if m.group(3) else None, period)
+    out = _clock(int(m.group(1)), int(m.group(2)), int(m.group(3)) if m.group(3) else None, period,
+                 timed=True)
     return m.group(0) if out is None else out
 
 
@@ -369,6 +374,12 @@ def _sub_saa(m: re.Match) -> str:
         return m.group(1) + _hour_ordinal(h)
     out = _clock(h, 0, None, None)                          # 0, 13-24: 12-hour form plus the period word
     return m.group(0) if out is None else m.group(1) + out
+
+
+def _sub_spaced(m: re.Match) -> str:
+    # Next to a Latin word the grouped number is still joined (5,000 minutes): the general pass then leaves it
+    # alone, whereas the separate groups would be read one by one.
+    return re.sub(r"\D", ",", m.group(1))
 
 
 def _sub_phone(m: re.Match, plus: bool) -> str:
@@ -428,7 +439,7 @@ def _sub_degree(m: re.Match) -> str:
 
 
 def _sub_percent(m: re.Match) -> str:
-    words = _number_words(m.group(1))
+    words = _number_words(m.group(1), half_word=True)
     return m.group(0) if words is None else f"{words} بالمئة"
 
 
@@ -455,6 +466,8 @@ def _with_noun(num: str, noun: str, info: _Noun) -> str | None:
             return f"{sing if info.plural else noun} ونصف"
         if sing and n == 2:
             return f"{_dual(sing)} ونصف"
+        if sing and 11 <= n % 100 <= 99 and not info.plural and info.exact and not sing.endswith("ة"):
+            return f"{cardinal(n, info.fem)} {noun}ًا ونصف"      # tamyiz: accusative singular (12.5 ريالًا ونصف)
         return f"{cardinal(n, info.fem)} {noun} ونصف"
     if len(num.replace(",", "")) > 12 or (len(num) > 1 and num[0] == "0"):
         return None
@@ -520,6 +533,7 @@ def normalize(text):
         out = _SAA.sub(_sub_saa, out)
         out = _PHONE_PLUS.sub(lambda m: _sub_phone(m, True), out)
         out = _PHONE_ZERO.sub(lambda m: _sub_phone(m, False), out)
+        out = _SPACED.sub(_sub_spaced, out)
         out = _NEG.sub("سالب ", out)
         out = _MONEY.sub(_sub_money, out)
         out = _DEGREE.sub(_sub_degree, out)

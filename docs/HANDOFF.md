@@ -32,7 +32,10 @@ before sentence splitting in Wyoming, /v1/audio/speech and the sample. Times (12
 accusative 11–99, construct ألف/مليون before a noun, %, °, decimals (.5 → ونصف), phone numbers digit by digit, Latin
 tokens/IPs/ports left alone. The 10 eval sentences and their digit twins match the owner-approved text exactly.
 QA: full app suite 3031 passed (known test_mcp); 10k fuzz clean; review: committable. Owner native-speaker questions
-pending (period boundaries, 00:30 ليلًا, no صباحًا for 1–11, 12.5% "ونصف") — current behaviour = option A.
+answered 1 Nov: **1 A** (ظهرًا 12–15, مساءً from 16) · **2 B** (00:xx → "… بعد منتصف الليل") · **3 B** (an H:MM time with
+no marker, hours 1–11 → add "صباحًا"; bare "الساعة N" unchanged so the approved s05 stays) · **4 B** (percent decimals → "فاصلة",
+e.g. 12.5% → "اثنا عشر فاصلة خمسة بالمئة"; ".5 before a counted noun" keeps "ساعتان ونصف"). **Built + committed 1 Nov**, plus space-grouped thousands ("1 000 ريال" → "ألف ريال", "1 000 000 000" → "مليار",
+"-1 000" → "سالب ألف") and "12.5 ريال" → "اثنا عشر ريالًا ونصف". Note: "الساعة 7:45" (no marker) now also gets "صباحًا".
 Follow-ups: space-grouped thousands ("1 000 ريال"), "12.5 ريال" accusative, glued "2025م" read as the letter م.
 
 ### P11 S1c — Parakeet `auto` provider on the CUDA worker — COMMITTED (LAPTOP-B, 1 Nov)
