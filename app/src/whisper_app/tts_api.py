@@ -27,7 +27,8 @@ from pydantic import BaseModel, ConfigDict
 
 from .host_api import check_origin
 from .openai_api import PREFIXES, _authorized, oai_error
-from .tts import SAMPLE, audio_sec, encodable, max_chars, resolve_voice, split_parts, stream_part, wav_bytes
+from .tts import (SAMPLE, audio_sec, encodable, max_chars, resolve_voice, speech_language, speech_text, split_parts,
+                  stream_part, wav_bytes)
 from .utterance import EngineError
 from .voice_models import ENGINE_MODEL, REGISTRY, VoiceError, sample_text
 from .worker_client import tts_first_byte_timeout, tts_timeout
@@ -157,7 +158,8 @@ def build_router() -> APIRouter:
         if body.voice is not None and body.voice not in {v.name for v in voices}:
             return _error(422, "unknown_voice", "That voice is not available for this model.")
         voice, _src = resolve_voice(body.voice, voices, None)
-        text = sample_text(model, next((v for v in voices if v.name == voice), None))
+        chosen = next((v for v in voices if v.name == voice), None)
+        text = speech_text(sample_text(model, chosen), speech_language(chosen, model.languages))
         key = (model.id, model.revision, voice)
         hit = svc(request).tts_samples.get(key)
         if hit is None:
@@ -202,15 +204,17 @@ def build_speech_router(prefix: str) -> APIRouter:
             names = ", ".join(v.name for v in voices)
             return oai_error(422, f"unknown voice; this model has: {names}", "voice", "unknown_voice")
         voice, _src = resolve_voice(body.voice, voices, None)
+        chosen = next((v for v in voices if v.name == voice), None)
+        text = speech_text(body.input, speech_language(chosen, model.languages))   # Arabic digits -> words
         try:
-            if not split_parts(body.input, engine.max_part_chars):
+            if not split_parts(text, engine.max_part_chars):
                 return oai_error(400, "input is empty", "input", "empty_input")
         except EngineError as e:                            # more parts than the cap: refused, never cut
             return _engine_oai_error(e)
         if body.response_format == "wav":
             t0 = time.monotonic()
             try:
-                pcm, parts, gen_ms = await _speak_all(engine, body.input, voice, request)
+                pcm, parts, gen_ms = await _speak_all(engine, text, voice, request)
             except ClientGone:
                 return _gone(model.id, voice, len(body.input), t0)
             except EngineError as e:
@@ -219,7 +223,7 @@ def build_speech_router(prefix: str) -> APIRouter:
                      len(body.input), parts, audio_sec(len(pcm)), gen_ms)
             return Response(wav_bytes(pcm), media_type="audio/wav",
                             headers={"X-Audio-Sec": f"{audio_sec(len(pcm)):.3f}", "X-Gen-Ms": str(gen_ms)})
-        return await _pcm_stream(engine, model, body.input, voice)
+        return await _pcm_stream(engine, model, text, voice)
 
     return r
 

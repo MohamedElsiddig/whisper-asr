@@ -15,6 +15,7 @@ import struct
 from dataclasses import dataclass
 from typing import AsyncIterator, Protocol
 
+from .ar_numbers import normalize as _ar_normalize
 from .utterance import EngineError
 
 RATE, WIDTH, CHANNELS = 24000, 2, 1
@@ -74,6 +75,24 @@ def encodable(text) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+# ---------------------------------------------------------------- speech text
+def speech_text(text: str, language: str | None) -> str:
+    """The text as it is spoken: for Arabic ("ar", "ar-SA"), digits become words (ar_numbers: times, dates, money,
+    gender agreement). Call it BEFORE `split_parts`, so a part never cuts a number. Any other language, or text
+    without digits, comes back unchanged; it never raises and never logs the text."""
+    if isinstance(language, str) and language.strip().lower().split("-")[0].split("_")[0] == "ar":
+        return _ar_normalize(text)
+    return text
+
+
+def speech_language(voice: "TtsVoice | None", model_languages: tuple[str, ...] = ()) -> str | None:
+    """The language a voice speaks (its first), else the model's first, for `speech_text` where no listener
+    language exists (the REST endpoints)."""
+    if voice is not None and voice.languages:
+        return voice.languages[0]
+    return model_languages[0] if model_languages else None
 
 
 # ---------------------------------------------------------------- splitting
@@ -219,4 +238,4 @@ def audio_sec(n_bytes: int, rate: int = RATE, width: int = WIDTH, channels: int 
 
 __all__ = ["TtsVoice", "TtsEngine", "encodable", "split_parts", "voices_for", "language_default", "resolve_voice",
            "wav_bytes", "audio_sec", "SAMPLE", "RATE", "WIDTH", "CHANNELS", "DEFAULT_MAX_CHARS", "MAX_PARTS",
-           "max_chars", "ENGINE_STATE_REASONS", "stream_part"]
+           "max_chars", "ENGINE_STATE_REASONS", "stream_part", "speech_text", "speech_language"]

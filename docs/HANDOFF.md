@@ -25,6 +25,16 @@
 
 ## Laptop results
 
+### Supertonic S1 — Arabic number-to-words normaliser — COMMITTED (LAPTOP-B, 1 Nov)
+`app/src/whisper_app/ar_numbers.py` (pure Python, never raises, never logs) via `tts.speech_text`, applied for Arabic
+before sentence splitting in Wyoming, /v1/audio/speech and the sample. Times (12-hour + period word: ظهرًا 12–15,
+مساءً 16–23, ليلًا 0/24), dates, money (count-agreeing nouns, codes/symbols, subunits), gender agreement, duals,
+accusative 11–99, construct ألف/مليون before a noun, %, °, decimals (.5 → ونصف), phone numbers digit by digit, Latin
+tokens/IPs/ports left alone. The 10 eval sentences and their digit twins match the owner-approved text exactly.
+QA: full app suite 3031 passed (known test_mcp); 10k fuzz clean; review: committable. Owner native-speaker questions
+pending (period boundaries, 00:30 ليلًا, no صباحًا for 1–11, 12.5% "ونصف") — current behaviour = option A.
+Follow-ups: space-grouped thousands ("1 000 ريال"), "12.5 ريال" accusative, glued "2025م" read as the letter م.
+
 ### P11 S1c — Parakeet `auto` provider on the CUDA worker — COMMITTED (LAPTOP-B, 1 Nov)
 `PARAKEET_PROVIDER=auto` (compose default): ≤ 30 s → CPU int8 (own cache/lock, whisper idle timer), longer or unknown →
 GPU fp32 (need_mb_long 5450 > 120 s); both pinned file sets (+0.66 GB) verified by sha256 (a mismatch removes only the bad
@@ -2882,7 +2892,6 @@ backend: clean-up guards, history, tone per app, edit-by-voice, assistant key, s
 app half, after the current laptop track. Each P8.1 API goes into `docs/API-CONTRACT.md` first with a "Mac task" note,
 so the Mac can start its Swift side as soon as the contract is there.
 
-- **LOCK app/src/whisper_app/{ar_numbers,tts,wyoming_tts,tts_api}.py — LAPTOP-B — Supertonic S1 (Arabic number normaliser) — since 2026-11-01 09:10 +04**
 - **LOCK app/src/whisper_app/{models,runner,services,api,db,jobs,variants,live,openai_api,mcp_tools,workers,gpu_share}.py, docs/API-CONTRACT.md (Parakeet section) — LAPTOP-B — P11 S2 (routing core) — since 2026-11-01 09:25 +04**
 ### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
 Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:

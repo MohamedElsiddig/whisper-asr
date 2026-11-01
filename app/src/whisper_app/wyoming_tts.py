@@ -27,7 +27,8 @@ import time
 from contextlib import aclosing
 from datetime import datetime, timezone
 
-from .tts import CHANNELS, RATE, WIDTH, max_chars, resolve_voice, split_parts, stream_part, voices_for
+from .tts import (CHANNELS, RATE, WIDTH, max_chars, resolve_voice, speech_language, speech_text, split_parts,
+                  stream_part, voices_for)
 from .utterance import EngineError
 from .worker_client import tts_first_byte_timeout, tts_timeout
 from .wyoming import error_data, pong_data, tts_info_data
@@ -115,7 +116,9 @@ class TtsListenerServer(BaseListenerServer):
             await self._finish(writer, entry, t0, error="text_too_long")
             return False
         try:
-            parts = split_parts(text, self.engine.max_part_chars)
+            language = self.cfg.language or speech_language(
+                next((v for v in self._voices() if v.name == voice), None))
+            parts = split_parts(speech_text(text, language), self.engine.max_part_chars)
         except EngineError as e:                            # more parts than the cap: refused, never cut
             await self._finish(writer, entry, t0, error=e.code)
             return False

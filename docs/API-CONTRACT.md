@@ -3080,7 +3080,7 @@ type, param, code}}`: `413 text_too_long` (> `TTS_MAX_CHARS`, or more than 40 pa
 message lists the model's voices) · `404 model_not_found` · `400 unsupported_format` / `empty_input` /
 `invalid_input` (input that cannot be encoded as UTF-8, e.g. a lone surrogate `"\ud800"` — checked before any
 engine call) · the engine codes as for the sample. The input is never logged (`tts speech model= voice= chars=
-parts= audio_sec= gen_ms=` only) and never echoed.
+parts= audio_sec= gen_ms=` only) and never echoed. Arabic digits are read as words (times, dates, money, numbers; Arabic voices only).
 
 **Two different length limits:** the app's `TTS_MAX_CHARS` (5000) caps one whole request (Wyoming `synthesize`,
 `/v1/audio/speech`); the CUDA worker's own `TTS_MAX_CHARS` (600) caps one `/tts/speak` call, i.e. one part. The app
