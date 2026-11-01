@@ -394,6 +394,7 @@ async def test_upstream_client_never_follows_or_trusts_env(monkeypatch):
     c = proxy.client()
     assert c.follow_redirects is False and c._trust_env is False
     await proxy.aclose()
+    proxy.reopen()                      # S2: a stopped proxy never recreates its client; a restart does
     assert isinstance(proxy.client(), httpx.AsyncClient)
     await proxy.aclose()
 

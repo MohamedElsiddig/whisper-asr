@@ -493,6 +493,9 @@ class _Turn:
         self.at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         self.route = "blocked"
         self.model: str | None = None
+        self.counted = False       # `_model_active[eff_model]` was incremented for this turn
+        self.rows: list | None = None   # LM Studio's model list as `_resolve_model` read it (None = not read)
+        self.eff_model = ""        # the model the refcount and the handover key on: `model`, or the one LM Studio would pick
         self.model_from: str | None = None
         self.stream = False
         self.status: int | None = None
@@ -728,11 +731,16 @@ class LmProxy:
         # of that model is running: the **last** turn to end on a model the proxy loaded schedules the release.
         self._model_active: dict[str, int] = {}
         self._owed: dict[str, _Handover] = {}
+        self._drain = asyncio.Event()       # set from `aclose` until `reopen`: a release skips its grace wait
+        self._epoch = 0                     # bumped by `reopen`, so a drain that began earlier cannot close again
+        self._closed = False                # after `aclose`: no release is scheduled, the client is not recreated
         self._client: httpx.AsyncClient | None = None
         self._log_limit = _PeerLogLimiter()
 
     # --- the upstream client ---
     def client(self) -> httpx.AsyncClient:
+        if self._closed:
+            raise httpx.ConnectError("the proxy is stopped")   # never recreate the client after `aclose`
         if self._client is None:
             # trust_env off: the token must never travel through an HTTP(S)_PROXY from the environment
             # cookies: a jar that never stores, so a Set-Cookie from LM Studio (or a gateway in front of it) is
@@ -744,9 +752,39 @@ class LmProxy:
         return self._client
 
     async def aclose(self) -> None:
+        """S2: drain on shutdown. Every release still owed goes out now (no grace wait), the ones already pending
+        skip their grace, and all of them are awaited for at most `HANDOVER_UNLOAD_SEC` before the client closes
+        (the unloads need it) — a model the proxy loaded is not left resident on the card by a restart."""
+        epoch = self._epoch
+        self._drain.set()                         # a turn ending during the drain releases at once too
+        try:
+            cfg = self.settings_fn()
+            for model in list(self._owed):
+                self._schedule_release(self._owed.pop(model), cfg)
+            deadline = self.clock() + HANDOVER_UNLOAD_SEC
+            while tasks := {t for t in self._handover_tasks if not t.done()}:
+                left = deadline - self.clock()
+                if left <= 0:
+                    break
+                await asyncio.wait(tasks, timeout=left)
+            late = [t for t in self._handover_tasks if not t.done()]
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
+        except Exception as e:                    # noqa: BLE001 - shutting down: never raise from the drain
+            log.info("lmproxy handover: could not drain the releases (%s)", type(e).__name__)
+        finally:
+            if epoch == self._epoch:              # a `reopen` during the drain wins
+                self._closed = True               # nothing after this schedules a release or recreates the client
         client, self._client = self._client, None
         if client is not None:
             await client.aclose()
+
+    def reopen(self) -> None:
+        """The listener starts again after a stop: releases get their grace and the client is created on use."""
+        self._epoch += 1
+        self._closed = False
+        self._drain.clear()
 
     def recent(self) -> list[dict]:
         return [{k: e.get(k) for k in RECENT_KEYS} for e in self.ring.list()]
@@ -862,8 +900,13 @@ class LmProxy:
                 self.counters["busy"] += 1
                 raise _Refused(429, "busy", headers=[(b"retry-after", b"1")])
             self.active += 1
-            self._model_active[turn.model or ""] = self._model_active.get(turn.model or "", 0) + 1
         try:
+            if route.kind == "generation":
+                # A: name the model LM Studio would pick (bookkeeping only). The count goes up only once the key is
+                # known, so a cancel during the read cannot unbalance it (`counted`).
+                turn.eff_model = turn.model or await self._resolve_model(cfg, turn)
+                self._model_active[turn.eff_model] = self._model_active.get(turn.eff_model, 0) + 1
+                turn.counted = True
             await self._forward_until_disconnect(receive, send, route, cfg, headers, body, turn)
         finally:
             if route.kind == "generation":
@@ -872,7 +915,10 @@ class LmProxy:
 
     def _busy(self, model: str) -> bool:
         """Another generation is in flight for `model` (an unnamed model, LM Studio's pick, counts every one)."""
-        return self.active > 0 if not model else self._model_active.get(model, 0) > 0
+        if not model:
+            return self.active > 0
+        # an unresolved turn (key "") may be using `model` too
+        return self._model_active.get(model, 0) > 0 or self._model_active.get("", 0) > 0
 
     def _owe(self, handed: _Handover) -> None:
         """Park a release until the last turn on that model ends; two parked ones merge like `_schedule_release`'s."""
@@ -885,19 +931,24 @@ class LmProxy:
     def _turn_ended(self, turn: _Turn, cfg: ProxySettings) -> None:
         """QA W3: a turn ended. Only now does it stop counting as "another generation in flight"; the release owed for
         this model (this turn's own, or one an earlier overlapping turn left) goes out when no turn of it is left."""
-        key = turn.model or ""
-        left = self._model_active.get(key, 1) - 1
-        if left > 0:
-            self._model_active[key] = left
-        else:
-            self._model_active.pop(key, None)
+        key = turn.eff_model
+        if turn.counted:
+            left = self._model_active.get(key, 1) - 1
+            if left > 0:
+                self._model_active[key] = left
+            else:
+                self._model_active.pop(key, None)
         if turn.release is not None:
             self._owe(turn.release)
-        if not self._busy(key):
-            for model in [key] if key else list(self._owed):
-                owed = self._owed.pop(model, None)
-                if owed is not None:
-                    self._schedule_release(owed, cfg)
+        if not key:
+            # an unresolved turn's `_take_back("")` carried every cancelled release, but it only inherits `_carry[""]`:
+            # the rest go back to `_owed`, or nothing would ever release them
+            for model in list(self._carry):
+                self._owe(self._carry.pop(model))
+        # every owed release whose own model is idle goes out: an unresolved turn ending may free several models
+        for model in list(self._owed):
+            if not self._busy(model):
+                self._schedule_release(self._owed.pop(model), cfg)
 
     async def _read_body(self, receive, headers: dict) -> bytes | None:
         cap = self.limits.max_body_mb * 1024 * 1024
@@ -972,14 +1023,15 @@ class LmProxy:
         # already continuing. If the cancel lost the race, this waits for the unload to finish — a completed
         # unload always reloads cleanly, an overlapping one is what LM Studio answers with "Model is unloaded."
         if route.kind == "generation":
-            await self._take_back(turn.model or "")
+            if await self._take_back(turn.eff_model):
+                turn.rows = None                  # waited on an unload: the list read before it is stale
         # DR-3 half 1, before anything is sent upstream: never raises, and nothing at all is read when the
         # handover is off, the route is not a generation, or LM Studio already holds the model.
         handed = await self._handover_before(cfg, turn) if route.kind == "generation" else None
         if handed is None and route.kind == "generation":
             # W1: `_handover_before` came back early (no model, not on one machine, LM Studio's list failed) while a
             # cancelled release is still owed for this model: this request inherits it, or nothing would release it
-            handed = self._carry.pop(turn.model or "", None)
+            handed = self._carry.pop(turn.eff_model, None)
         answered = False
         try:
             with track:
@@ -1014,6 +1066,8 @@ class LmProxy:
         """One small call of the proxy's own to LM Studio (its model list, an unload): the same upstream client,
         token and headers as the forwarding path, never counted as an upstream error, never raising. `(0, {})`
         means no answer at all."""
+        if self._closed:
+            return 0, {}                          # stopped: never recreate the closed client
         _base, url, token = self.upstream_target(route.pattern)
         if not url:
             return 0, {}
@@ -1058,6 +1112,30 @@ class LmProxy:
             await again.aclose()
             raise
 
+    async def _resolve_model(self, cfg: ProxySettings, turn: "_Turn | None" = None) -> str:
+        """A: a body without `model` (LM Studio picks). Name the model it would use, for the refcount and the
+        handover only — the request body is never rewritten. One loaded LLM: that one. None loaded: the only LLM
+        LM Studio lists (its sole possible default). Anything unclear (several, none, no answer, not shared, the
+        handover off) returns "", which keeps the old "an unnamed model counts every one" behaviour."""
+        if self.handover is None or not cfg.handover:
+            return ""
+        try:
+            if not self.handover.shared():
+                return ""
+            status, data = await self._lm_call(_ROUTE_V1_MODELS)
+            rows = data.get("models") if status == 200 else None
+            if turn is not None and isinstance(rows, list):
+                turn.rows = rows                  # `_handover_before` reuses it: one read, not two
+            llms = [r for r in rows or () if isinstance(r, dict) and r.get("type", "llm") == "llm"]
+            keys = [r.get("key") or r.get("id") for r in llms]
+            loaded = [k for r, k in zip(llms, keys) if loaded_instances(r)]
+            pick = loaded if loaded else keys
+            if len(pick) == 1 and isinstance(pick[0], str) and MODEL_RE.match(pick[0]):
+                return pick[0]
+        except Exception as e:                    # noqa: BLE001 - unresolved is the safe answer
+            log.info("lmproxy handover: could not resolve the unnamed model (%s)", type(e).__name__)
+        return ""
+
     async def _handover_before(self, cfg: ProxySettings, turn: _Turn) -> _Handover | None:
         """DR-3 half 1: make room on the worker's card for the chat model that is about to answer.
 
@@ -1065,27 +1143,30 @@ class LmProxy:
         no room — and must never be released afterwards — so that is the end of it; otherwise the worker's
         `/health` says whether the chat model fits next to its resident speech model(s), and those are unloaded
         when it does not. Every failure returns None and the request is forwarded exactly as before."""
-        if self.handover is None or not cfg.handover or not turn.model:
+        if self.handover is None or not cfg.handover or not turn.eff_model:
             return None
         try:
             if not self.handover.shared():
                 return None                       # LM Studio on another machine: nothing here frees that card
-            status, data = await self._lm_call(_ROUTE_V1_MODELS)
-            if status != 200:
-                return None
-            row = _lm_row(data.get("models"), turn.model)
+            rows = turn.rows
+            if rows is None:
+                status, data = await self._lm_call(_ROUTE_V1_MODELS)
+                if status != 200:
+                    return None
+                rows = data.get("models")
+            row = _lm_row(rows, turn.eff_model)
             if row is None:
                 return None                       # LM Studio does not list it: no size to plan with
             before = {i["id"] for i in loaded_instances(row)}
             # BUG-8: a turn that continues (its release was cancelled) keeps the **original** pre-load set and
             # start time, so the last request of the turn still releases what the first one loaded.
-            carry = self._carry.pop(turn.model, None)
-            handed = _Handover(turn.model, carry.loaded_before if carry is not None else before,
+            carry = self._carry.pop(turn.eff_model, None)
+            handed = _Handover(turn.eff_model, carry.loaded_before if carry is not None else before,
                                carry.t0 if carry is not None else self.clock(), carried=carry is not None)
             if not handed.loaded_before:
-                self._note_load(turn.model, handed.loaded_before)
+                self._note_load(turn.eff_model, handed.loaded_before)
             if not before:
-                await self._free_speech(row, turn.model)
+                await self._free_speech(row, turn.eff_model)
             return handed
         except Exception as e:                    # noqa: BLE001 - the answer is never lost to the handover
             log.info("lmproxy handover: could not prepare the card (%s)", type(e).__name__)
@@ -1120,8 +1201,8 @@ class LmProxy:
         if free >= need + MARGIN_DEFAULT_MB:
             return                                # it fits: no call, no unload (the happy path)
         resident = resident_speech(health)
-        if not resident and free >= need + MARGIN_DEFAULT_MB:
-            return
+        if not resident and handover.stop_tts is None:
+            return                                # nothing to free and no child to stop
         try:
             busy = bool(handover.in_use()) or health.get("busy") is True or (_mb(health.get("queue")) or 0) > 0
         except Exception:                         # noqa: BLE001 - unknown = assume it could be transcribing
@@ -1170,6 +1251,9 @@ class LmProxy:
 
     def _schedule_release(self, handed: _Handover, cfg: ProxySettings) -> None:
         """Queue this turn's release `HANDOVER_RELEASE_GRACE_SEC` from now (BUG-8); the next request cancels it."""
+        if self._closed:
+            log.info("lmproxy handover: not releasing %s — the proxy is stopped", handed.model)
+            return
         previous = self._pending_release.pop(handed.model, None)
         if previous is not None and not previous[0].done():
             previous[0].cancel()
@@ -1187,7 +1271,8 @@ class LmProxy:
     async def _release_later(self, handed: _Handover, cfg: ProxySettings) -> None:
         """The grace window, then the release. A new generation for this model cancels this task."""
         try:
-            await asyncio.sleep(HANDOVER_RELEASE_GRACE_SEC)
+            with contextlib.suppress(TimeoutError):     # `aclose` sets the event: no grace on shutdown
+                await asyncio.wait_for(self._drain.wait(), HANDOVER_RELEASE_GRACE_SEC)
         except asyncio.CancelledError:
             log.info("lmproxy handover: kept %s — the next request arrived within %gs",
                      handed.model, HANDOVER_RELEASE_GRACE_SEC)
@@ -1201,13 +1286,14 @@ class LmProxy:
             if task is not None:
                 self._releasing.discard(task)
 
-    async def _take_back(self, model: str) -> None:
+    async def _take_back(self, model: str) -> bool:
         """A generation is starting: cancel the release the previous turn scheduled for this model.
 
         `model` empty (LM Studio picks) cancels every pending release, because we cannot tell which one it is.
         A release that already passed its grace window is **awaited**, never cancelled and never left racing the
         request: an unload that has finished always lets the next request reload the model cleanly, while one
-        still in flight is what produced `Model is unloaded.` (BUG-8)."""
+        still in flight is what produced `Model is unloaded.` (BUG-8). True when it waited on a running unload."""
+        waited = False
         for key in ([model] if model else list(self._pending_release)):
             entry = self._pending_release.pop(key, None)
             if entry is None:
@@ -1216,6 +1302,7 @@ class LmProxy:
             if task.done():
                 continue
             if task in self._releasing:
+                waited = True
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(asyncio.shield(task), HANDOVER_UNLOAD_SEC)
                 continue
@@ -1224,6 +1311,7 @@ class LmProxy:
             # the turn continues: carry "we loaded this" into the next request, or nothing would ever release it
             # (that request sees the model resident and would skip it)
             self._carry[handed.model] = handed
+        return waited
 
     def _is_protected(self, model: str) -> bool:
         """W2: protected always wins, even for a model this proxy made LM Studio load. A broken read protects."""
@@ -1240,6 +1328,11 @@ class LmProxy:
         left alone), and never while another generation is in flight — that one may be using the very instance.
         Every failure is logged once and swallowed: the answer is already delivered."""
         if not cfg.handover or handed.loaded_before:
+            return
+        try:
+            if self.handover is None or not self.handover.shared():
+                return                            # LM Studio is not on this machine: nothing here releases its card
+        except Exception:                         # noqa: BLE001 - unknown = do not touch it
             return
         if self._is_protected(handed.model):
             log.info("lmproxy handover: kept %s — it is on the protected list", handed.model)
@@ -1584,6 +1677,7 @@ class LmProxyManager:
     async def start(self) -> None:
         """Start the listener if it is on. Never raises: a listener that cannot start shows its state."""
         self._stopped = False
+        self.proxy.reopen()
         try:
             await self.apply()
         except Exception as e:                              # noqa: BLE001 - the console must still start

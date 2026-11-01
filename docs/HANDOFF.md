@@ -25,6 +25,14 @@
 
 ## Laptop results
 
+### Proxy refinements — COMMITTED (LAPTOP-B, 2 Nov)
+A no-`model` chat resolves the model for the handover (single loaded LLM, else the sole listed one; body unchanged), so
+speech is freed and the model released; stopping the app drains pending releases (no model left in LM Studio); explicit
+same-machine gate on the release; the speech-child stop kept (review caught a regression); 429 check before the model
+read; no client recreated after close; an unresolved turn hands back the releases it cancelled; every idle owed model
+released at each turn end. Won't-do: per-instance refcount, worker fresh=1 throttle. QA (fake LM Studio): A–D, BUG-8
+and S6 regressions PASS, app 3161 passed. Review: pass. P8.1 next after #66.
+
 ### Supertonic S5 + P11 S3/S4/S5 — LFM3 retired, Parakeet in Home Assistant and the console — COMMITTED (LAPTOP-B, 1 Nov)
 - **S5:** LFM3 TTS removed from the app (engine, registry row, preset, `GpuShare.prepare_need`, console cards); old lfm3
   listeners migrate to Paradee (English) / Supertonic (Arabic); `/v1/audio/speech` lfm3 → 404. Worker /tts/* unchanged.
@@ -2951,7 +2959,6 @@ backend: clean-up guards, history, tone per app, edit-by-voice, assistant key, s
 app half, after the current laptop track. Each P8.1 API goes into `docs/API-CONTRACT.md` first with a "Mac task" note,
 so the Mac can start its Swift side as soon as the contract is there.
 
-- **LOCK app/src/whisper_app/lm_proxy.py, docs/API-CONTRACT.md (proxy notes) — LAPTOP-B — proxy refinements A–D — since 2026-11-01 20:40 +04**
 - **LOCK worker/cuda/{textruntime,textmodels,server,llamaserver,Dockerfile.api,requirements*,docker-compose.yaml,README.md} — LAPTOP-B — L13 (text model on llama-server, smaller image) — since 2026-11-01 20:40 +04**
 ### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
 Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:

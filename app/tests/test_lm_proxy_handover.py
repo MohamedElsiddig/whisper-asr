@@ -18,7 +18,7 @@ import httpx
 import pytest
 
 from lmstudio_fakes import AUTH, BASE, KEY, FakeLmStudio, FakeStream, asgi_client, chat_chunks, serve
-from whisper_app.lm_proxy import (Handover, LmProxy, ProxyLimits, ProxySettings, key_hash, resident_speech)
+from whisper_app.lm_proxy import (Handover, LmProxy, _Handover, _Turn, _ROUTE_V1_MODELS, ProxyLimits, ProxySettings, key_hash, resident_speech)
 
 @pytest.fixture(autouse=True)
 def _no_release_grace(monkeypatch):
@@ -76,7 +76,8 @@ class CardStudio(FakeLmStudio):
                     ids.remove(body["instance_id"])
             return httpx.Response(200, json={"instance_id": body.get("instance_id")})
         if self.load_on_chat and path.endswith(GENERATION):
-            model = json.loads(request.content or b"{}").get("model")
+            model = json.loads(request.content or b"{}").get("model") or (
+                self.models[0] if len(self.models) == 1 else None)      # LM Studio's only model is its pick
             if model and not self.instances.get(model):
                 self.instances[model] = ["inst-jit"]
             self.log.append("chat")
@@ -330,7 +331,7 @@ async def test_every_generation_route_hands_the_card_over(path, body):
     assert worker.unloads == [WHISPER] and studio.unloads == ["inst-jit"] if studio.instances else True
 
 
-async def test_a_read_route_and_a_body_without_a_model_never_touch_the_handover():
+async def test_a_read_route_and_an_unresolvable_body_without_a_model_never_touch_the_handover():
     studio, worker = CardStudio(), FakeWorker(free_mb=1000)
     studio.load_on_chat = True
     proxy, _ = make(studio, worker)
@@ -340,8 +341,9 @@ async def test_a_read_route_and_a_body_without_a_model_never_touch_the_handover(
         assert (await c.get("/v1/models", headers=AUTH)).status_code == 200
         assert (await c.get("/api/v1/models", headers=AUTH)).status_code == 200
         assert (await c.post("/v1/chat/completions", headers=AUTH, json=body)).status_code == 200
-    # `GET /api/v1/models` is proxied to LM Studio, so the fake logs that read too; only the chat is a turn
-    assert worker.health_calls == 0 and worker.unloads == [] and studio.log == ["list", "chat"]
+    # list reads: the caller's `GET /api/v1/models`, then the proxy's own read to name the unnamed turn (three are
+    # listed and none loaded: unclear, so no handover, as before); `GET /v1/models` is not a native list read
+    assert worker.health_calls == 0 and worker.unloads == [] and studio.log == ["list", "list", "chat"]
 
 
 async def test_the_switch_turns_the_whole_handover_off():
@@ -480,3 +482,261 @@ def test_an_unreadable_settings_table_keeps_the_handover_on():
     def broken(key, default=None):
         raise RuntimeError("db closed")
     assert ProxySettings.load(broken).handover is True
+
+
+# ---------------------------------------------------------------- proxy refinements C, D, B, A
+async def test_c_no_resident_whisper_but_a_short_card_still_stops_the_speech_child():
+    """C: the worker's TTS child is not in `loaded_models`; with no Whisper resident the child is still stopped."""
+    studio, worker = CardStudio(), FakeWorker(free_mb=2000, loaded=())
+    proxy, _ = make(studio, worker)
+    await proxy._free_speech({"size_bytes": BIG_MODEL, "max_context_length": 8192}, MODEL)
+    assert worker.unloads == [] and worker.tts_stops == 1
+
+
+async def test_c_no_resident_whisper_and_no_child_hook_does_nothing(caplog):
+    studio, worker = CardStudio(), FakeWorker(free_mb=2000, loaded=())
+    worker.in_use = True
+    proxy, _ = make(studio, worker)
+    proxy.handover.stop_tts = None
+    with caplog.at_level("INFO", logger="whisper_app.lm_proxy"):
+        await proxy._free_speech({"size_bytes": BIG_MODEL, "max_context_length": 8192}, MODEL)
+    assert worker.unloads == [] and worker.tts_stops == 0 and "kept speech" not in caplog.text
+
+
+async def test_d_not_shared_means_no_release_is_scheduled_or_made():
+    """D: LM Studio on another machine (shared flips to False after the load): the release never goes out."""
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    studio.load_on_chat = True
+    proxy, _ = make(studio, worker)
+    handed = _Handover(MODEL, set(), 0.0)
+    worker.shared = False
+    await proxy._handover_after(handed, ProxySettings(enabled=True))
+    assert studio.log == [] and studio.unloads == []            # not even a list read
+    worker.shared = True
+    await proxy._handover_after(handed, ProxySettings(enabled=True))
+    # shared again: it goes on to read the list
+    assert studio.log == ["list"]
+
+
+async def test_b_aclose_releases_what_is_pending_without_waiting_for_the_grace(monkeypatch):
+    """B: a restart must not leave the model the proxy loaded on the card."""
+    monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_RELEASE_GRACE_SEC", 30.0)
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    studio.load_on_chat = True
+    proxy, _ = make(studio, worker)
+    async with asgi_client(proxy) as c:
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
+    assert studio.unloads == [] and proxy._handover_tasks      # still inside the 30 s grace
+    t0 = time.monotonic()
+    await proxy.aclose()
+    assert studio.unloads == ["inst-jit"] and time.monotonic() - t0 < 3
+    assert proxy._closed                                        # stays closed until the listener starts again
+
+
+async def test_b_aclose_fires_an_owed_release_at_once(monkeypatch):
+    monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_RELEASE_GRACE_SEC", 30.0)
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    studio.load_on_chat = True
+    studio.instances[MODEL] = ["inst-jit"]
+    proxy, _ = make(studio, worker)
+    proxy._owe(_Handover(MODEL, set(), 0.0))
+    await proxy.aclose()
+    assert studio.unloads == ["inst-jit"] and not proxy._owed
+
+
+async def test_a_a_request_without_model_frees_speech_and_releases_afterwards():
+    """A: LM Studio has one model, none loaded; the body names none. The handover still runs, the body is untouched."""
+    studio, worker = CardStudio(models=(MODEL,)), FakeWorker(free_mb=2000)
+    studio.load_on_chat = True
+    proxy, _ = make(studio, worker)
+    async with asgi_client(proxy) as c:
+        r = await c.post("/v1/chat/completions", headers=AUTH, json={"messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200
+    await settle(proxy)
+    assert worker.unloads == [WHISPER]
+    assert studio.unloads == ["inst-jit"]
+    sent = [q["body"] for q in studio.requests if q["path"].endswith("/chat/completions")]
+    assert sent and "model" not in sent[0]                      # never rewritten
+
+
+async def test_a_one_loaded_model_wins_over_several_listed():
+    studio, worker = CardStudio(models=(MODEL, "other-model")), FakeWorker(free_mb=7000)
+    studio.instances[MODEL] = ["own"]
+    proxy, settings = make(studio, worker)
+    assert await proxy._resolve_model(settings) == MODEL
+    studio.instances[MODEL] = []                               # none loaded and two listed: unclear
+    assert await proxy._resolve_model(settings) == ""
+    studio.instances["other-model"], studio.instances[MODEL] = ["a"], ["b"]   # two loaded: unclear
+    assert await proxy._resolve_model(settings) == ""
+    worker.shared = False
+    studio.instances["other-model"] = []
+    assert await proxy._resolve_model(settings) == ""          # not on this machine: skip
+
+
+async def test_a_a_request_without_model_does_not_cancel_a_release_for_another_model(monkeypatch):
+    monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_RELEASE_GRACE_SEC", 30.0)
+    studio, worker = CardStudio(models=(MODEL, "other-model")), FakeWorker(free_mb=7000)
+    studio.load_on_chat = True
+    proxy, _ = make(studio, worker)
+    async with asgi_client(proxy) as c:
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
+        assert MODEL in proxy._pending_release
+        studio.instances[MODEL] = []                           # (release now would find nothing)
+        studio.instances["other-model"] = ["own"]              # the owner's: the only loaded one
+        assert (await c.post("/v1/chat/completions", headers=AUTH,
+                             json={"messages": [{"role": "user", "content": "hi"}]})).status_code == 200
+        assert MODEL in proxy._pending_release                 # not cancelled: the request resolved to other-model
+    await proxy.aclose()
+
+
+async def test_b_a_stuck_unload_does_not_hold_aclose_past_the_bound(monkeypatch):
+    monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_RELEASE_GRACE_SEC", 30.0)
+    monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_UNLOAD_SEC", 0.3)
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    studio.load_on_chat = True
+    studio.unload_delay = 5.0
+    proxy, _ = make(studio, worker)
+    async with asgi_client(proxy) as c:
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
+    t0 = time.monotonic()
+    await proxy.aclose()
+    assert time.monotonic() - t0 < 2 and not proxy._handover_tasks
+
+
+async def test_w3_a_release_after_aclose_is_skipped_and_the_client_not_recreated():
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    proxy, settings = make(studio, worker)
+    await proxy.aclose()
+    proxy._schedule_release(_Handover(MODEL, set(), 0.0), settings)
+    assert not proxy._handover_tasks and proxy._client is None
+    status, _ = await proxy._lm_call(_ROUTE_V1_MODELS)
+    assert status == 0 and proxy._client is None
+    proxy.reopen()
+    proxy._schedule_release(_Handover(MODEL, set(), 0.0), settings)
+    assert proxy._handover_tasks
+    await proxy.aclose()
+
+
+async def test_w3_a_turn_ending_during_the_drain_releases_at_once(monkeypatch):
+    monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_RELEASE_GRACE_SEC", 30.0)
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    other = "liquid/lfm2-1.2b"
+    studio.instances[MODEL], studio.instances[other] = ["inst-a"], ["inst-b"]
+    studio.unload_delay = 0.2                               # keeps the drain open while the second turn ends
+    proxy, settings = make(studio, worker)
+    proxy._schedule_release(_Handover(MODEL, set(), 0.0), settings)
+    closing = asyncio.create_task(proxy.aclose())
+    await asyncio.sleep(0.05)
+    proxy._schedule_release(_Handover(other, set(), 0.0), settings)    # no 30 s grace: the drain flag is set
+    await closing
+    assert sorted(studio.unloads) == ["inst-a", "inst-b"]
+
+
+async def test_w4_a_named_release_waits_for_an_unresolved_turn():
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    proxy, settings = make(studio, worker)
+    proxy._model_active[""] = 1
+    assert proxy._busy(MODEL)
+    proxy._model_active.clear()
+    assert not proxy._busy(MODEL)
+
+
+async def test_w2_the_busy_check_comes_before_the_model_read_and_counts_stay_balanced():
+    studio, worker = CardStudio(models=(MODEL,)), FakeWorker(free_mb=7000)
+    proxy, _ = make(studio, worker)
+    proxy.limits = ProxyLimits(max_concurrent=1)
+    proxy.active = 1                                        # full: refused before anything is read
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+    async with asgi_client(proxy) as c:
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=body)).status_code == 429
+        assert studio.log == []
+        proxy.active = 0
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=body)).status_code == 200
+    await settle(proxy)
+    assert proxy.active == 0 and proxy._model_active == {}
+    assert studio.log.count("list") == 2                    # one read to name + use it, one for the release (not 3)
+
+
+async def test_w2_a_cancel_during_the_model_read_leaves_the_counts_balanced():
+    studio, worker = CardStudio(models=(MODEL,)), FakeWorker(free_mb=7000)
+    proxy, _ = make(studio, worker)
+    studio.hold = asyncio.Event()                           # LM Studio never answers the read
+    scope = {"type": "http", "method": "POST", "path": "/v1/chat/completions", "raw_path": b"/v1/chat/completions",
+             "client": ("127.0.0.1", 1), "headers": [(b"authorization", AUTH["Authorization"].encode()),
+                                                     (b"content-type", b"application/json")]}
+    body = json.dumps({"messages": []}).encode()
+
+    sent_body = []
+
+    async def receive():
+        if not sent_body:
+            sent_body.append(1)
+            return {"type": "http.request", "body": body, "more_body": False}
+        await asyncio.Event().wait()                        # the caller stays connected
+
+    async def send(_m):
+        pass
+    task = asyncio.create_task(proxy(scope, receive, send))
+    await until(lambda: proxy.active == 1)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert proxy.active == 0 and proxy._model_active == {}
+
+
+async def test_w1_an_unresolved_turn_ending_releases_every_idle_owed_model():
+    """U (unresolved) runs, Y's turn ends (Y owed), X starts, U ends while X runs: Y must still go out."""
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    other = "liquid/lfm2-1.2b"
+    studio.instances[other] = ["inst-y"]
+    proxy, settings = make(studio, worker)
+    proxy._model_active[""] = 1                              # U in flight
+    proxy._owe(_Handover(other, set(), 0.0))                 # Y1 ended while U ran: owed, not released
+    proxy._model_active[MODEL] = 1                           # X1 starts
+    u = _Turn("u", None, "POST", 0.0)
+    u.eff_model, u.counted = "", True
+    proxy._turn_ended(u, settings)                           # U ends while X1 is active
+    await settle(proxy)
+    assert studio.unloads == ["inst-y"] and not proxy._owed
+
+
+async def test_s1_a_reopen_during_the_drain_is_not_overwritten(monkeypatch):
+    monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_RELEASE_GRACE_SEC", 30.0)
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    studio.instances[MODEL] = ["inst-a"]
+    studio.unload_delay = 0.2
+    proxy, settings = make(studio, worker)
+    proxy._schedule_release(_Handover(MODEL, set(), 0.0), settings)
+    closing = asyncio.create_task(proxy.aclose())
+    await asyncio.sleep(0.05)
+    proxy.reopen()
+    await closing
+    assert not proxy._closed
+
+
+async def test_s2_the_client_is_not_recreated_after_close():
+    proxy, _ = make(CardStudio(), FakeWorker())
+    await proxy.aclose()
+    with pytest.raises(httpx.ConnectError):
+        proxy.client()
+    assert proxy._client is None
+
+
+async def test_an_unresolved_turn_hands_back_the_releases_it_cancelled(monkeypatch):
+    """Two models loaded by the proxy, releases pending; an unresolvable no-model chat cancels both: they still go."""
+    monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_RELEASE_GRACE_SEC", 30.0)
+    other = "liquid/lfm2-1.2b"
+    studio, worker = CardStudio(models=(MODEL, other, "third-model")), FakeWorker(free_mb=7000)
+    studio.load_on_chat = True
+    proxy, _ = make(studio, worker)
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+    async with asgi_client(proxy) as c:
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat(model=other))).status_code == 200
+        assert set(proxy._pending_release) == {MODEL, other}
+        # two are loaded now (and a third is listed): the no-model turn cannot be named
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=body)).status_code == 200
+        assert not proxy._carry and not proxy._owed             # nothing left orphaned: both are queued again
+        assert set(proxy._pending_release) == {MODEL, other}
+    await proxy.aclose()                                        # drain: whatever is pending goes out now
+    assert studio.unloads                                       # (the fake names every JIT instance "inst-jit")
+    assert not studio.instances[MODEL] and not studio.instances[other]

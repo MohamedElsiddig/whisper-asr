@@ -3120,6 +3120,16 @@ caller → `write_stall`; a disconnect → `cancelled`. Each mid-stream abort al
 (4, 1–32), `LM_PROXY_FIRST_BYTE_SEC` (120), `LM_PROXY_IDLE_SEC` (60), `LM_PROXY_MAX_SEC` (600),
 `LM_PROXY_WRITE_STALL_SEC` (30).
 
+**Handover refinements (1 Nov):** (A) a generation body **without `model`** is resolved for the proxy's own bookkeeping
+(the in-flight count and the DR-3 handover; the body forwarded to LM Studio is never rewritten): one loaded LLM in
+LM Studio's list wins; none loaded and exactly one LLM listed (its only possible pick) wins; anything else (several,
+no answer, LM Studio not on this machine, handover off) stays unnamed and behaves as before. It costs one model-list
+read per such request (that read is reused by the handover, not repeated). The "none loaded, one listed" rule is **unverified against a real LM Studio** (fakes only). An unnamed turn in flight also holds back the release of any named model. (B) Shutdown drains: `LmProxy.aclose()` fires every owed or pending release at once (no 5 s grace)
+and waits up to 5 s for them (a turn ending during the drain releases at once; after `aclose` no release is scheduled and the client is not recreated until the listener starts again) before the upstream client closes, so a restart does not leave a model the proxy loaded
+on the card. Also: with no resident Whisper the worker's speech child is still stopped when the card is short; the release is never scheduled when LM
+Studio is not on the same machine. **Not done by design:** per-instance refcount (two instances of one model are counted
+as one, harmless) and the worker `fresh=1` throttle (deferred, collides with other worker work).
+
 **Logging:** one INFO line per request that passed the key — `lmproxy req=<6 hex> peer= route=<route key> model=
 stream= status= outcome= in= out= mcp_removed= first_byte_ms= ms=`; denied/unauthorized (keyless) callers, whatever
 the path, are only counted and logged at most one line per peer per minute (never a ring entry), so they cannot
