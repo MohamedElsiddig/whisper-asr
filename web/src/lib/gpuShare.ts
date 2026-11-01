@@ -28,6 +28,12 @@ export const PROTECT_WAIT = "A protected model is never unloaded for room — a 
 /** Protected always wins, including a model this app or its LM Studio proxy loaded (`ours` on the instance). */
 export const OURS_LINE = "Unprotected idle models, including ones this app loaded, can be freed.";
 export const PROTECTED_MAX = 50;
+/** The closed Protected dropdown's summary (owner, 1 Nov): "None protected" · the one key · "3 models protected". */
+export function protectSummary(keys: readonly string[]): { text: string; mono: boolean } {
+  if (keys.length === 0) return { text: "None protected", mono: false };
+  if (keys.length === 1) return { text: keys[0], mono: true };
+  return { text: `${keys.length} models protected`, mono: false };
+}
 export const ALLOW_LIST_LEAD = "Older rule: only these models may be unloaded";
 export const SWITCH_RULE = "Switch to the idle rule";
 

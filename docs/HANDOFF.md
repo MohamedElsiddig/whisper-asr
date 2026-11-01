@@ -25,6 +25,18 @@
 
 ## Laptop results
 
+### Owner test of the bug batch (1 Nov) + decisions
+- Owner: 3 (Auto → Arabic) and 4 ("This Mac" gone) fine. Decisions: **keep the worker timers at 1/1/1**; **default
+  language stays Auto** (no extra "when unsure" setting); **"This machine" on Linux** is approved (vs #63 "This Mac").
+- **BUG-13 (phone, History):** with a row's ⋯ menu open, the failed rows' **Retry** buttons draw on top of the menu
+  (stacking/z-index), hiding "Download .srt", "Re-run as Arabic". Fix: the menu must sit above the rows (portal/z-index).
+- **Change (owner):** the Protected list must be a compact **dropdown with checkboxes** (multi-select), not a long list
+  of checkboxes, so many LM Studio models don't fill the page. Owner described it; built directly.
+- Owner (1 Nov): **skip QA for these two fixes only** — the owner checks them himself (a one-off; code-reviewer still reviews).
+- **Built + committed (1 Nov):** Protected list = a dropdown with checkboxes (`ProtectPicker.tsx`, summary, filter > 6 models,
+  44 px rows, "Saving…"); BUG-13 fixed — History ⋯ menu renders through the shared portal (above every row), menu-padding
+  clicks no longer open the job, the panel re-places after filtering. Review: committable after W1/W2 (fixed). Owner to check.
+
 ### Bug batch — BUG-10, BUG-11, BUG-8 review, BUG-12 + "any idle model, except protected" — COMMITTED (LAPTOP-B, 1 Nov)
 - **BUG-10:** the worker returns `language_probability` + top-5 `language_probs`; console jobs (upload/record/link/compare)
   and Live pick only ar/en by voting over up to 3 windows × both lanes; unsure → Settings default, else ar/en per chunk
@@ -2845,6 +2857,8 @@ backend: clean-up guards, history, tone per app, edit-by-voice, assistant key, s
 app half, after the current laptop track. Each P8.1 API goes into `docs/API-CONTRACT.md` first with a "Mac task" note,
 so the Mac can start its Swift side as soon as the contract is there.
 
+- **LOCK app/src/whisper_app/{ar_numbers,tts,wyoming_tts,tts_api}.py — LAPTOP-B — Supertonic S1 (Arabic number normaliser) — since 2026-11-01 09:10 +04**
+- **LOCK tts/paradee/, docker-compose.yml (tts-paradee service) — LAPTOP-B — Supertonic S2 (Supertonic in the companion) — since 2026-11-01 09:10 +04**
 ### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
 Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:
 (a) everything LAPTOP-A did — LAPTOP REQUIRED work (CUDA worker image/deploys, GPU spikes, real LAN/HA, KDE/GTK

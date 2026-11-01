@@ -3572,16 +3572,30 @@ table.dt td.muted { color: var(--muted); }
 /* Bug batch (owner Q5, mockup waived 31 Oct): GPU sharing's idle rule + "Protected (keep loaded)" list. */
 .tmodel .p58gpu .p58rule { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .tmodel .p58gpu .p58rl { margin: 0; font-size: 12.5px; color: var(--text-2); }
-.tmodel .p58gpu .p58prot { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 12.5px; color: var(--text-2); }
-.tmodel .p58gpu .p58prot legend { padding: 0; margin-bottom: 4px; float: left; width: 100%; }
-.tmodel .p58gpu .p58prot .chk { margin-left: 0; min-height: 32px; min-width: 0; }
-.tmodel .p58gpu .p58prot .chk > span { min-width: 0; overflow-wrap: anywhere; }
-.tmodel .p58gpu .p58prot .chk small { color: var(--muted); font-size: 11.5px; }
-.tmodel .p58gpu .p58prot .chk input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* Owner (1 Nov): the Protected list is one compact dropdown with checkboxes; the panel is portalled (unscoped). */
+.tmodel .p58gpu .p58prot { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; font-size: 12.5px; color: var(--text-2); }
+.tmodel .p58gpu .sel.p58pb { width: 100%; max-width: 360px; min-width: 0; text-align: left; color: var(--text); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tmodel .p58gpu .sel.p58pb[aria-expanded="true"] { border-color: var(--primary); }
+.p58pop { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-ctl); box-shadow: 0 8px 24px rgba(16, 24, 40, .14); padding: 6px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-2); }
+[data-theme=dark] .p58pop { box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
+.p58pop .p58pf { height: 32px; width: 100%; padding: 0 10px; border: 1px solid var(--btn-border); border-radius: var(--r-ctl); background: var(--surface); color: var(--text); font: inherit; }
+.p58pop .p58pf::placeholder { color: var(--muted); }
+.p58pop .p58pl { display: flex; flex-direction: column; max-height: min(320px, 50vh); overflow-y: auto; overscroll-behavior: contain; }
+.p58pop .p58pi { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 8px; border-radius: var(--r-chip); cursor: pointer; }
+@media (hover: hover) { .p58pop .p58pi:hover { background: var(--inset); } }
+.p58pop .p58pi input { width: 15px; height: 15px; margin: 0; flex: none; accent-color: var(--primary); }
+.p58pop .p58pi input:disabled + span { opacity: .6; }
+.p58pop .p58pi > span { min-width: 0; overflow-wrap: anywhere; color: var(--text); }
+.p58pop .p58pi small { color: var(--muted); font-size: 11.5px; }
+.p58pop .p58pe { margin: 0; padding: 8px; color: var(--muted); }
+.p58pop .p58pft { border-top: 1px solid var(--border); padding: 6px 8px 2px; font-size: 11.5px; color: var(--muted); }
 @media (max-width: 700px) {
-  .tmodel .p58gpu .p58prot { flex-direction: column; align-items: stretch; gap: 0; }
-  .tmodel .p58gpu .p58prot .chk { min-height: 44px; }
-  .tmodel .p58gpu .p58prot .chk input { width: 20px; height: 20px; flex: none; }
+  .tmodel .p58gpu .p58prot { align-items: stretch; }
+  .tmodel .p58gpu .sel.p58pb { max-width: none; height: 44px; font-size: 14px; background-position: calc(100% - 13px) 20px, calc(100% - 9px) 20px; }
+  .p58pop .p58pf { height: 44px; font-size: 16px; }
+  .p58pop .p58pi { min-height: 44px; }
+  .p58pop .p58pi input { width: 20px; height: 20px; }
+  .p58pop .p58pl { max-height: min(360px, 55vh); }
 }
 
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================

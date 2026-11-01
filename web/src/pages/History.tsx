@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, urls } from "../api/client";
 import { deletedListeners, removeJob, upsertJob, useStore } from "../api/store";
 import type { Job, SearchHit, SearchSemantic } from "../api/types";
+import { PortalMenu, useProviderMenu } from "../components/ExportBar";
 import { Icon } from "../components/Icons";
 import { IndexCallout, LocalIndex, useLocalIndex } from "../components/LocalIndex";
 import { Snippet, SNIPPETS_PER_GROUP } from "../components/Snippet";
@@ -72,29 +73,23 @@ function StatusCell({ j }: { j: Job }) {
   return <span className="status off"><span className="dot" />cancelled</span>;
 }
 
+/**
+ * The row's ⋯ menu. BUG-13: it renders through the shared portal (on `document.body`), so no later row — a phone
+ * row's actions cell is its own stacking layer, with Retry inside it — can draw over it, and the desktop table's
+ * sideways scroller can't clip it. Keyboard: ↑↓ move, Esc closes and returns focus to ⋯, Tab closes.
+ */
 function RowMenu({ j, onDeleted }: { j: Job; onDeleted: () => void }) {
-  const [open, setOpen] = useState(false);
+  const m = useProviderMenu();
+  const { open, setOpen } = m;
   const defaultLang = useStore((s) => s.settings?.default_language ?? null);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const f = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
-    const k = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", f);
-    document.addEventListener("keydown", k);
-    ref.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
-    return () => {
-      document.removeEventListener("mousedown", f);
-      document.removeEventListener("keydown", k);
-    };
-  }, [open]);
   return (
-    <div ref={ref} style={{ position: "relative" }}>
-      <button type="button" className="iconbtn" aria-label={`More actions for ${j.filename}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+    <span className="mbtn" ref={m.wrap}>
+      <button ref={m.toggle} type="button" className="iconbtn" aria-label={`More actions for ${j.filename}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <Icon name="more" />
       </button>
       {open && (
-        <div className="menu" role="menu">
+        <PortalMenu anchor={m.toggle} onClose={() => setOpen(false)} width={220}>
+        <div className="menu pmenu rowmenu" role="menu" ref={m.menu} onKeyDown={m.onMenuKey} aria-label={`Actions for ${j.filename}`}>
           {j.status === "done" &&
             (["srt", "vtt", "json"] as const).map((f) => (
               <a key={f} role="menuitem" href={urls.exportFile(j.id, f)} download onClick={() => setOpen(false)}>
@@ -142,8 +137,9 @@ function RowMenu({ j, onDeleted }: { j: Job; onDeleted: () => void }) {
             <Icon name="x" />Delete
           </button>
         </div>
+        </PortalMenu>
       )}
-    </div>
+    </span>
   );
 }
 
@@ -753,7 +749,9 @@ function JobRow({ j, matches, onDeleted, retention }: { j: Job; matches: number;
     <tr
       className={matches > 0 ? "has-hits" : undefined}
       onClick={(e) => {
-        // The row opens the recording; a button, link or menu inside keeps its own action.
+        // The row opens the recording; a button, link or menu inside keeps its own action. Review W1: the ⋯ menu
+        // is portalled, so its clicks bubble here through React but are not inside the row's DOM — ignore them.
+        if (!e.currentTarget.contains(e.target as Node)) return;
         if ((e.target as HTMLElement).closest("a,button")) return;
         navigate(hrefFor.job(j.id));
       }}

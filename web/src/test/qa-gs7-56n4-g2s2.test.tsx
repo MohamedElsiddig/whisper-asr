@@ -93,6 +93,7 @@ describe("QA GS-7", () => {
       "PUT /api/gpu-share": () => json({ error: "protected must be a list of at most 50 exact model keys" }, 422),
     });
     render(<GpuSharing />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Protected \(keep loaded\)/ }));
     const box = await screen.findByRole("checkbox", { name: new RegExp(GEMMA) });
     fireEvent.click(box);
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't save GPU sharing.");

@@ -46,6 +46,7 @@ import {
   workerOption,
   workerStateLine,
 } from "../lib/gpuShare";
+import { ProtectPicker } from "./ProtectPicker";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -450,29 +451,28 @@ export function GpuSharing() {
               ) : (
                 <p className="p58rl">{IDLE_RULE_LINE}</p>
               )}
-              <fieldset className="p58prot" aria-describedby="gpu-prot-hint">
-                <legend className="lab">{PROTECT_LABEL}</legend>
-                {lm === null && !lmErr ? (
+              {/* Owner (1 Nov): one compact dropdown with a checkbox per model, not an inline list */}
+              {lm === null && !lmErr ? (
+                <div className="p58prot">
+                  <span className="lab">{PROTECT_LABEL}</span>
                   <span aria-busy="true">Reading LM Studio's models…</span>
-                ) : protRows.length === 0 ? (
+                </div>
+              ) : protRows.length === 0 ? (
+                <div className="p58prot">
+                  <span className="lab">{PROTECT_LABEL}</span>
                   <span>{lmErr ? "LM Studio's models couldn't be read." : "LM Studio lists no chat models."}</span>
-                ) : (
-                  protRows.map((key) => {
-                    const on = prot.includes(key);
-                    const full = !on && prot.length >= PROTECTED_MAX;
-                    return (
-                      <label key={key} className="chk">
-                        <input type="checkbox" checked={on} disabled={saving || full} onChange={(e) => toggleProtect(key, e.target.checked)} />
-                        <span>
-                          <span className="mono">{key}</span>
-                          {oursKeys.has(key) && <small> · loaded by this app</small>}
-                          {!choices.some((r) => r.key === key) && <small> · not in LM Studio now</small>}
-                        </span>
-                      </label>
-                    );
-                  })
-                )}
-              </fieldset>
+                </div>
+              ) : (
+                <ProtectPicker
+                  rows={protRows.map((key) => ({ key, ours: oursKeys.has(key), missing: !choices.some((r) => r.key === key) }))}
+                  selected={prot}
+                  max={PROTECTED_MAX}
+                  busy={saving}
+                  label={PROTECT_LABEL}
+                  hintId="gpu-prot-hint"
+                  onToggle={toggleProtect}
+                />
+              )}
               <div className="p63hint" id="gpu-prot-hint">
                 {PROTECT_WAIT} {OURS_LINE}
               </div>

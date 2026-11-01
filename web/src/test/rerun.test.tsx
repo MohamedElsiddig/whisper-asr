@@ -195,3 +195,73 @@ describe("BUG-10: History's row menu", () => {
     expect(screen.queryByRole("menuitem", { name: /Re-run as/ })).toBeNull();
   });
 });
+
+describe("BUG-13: History's ⋯ menu sits above every row", () => {
+  const rows = () => [
+    job({ id: "d1", filename: "Done sample.webm" }),
+    job({ id: "f1", filename: "Failed one.webm", status: "failed", error: "sample error" }),
+    job({ id: "f2", filename: "Failed two.webm", status: "failed", error: "sample error" }),
+  ];
+
+  it("the menu is portalled to the page body, outside the table and every row (no row's Retry can cover it)", async () => {
+    window.history.replaceState(null, "", "#/history");
+    stub(undefined, rows());
+    render(<HistoryPage />);
+    await screen.findByText("Done sample.webm");
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "More actions for Done sample.webm" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for Done sample.webm" });
+    expect(menu.closest("table")).toBeNull();
+    expect(menu.closest(".pmenu-host")!.parentElement).toBe(document.body);
+    expect(within(menu).getByRole("menuitem", { name: /Download \.srt/ })).toBeInTheDocument();
+    // the portal host is a fixed layer above the page (z-index 40 > any row's own layer)
+    expect(css).toMatch(/\.pmenu-host \{ position: fixed; z-index: 40;/);
+  });
+
+  it("Escape closes it and returns focus to ⋯; an outside click closes it", async () => {
+    window.history.replaceState(null, "", "#/history");
+    stub(undefined, rows());
+    render(<HistoryPage />);
+    await screen.findByText("Done sample.webm");
+    const more = screen.getByRole("button", { name: "More actions for Done sample.webm" });
+    fireEvent.click(more);
+    const menu = await screen.findByRole("menu");
+    await waitFor(() => expect(within(menu).getAllByRole("menuitem")[0]).toHaveFocus());
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(within(menu).getAllByRole("menuitem")[0], { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(more).toHaveFocus();
+    fireEvent.click(more);
+    await screen.findByRole("menu");
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("review W1: a click on the menu's padding (not an item) does not open the recording", async () => {
+    window.history.replaceState(null, "", "#/history");
+    stub(undefined, rows());
+    render(<HistoryPage />);
+    await screen.findByText("Done sample.webm");
+    fireEvent.click(screen.getByRole("button", { name: "More actions for Done sample.webm" }));
+    const menu = await screen.findByRole("menu");
+    fireEvent.click(menu);
+    fireEvent.click(menu.closest(".pmenu-host")!);
+    expect(location.hash).toBe("#/history");
+  });
+
+  it("review S1: Tab closes the menu from ⋯ (focus back on it, the browser's Tab not cancelled)", async () => {
+    window.history.replaceState(null, "", "#/history");
+    stub(undefined, rows());
+    render(<HistoryPage />);
+    await screen.findByText("Done sample.webm");
+    const more = screen.getByRole("button", { name: "More actions for Done sample.webm" });
+    fireEvent.click(more);
+    const menu = await screen.findByRole("menu");
+    const first = within(menu).getAllByRole("menuitem")[0];
+    await waitFor(() => expect(first).toHaveFocus());
+    const notCancelled = fireEvent.keyDown(first, { key: "Tab" });
+    expect(notCancelled).toBe(true);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(more).toHaveFocus();
+  });
+});

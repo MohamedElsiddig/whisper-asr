@@ -59,8 +59,12 @@ export function useProviderMenu() {
       toggle.current?.focus();
     } else if (e.key === "ArrowDown") items[(i + 1) % items.length]?.focus();
     else if (e.key === "ArrowUp") items[(i - 1 + items.length) % items.length]?.focus();
-    else if (e.key === "Tab") setOpen(false);
-    else return;
+    else if (e.key === "Tab") {
+      // Review S1: back on the toggle first, so the browser's own Tab moves on from there (not from the page end).
+      toggle.current?.focus({ preventScroll: true });
+      setOpen(false);
+      return;
+    } else return;
     e.preventDefault();
   };
   return { open, setOpen, wrap, menu, toggle, onMenuKey };
@@ -98,33 +102,62 @@ function ProviderMenu({ m, list, title, disabled, onPick, className = "menu up" 
 /**
  * Fixed-position portal under the trigger, so the sticky actions bar (and its sideways scroller on phone)
  * can't clip the menu. It follows the trigger while scrolling and closes once the trigger leaves the screen.
+ * BUG-13: rendered on `document.body`, it also sits above every table row (a row's own stacking context can't
+ * cover it). When there is no room below the trigger it opens upwards instead.
+ * `width` (default 280, never wider than the screen less 16 px) and `align` ("end" = right edges line up,
+ * "start" = left edges) let a wider picker reuse it (the GPU sharing Protected list).
  */
-export function PortalMenu({ anchor, onClose, children }: { anchor: React.RefObject<HTMLElement | null>; onClose: () => void; children: ReactNode }) {
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
-  useLayoutEffect(() => {
-    const place = () => {
-      const r = anchor.current?.getBoundingClientRect();
-      if (!r) return;
-      // Follow the trigger (page scroll, the sideways actions row, resize); close once it's off screen.
-      if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) return onClose();
-      const w = Math.min(280, window.innerWidth - 16);
-      setPos({ top: r.bottom + 6, left: Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) });
-    };
-    place();
-    window.addEventListener("resize", place);
-    document.addEventListener("scroll", place, true);
-    return () => {
-      window.removeEventListener("resize", place);
-      document.removeEventListener("scroll", place, true);
-    };
-  }, [anchor, onClose]);
+export function PortalMenu({ anchor, onClose, children, width = 280, align = "end", className }: { anchor: React.RefObject<HTMLElement | null>; onClose: () => void; children: ReactNode; width?: number; align?: "start" | "end"; className?: string }) {
+  const [pos, setPos] = useState<{ top: number; left: number; w: number } | null>(null);
   const host = useRef<HTMLDivElement>(null);
+  const place = useRef<() => void>(() => {});
+  place.current = () => {
+    const r = anchor.current?.getBoundingClientRect();
+    if (!r) return;
+    // Follow the trigger (page scroll, the sideways actions row, resize); close once it's off screen.
+    if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) return onClose();
+    const w = Math.min(width, window.innerWidth - 16);
+    const x = align === "start" ? r.left : r.right - w;
+    const left = Math.max(8, Math.min(x, window.innerWidth - w - 8));
+    // Measured once it has rendered: open upwards when it would run off the bottom and fits above.
+    const h = host.current?.offsetHeight ?? 0;
+    let top = r.bottom + 6;
+    if (h && top + h > window.innerHeight - 8 && r.top - 6 - h >= 8) top = r.top - 6 - h;
+    setPos((p) => (p && p.top === top && p.left === left && p.w === w ? p : { top, left, w }));
+  };
+  useLayoutEffect(() => {
+    const f = () => place.current();
+    f();
+    window.addEventListener("resize", f);
+    document.addEventListener("scroll", f, true);
+    return () => {
+      window.removeEventListener("resize", f);
+      document.removeEventListener("scroll", f, true);
+    };
+  }, [anchor]);
+  const shown = !!pos;
+  // Once the content has a height, place it again (it may need to open upwards) — and again whenever that height
+  // changes (review W2: a filter that shrinks an upward panel must not leave it floating away from the trigger).
+  useLayoutEffect(() => {
+    if (!shown) return;
+    place.current();
+    const el = host.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => place.current());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [shown]);
   // Content mounts one render after open (once positioned): move focus into the menu then.
   useEffect(() => {
-    if (pos) host.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
-  }, [pos]);
+    if (shown) host.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus({ preventScroll: true });
+  }, [shown]);
   if (!pos) return null;
-  return createPortal(<div className="pmenu-host" ref={host} style={{ top: pos.top, left: pos.left }}>{children}</div>, document.body);
+  return createPortal(
+    <div className={className ? `pmenu-host ${className}` : "pmenu-host"} ref={host} style={{ top: pos.top, left: pos.left, width: pos.w }}>
+      {children}
+    </div>,
+    document.body,
+  );
 }
 
 /** "Generate documents · <default>" + ▾ menu of other keyed providers + "Manage providers…" */

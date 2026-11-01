@@ -5,6 +5,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GpuSharing } from "../components/GpuSharing";
+import { FILTER_AT } from "../components/ProtectPicker";
 import { setStateForTests } from "../api/store";
 import type { HostInfo } from "../api/types";
 import {
@@ -19,6 +20,7 @@ import {
   gb,
   normaliseLm,
   normaliseShare,
+  protectSummary,
   smallCard,
   taskLabel,
   workerChoices,
@@ -78,6 +80,12 @@ const routes = (s: Record<string, unknown> = {}, lm: unknown = lmRows()): Record
   "GET /api/gpu-share/lmstudio": () => json(lm),
 });
 const group = () => screen.findByRole("group", { name: "GPU sharing" });
+/** Owner (1 Nov): the Protected list lives in a dropdown — open it and return its group of checkboxes. */
+const protButton = () => screen.findByRole("button", { name: /^Protected \(keep loaded\)/ });
+async function openProt() {
+  fireEvent.click(await protButton());
+  return screen.findByRole("group", { name: "Protected (keep loaded)" });
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -262,14 +270,14 @@ describe("BUG-12: Share memory with on Linux", () => {
 describe("Bug batch Q5: the idle rule and Protected (keep loaded)", () => {
   const putState = (init?: RequestInit) => json(state(body(init)));
 
-  it("idle: one plain sentence, LM Studio's chat models as checkboxes, and a tick saves `protected`", async () => {
+  it("idle: one plain sentence, LM Studio's chat models as checkboxes in the dropdown, and a tick saves `protected`", async () => {
     const f = stub({ ...routes(), "PUT /api/gpu-share": putState });
     render(<GpuSharing />);
     await group();
     const g = screen.getByRole("group", { name: "Unloading other models" });
     expect(g).toHaveTextContent(IDLE_RULE_LINE);
     expect(screen.queryByLabelText("Models we may unload")).toBeNull();
-    const prot = await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    const prot = await openProt();
     const boxes = await within(prot).findAllByRole("checkbox");
     expect(boxes.map((b) => b.closest("label")!.querySelector(".mono")!.textContent)).toEqual([GEMMA, "qwen3.5-2b"]);
     expect(boxes.every((b) => !(b as HTMLInputElement).checked)).toBe(true);
@@ -286,7 +294,7 @@ describe("Bug batch Q5: the idle rule and Protected (keep loaded)", () => {
     stub(routes());
     render(<GpuSharing />);
     await group();
-    const prot = await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    const prot = await openProt();
     const hint = document.getElementById(prot.getAttribute("aria-describedby")!)!;
     expect(hint).toHaveTextContent(PROTECT_WAIT);
     expect(hint).toHaveTextContent(OURS_LINE);
@@ -300,7 +308,7 @@ describe("Bug batch Q5: the idle rule and Protected (keep loaded)", () => {
     stub(routes({ protected: ["old/model"] }, lmRows({ ours: true })));
     render(<GpuSharing />);
     await group();
-    const prot = await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    const prot = await openProt();
     await waitFor(() => expect(within(prot).getAllByRole("checkbox")).toHaveLength(3));
     expect(within(prot).getByRole("checkbox", { name: new RegExp(GEMMA) }).closest("label")).toHaveTextContent("loaded by this app");
     expect(within(prot).getByRole("checkbox", { name: new RegExp(GEMMA) }).closest("label")).not.toHaveTextContent("freed");
@@ -314,9 +322,169 @@ describe("Bug batch Q5: the idle rule and Protected (keep loaded)", () => {
     stub(routes({ protected: fifty }));
     render(<GpuSharing />);
     await group();
-    const prot = await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    const prot = await openProt();
     await waitFor(() => expect(within(prot).getByRole("checkbox", { name: new RegExp(GEMMA) })).toBeDisabled());
     expect(within(prot).getByRole("checkbox", { name: /^m0/ })).toBeEnabled();
+    expect(screen.getByRole("dialog")).toHaveTextContent("50 of 50 — the most you can protect. Untick one to pick another.");
+    expect(screen.getByRole("button", { name: /^Protected \(keep loaded\)/ })).toHaveTextContent("50 models protected");
+  });
+
+  it("the closed dropdown sums up the choice: None protected · the one key · N models protected", async () => {
+    expect(protectSummary([])).toEqual({ text: "None protected", mono: false });
+    expect(protectSummary(["qwen3.8-4b"])).toEqual({ text: "qwen3.8-4b", mono: true });
+    expect(protectSummary(["a", "b", "c"])).toEqual({ text: "3 models protected", mono: false });
+    stub(routes({ protected: ["qwen3.5-2b"] }));
+    render(<GpuSharing />);
+    await group();
+    const btn = await protButton();
+    expect(btn).toHaveAccessibleName("Protected (keep loaded) qwen3.5-2b");
+    expect(btn).toHaveAttribute("aria-haspopup", "dialog");
+    expect(btn).toHaveAttribute("aria-expanded", "false");
+    // closed: no checkbox on the page at all
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+  });
+
+  it("opens a panel (focus on the first box), Escape closes it and focus returns to the button", async () => {
+    stub(routes());
+    render(<GpuSharing />);
+    await group();
+    const btn = await protButton();
+    fireEvent.click(btn);
+    expect(btn).toHaveAttribute("aria-expanded", "true");
+    const prot = await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    // portalled: outside the card, so no row or card layer can draw over it
+    expect(prot.closest(".pmenu-host")!.parentElement).toBe(document.body);
+    await waitFor(() => expect(within(prot).getAllByRole("checkbox")[0]).toHaveFocus());
+    expect(within(prot).queryByRole("searchbox")).toBeNull();
+    fireEvent.keyDown(within(prot).getAllByRole("checkbox")[0], { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Protected (keep loaded)" })).toBeNull();
+    expect(btn).toHaveFocus();
+    expect(btn).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("an outside click closes the panel and puts focus back on the button", async () => {
+    stub(routes());
+    render(<GpuSharing />);
+    await group();
+    const btn = await protButton();
+    fireEvent.click(btn);
+    const prot = await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    await waitFor(() => expect(within(prot).getAllByRole("checkbox")[0]).toHaveFocus());
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("group", { name: "Protected (keep loaded)" })).toBeNull();
+    expect(btn).toHaveFocus();
+  });
+
+  it("Tab past the last box closes the panel from the button", async () => {
+    stub(routes());
+    render(<GpuSharing />);
+    await group();
+    const btn = await protButton();
+    fireEvent.click(btn);
+    const prot = await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    const boxes = within(prot).getAllByRole("checkbox");
+    boxes[boxes.length - 1].focus();
+    fireEvent.keyDown(boxes[boxes.length - 1], { key: "Tab" });
+    expect(screen.queryByRole("group", { name: "Protected (keep loaded)" })).toBeNull();
+    expect(btn).toHaveFocus();
+  });
+
+  it(`more than ${FILTER_AT} models: a filter box (focused) narrows the list, and a miss says so`, async () => {
+    const many = Array.from({ length: 9 }, (_, i) => ({ key: `vendor/model-${i}`, display_name: null, type: "llm", size_bytes: 1, loaded: [] }));
+    const f = stub({ ...routes({}, [...many, { key: "qwen3.8-4b", display_name: null, type: "llm", size_bytes: 1, loaded: [] }]), "PUT /api/gpu-share": (i) => json(state(body(i))) });
+    render(<GpuSharing />);
+    await group();
+    fireEvent.click(await protButton());
+    const box = await screen.findByRole("searchbox", { name: "Filter models" });
+    await waitFor(() => expect(box).toHaveFocus());
+    const prot = screen.getByRole("group", { name: "Protected (keep loaded)" });
+    expect(within(prot).getAllByRole("checkbox")).toHaveLength(10);
+    fireEvent.change(box, { target: { value: "QWEN" } });
+    expect(within(prot).getAllByRole("checkbox")).toHaveLength(1);
+    fireEvent.click(within(prot).getByRole("checkbox", { name: /qwen3\.8-4b/ }));
+    await waitFor(() => expect(calls(f, "PUT", "/api/gpu-share")).toHaveLength(1));
+    expect(body(calls(f, "PUT", "/api/gpu-share")[0][1])).toEqual({ protected: ["qwen3.8-4b"] });
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Protected \(keep loaded\)/ })).toHaveAccessibleName("Protected (keep loaded) qwen3.8-4b"));
+    fireEvent.change(box, { target: { value: "nothing-like-this" } });
+    expect(within(prot).queryAllByRole("checkbox")).toHaveLength(0);
+    expect(prot).toHaveTextContent("No model matches “nothing-like-this”.");
+  });
+
+  it("a tick while a save is in flight keeps focus but waits (no second PUT)", async () => {
+    let release: (r: Response) => void = () => {};
+    const f = stub({ ...routes(), "PUT /api/gpu-share": () => new Promise<Response>((r) => (release = r)) });
+    render(<GpuSharing />);
+    await group();
+    const prot = await openProt();
+    const q = within(prot).getByRole("checkbox", { name: /qwen3\.5-2b/ });
+    fireEvent.click(q);
+    await waitFor(() => expect(calls(f, "PUT", "/api/gpu-share")).toHaveLength(1));
+    const g = within(prot).getByRole("checkbox", { name: new RegExp(GEMMA) });
+    expect(g).toBeEnabled();
+    expect(g).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(g);
+    expect(calls(f, "PUT", "/api/gpu-share")).toHaveLength(1);
+    await act(async () => release(json(state({ protected: ["qwen3.5-2b"] }))));
+    await waitFor(() => expect(g).not.toHaveAttribute("aria-disabled"));
+  });
+
+  it("review S4: the footer says Saving… while a tick is being saved", async () => {
+    let release: (r: Response) => void = () => {};
+    stub({ ...routes(), "PUT /api/gpu-share": () => new Promise<Response>((r) => (release = r)) });
+    render(<GpuSharing />);
+    await group();
+    const prot = await openProt();
+    fireEvent.click(within(prot).getByRole("checkbox", { name: /qwen3\.5-2b/ }));
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("Saving…"));
+    await act(async () => release(json(state({ protected: ["qwen3.5-2b"] }))));
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("1 of 50 protected"));
+  });
+
+  it("review S3: on a touch screen the first box gets focus, not the filter (no on-screen keyboard)", async () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(pointer: coarse)", media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
+    const many = Array.from({ length: 9 }, (_, i) => ({ key: `vendor/model-${i}`, display_name: null, type: "llm", size_bytes: 1, loaded: [] }));
+    stub(routes({}, many));
+    render(<GpuSharing />);
+    await group();
+    const prot = await openProt();
+    expect(screen.getByRole("searchbox", { name: "Filter models" })).toBeInTheDocument();
+    await waitFor(() => expect(within(prot).getAllByRole("checkbox")[0]).toHaveFocus());
+  });
+
+  it("review W2: the panel is placed again when its height changes (an upward panel stays on the button)", async () => {
+    const seen: { el: Element; cb: () => void }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        cb: () => void;
+        constructor(cb: () => void) {
+          this.cb = cb;
+        }
+        observe(el: Element) {
+          seen.push({ el, cb: this.cb });
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    stub(routes());
+    render(<GpuSharing />);
+    await group();
+    const btn = await protButton();
+    // the button near the bottom of a 768 px window: the panel has to open upwards
+    vi.spyOn(btn, "getBoundingClientRect").mockReturnValue({ top: 700, bottom: 730, left: 20, right: 300, width: 280, height: 30, x: 20, y: 700, toJSON() {} } as DOMRect);
+    fireEvent.click(btn);
+    await screen.findByRole("group", { name: "Protected (keep loaded)" });
+    const host = document.querySelector<HTMLElement>(".pmenu-host")!;
+    const obs = seen.find((o) => o.el === host)!;
+    expect(obs).toBeTruthy();
+    let h = 300;
+    Object.defineProperty(host, "offsetHeight", { configurable: true, get: () => h });
+    act(() => obs.cb());
+    expect(host.style.top).toBe(`${700 - 6 - 300}px`);
+    h = 120; // a filter shrank it
+    act(() => obs.cb());
+    expect(host.style.top).toBe(`${700 - 6 - 120}px`);
   });
 
   it("allow_list: the saved list is read-only, and Switch to the idle rule saves `rule: idle`", async () => {
@@ -737,13 +905,15 @@ describe("#63c: intro and the protected hint", () => {
     expect(intro.previousElementSibling!.classList.contains("p58h")).toBe(true);
   });
 
-  it("the protected hint describes the list and sits right under it", async () => {
+  it("the protected hint describes the dropdown (and its list) and sits right under it", async () => {
     stub(routes());
     render(<GpuSharing />);
     await group();
-    const prot = screen.getByRole("group", { name: "Protected (keep loaded)" });
-    expect(prot).toHaveAttribute("aria-describedby", "gpu-prot-hint");
-    expect(prot.nextElementSibling).toBe(document.getElementById("gpu-prot-hint"));
+    const btn = await protButton();
+    expect(btn).toHaveAttribute("aria-describedby", "gpu-prot-hint");
+    expect(btn.closest(".p58prot")!.nextElementSibling).toBe(document.getElementById("gpu-prot-hint"));
+    fireEvent.click(btn);
+    expect(await screen.findByRole("group", { name: "Protected (keep loaded)" })).toHaveAttribute("aria-describedby", "gpu-prot-hint");
   });
 
   it("no protected hint when that block is hidden (another machine)", async () => {
