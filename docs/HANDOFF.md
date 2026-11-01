@@ -32,7 +32,8 @@ Crash → restart with backoff; history cleared on a model/context change; a sta
 probe; custom-GGUF probe refuses only on llama load errors; 2B recalibrated from measured VRAM (need 1974 MB @16K).
 QA live on the GPU (worker `1a17e4b05b31` on `whisper-asr-api:l13`): /text/generate 200 with clean lines, built-in
 Clean up done, OOM → 507 (simulated), unload 0.15 s, idle unload, Turbo + Parakeet regression OK. Worker suite 699 OK.
-The 2B built-in model (1.28 GB) is downloaded on the worker. Docker Hub: push of the fixed image pending owner (tags).
+The 2B built-in model (1.28 GB) is downloaded on the worker. **Docker Hub (owner, 2 Nov): pushed as `mohamedelsiddig/whisper-asr-cuda-worker:latest` only** (digest
+`sha256:190122a89f50…`, 5.49 GB, no dated tag). Image content checked: no .env/tokens/models/recordings.
 
 ### Phone design fixes from the owner's screenshot — COMMITTED (LAPTOP-B, 2 Nov, owner-approved captures)
 Job tab bar scrolls inside its track (inset, 44 px, "Compare" short label on phones); Generate split halves disabled
