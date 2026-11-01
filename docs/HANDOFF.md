@@ -2964,6 +2964,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
+**LOCK (LAPTOP-B, 2 Nov):** leftovers — stale "Network access arrives…" banner (`web/src/components/NetworkAccess.tsx`), `design/whisper-ui/mockups/p55-gtk-rounded.css` #62 block, flaky `web/src/test/lm-proxy-qa.test.tsx` "rapid on/off"; then **#66 serve as LM Studio** (`app/src/whisper_app/lm_proxy.py`).
 ### ⚑ 31 Oct (latest, owner): **two sessions only — LAPTOP-B and the Mac (split A)**
 Owner: *"from now on its you and the mac will handle the development"* → split **A**: **LAPTOP-B** builds all
 platform-neutral work (app/, web/, worker/cuda/, docs, tests) plus every laptop deploy, GPU/LAN/HA/KDE/GTK task and RV
