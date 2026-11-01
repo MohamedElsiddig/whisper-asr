@@ -3352,6 +3352,13 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### P8 Mac — owner-verified complete (1 Nov)
+Owner confirmed the console Dictation card (Ready · Right ⌥ hold-to-talk · ⌃⌥T → English · all three permissions ·
+launch at login · 0.1.0 running) and the menu/pill/Settings/permissions (#5). With dictation, translate, clean-up and
+the model picker verified 29–30 Oct, **P8 on the Mac is complete**. P8 closes once the **Linux dictation clean-up** is
+checked once (LAPTOP-B or the owner), then P8.1 starts. Note for LAPTOP-B: `web/src/test/lm-proxy-qa.test.tsx`
+"rapid on/off …" is timing-flaky under the full suite (1/1444 on the Mac, passes 3/3 alone) — make it deterministic.
+
 ### ⏸ PAUSED 31 Oct (owner: token limit) — what is pending, in order. Resume here.
 **Live + pushed today:** #65 voice-engine choice (Speak EN (LFM3) on), ports from 10200, LM Studio proxy card,
 DR-1 LFM3 English voices, HA screens, network switch + proxy. Laptop: listeners on 10200/10201/10300/10302, all four
