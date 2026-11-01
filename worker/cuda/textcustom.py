@@ -40,8 +40,8 @@ path (`valid_file_name`), is ignored on read.
 ## The architecture table
 
 `SUPPORTED_ARCHITECTURES` is the `LLM_ARCH_NAMES` table of the **llama.cpp 0.25.3 / lib 0.5.0** build inside
-`whisper-asr-api:local` (`Dockerfile.api` builds it from `llama-cpp-python==0.3.36`). It was read from that
-image's `llama_cpp/lib/libllama.so`, where the arch literals are stored as one contiguous run of
+`whisper-asr-api:local` as it was before L13 (`Dockerfile.api` then built it from `llama-cpp-python==0.3.36`). It was
+read from that image's `llama_cpp/lib/libllama.so`, where the arch literals are stored as one contiguous run of
 null-terminated strings (between `unknown` and `general.type`); that run holds 148 of them. Five more
 (`bert`, `glm4`, `qwen`, `qwen2`, `rwkv7`) are **not** in that run because the linker folded each literal
 into the tail of a longer string (e.g. `qwen2` into `_ZTS22llama_model_rwkv6qwen2`) — they are listed in
@@ -49,10 +49,10 @@ into the tail of a longer string (e.g. `qwen2` into `_ZTS22llama_model_rwkv6qwen
 installed library (and skips when the library is absent). `TEXT_SUPPORTED_ARCHES` replaces the table.
 
 The table is the cheap pre-download check; the authoritative one is `probe_load()`, which asks **this
-worker's own llama.cpp** to open the file in a child process (`vocab_only=True`, no GPU layers, bounded by
+worker's own llama.cpp** (its `llama-server`, started CPU-only on the file, L13) in a child process (bounded by
 `PROBE_TIMEOUT_S`), so a GGUF the library rejects can never abort the worker itself. The child reports its
-own verdict through its exit code (0 = loaded, 2 = the wheel is not usable, 3 = the model was refused,
-4 = no answer for a resource reason such as out-of-memory), and a **timeout is no answer at all**: it never
+own verdict: ready = loaded, exited while loading = refused, no binary / cannot start / not ready in time = no
+answer, and a **timeout is no answer at all**: it never
 deletes a verified download and never claims support either way. It runs at the **end of a custom download**
 (the first moment the bytes exist on this machine) and a definite refusal removes the unusable file, records
 `load_refused` on the entry (with the arch and whether this table knew it) and puts the sentence in the
@@ -74,8 +74,6 @@ import os
 import re
 import shutil
 import struct
-import subprocess
-import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -826,64 +824,74 @@ def read_gguf_header(open_range, budget: int = DEFAULT_HEADER_BUDGET) -> dict | 
 
 # ----------------------------------------------------------------------------------------------- probe
 #
-# A vocab-only load in a child process: it is the only claim that really means "this worker can open this
-# file". In a child because a ggml failure is `abort()`, not an exception, and that would take the worker
-# (and any transcription on it) down with it. The child reports through its **exit code**, never through
-# its text, so a failure message that happens to contain "ImportError" cannot be misread as a missing
-# wheel:
+# A load probe in a child process: the only claim that really means "this worker can open this file". In a
+# child because a ggml failure is `abort()`, not an exception, and that would take the worker (and any
+# transcription on it) down with it. L13: the worker has no llama.cpp bindings any more, so the probe starts the
+# image's own `llama-server` on the file with **no GPU** (`CUDA_VISIBLE_DEVICES` empty, `-ngl 0`, a 512-token
+# context, mmap) and a free loopback port, waits for `/health` 200 and stops it. The verdict:
 #
-#     0  loaded          -> "ok"
-#     2  the wheel itself is unusable -> "unavailable" (not the file's fault)
-#     3  llama.cpp refused the file   -> "refused"
-#     anything else (signal, abort)   -> "refused"
+#     ready                                  -> "ok"
+#     the child exited while loading         -> "refused"   (unknown arch, bad GGUF, a crash: its last lines)
+#     no binary / cannot spawn / no free port / not ready within the timeout  -> "unavailable"
 #
 # A **timeout is no answer**: "unavailable", never "refused", so a verified 2-12 GiB download is never
 # deleted because a probe was slow.
 
-_PROBE_SOURCE = """
-import sys
-try:
-    import llama_cpp
-except BaseException as exc:
-    sys.stderr.write("unavailable: %s: %s\\n" % (type(exc).__name__, exc))
-    sys.exit(2)
-try:
-    model = llama_cpp.Llama(model_path=sys.argv[1], vocab_only=True, n_gpu_layers=0, verbose=False)
-except (MemoryError, OSError) as exc:
-    # Out of memory or an unreadable file handle: no answer about the model's format, so this is never a
-    # verdict (a rerun on a less busy machine may well succeed).
-    sys.stderr.write("unavailable: %s: %s\\n" % (type(exc).__name__, exc))
-    sys.exit(4)
-except BaseException as exc:
-    sys.stderr.write("refused: %s: %s\\n" % (type(exc).__name__, exc))
-    sys.exit(3)
-print("ok", int(model.n_vocab()))
-sys.exit(0)
-"""
+
+# llama.cpp's own words for "this file is not a loadable model".
+LOAD_REFUSED = re.compile(r"error loading model|unknown model architecture|invalid magic|failed to load model|"
+                          r"unsupported (gguf )?version|not a gguf|bad magic", re.I)
+
+
+def _probe_binary() -> str:
+    return os.environ.get("LLAMA_SERVER_BIN") or "/opt/llama/llama-server"
+
+
+def _free_port() -> int:
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 def probe_load(path, timeout: int = PROBE_TIMEOUT_S) -> tuple[str, str]:
     """Ask this worker's llama.cpp to open `path`: `("ok"|"refused"|"unavailable", reason)`.
 
-    `unavailable` means **no answer about the file**: the wheel cannot be imported (exit 2), the model could
-    not be constructed for a resource reason such as out-of-memory (exit 4), the probe could not be started,
-    or it timed out. In that state a good file must not be thrown away (and no support is claimed either).
-    Only `refused` (exit 3, or a crash) is a verdict about the file.
+    `unavailable` means **no answer about the file**: the binary is missing or cannot start, the machine has
+    no free port, or it was not ready within `timeout`. Only `refused` (the child exited while loading) is a
+    verdict about the file.
     """
+    import llamaserver
+    binary = _probe_binary()
+    if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+        return "unavailable", f"no llama-server binary at {binary}"
     try:
-        proc = subprocess.run([sys.executable, "-c", _PROBE_SOURCE, str(path)],
-                              capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return "unavailable", f"the load probe did not answer within {timeout} s"
+        port = _free_port()
     except OSError as exc:
         return "unavailable", f"{type(exc).__name__}: {exc}"
-    lines = (proc.stderr or "").strip().splitlines()
-    reason = lines[-1][:300] if lines else f"exit code {proc.returncode}"
-    if proc.returncode == 0:
-        return "ok", "ok"
-    if proc.returncode in (2, 4):
-        return "unavailable", reason
-    return "refused", reason
+    child = llamaserver.LlamaServer(
+        binary, ["-m", str(path), "-ngl", "0", "-c", "512", "-np", "1", "--no-warmup", "--host", "127.0.0.1",
+                 "--port", str(port), "--no-webui"],
+        port, name="text probe llama-server", ready_timeout_s=timeout, max_restarts=0,
+        extra_env={"CUDA_VISIBLE_DEVICES": ""})
+    try:
+        child.start()
+    except llamaserver.ChildTimeout:
+        return "unavailable", f"the load probe did not answer within {timeout} s"
+    except llamaserver.ChildFailed as exc:
+        reason = child.state().get("reason") or str(exc)
+        if "while starting" not in str(exc):
+            return "unavailable", reason[:300]
+        lines = [line for line in child.startup_lines() if line]
+        marked = [line for line in lines if LOAD_REFUSED.search(line)]
+        # `refused` (which deletes the download) only when llama.cpp itself said the file is bad. A signal exit
+        # (killed, OOM-killed, abort) or an exit with no such marker says nothing about the file.
+        if marked:
+            return "refused", marked[-1][:300]
+        return "unavailable", (lines[-1] if lines else reason)[:300]
+    finally:
+        child.stop("load probe")
+    return "ok", "ok"
 
 
 def verify_loadable(model_id: str) -> None:

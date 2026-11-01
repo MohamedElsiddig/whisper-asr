@@ -1,8 +1,13 @@
-"""The built-in text model's runtime (llama.cpp via `llama-cpp-python`).
+"""The built-in text model's runtime (llama.cpp's `llama-server` as a supervised child process, L13).
 
-Design #44, owner decision 2026-10-24: the runtime lives **inside the CUDA worker image** (the pinned
-prebuilt CUDA wheel in `Dockerfile.api`), never on the host. Weights are GGUF files under
-`TEXT_MODELS_DIR` (`/models/text` = `worker/cuda/models/text`, a volume).
+Design #44, owner decision 2026-10-24: the runtime lives **inside the CUDA worker image**, never on the host.
+L13 (approach B, owner-accepted 29 Oct): the model is not loaded in-process any more (the 885 MB
+`llama-cpp-python` wheel is gone); it is served by the *same* pinned `llama-server` binary the TTS child uses
+(`/opt/llama/llama-server`, stage 1b of `Dockerfile.api`), started by `llamaserver.LlamaServer` on its own
+loopback port (`LLAMA_TEXT_PORT`, default 10481) with its own arguments (`-m <gguf> --alias <id> -c <n_ctx>`).
+Loading = starting the child (it owns the VRAM), unloading = stopping it (SIGTERM, ~0.1 s), and a ggml
+`abort()` kills only the child: the worker answers an error and the next request restarts it. Weights are
+GGUF files under `TEXT_MODELS_DIR` (`/models/text` = `worker/cuda/models/text`, a volume).
 
 Capability probe, lazy load/unload, one-shot chat generation, the idle unload, and the one GPU lock this
 shares with faster-whisper — so Whisper and the text model are never *running* at the same time. The
@@ -10,22 +15,60 @@ routes (`POST /text/generate`, `/text/unload`, `/text/download*`) are registered
 why `WIRED` is True: it is flipped exactly when those routes exist, so nothing offers Built-in before it
 can answer.
 """
-import gc
+import http.client
+import json
 import logging
 import os
 import re
+import subprocess
 import threading
 import time
 
+import llamaserver
 import textmodels
 
 log = logging.getLogger("asr-api.textruntime")
 
-PACKAGE = "llama-cpp-python"
+PACKAGE = "llama-server"          # the binary (kept as the `/health` `runtime.package` field)
 RUNTIME_NAME = "llama.cpp"
+DEFAULT_BINARY = "/opt/llama/llama-server"
+DEFAULT_PORT = 10481              # the TTS child has 10480; one port per child
+DEFAULT_READY_TIMEOUT_S = 120.0   # a 9B off a cold disk takes longer than the 2B voice model
+GENERATE_TIMEOUT_S = 900.0        # one clean-up batch; the child's own context bounds the work
+PROBE_TIMEOUT_S = 20
+BATCH = 2048                      # `-b`, `-ub`: stated, not left to the build's defaults, so the VRAM is stable
+UBATCH = 512
+
+# What a failed start says when the card is the cause (llama.cpp / ggml wording, case-insensitive). Matching these
+# phrases, never just "cuda": every start prints "ggml_cuda_init: found 1 CUDA devices".
+_OOM = re.compile(r"out of memory|cudamalloc failed|failed to allocate|unable to allocate|"
+                  r"alloc_buffer: failed|cuda error: .*alloc", re.I)
+_NOISE = re.compile(r"ggml_cuda_init|found \d+ cuda devices?|^\s*device \d+:", re.I)
+# One `--list-devices` row for a real device: `  CUDA0: NVIDIA GeForce RTX 4070 Laptop GPU (8188 MiB, 7000 MiB free)`.
+_CUDA_DEVICE = re.compile(r"^\s*CUDA\d+:\s+\S.*\(\s*\d+\s*MiB", re.M)
+# An empty reasoning block the template prints when thinking is switched off: `<think>\n\n</think>\n\n`.
+_EMPTY_THINK = re.compile(r"^\s*<think[^>]*>\s*</think[^>]*>\s*", re.I)
+
+
+class ChildOutOfMemory(RuntimeError):
+    """The text child could not start because the card is full (the route answers 507, not 500)."""
+
+
+def drop_empty_think(text: str) -> str:
+    """Remove a leading **empty** `<think></think>` block (thinking switched off). A block with content is kept."""
+    return _EMPTY_THINK.sub("", text or "", count=1)
+
+
+def informative_lines(lines) -> list[str]:
+    """The lines of a failed start that say why: OOM phrases first, else the last few non-noise lines."""
+    lines = [line for line in lines if line]
+    oom = [line for line in lines if _OOM.search(line)]
+    if oom:
+        return oom[-3:]
+    return [line for line in lines if not _NOISE.search(line)][-3:]
 
 # True once `server.py` registers `/text/generate` and the `/text/download*` routes: `supported` in
-# `/health` is the wheel + GPU offload + this flag, so a client is never offered a dead Built-in button.
+# `/health` is the binary + GPU offload + this flag, so a client is never offered a dead Built-in button.
 WIRED = True
 
 # Sampling for a clean-up: deterministic. The prompt carries the "only fix names/punctuation" instruction,
@@ -182,6 +225,26 @@ def safe_input_chars(system: str = "", n_ctx: int = DEFAULT_N_CTX,
     return chars
 
 
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name) or default)
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+
+
+def _run_binary(argv: list[str]) -> tuple[int, str]:
+    """Run a short `llama-server` query (`--version`): `(exit code, stdout + stderr)`, bounded."""
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=PROBE_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    return done.returncode, f"{done.stdout}\n{done.stderr}"
+
+
 def _minutes(value) -> float | None:
     """None or <= 0 → None ("never"); otherwise the minutes as a float."""
     if value is None:
@@ -198,8 +261,19 @@ class TextRuntime:
     """
 
     def __init__(self, gpu_lock: threading.Lock, idle_unload_min: float | None = 5.0, loader=None,
-                 generator=None, n_ctx: int | None = None):
+                 generator=None, n_ctx: int | None = None, binary: str | None = None, port: int | None = None,
+                 ready_timeout_s: float | None = None, runner=None):
         self.gpu = gpu_lock
+        self.binary = binary or os.environ.get("LLAMA_SERVER_BIN") or DEFAULT_BINARY
+        self.port = int(port or _env_int("LLAMA_TEXT_PORT", DEFAULT_PORT))
+        self.ready_timeout_s = float(ready_timeout_s or _env_float("TEXT_READY_TIMEOUT_S",
+                                                                  DEFAULT_READY_TIMEOUT_S))
+        self._runner = runner or _run_binary         # `[binary, *args]` -> (rc, output); a test swaps it
+        # The crash history outlives every child this runtime replaces (idle unload, a model switch), so a
+        # model that keeps aborting is `failed` for the window instead of restarting for ever.
+        self._history = llamaserver.FailureLog()
+        self._history_key: tuple | None = None     # (model id, n_ctx) the history belongs to
+        self._staged: tuple | None = None          # a supervisor `prepare()` already paid the backoff for
         # Minutes, or None for "never" (MI): no idle timer, but a transcription or the TTS child may still drop
         # an idle model when it needs the card (owner Q1 = A). A value <= 0 is read as never (the old env rule).
         self.idle_unload_min = _minutes(idle_unload_min)
@@ -231,28 +305,46 @@ class TextRuntime:
 
     # ---------------------------------------------------------------- capabilities
     def _probe(self) -> dict:
-        """Import the wheel once and report what it can do. Never raises, never loads a model."""
+        """Ask the binary what it is: present, its build number, and whether it sees a CUDA device.
+
+        Never raises and never loads a model (`--version` / `--list-devices` exit at once). A result that came
+        from a timeout carries `transient: True` and is not cached (the next `/health` asks again).
+        """
+        if not (os.path.isfile(self.binary) and os.access(self.binary, os.X_OK)):
+            error = f"no llama-server binary at {self.binary}"
+            log.warning("text runtime unavailable: %s", error)
+            return {"installed": False, "version": None, "gpu_offload": None, "error": error}
         try:
-            import llama_cpp
-            version = getattr(llama_cpp, "__version__", None)
-            offload = bool(llama_cpp.llama_supports_gpu_offload())
-            caps = {"installed": True, "version": version, "gpu_offload": offload}
-            log.info("text runtime: %s %s, gpu_offload=%s", PACKAGE, version, offload)
-        except Exception as exc:  # noqa: BLE001 - a missing/broken wheel is a state, not a crash
+            rc, version_out = self._runner([self.binary, "--version"])
+            _rc, devices_out = self._runner([self.binary, "--list-devices"])
+        except Exception as exc:  # noqa: BLE001 - a binary that cannot run is a state, not a crash
             log.warning("text runtime unavailable: %s: %s", type(exc).__name__, exc)
-            caps = {"installed": False, "version": None, "gpu_offload": None,
-                    "error": f"{type(exc).__name__}: {exc}"[:300]}
-        return caps
+            return {"installed": False, "version": None, "gpu_offload": None,
+                    "error": f"{type(exc).__name__}: {exc}"[:300],
+                    "transient": isinstance(exc, subprocess.TimeoutExpired)}
+        if rc != 0:
+            error = f"llama-server --version exited with code {rc}"
+            log.warning("text runtime unavailable: %s", error)
+            return {"installed": False, "version": None, "gpu_offload": None, "error": error}
+        match = re.search(r"version:\s*(\S+)", version_out or "")
+        version = match.group(1) if match else None
+        offload = bool(_CUDA_DEVICE.search(devices_out or ""))
+        log.info("text runtime: %s build %s, gpu_offload=%s", PACKAGE, version, offload)
+        return {"installed": True, "version": version, "gpu_offload": offload}
 
     def capabilities(self, refresh: bool = False) -> dict:
-        """Cached probe: `/health` is polled, and importing the wheel costs a second the first time."""
+        """Cached probe: `/health` is polled, and the two binary queries cost a second the first time."""
         with self._caps_lock:
             if self._caps is None or refresh:
-                self._caps = self._probe()
+                caps = self._probe()
+                if caps.get("transient"):          # a timeout is no answer: do not remember it
+                    caps.pop("transient")
+                    return caps
+                self._caps = caps
             return dict(self._caps)
 
     def ready(self) -> bool:
-        """True only when the wheel can offload to the GPU **and** the routes exist (stage 2)."""
+        """True only when the binary sees a CUDA device to the GPU **and** the routes exist (stage 2)."""
         caps = self.capabilities()
         return bool(caps.get("installed") and caps.get("gpu_offload") and WIRED)
 
@@ -278,14 +370,72 @@ class TextRuntime:
         }
 
     # ---------------------------------------------------------------- lifecycle
+    def _args(self, model_id: str) -> list[str]:
+        """The child's command line: unique to the text model (its own port and `--alias`), one slot."""
+        return ["-m", str(textmodels.path(model_id)), "--alias", model_id,
+                "-c", str(self.n_ctx), "-b", str(BATCH), "-ub", str(UBATCH), "-ngl", "999", "-np", "1",
+                "--host", "127.0.0.1", "--port", str(self.port), "--no-webui",
+                # Thinking OFF (a Qwen3.5 template thinks by default and the 2B spent every token on it); the
+                # template then prints an empty think block, which `drop_empty_think` removes. A reasoning row
+                # that still thinks keeps its block in the text for `strip_thinking_ex` (format `none`).
+                "--reasoning", "off", "--reasoning-format", "none"]
+
+    def _make_server(self, model_id: str) -> llamaserver.LlamaServer:
+        return llamaserver.LlamaServer(self.binary, self._args(model_id), self.port, name="text llama-server",
+                                       ready_timeout_s=self.ready_timeout_s, history=self._history)
+
+    def prepare(self, model_id: str) -> None:
+        """Pay a crash's restart delay **before** the caller takes the GPU lock (the delay is up to 4 s).
+
+        Nothing when the model is resident or there is no recent failure. The supervisor built here is the one
+        `_load` starts, so the delay is not paid twice. Raises `RuntimeError` when the restart budget is spent.
+        """
+        with self._meta:
+            if self._model is not None and self._model_id == model_id and not self._child_dead(self._model):
+                return
+        self._reset_history_for(model_id)
+        if not self._history.count(time.monotonic() - llamaserver.RESTART_WINDOW_S):
+            return                                  # no recent failure: no delay owed
+        server = self._make_server(model_id)
+        try:
+            server.backoff()
+        except llamaserver.ChildAborted:
+            return
+        except llamaserver.ChildFailed as exc:
+            raise RuntimeError(f"text llama-server failed: ...{(server.state().get('reason') or str(exc))[-240:]}") \
+                from exc
+        with self._meta:
+            self._staged = ((model_id, self.n_ctx), server)
+
+    def _reset_history_for(self, model_id: str) -> None:
+        """A different model or context is a fresh start: forget the failures of the previous one (W2)."""
+        key = (model_id, self.n_ctx)
+        with self._meta:
+            same = self._history_key == key
+            self._history_key = key
+        if not same:
+            self._history.clear()
+
     def _load(self, model_id: str):
-        """Open the GGUF on the GPU. Blocking (seconds); caller holds `self.gpu`."""
-        from llama_cpp import Llama
+        """Start the child on the GPU and wait until it answers. Blocking (seconds); caller holds `self.gpu`."""
         path = textmodels.path(model_id)
         t0 = time.time()
-        model = Llama(model_path=str(path), n_gpu_layers=-1, n_ctx=self.n_ctx, verbose=False)
-        log.info("text model %s loaded from %s in %.1fs", model_id, path, time.time() - t0)
-        return model
+        self._reset_history_for(model_id)
+        with self._meta:
+            staged, self._staged = self._staged, None
+        server = staged[1] if staged and staged[0] == (model_id, self.n_ctx) else self._make_server(model_id)
+        try:
+            server.ensure_running()
+        except llamaserver.ChildFailed as exc:
+            lines = informative_lines(server.startup_lines())
+            detail = " | ".join(lines) or server.state().get("reason") or str(exc)
+            message = f"text llama-server failed: ...{detail[-240:]}"
+            if any(_OOM.search(line) for line in lines):
+                raise ChildOutOfMemory(message) from exc
+            # `...{tail}`: `load()` records only 300 characters, and the cause is at the end
+            raise RuntimeError(message) from exc
+        log.info("text model %s loaded from %s in %.1fs (pid %s)", model_id, path, time.time() - t0, server.pid())
+        return server
 
     def _note_resident(self) -> None:
         """A model is resident: the eviction note ("it was dropped for a transcription") no longer applies.
@@ -299,12 +449,20 @@ class TextRuntime:
     def load(self, model_id: str):
         """The loaded model, loading it first. Caller must hold `self.gpu`."""
         with self._meta:
-            if self._model is not None and self._model_id == model_id:
+            if self._model is not None and self._model_id == model_id and not self._child_dead(self._model):
                 self._stamp()
                 self._note_resident()
                 return self._model
             other = self._model_id if self._model is not None else None
-        if other is not None:
+            crashed = other == model_id
+        if crashed:
+            # The child died since the last request (a ggml abort, an OOM kill): count it, forget it, and
+            # fall through to a fresh start (`_load` -> `ensure_running` pays the backoff, or says `failed`).
+            note = getattr(self._model, "note_crash", None)
+            if callable(note):
+                note()                     # counts the failure in the shared history (backoff / `failed`)
+            self.unload("the text llama-server exited")
+        elif other is not None:
             # Drop the previous GGUF *before* the new one allocates: two llama.cpp models resident at
             # once is the one thing this class exists to prevent (a 3B→7B switch would need +5.5 GB).
             self.unload(f"switching to {model_id}")
@@ -322,34 +480,61 @@ class TextRuntime:
             self._note_resident()
         return model
 
+    @staticmethod
+    def _child_dead(model) -> bool:
+        """A supervised child that is no longer alive. A fake loader's plain object is never 'dead'."""
+        running = getattr(model, "running", None)
+        return callable(running) and not running()
+
     def unload(self, reason: str = "requested") -> bool:
-        """Drop the model and hand its VRAM back. Caller must hold `self.gpu` (or nothing, when idle)."""
+        """Stop the child and hand its VRAM back. Caller must hold `self.gpu` (or nothing, when idle)."""
         with self._meta:
             if self._model is None:
                 return False
-            model_id = self._model_id
+            model, model_id = self._model, self._model_id
             self._model = self._model_id = self._used = self._used_wall = None
-        gc.collect()                       # llama.cpp frees the CUDA buffers on destruction
-        try:
-            import llama_cpp
-            free_backend = getattr(llama_cpp, "llama_backend_free", None)
-            if callable(free_backend):
-                free_backend()
-        except Exception:  # noqa: BLE001 - releasing VRAM must never raise out of a request
-            log.debug("llama_backend_free failed", exc_info=True)
+        stop = getattr(model, "stop", None)
+        if callable(stop):
+            try:
+                stop(reason)               # SIGTERM -> grace -> SIGKILL; the process owned the VRAM
+            except Exception:  # noqa: BLE001 - releasing VRAM must never raise out of a request
+                log.warning("stopping the text llama-server failed", exc_info=True)
         log.info("text model %s unloaded (%s)", model_id, reason)
         return True
 
     # ---------------------------------------------------------------- generation
     def _generate(self, model, messages, max_tokens: int) -> str:
-        """One chat completion. Blocking (the GPU runs it); caller holds `self.gpu`."""
-        out = model.create_chat_completion(
-            messages=messages, max_tokens=max_tokens, temperature=TEMPERATURE, seed=SEED,
-        )
+        """One chat completion against the child (OpenAI-style `/v1/chat/completions`, not streamed).
+
+        Blocking (the GPU runs it); caller holds `self.gpu`. The route returns the whole text at once, so there
+        is nothing to stream to. A connection that dies mid-request means the child died: it is noted (so the
+        next request restarts it, within the failure budget) and reported as an error.
+        """
+        body = json.dumps({"messages": messages, "max_tokens": int(max_tokens), "temperature": TEMPERATURE,
+                           "seed": SEED, "stream": False}).encode()
+        conn = http.client.HTTPConnection("127.0.0.1", model.port, timeout=GENERATE_TIMEOUT_S)
         try:
+            conn.request("POST", "/v1/chat/completions", body=body, headers={"Content-Type": "application/json"})
+            response = conn.getresponse()
+            raw = response.read()
+        except TimeoutError as exc:
+            # Still generating, beyond any sane batch: stop it so it does not keep the card and a queued request
+            # busy; the next request starts a fresh child.
+            model.stop("generate timed out")
+            raise RuntimeError(f"text llama-server did not answer within {GENERATE_TIMEOUT_S:g} s") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            model.note_crash()
+            raise RuntimeError(f"text llama-server did not answer: {type(exc).__name__}: {exc}"[:300]) from exc
+        finally:
+            conn.close()
+        if response.status != 200:
+            raise RuntimeError(f"text llama-server answered HTTP {response.status}: "
+                               f"{raw[:200].decode('utf-8', 'replace')}")
+        try:
+            out = json.loads(raw)
             return str(out["choices"][0]["message"]["content"] or "")
-        except (KeyError, IndexError, TypeError) as exc:
-            raise RuntimeError(f"unexpected llama.cpp response: {str(out)[:200]}") from exc
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise RuntimeError(f"unexpected llama-server response: {raw[:200]!r}") from exc
 
     def generate(self, model_id: str, system: str, user: str, max_tokens: int = 1024) -> tuple[str, float]:
         """Load if needed, then answer one clean-up batch. Caller must hold `self.gpu`.
@@ -375,7 +560,7 @@ class TextRuntime:
                     self._stamp()              # the idle time counts from the end of the generation
         with self._meta:
             self._error = None
-        return text, round(time.time() - t0, 3)
+        return drop_empty_think(text), round(time.time() - t0, 3)
 
     def _stamp(self) -> None:
         """Record a use now. Caller holds `_meta`."""

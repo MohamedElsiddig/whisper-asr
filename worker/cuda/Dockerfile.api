@@ -4,49 +4,17 @@
 # and nothing installed on the laptop beyond Docker itself.
 #
 # ---------------------------------------------------------------------------------------------
-# Stage 1 — build llama.cpp's Python bindings for exactly one CUDA architecture.
-#
-# The built-in clean-up / translation text model (#44, owner decision 2026-10-24) runs llama.cpp
-# inside this image, never on the host. `llama-cpp-python`'s published cu124 wheel bundles the CUDA
-# libs for *every* architecture it supports, which unpacked to ~6.6 GB and made the worker image
-# 10.5 GB. Compiling it ourselves with `-DCMAKE_CUDA_ARCHITECTURES=89` (Ada / RTX 40-series, the
-# laptop's GPU) produces the same bindings in ~200 MB of CUDA kernels instead.
-#
-# The whole toolchain lives in this throwaway stage: the final image gets one wheel, no nvcc and
-# no CUDA headers. Rebuild with a different `CMAKE_CUDA_ARCHITECTURES` (e.g. `86` for Ampere,
-# `90` for Hopper, or `89;86` for two kinds of card) to run on another GPU.
-#
-# `GGML_CUDA=on` links `libnccl.so.2` (the devel image ships NCCL 2.20.5 via apt); stage 2 installs
-# the matching runtime, see the comment there.
+# L13: the built-in clean-up / translation text model runs on the same `llama-server` binary as the TTS model
+# (stage 1 below), as a supervised child process of the worker (`textruntime.py` / `llamaserver.py`). There is
+# no `llama-cpp-python` wheel any more (it was a 457 MB wheel that unpacked to ~885 MB in this image).
 # ---------------------------------------------------------------------------------------------
-FROM nvidia/cuda:12.4.0-devel-ubuntu22.04 AS llama-builder
-
-# #50 S5: which GPU architecture(s) the text model's CUDA kernels are compiled for. `89` is Ada
-# (RTX 40-series) and is what the published image carries; `86` Ampere, `90` Hopper, and `89;86` for a
-# machine with two kinds of card. It is a build arg, not an edit: `docker build --build-arg
-# CUDA_ARCHS=86 ...`, and compose forwards `${CUDA_ARCHS:-89}`. The #50 remote agent fills it from the
-# card it finds (`nvidia-smi --query-gpu=compute_cap`), so a non-Ada machine builds its own image
-# instead of shipping a huge multi-arch one.
-ARG CUDA_ARCHS=89
-
-ENV DEBIAN_FRONTEND=noninteractive
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential cmake git ninja-build python3-dev python3-pip libgomp1 ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-ENV CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHS}" \
-    FORCE_CMAKE=1
-
-RUN python3 -m pip wheel --no-cache-dir --no-deps llama-cpp-python==0.3.36 -w /wheels
 
 # ---------------------------------------------------------------------------------------------
-# Stage 1b — llama.cpp's own `llama-server` binary, for text-to-speech (stage MT: LFM3-Audio 2B).
-#
-# The TTS model runs as a child process of the worker (`llamaserver.py` / `ttsruntime.py`), not through
-# the Python bindings above: LFM3-Audio's `/tts` endpoint only exists in `llama-server` (verified in L1c
-# on tag b11960). Built from source, statically against ggml (BUILD_SHARED_LIBS=OFF), for the same
-# `CUDA_ARCHS` as the text model, on the same CUDA 12.4 / Ubuntu 22.04 toolchain image.
+# Stage 1 — llama.cpp's own `llama-server` binary: text-to-speech (stage MT: LFM3-Audio 2B) and the built-in
+# text model (L13). Both are child processes of the worker (`llamaserver.py`, `ttsruntime.py`,
+# `textruntime.py`): LFM3-Audio's `/tts` endpoint only exists in `llama-server` (verified in L1c on tag b11960),
+# and the text model uses its OpenAI-style `/v1/chat/completions`. Built from source, statically against ggml
+# (BUILD_SHARED_LIBS=OFF), for `CUDA_ARCHS`, on the same CUDA 12.4 / Ubuntu 22.04 toolchain image.
 #
 # PENDING OWNER YES — why this is a source build and not the official binary (owner decision said "official
 # binary"): the final stage below derives from `whisper-asr:cuda` = `rhasspy/wyoming-whisper` (pinned digest
@@ -115,22 +83,17 @@ RUN /usr/src/.venv/bin/pip install --no-cache-dir \
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-# `nvidia-cuda-runtime-cu12`: the bindings link libcudart.so.12 but do not bundle it; the base image
+# `nvidia-cuda-runtime-cu12`: `llama-server` links libcudart.so.12 but does not bundle it; the base image
 # only ships cuBLAS/cuDNN (found by the stage-1 spike: "libcudart.so.12: cannot open shared object").
 # `nvidia-nccl-cu12`: `GGML_CUDA=on` also links libnccl.so.2 (it is what the devel image had at build
-# time). Without it `import llama_cpp` dies on "libnccl.so.2: cannot open shared object file" — the
-# first slim attempt (5.70 GB) failed exactly there. 2.20.5 is the version the linker saw; 2.26.5 is
-# a later 2.x that keeps the same ABI. Installed from PyPI in its own step, so a third-party wheel URL
-# can never supply them.
+# time). Without it the binary dies on "libnccl.so.2: cannot open shared object file" — the `ldd` check
+# below fails the build instead. 2.20.5 is the version the linker saw; 2.26.5 is a later 2.x that keeps
+# the same ABI. Installed from PyPI in its own step, so a third-party wheel URL can never supply them.
 RUN /usr/src/.venv/bin/pip install --no-cache-dir \
       nvidia-cuda-runtime-cu12==12.9.79 nvidia-nccl-cu12==2.26.5
 
-# The bindings built in stage 1, plus the runtime deps llama-cpp-python declares. Weights are NOT
-# baked in: they live in TEXT_MODELS_DIR (/models/text = worker/cuda/models/text, a volume).
-COPY --from=llama-builder /wheels /tmp/wheels
-RUN /usr/src/.venv/bin/pip install --no-cache-dir /tmp/wheels/*.whl \
-      numpy typing-extensions diskcache jinja2 \
-    && rm -rf /tmp/wheels
+# Weights are NOT baked in: the text GGUFs live in TEXT_MODELS_DIR (/models/text = worker/cuda/models/text, a
+# volume), downloaded by the worker itself.
 
 # Parakeet TDT 0.6B v2 (P11 S1a): the English engine, on onnx-asr + ONNX Runtime. The base image already
 # carries onnx-asr 0.11.0 and the CPU `onnxruntime` wheel (nothing here adds a second CUDA runtime): this
@@ -162,12 +125,15 @@ ENV TEXT_MODELS_DIR=/models/text \
     TEXT_N_CTX=16384 \
     PARAKEET_PROVIDER=cuda
 
-# Stage MT: the TTS child (stage 1b). It listens on 127.0.0.1 *inside* the container only (never published);
-# the weights live in /models/tts (a volume, downloaded by `POST /tts/download`, sha256-pinned).
+# The two llama-server children (stage 1): TTS (stage MT) on LLAMA_TTS_PORT and the built-in text model (L13) on
+# LLAMA_TEXT_PORT. They listen on 127.0.0.1 *inside* the container only (never published); each has its own port
+# and arguments. TTS weights live in /models/tts (`POST /tts/download`), text weights in /models/text, both volumes,
+# sha256-pinned.
 COPY --from=llama-server-builder /opt/llama/llama-server /opt/llama/llama-server
 ENV LLAMA_SERVER_BIN=/opt/llama/llama-server \
     TTS_MODELS_DIR=/models/tts \
     LLAMA_TTS_PORT=10480 \
+    LLAMA_TEXT_PORT=10481 \
     TTS_IDLE_UNLOAD_MIN=30
 
 # Fail the build, not the first sentence, when the binary cannot load in this base: every shared library must

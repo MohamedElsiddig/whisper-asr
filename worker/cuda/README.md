@@ -72,13 +72,23 @@ bare `.env` only covers the context root, which is why the nested one has its ow
 
 Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` = `:2026-10-28-slim`, digest `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5` (**6.12 GB** uncompressed / 3.21 GB compressed, linux/amd64); the 10.5 GB `:2026-10-28` image was deleted from the registry; the app image stays local. The built-in text model in it is compiled for **sm_89** (Ada, RTX 40-series); `CUDA_ARCHS` (below) builds it for another card
 
-**Why it is 6.12 GB and not 10.5:** the published `llama-cpp-python` cu124 wheel bundles CUDA kernels for every
+**Why it was 6.12 GB and not 10.5 (history, before L13):** the published `llama-cpp-python` cu124 wheel bundles CUDA kernels for every
 architecture (~6.6 GB unpacked). `Dockerfile.api` now builds it in a throwaway `nvidia/cuda:12.4.0-devel` stage with
 `-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=89` and copies only that wheel into the final image; the toolchain never
 reaches the shipped layers and nothing is compiled on the host. That build links `libnccl.so.2`, which the CUDA base
 does not ship — `nvidia-nccl-cu12` is installed for it (without it `import llama_cpp` fails). Verified 2026-10-28 on
 the RTX 4070 Laptop: 2B GGUF downloaded and verified in 48 s, `/text/generate` 0.7–0.9 s at 8K/16K/32K (`nvidia-smi`
 177 → 2 168 / 2 264 / 2 562 MB), `/text/unload` back to 330 MB, transcription of a real recording unchanged.
+
+**L13 (1 Nov): the built-in text model now runs on `llama-server`, not `llama-cpp-python`.** The 885 MB wheel is gone from
+the image; the clean-up / translation model is served by the **same pinned `llama-server` binary the TTS child uses**
+(`/opt/llama/llama-server`, built in stage 1 of `Dockerfile.api` for `CUDA_ARCHS`), as a second supervised child
+(`textruntime.py` on `llamaserver.py`) on its own loopback port `LLAMA_TEXT_PORT` (10481; TTS is 10480) with its own
+arguments (`-m <gguf> --alias <model id> -c <n_ctx> -b 2048 -ub 512 --reasoning off --reasoning-format none`; thinking is off and the empty `<think>` block the template then prints is removed from every reply). Loading a model starts the child (it
+owns the VRAM), unloading stops it (SIGTERM, ~0.1 s), a crash kills only the child and the next request restarts it
+(backoff, at most 3 failures in 5 min, then `failed`). `/health` rows and the `/text/*` contract are unchanged
+(`runtime.package` is now `llama-server`, `runtime.version` the build number). `TEXT_READY_TIMEOUT_S` (120) bounds a start. VRAM: the 2B row is calibrated from the child's measured 1 538 / 1 642 / 1 850 MB at 8K / 16K / 32K (peak 1 450 + 14 MB per 1K tokens, 300 MB margin); `TEXT_RUNTIME_RESERVE_MB` overrides the margin of every row. A child that cannot start for lack of VRAM answers 507 like a Whisper load.
+The CUDA libraries it needs (`libcudart`, `libnccl`, cuBLAS) come from the base image / pip packages already installed.
 
 **Which GPU the kernels are for (`CUDA_ARCHS`, #50 S5).** The build compiles llama.cpp for one architecture at a
 time, and the published image is **sm_89** (Ada / RTX 40-series). Stage 1 takes it as a build arg:
@@ -580,8 +590,8 @@ ffmpeg -f s16le -ar 24000 -ac 1 -i out.pcm out.wav
 ## Built-in text model (#44, stages 1–2)
 
 The clean-up / translation model (which one is the #47 registry's call — Qwen3.5 2B by default) runs
-**inside this image** with llama.cpp (`llama-cpp-python==0.3.36`, **compiled from source for sm_89** in the
-first stage of `Dockerfile.api`) — nothing is installed on the host. Weights are GGUF files under `./models/text` (= `/models/text`, `TEXT_MODELS_DIR`),
+**inside this image** with llama.cpp (the pinned `llama-server` binary, **compiled from source for sm_89** in the
+first stage of `Dockerfile.api`, run as a supervised child process since L13) — nothing is installed on the host. Weights are GGUF files under `./models/text` (= `/models/text`, `TEXT_MODELS_DIR`),
 so a rebuild never re-downloads them.
 
 `GET /health` and `GET /api/system` carry an additive `text_model` block: `band`
@@ -683,15 +693,15 @@ after every built-in row with `custom: true` / `group: "custom"`.
   and lengths, so it is refused rather than misread. `SUPPORTED_ARCHITECTURES` is this image's llama.cpp
   **0.25.3 / lib 0.5.0** table (`TEXT_SUPPORTED_ARCHES` replaces it; `tests/test_textcustom.py` re-derives it
   from `libllama.so` and skips when the library is absent).
-- The authoritative check is a **vocab-only load in a child process** at the end of a custom download
-  (`PROBE_TIMEOUT_S = 30`). The child reports through its exit code (0 = loaded, 2 = the wheel is unusable,
-  3 = the model was refused, 4 = no answer for a resource reason such as out-of-memory), so an error message
-  that merely mentions an import cannot be misread. A definite refusal records `load_refused` on the entry
+- The authoritative check is a **CPU-only load in a child process** at the end of a custom download
+  (`PROBE_TIMEOUT_S = 30`): the image's own `llama-server` started on the file with no GPU (`CUDA_VISIBLE_DEVICES`
+  empty, `-ngl 0`, 512-token context) on a free loopback port. Ready = loaded; the child exiting while loading =
+  refused; no binary, cannot start or not ready in time = no answer (never deletes the file). A definite refusal records `load_refused` on the entry
   (with the architecture and whether that table knew it), deletes the unusable file and reports the sentence
   — the row then answers `409` to a `Retry` instead of downloading again. A refusal recorded by a worker
   whose table **lacked** that architecture is ignored once this worker supports it (the row becomes
   retryable and a successful probe clears the record). A probe that **gives no answer** (timeout,
-  unimportable wheel, out-of-memory) changes nothing: a verified download is never deleted over silence.
+  missing binary, out-of-memory) changes nothing: a verified download is never deleted over silence.
 - All Hub traffic goes through one `Http` class: `requests.Session(trust_env=False)` (no proxy/.netrc), an
   explicit ≤ 5-hop redirect loop that checks every `Location` host **before** fetching it (huggingface.co and
   its CDN suffixes only), `Accept-Encoding: identity`, a 12 MiB JSON cap, and ranged reads that require
@@ -726,7 +736,7 @@ docker stop text-stage2-check
 ## Files
 
 - `docker-compose.yaml` — service definition (GPU, port 9000, healthcheck)
-- `Dockerfile.api` — derived image: base `whisper-asr:cuda` + fastapi/uvicorn + the llama.cpp wheel + the `llama-server` binary (TTS)
+- `Dockerfile.api` — derived image: base `whisper-asr:cuda` + fastapi/uvicorn + the `llama-server` binary (TTS and the built-in text model, L13)
 - `server.py` — the API (bind-mounted read-only into the container)
 - `idletimers.py` — idle unload per kind (MI): value validation, defaults (saved → env → code), `idle.json`, the `/health` rows
 - `models.py`, `modelcache.py`, `downloader.py` — the model registry (engine, languages, licence, file sets),

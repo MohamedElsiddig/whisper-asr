@@ -6,7 +6,7 @@
         whisper-asr-api:local -m unittest discover -s tests -v
 
 No GPU, no llama.cpp, no download: the policy is a pure function, a GGUF is a sparse file at its pinned
-size, and the runtime probe is patched (the wheel is only *installed* after `Dockerfile.api` ships it).
+size, and the runtime probe is patched (the `llama-server` binary is only present in the built image).
 """
 import os
 import shutil
@@ -95,7 +95,18 @@ class PolicyTest(unittest.TestCase):
                           p["headroom_mb"]), (6000, 11500, 12000, 4500))
         self.assertEqual(p["need_mb"], textmodels.need_mb("text-qwen3.5-2b-q4"))
         # the 2B's own need at the 16K default: its 2 134 MB peak + the 1 700 MB runtime reserve
-        self.assertEqual(p["need_mb"], 2134 + textmodels.RUNTIME_RESERVE_MB)
+        self.assertEqual(p["need_mb"], 1674 + 300)          # the 2B's measured peak + its 300 MB margin
+
+    def test_the_runtime_reserve_env_applies_to_need_mb(self):
+        two, four = "text-qwen3.5-2b-q4", "text-qwen3.5-4b-q4"
+        before = (textmodels.need_mb(two), textmodels.need_mb(four))
+        with patch.dict(os.environ, {"TEXT_RUNTIME_RESERVE_MB": "50"}):
+            self.assertEqual(textmodels.need_mb(two), textmodels.peak_mb(two) + 50)
+            self.assertEqual(textmodels.need_mb(four), textmodels.peak_mb(four) + 50)
+            self.assertEqual(textmodels.policy(8188)["need_mb"], textmodels.need_mb(two))
+        self.assertEqual((textmodels.need_mb(two), textmodels.need_mb(four)), before)
+        self.assertEqual(before[0] - textmodels.peak_mb(two), 300)     # the 2B's measured margin
+        self.assertEqual(before[1] - textmodels.peak_mb(four), textmodels.RUNTIME_RESERVE_MB)
 
     def test_9b_rows_need_the_12_gb_band(self):
         nine = "text-qwen3.5-9b-q4"
@@ -250,7 +261,7 @@ class RegistryTest(unittest.TestCase):
             self.assertTrue(nine["allowed"])                # a 12 GB card reaches the 12 GB band
             self.assertEqual(two["size_bytes"], 1_280_835_840)
             self.assertEqual(two["disk_mb"], 1222)              # the pinned size, in whole MB (#47a)
-            self.assertEqual(two["kv_mb_per_1k"], 24)           # the KV slope the Custom panel uses (#47g)
+            self.assertEqual(two["kv_mb_per_1k"], 14)           # the KV slope the Custom panel uses (#47g)
             self.assertEqual(two["download"]["status"], "idle")
             self.assertEqual(set(two), {
                 "id", "key", "label", "quant", "repo", "size_bytes", "disk_mb", "peak_mb", "need_mb",
@@ -280,8 +291,8 @@ class RegistryTest(unittest.TestCase):
             expected = {
                 "id": "text-qwen3.5-2b-q4", "key": "3.5-2b", "label": "qwen3.5-2b-instruct",
                 "quant": "Q4_K_M", "repo": "unsloth/Qwen3.5-2B-GGUF",
-                "size_bytes": 1_280_835_840, "disk_mb": 1222, "peak_mb": 2134, "need_mb": 3834,
-                "kv_mb": 384, "kv_mb_per_1k": 24,
+                "size_bytes": 1_280_835_840, "disk_mb": 1222, "peak_mb": 1674, "need_mb": 1974,
+                "kv_mb": 224, "kv_mb_per_1k": 14,
                 "min_total_mb": 6000, "suggest_min_total_mb": 6000, "licence": "Apache-2.0",
                 "runtime": "llama.cpp", "community": True, "experimental": False, "languages": None,
                 "thinking_default": False, "requires_strip": False, "installed": False,
@@ -381,22 +392,22 @@ class ContextRangeTest(unittest.TestCase):
         self.assertEqual(textmodels.CTX_OPTIONS, (8192, 16384, 32768))
 
     def test_max_fitting_n_ctx(self):
-        # the 2B: base 1750 MB + ceil(24 x n / 1024), the measured slope (2026-10-28). 3 000 MB free -> 53 248
-        # tokens (peak 2 998); one block more (53 504) is 3 004 MB and would not fit.
+        # the 2B: base 1450 MB + ceil(14 x n / 1024), the L13 child's measured slope. 2 000 MB free -> 40 192
+        # tokens (peak 2 000); one block more (40 448) is 2 003 MB and would not fit.
         two = "text-qwen3.5-2b-q4"
-        self.assertEqual(textmodels.max_fitting_n_ctx(two, 3000), 53248)
+        self.assertEqual(textmodels.max_fitting_n_ctx(two, 2000), 40192)
         self.assertEqual(textmodels.max_fitting_n_ctx(two, textmodels.peak_mb(two, 26624)), 26624)
-        self.assertEqual(textmodels.max_fitting_n_ctx(two, 1942), 8192)       # exactly the 8K peak
-        self.assertIsNone(textmodels.max_fitting_n_ctx(two, 1941))            # not even 8K fits
+        self.assertEqual(textmodels.max_fitting_n_ctx(two, 1562), 8192)       # exactly the 8K peak
+        self.assertIsNone(textmodels.max_fitting_n_ctx(two, 1561))            # not even 8K fits
         self.assertIsNone(textmodels.max_fitting_n_ctx(two, 0))
         self.assertIsNone(textmodels.max_fitting_n_ctx(two, None))
         self.assertIsNone(textmodels.max_fitting_n_ctx(two, "lots"))
         self.assertIsNone(textmodels.max_fitting_n_ctx(two, True))
         self.assertEqual(textmodels.max_fitting_n_ctx(two, 99999), 65536)      # the model's own ceiling
-        self.assertEqual(textmodels.max_fitting_n_ctx(two, 3286), 65536)      # the 64K peak exactly
-        self.assertEqual(textmodels.max_fitting_n_ctx(two, 3285), 65280)      # one block short of 64K
+        self.assertEqual(textmodels.max_fitting_n_ctx(two, 2346), 65536)      # the 64K peak exactly
+        self.assertEqual(textmodels.max_fitting_n_ctx(two, 2345), 65280)      # one block short of 64K
         # every answer is an offered context: inside the range and on a 256-token block
-        for available in (2200, 2400, 2600, 3000, 4000, 5000):
+        for available in (1600, 1800, 2000, 2200, 4000, 5000):
             n_ctx = textmodels.max_fitting_n_ctx(two, available)
             self.assertIsNotNone(n_ctx, available)
             self.assertEqual(n_ctx % textmodels.N_CTX_STEP, 0)
@@ -494,16 +505,15 @@ class RuntimeSkeletonTest(unittest.TestCase):
         self.assertFalse(rt.maybe_idle_unload())
         self.assertTrue(rt.loaded)
 
-    def test_probe_reports_a_missing_wheel_without_raising(self):
-        rt = self.runtime()
-        with patch.dict("sys.modules", {"llama_cpp": None}):     # `import llama_cpp` -> ImportError
-            caps = rt.capabilities(refresh=True)
+    def test_probe_reports_a_missing_binary_without_raising(self):
+        rt = textruntime.TextRuntime(threading.Lock(), binary=os.path.join(self.root, "no-such-llama-server"))
+        caps = rt.capabilities(refresh=True)
         self.assertFalse(caps["installed"])
         self.assertIsNone(caps["gpu_offload"])
         self.assertIn("error", caps)
         self.assertFalse(rt.ready())
         info = rt.info()
-        self.assertEqual((info["name"], info["package"]), ("llama.cpp", "llama-cpp-python"))
+        self.assertEqual((info["name"], info["package"]), ("llama.cpp", "llama-server"))
         self.assertFalse(info["installed"])
 
     def test_supported_needs_the_route_not_only_the_wheel(self):
@@ -684,10 +694,10 @@ class HealthBlockTest(unittest.TestCase):
         self.add_whisper("large-v3-turbo")                  # 3 MB of weights, resident below
         two = textmodels.default_id()
         base = server.CACHE.stats()
-        # 1 939 MB free is 3 MB short of the 2B's 8K peak (1 942 MB): the swap card reaches 8K because
+        # 1 559 MB free is 3 MB short of the 2B's 8K peak (1 562 MB): the swap card reaches 8K because
         # Whisper's 3 MB come back, the room card does not because they do not.
-        tight = dict(self.GPU, vram_free_mb=1939, vram_used_mb=6249)
-        room = dict(self.GPU, vram_total_mb=12282, vram_free_mb=1939, vram_used_mb=10343)
+        tight = dict(self.GPU, vram_free_mb=1559, vram_used_mb=6629)
+        room = dict(self.GPU, vram_total_mb=12282, vram_free_mb=1559, vram_used_mb=10723)
         resident = dict(base, loaded_models=["large-v3-turbo"])
         with patch.object(server.TEXT_RUNTIME, "_probe", return_value=self.probe()):
             server.TEXT_RUNTIME.capabilities(refresh=True)
@@ -701,8 +711,8 @@ class HealthBlockTest(unittest.TestCase):
                     block = server.health()["text_model"]
             self.assertEqual((block["band"], block["whisper_mb"]), ("room", 3))
             self.assertIsNone(block["max_fitting_n_ctx"])
-        self.assertEqual(textmodels.max_fitting_n_ctx(two, 1942), 8192)     # peak of 8K, exactly
-        self.assertIsNone(textmodels.max_fitting_n_ctx(two, 1939))
+        self.assertEqual(textmodels.max_fitting_n_ctx(two, 1562), 8192)     # peak of 8K, exactly
+        self.assertIsNone(textmodels.max_fitting_n_ctx(two, 1559))
 
     def test_a_timed_out_nvidia_smi_does_not_flip_the_band(self):
         """The last readable card is kept: a 4 s nvidia-smi hiccup must not disable Built-in mid-session."""
@@ -841,7 +851,7 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(textruntime.TextRuntime(threading.Lock(), n_ctx=8192).n_ctx, 8192)
 
     def test_kv_cache_and_footprint_per_context(self):
-        """The 2B's published cost: 1 750 MB of base + 192 / 384 / 768 MB of KV (8K / 16K / 32K).
+        """The 2B's published cost: 1 450 MB of base + 112 / 224 / 448 MB of KV (8K / 16K / 32K).
 
         `kv_mb` is the only part that grows with the context, so the peak is one straight line and a
         pre-flight can never under-estimate a bigger window. The 2B's slope is the measured one (2026-10-28);
@@ -849,24 +859,24 @@ class ContextTest(unittest.TestCase):
         """
         two = textmodels.get("text-qwen3.5-2b-q4")
         nine = textmodels.get("text-qwen3.5-9b-q4")
-        self.assertEqual([two.kv_mb(n) for n in textmodels.CTX_OPTIONS], [192, 384, 768])
+        self.assertEqual([two.kv_mb(n) for n in textmodels.CTX_OPTIONS], [112, 224, 448])
         self.assertEqual([nine.kv_mb(n) for n in textmodels.CTX_OPTIONS], [768, 1536, 3072])
-        self.assertEqual([two.peak_mb(n) for n in textmodels.CTX_OPTIONS], [1942, 2134, 2518])
+        self.assertEqual([two.peak_mb(n) for n in textmodels.CTX_OPTIONS], [1562, 1674, 1898])
         self.assertEqual([nine.peak_mb(n) for n in textmodels.CTX_OPTIONS], [6368, 7136, 8672])
         for n_ctx in textmodels.CTX_OPTIONS:
             self.assertEqual(two.peak_mb(n_ctx), two.base_mb + two.kv_mb(n_ctx))
             self.assertLess(two.peak_mb(n_ctx), nine.peak_mb(n_ctx), n_ctx)
         # the VRAM a load needs = peak + the runtime reserve, and it follows the context
-        self.assertEqual(textmodels.need_mb("text-qwen3.5-2b-q4", 8192), 1942 + 1700)
-        self.assertEqual(textmodels.need_mb("text-qwen3.5-2b-q4"), 2134 + 1700)     # the 16K default
-        self.assertEqual(textmodels.policy(8188, n_ctx=8192)["need_mb"], 3642)
+        self.assertEqual(textmodels.need_mb("text-qwen3.5-2b-q4", 8192), 1562 + 300)
+        self.assertEqual(textmodels.need_mb("text-qwen3.5-2b-q4"), 1674 + 300)     # the 16K default
+        self.assertEqual(textmodels.policy(8188, n_ctx=8192)["need_mb"], 1862)
         self.assertEqual(textmodels.policy(8188, n_ctx=8192)["n_ctx"], 8192)
 
     def test_context_options_are_published_with_their_cost(self):
         options = textmodels.context_options("text-qwen3.5-2b-q4", 16384)
         self.assertEqual([o["n_ctx"] for o in options], [8192, 16384, 32768])
-        self.assertEqual([o["kv_mb"] for o in options], [192, 384, 768])
-        self.assertEqual([o["total_mb"] for o in options], [1942, 2134, 2518])
+        self.assertEqual([o["kv_mb"] for o in options], [112, 224, 448])
+        self.assertEqual([o["total_mb"] for o in options], [1562, 1674, 1898])
         self.assertEqual([o["default"] for o in options], [False, True, False])
         self.assertEqual([o["active"] for o in options], [False, True, False])
         self.assertEqual(set(options[0]), {"n_ctx", "kv_mb", "total_mb", "default", "active"})
@@ -885,12 +895,12 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(block["runtime"]["n_ctx"], 32768)
         self.assertEqual(block["max_input_chars"], textruntime.max_user_chars("", 32768))
         self.assertEqual(block["safe_batch_chars"], textruntime.safe_input_chars("", 32768))
-        self.assertEqual([o["kv_mb"] for o in block["context_options"]], [192, 384, 768])
+        self.assertEqual([o["kv_mb"] for o in block["context_options"]], [112, 224, 448])
         self.assertEqual([o["active"] for o in block["context_options"]], [False, False, True])
         # the row and the block agree: one context, one set of numbers
         row = next(m for m in block["models"] if m["id"] == "text-qwen3.5-2b-q4")
-        self.assertEqual(row["peak_mb"], 2518)
-        self.assertEqual(block["need_mb"], 2518 + 1700)
+        self.assertEqual(row["peak_mb"], 1898)
+        self.assertEqual(block["need_mb"], 1898 + 300)
 
     def test_the_2b_slope_comes_from_the_measured_loads(self):
         """The slope is not a guess: `kv_mb_per_1k = 24` is the measured 8K -> 64K delta on this 8 GB card.
@@ -901,10 +911,11 @@ class ContextTest(unittest.TestCase):
         that starts under-stating a load, or that drifts the slope, fails here.
         """
         two = textmodels.get("text-qwen3.5-2b-q4")
-        self.assertEqual((two.base_mb, two.kv_mb_per_1k), (1750, 24))
+        self.assertEqual((two.base_mb, two.kv_mb_per_1k), (1450, 14))
         self.assertEqual([two.peak_mb(n) for n in (8192, 16384, 32768, 65536)],
-                         [1942, 2134, 2518, 3286])
-        for n_ctx, measured in ((8192, 1840), (16384, 1936), (32768, 2234), (65536, 3194)):
+                         [1562, 1674, 1898, 2346])
+        # L13: the llama-server child, measured at the first three (64K was not re-measured, so it is not checked)
+        for n_ctx, measured in ((8192, 1538), (16384, 1642), (32768, 1850)):
             predicted = two.peak_mb(n_ctx)
             self.assertGreaterEqual(predicted, measured, n_ctx)          # the pre-flight never under-states
             self.assertLessEqual(predicted, measured * 1.15, n_ctx)      # ... and is not wildly pessimistic

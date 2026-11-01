@@ -19,7 +19,7 @@ environment variables, so a machine that needs different bands can be tuned with
 
 Everything here is pure: no GPU, no llama.cpp import, no filesystem writes. The weights themselves live in
 `TEXT_MODELS_DIR` (`/models/text` in the container = `worker/cuda/models/text` on the host, a volume), so a
-rebuild never re-downloads them. The runtime is `llama-cpp-python` (llama.cpp) inside the worker image, not
+rebuild never re-downloads them. The runtime is llama.cpp's `llama-server` (a supervised child, L13) inside the worker image, not
 on the host: the owner's rule is that a feature runs in Docker (2026-10-24).
 
 This file is the decision, the registry and the files on disk. Loading and generation live in
@@ -134,6 +134,9 @@ class TextModel:
     vram_unknown: bool = False        # no peak can be published at all (peak/need/kv are null)
     blocked_reason: str | None = None # why this worker cannot load it, in the approved words (or None)
     group: str | None = None          # the list group the card renders (`Custom`), None = built-in
+    # The margin kept above `peak_mb` in `need_mb`. None = `RUNTIME_RESERVE_MB`. A row whose peak was measured as
+    # the whole `llama-server` child (its own CUDA context included) needs only a small safety margin.
+    reserve_mb: int | None = None
 
     @property
     def size_bytes(self) -> int:
@@ -148,14 +151,21 @@ class TextModel:
 
     def need_mb(self, n_ctx: int = DEFAULT_N_CTX) -> int:
         """Free VRAM a load needs on top of nothing else: this context's peak plus the runtime reserve."""
-        return self.peak_mb(n_ctx) + RUNTIME_RESERVE_MB
+        reserve = RUNTIME_RESERVE_MB if self.reserve_mb is None else self.reserve_mb
+        return self.peak_mb(n_ctx) + _env_mb("TEXT_RUNTIME_RESERVE_MB", reserve)
 
 
 # Sizes and sha256s are the Hub's own numbers (`/api/models/<repo>/tree/main?blobs=true`), so a truncated
 # or swapped file is caught by size now and by checksum after a download. `base_mb` and `kv_mb_per_1k` are the
 # registry-refresh figures (single-file Q4_K_M).
 #
-# Measured 2026-10-28 (RTX 4070 Laptop, 8 188 MB, 205 MB idle): llama.cpp (llama-cpp-python 0.3.36) loading the
+# L13 (2026-11-01, live QA, RTX 4070 Laptop): the 2B served by the `llama-server` child (`-b 2048 -ub 512`, fully on
+# the GPU, `nvidia-smi` for the child process) holds 1 538 / 1 642 / 1 850 MB at 8K / 16K / 32K. The 2B row below is
+# calibrated from those figures (`base_mb` 1 450, 14 MB per 1 024 tokens: 1 562 / 1 674 / 1 898 predicted, always a
+# little above the measurement) with a 300 MB margin (`reserve_mb`). The older table that follows was measured on the
+# removed in-process wheel and is kept only as history.
+#
+# Measured 2026-10-28 (RTX 4070 Laptop, 8 188 MB, 205 MB idle): llama.cpp (llama-cpp-python 0.3.36, removed in L13) loading the
 # 2B and answering one clean-up batch used this much above idle, total from `nvidia-smi`:
 #
 #     n_ctx   8 192   16 384   32 768   65 536
@@ -178,8 +188,9 @@ MODELS: dict[str, TextModel] = {
         repo="unsloth/Qwen3.5-2B-GGUF",
         files=(("Qwen3.5-2B-Q4_K_M.gguf", 1_280_835_840,
                 "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"),),
-        base_mb=1750,
-        kv_mb_per_1k=24,       # 2B: 192 / 384 / 768 MB at 8K / 16K / 32K (measured 2026-10-28)
+        base_mb=1450,
+        kv_mb_per_1k=14,       # 2B on the llama-server child: 112 / 224 / 448 MB at 8K / 16K / 32K (L13 QA)
+        reserve_mb=300,
         licence="Apache-2.0",
         community=True,
         suggest_min_total_mb=MIN_TOTAL_MB,     # the smallest card that can run a clean-up at all
@@ -622,7 +633,7 @@ def policy(total_mb, whisper_worst_mb=None, mem_kind: str = "vram", model_id: st
 
     Two numbers, two questions: `headroom_mb` (4500) is the **card-level floor** the approved guard uses —
     "a built-in clean-up needs at least this much of the card" — while `need_mb` is **this model's** own
-    need (peak + runtime reserve: 3834 for the 2B, 8836 for the 9B at the 16K default). Both read as
+    need (peak + runtime reserve: 1974 for the 2B, 8836 for the 9B at the 16K default). Both read as
     "4.5 GB" on the card.
     """
     th = thresholds()

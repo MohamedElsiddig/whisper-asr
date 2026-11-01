@@ -2213,6 +2213,8 @@ def _text_generate(system: str, user: str, max_tokens: int, model_id: str,
     risk = band == "swap" and not release
     need = textmodels.need_mb(model_id, n_ctx)
 
+    # A crashed child's restart delay (up to 4 s) is paid here, never while holding the GPU lock.
+    TEXT_RUNTIME.prepare(model_id)
     _waiting += 1
     acquired = _model_lock.acquire(timeout=max(0.0, TEXT_WAIT_S))
     if not acquired:
@@ -2249,7 +2251,7 @@ def _text_generate(system: str, user: str, max_tokens: int, model_id: str,
         except VRAMInsufficient:
             raise
         except Exception as exc:  # noqa: BLE001 - a CUDA failure is 507, anything else is 500
-            if modelcache.is_cuda_error(exc):
+            if isinstance(exc, textruntime.ChildOutOfMemory) or modelcache.is_cuda_error(exc):
                 free = modelcache.free_vram_mb()
                 raise VRAMInsufficient(need, free, _text_holders(),
                                        detail=f"{type(exc).__name__}: {exc}"[:300]) from exc
@@ -2396,7 +2398,13 @@ def _text_context_refusal(n_ctx: int, model_id: str | None = None) -> JSONRespon
     # resident, and an off/unknown card has no switch at all.
     release = int(resident_mb or 0) if p["unload_default"] else 0
     free = _free_vram(tight=band != "room")
-    available = None if free is None else int(free) + release
+    # The resident text model is dropped by a context change (below), so its own VRAM counts as available.
+    held = 0
+    resident = TEXT_RUNTIME.stats()
+    if resident["model"] and resident["model"] != "":
+        held = textmodels.peak_mb(resident["model"], TEXT_RUNTIME.n_ctx) \
+            if not textmodels.get(resident["model"]).vram_unknown else 0
+    available = None if free is None else int(free) + release + held
     if available is not None and peak <= available:
         return None
     size = _ctx_label(n_ctx)
@@ -3149,17 +3157,17 @@ def _idle_loop() -> None:
 
 
 def _text_probe() -> None:
-    """Probe the runtime before the server accepts requests: the first `import llama_cpp` costs ~1 s.
+    """Probe the runtime before the server accepts requests: two short `llama-server` queries (~1 s).
 
     Called from the startup event (not from `/health`): the app probes the worker with a 3 s timeout, and
-    a wheel that cannot import must show up as `runtime.installed: false` rather than as a slow worker.
+    a binary that cannot run must show up as `runtime.installed: false` rather than as a slow worker.
     """
     try:
         caps = TEXT_RUNTIME.capabilities()
         log.info("built-in text model: runtime=%s installed=%s gpu_offload=%s wired=%s",
                  textruntime.PACKAGE, caps.get("installed"), caps.get("gpu_offload"),
                  textruntime.WIRED)
-    except Exception:  # noqa: BLE001 - a broken wheel must not stop the worker
+    except Exception:  # noqa: BLE001 - a broken binary must not stop the worker
         log.exception("text runtime probe failed")
 
 

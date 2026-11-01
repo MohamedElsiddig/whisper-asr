@@ -319,6 +319,19 @@ class GenerateTest(TextModelTestBase):
         self.assertEqual(body["error"], "vram_insufficient")
         self.assertIn("out of memory", body["detail"])
 
+    def test_a_child_out_of_memory_at_start_is_507_not_500(self):
+        """L13 QA: a real cudaMalloc failure of the text child is a VRAM refusal, the same 507 as a Whisper one."""
+        self.install()
+
+        def oom(model_id):
+            raise textruntime.ChildOutOfMemory("text llama-server failed: ...cudaMalloc failed: out of memory")
+
+        self.runtime._loader = oom
+        status, body = self.call({"system": "s", "user": "u"})
+        self.assertEqual(status, 507)
+        self.assertEqual(body["error"], "vram_insufficient")
+        self.assertIn("cudaMalloc failed", body["detail"])
+
     def test_the_gpu_staying_busy_is_409(self):
         self.install()
         with patch.object(server, "TEXT_WAIT_S", 0.15):
@@ -684,29 +697,29 @@ class ContextTest(TextModelTestBase):
         self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
 
     def test_a_context_that_does_not_fit_is_507_and_keeps_the_old_one(self):
-        self.free_mb = 1700                                 # + 1542 MB of Whisper = 3242 MB available
+        self.free_mb = 500                                 # + 1542 MB of Whisper = 2042 MB available
         self.cache.loaded_models = ["large-v3"]
         self.cache._holders = [{"name": "large-v3", "mb": 3844}]
         status, body = self.post_ctx({"n_ctx": 65536})
         self.assertEqual(status, 507, body)
-        peak = textmodels.peak_mb(MODEL, 65536)             # 3286: the hard check is on the peak (D1)
+        peak = textmodels.peak_mb(MODEL, 65536)             # 2346: the hard check is on the peak (D1)
         self.assertEqual(set(body), {"error", "detail", "message", "n_ctx", "band", "peak_mb", "need_mb",
                                      "free_mb", "whisper_mb", "released_mb", "max_fitting_n_ctx",
                                      "holders"})
         self.assertEqual(body["n_ctx"], 65536)
         self.assertEqual(body["band"], "swap")
         self.assertEqual(body["peak_mb"], peak)
-        self.assertEqual(peak, 3286)
+        self.assertEqual(peak, 2346)
         self.assertEqual(body["need_mb"], textmodels.need_mb(MODEL, 65536))
-        self.assertEqual(body["free_mb"], 1700)
+        self.assertEqual(body["free_mb"], 500)
         self.assertEqual(body["whisper_mb"], 1542)
         self.assertEqual(body["released_mb"], 1542)
         self.assertEqual(body["max_fitting_n_ctx"],
-                         textmodels.max_fitting_n_ctx(MODEL, 1700 + 1542))
+                         textmodels.max_fitting_n_ctx(MODEL, 500 + 1542))
         self.assertEqual([h["name"] for h in body["holders"]], ["large-v3"])
         self.assertEqual(body["message"],
                          f"Not enough VRAM for a 64K context: it needs {peak} MB and this card has "
-                         f"{1700 + 1542} MB free after unloading Whisper.")
+                         f"{500 + 1542} MB free after unloading Whisper.")
         self.assertEqual(body["error"], body["message"])
         self.assertEqual(body["detail"], body["message"])
         # nothing changed: no context, no unload
@@ -718,7 +731,7 @@ class ContextTest(TextModelTestBase):
 
     def test_a_named_9b_is_costed_with_its_own_peak_on_an_8_gb_card(self):
         """#47 QA: the runtime's `n_ctx` is global, so the fit must be costed for the row that will load it —
-        the 2B's 3286 MB would accept a 64K context that the 9B's 11744 MB can never hold."""
+        the 2B's 2346 MB would accept a 64K context that the 9B's 11744 MB can never hold."""
         self.free_mb = 2100                                 # + 1542 MB of Whisper = 3642 MB available
         self.cache.loaded_models = ["large-v3"]
         self.cache._holders = [{"name": "large-v3", "mb": 3844}]
@@ -726,7 +739,7 @@ class ContextTest(TextModelTestBase):
         self.assertEqual(status, 507, body)
         peak = textmodels.peak_mb(NINE_ID, 65536)           # 5600 + 6144 KV = 11744
         self.assertEqual(peak, 11744)
-        self.assertNotEqual(peak, textmodels.peak_mb(MODEL, 65536))     # the 2B would have said 3286
+        self.assertNotEqual(peak, textmodels.peak_mb(MODEL, 65536))     # the 2B would have said 2346
         self.assertEqual(set(body), {"error", "detail", "message", "n_ctx", "band", "peak_mb", "need_mb",
                                      "free_mb", "whisper_mb", "released_mb", "max_fitting_n_ctx",
                                      "holders"})
@@ -781,8 +794,21 @@ class ContextTest(TextModelTestBase):
         self.assertEqual(body["peak_mb"], textmodels.peak_mb(NINE_ID, textruntime.DEFAULT_N_CTX))
         self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
 
+    def test_the_resident_text_model_counts_as_available_for_a_context_change(self):
+        """L13 QA: the change drops the loaded child first, so its own VRAM is free for the new context."""
+        self.install()
+        self.free_mb = 100                                  # + 1542 of Whisper; the 32K peak is 1898
+        self.runtime.load(MODEL)                            # resident at 16K: its 1674 MB come back
+        status, body = self.post_ctx({"n_ctx": 32768})      # 100 + 1542 + 1674 = 3316 >= 1898
+        self.assertEqual(status, 200, body)
+        self.runtime.unload("test")
+        status, body = self.post_ctx({"n_ctx": 8192})       # nothing resident now: 1642 available, 1562 fits
+        self.assertEqual(status, 200, body)
+        status, body = self.post_ctx({"n_ctx": 32768})      # 1642 < 1898 and nothing to credit
+        self.assertEqual(status, 507, body)
+
     def test_a_room_card_does_not_count_whisper_whose_vram_it_keeps(self):
-        self.card, self.free_mb = ROOM_CARD_MB, 3000        # `room`: Whisper stays resident
+        self.card, self.free_mb = ROOM_CARD_MB, 2000        # `room`: Whisper stays resident
         self.cache.loaded_models = ["large-v3"]
         status, body = self.post_ctx({"n_ctx": 65536})
         self.assertEqual(status, 507, body)
@@ -790,7 +816,7 @@ class ContextTest(TextModelTestBase):
         self.assertEqual(body["released_mb"], 0)
         self.assertEqual(body["message"],
                          f"Not enough VRAM for a 64K context: it needs "
-                         f"{textmodels.peak_mb(MODEL, 65536)} MB and this card has 3000 MB free.")
+                         f"{textmodels.peak_mb(MODEL, 65536)} MB and this card has 2000 MB free.")
 
     def test_an_unreadable_free_figure_is_507_with_the_note(self):
         with patch.object(modelcache, "free_vram_mb", lambda: None):

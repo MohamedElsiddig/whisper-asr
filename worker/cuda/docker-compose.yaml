@@ -87,6 +87,8 @@ services:
       # loopback *inside* the container and never published; the weights live in $MODELS_DIR/tts.
       TTS_MODELS_DIR: /models/tts
       LLAMA_TTS_PORT: ${LLAMA_TTS_PORT:-10480}
+      # The built-in text model's own llama-server child (L13): loopback inside the container, never published.
+      LLAMA_TEXT_PORT: ${LLAMA_TEXT_PORT:-10481}
       TTS_IDLE_UNLOAD_MIN: ${TTS_IDLE_UNLOAD_MIN:-30}
       TTS_MAX_CHARS: ${TTS_MAX_CHARS:-600}
       TTS_READY_TIMEOUT_S: ${TTS_READY_TIMEOUT_S:-60}

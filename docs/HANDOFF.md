@@ -25,6 +25,15 @@
 
 ## Laptop results
 
+### L13 — built-in text model on a llama-server child, worker image 7.25 → 5.49 GB — COMMITTED (LAPTOP-B, 2 Nov)
+The worker's built-in text model runs as a supervised `llama-server` child (port 10481; TTS keeps 10480) with
+`--reasoning off --reasoning-format none -b 2048 -ub 512`; an empty think block is stripped; llama-cpp-python removed.
+Crash → restart with backoff; history cleared on a model/context change; a start OOM → 507; strict --list-devices GPU
+probe; custom-GGUF probe refuses only on llama load errors; 2B recalibrated from measured VRAM (need 1974 MB @16K).
+QA live on the GPU (worker `1a17e4b05b31` on `whisper-asr-api:l13`): /text/generate 200 with clean lines, built-in
+Clean up done, OOM → 507 (simulated), unload 0.15 s, idle unload, Turbo + Parakeet regression OK. Worker suite 699 OK.
+The 2B built-in model (1.28 GB) is downloaded on the worker. Docker Hub: push of the fixed image pending owner (tags).
+
 ### Phone design fixes from the owner's screenshot — COMMITTED (LAPTOP-B, 2 Nov, owner-approved captures)
 Job tab bar scrolls inside its track (inset, 44 px, "Compare" short label on phones); Generate split halves disabled
 together; a no-speech job shows "No speech" (meta line, Language stat, History) and disables Copy/Download/Generate with
@@ -2966,7 +2975,6 @@ backend: clean-up guards, history, tone per app, edit-by-voice, assistant key, s
 app half, after the current laptop track. Each P8.1 API goes into `docs/API-CONTRACT.md` first with a "Mac task" note,
 so the Mac can start its Swift side as soon as the contract is there.
 
-- **LOCK worker/cuda/{textruntime,textmodels,server,llamaserver,Dockerfile.api,requirements*,docker-compose.yaml,README.md} — LAPTOP-B — L13 (text model on llama-server, smaller image) — since 2026-11-01 20:40 +04**
 ### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
 Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:
 (a) everything LAPTOP-A did — LAPTOP REQUIRED work (CUDA worker image/deploys, GPU spikes, real LAN/HA, KDE/GTK

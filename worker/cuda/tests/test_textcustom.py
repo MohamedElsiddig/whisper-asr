@@ -623,60 +623,88 @@ class CapsTest(unittest.TestCase):
 # ------------------------------------------------------------------------------------------------ probe
 
 
-class FakeCompleted:
-    def __init__(self, returncode=0, stderr="", stdout=""):
-        self.returncode = returncode
-        self.stderr = stderr
-        self.stdout = stdout
+def launcher_with(folder, mode: str = "", loading_s: str = "0.1") -> str:
+    """A `llama-server` stand-in that always runs the fake in `mode` (the probe's child env is an allowlist,
+    so the fake's FAKE_* knobs cannot ride in the environment: they are baked into the launcher)."""
+    import stat
+    import sys
+    path = Path(folder) / f"llama-server-{mode or 'ok'}"
+    fake = Path(__file__).with_name("fake_llama_server.py")
+    path.write_text(f'#!/bin/sh\nFAKE_LLAMA_MODE={mode} FAKE_LLAMA_LOADING_S={loading_s} '
+                    f'exec "{sys.executable}" "{fake}" "$@"\n', encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return str(path)
 
 
 class ProbeTest(unittest.TestCase):
+    """L13: the probe starts the image's `llama-server` CPU-only on the file; the fake stands in for it."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="probe-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def use(self, mode="", **kw):
+        patcher = patch.dict(os.environ, {"LLAMA_SERVER_BIN": launcher_with(self.tmp, mode, **kw)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_a_healthy_file_is_ok(self):
-        with patch.object(textcustom.subprocess, "run", lambda *a, **k: FakeCompleted(0, stdout="ok 151936")):
-            self.assertEqual(textcustom.probe_load("/models/text/x.gguf"), ("ok", "ok"))
+        self.use()
+        self.assertEqual(textcustom.probe_load("/models/text/x.gguf"), ("ok", "ok"))
+
+    def test_the_probe_runs_without_a_gpu_and_stops_its_child(self):
+        self.use()
+        seen = {}
+        import llamaserver
+        original = llamaserver.LlamaServer.start
+
+        def spy(server):
+            seen["args"], seen["env"] = list(server.args), server._child_env()
+            original(server)
+            seen["pid"] = server.pid()
+
+        with patch.object(llamaserver.LlamaServer, "start", spy):
+            self.assertEqual(textcustom.probe_load("/x.gguf")[0], "ok")
+        self.assertIn("-ngl", seen["args"])
+        self.assertEqual(seen["args"][seen["args"].index("-ngl") + 1], "0")
+        self.assertEqual(seen["env"]["CUDA_VISIBLE_DEVICES"], "")
+        self.assertFalse(Path(f"/proc/{seen['pid']}").exists() and
+                         "State:\tZ" not in Path(f"/proc/{seen['pid']}/status").read_text(),
+                         "the probe child must not outlive the probe")
 
     def test_a_refusal_names_the_reason(self):
-        stderr = "refused: RuntimeError: unknown model architecture: 'nope9000'\n"
-        with patch.object(textcustom.subprocess, "run", lambda *a, **k: FakeCompleted(3, stderr=stderr)):
-            status, reason = textcustom.probe_load("/models/text/x.gguf")
+        self.use("exit_load_error")
+        status, reason = textcustom.probe_load("/models/text/x.gguf")
         self.assertEqual(status, "refused")
-        self.assertIn("unknown model architecture", reason)
+        self.assertIn("fake failure to load the model", reason)
 
-    def test_a_refusal_is_still_a_refusal_when_its_text_mentions_imports(self):
-        """C2: the verdict is the child's exit code, not a substring of its error text."""
-        stderr = "refused: RuntimeError: failed to create the model: ImportError in a plugin\n"
-        with patch.object(textcustom.subprocess, "run", lambda *a, **k: FakeCompleted(3, stderr=stderr)):
-            self.assertEqual(textcustom.probe_load("/x.gguf")[0], "refused")
+    def test_a_signal_exit_or_an_unrecognised_exit_never_deletes_the_download(self):
+        """Review W1: only llama.cpp's own load-error words are a verdict about the file."""
+        for mode in ("kill_on_start", "exit_silent", "oom_on_start"):
+            with self.subTest(mode=mode):
+                self.use(mode)
+                status, reason = textcustom.probe_load("/x.gguf")
+                self.assertEqual(status, "refused" if mode == "oom_on_start" else "unavailable", reason)
 
-    def test_a_resource_failure_is_no_answer(self):
-        """The child exits 4 for MemoryError/OSError while constructing the model: never a verdict."""
-        stderr = "unavailable: MemoryError: out of memory"
-        with patch.object(textcustom.subprocess, "run", lambda *a, **k: FakeCompleted(4, stderr=stderr)):
-            status, reason = textcustom.probe_load("/x.gguf")
-        self.assertEqual(status, "unavailable")
-        self.assertIn("MemoryError", reason)
-
-    def test_a_crash_is_a_refusal(self):
-        with patch.object(textcustom.subprocess, "run", lambda *a, **k: FakeCompleted(-11, stderr="")):
-            self.assertEqual(textcustom.probe_load("/x.gguf")[0], "refused")
+    def test_the_reason_is_the_informative_line_not_the_last_one(self):
+        self.use("exit_load_error")
+        status, reason = textcustom.probe_load("/x.gguf")
+        self.assertEqual(status, "refused")
+        self.assertIn("error loading model", reason)
 
     def test_a_timeout_is_no_answer(self):
-        """C2: a slow probe never deletes a verified download and never claims support either way."""
-        def boom(*_a, **_k):
-            raise textcustom.subprocess.TimeoutExpired(cmd="llama", timeout=1)
-
-        with patch.object(textcustom.subprocess, "run", boom):
-            status, reason = textcustom.probe_load("/x.gguf", timeout=1)
+        """A slow probe never deletes a verified download and never claims support either way."""
+        self.use("never_ready")
+        status, reason = textcustom.probe_load("/x.gguf", timeout=1)
         self.assertEqual(status, "unavailable")
         self.assertIn("did not answer", reason)
 
-    def test_a_missing_wheel_is_unavailable_not_a_refusal(self):
+    def test_a_missing_binary_is_unavailable_not_a_refusal(self):
         """A worker without llama.cpp cannot load anything, so a good file must not be thrown away."""
-        stderr = "unavailable: ModuleNotFoundError: No module named 'llama_cpp'"
-        with patch.object(textcustom.subprocess, "run", lambda *a, **k: FakeCompleted(2, stderr=stderr)):
-            self.assertEqual(textcustom.probe_load("/x.gguf")[0], "unavailable")
-        with patch.object(textcustom.subprocess, "run", side_effect=OSError("no python")):
-            self.assertEqual(textcustom.probe_load("/x.gguf")[0], "unavailable")
+        with patch.dict(os.environ, {"LLAMA_SERVER_BIN": os.path.join(self.tmp, "nope")}):
+            status, reason = textcustom.probe_load("/x.gguf")
+        self.assertEqual(status, "unavailable")
+        self.assertIn("no llama-server binary", reason)
 
 
 class VerifyLoadableTest(StoreCase):
@@ -1626,8 +1654,8 @@ class HealthCustomTest(StoreCase):
         self.assertIsNone(builtin["group"])
         self.assertIsNone(builtin["revision"])
         self.assertFalse(builtin["vram_unknown"])
-        self.assertEqual(builtin["kv_mb_per_1k"], 24)
-        self.assertEqual(builtin["peak_mb"], 2134)
+        self.assertEqual(builtin["kv_mb_per_1k"], 14)
+        self.assertEqual(builtin["peak_mb"], 1674)
 
     def test_a_custom_row_that_cannot_be_loaded_says_why(self):
         put(entry(id="custom-x-abcdef12", arch="nope9000"))

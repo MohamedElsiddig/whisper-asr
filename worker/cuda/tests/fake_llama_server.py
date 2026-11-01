@@ -21,6 +21,11 @@ is chosen through the environment so a test can drive every path of `llamaserver
 sizes are the bogus `0xFFFFFFFF` a streamed llama-server response carries, and a `LIST` chunk sits before
 `data` so the worker's parser has to walk chunks. An unknown voice silently falls back to `female`, like the
 real one.
+
+L13 (the built-in text model): `POST /v1/chat/completions` answers `[1] <last user line, upper-cased>` (so a test can
+tell the request reached the child), `--version` / `--list-devices` print the build line and one CUDA device, and
+`FAKE_LLAMA_MODE=crash_after_chat` exits 9 right after the first chat answer. `FAKE_LLAMA_LOG` also receives one
+line per chat request (model alias, max_tokens, temperature, seed, message count; never the text).
 """
 import hashlib
 import json
@@ -87,7 +92,28 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(503, {"error": {"message": "Loading model"}})
         return self._json(200, {"status": "ok"})
 
+    def _chat(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        req = json.loads(self.rfile.read(length) or b"{}")
+        messages = req.get("messages") or []
+        log_path = os.environ.get("FAKE_LLAMA_LOG")
+        if log_path:
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"chat": True, "alias": arg("--alias"), "max_tokens": req.get("max_tokens"),
+                                     "temperature": req.get("temperature"), "seed": req.get("seed"),
+                                     "stream": req.get("stream"), "messages": len(messages)}) + "\n")
+        if MODE == "slow_chat":
+            time.sleep(6)
+        last = str(messages[-1].get("content", "")) if messages else ""
+        prefix = "<think>\n\n</think>\n\n" if MODE == "think_prefix" else ""
+        self._json(200, {"choices": [{"message": {"role": "assistant",
+                                                  "content": prefix + "[1] " + last.upper()}}]})
+        if MODE == "crash_after_chat":
+            os._exit(9)
+
     def do_POST(self):
+        if self.path == "/v1/chat/completions":
+            return self._chat()
         if self.path != "/tts":
             return self._json(404, {"error": "not found"})
         length = int(self.headers.get("Content-Length") or 0)
@@ -123,12 +149,38 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    if "--version" in sys.argv[1:]:
+        print("version: 11960 (8642541)\nbuilt with fake for x86_64", file=sys.stderr)
+        return
+    if "--list-devices" in sys.argv[1:]:
+        print("Available devices:\n  CUDA0: NVIDIA GeForce RTX 4070 Laptop GPU (8188 MiB, 7000 MiB free)")
+        return
     host, port = arg("--host", "127.0.0.1"), int(arg("--port", "10480"))
     for i in range(80):
         print(f"load_tensors: fake line {i} model={os.path.basename(arg('-m', '?'))}", flush=True)
     if MODE == "exit_on_start":
         print("error: fake failure to load the model", flush=True)
         sys.exit(3)
+    if MODE == "exit_load_error":              # llama.cpp's own load-error wording (the probe's verdict)
+        print("llama_model_load: error loading model: fake failure to load the model", flush=True)
+        sys.exit(3)
+    if MODE == "exit_silent":                  # an exit with no llama.cpp load-error marker
+        print("something unrelated went wrong", flush=True)
+        sys.exit(5)
+    if MODE == "kill_on_start":                # a signal exit (an OOM kill looks like this)
+        print("llama_model_load: loading", flush=True)
+        os.kill(os.getpid(), signal.SIGKILL)
+    if MODE == "oom_on_start":                 # a real cudaMalloc failure, after the usual init noise
+        print("ggml_cuda_init: found 1 CUDA devices:", flush=True)
+        print("  Device 0: NVIDIA GeForce RTX 4070 Laptop GPU, compute capability 8.9", flush=True)
+        print("ggml_backend_cuda_buffer_type_alloc_buffer: allocating 9000.00 MiB on device 0: "
+              "cudaMalloc failed: out of memory", flush=True)
+        print("llama_model_load_from_file_impl: failed to load model", flush=True)
+        sys.exit(1)
+    if MODE == "noise_exit":                   # a non-OOM failure that still prints the CUDA init noise
+        print("ggml_cuda_init: found 1 CUDA devices:", flush=True)
+        print("main: exiting because of a flag error", flush=True)
+        sys.exit(2)
     if MODE == "ignore_term":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if MODE == "grandchild":
