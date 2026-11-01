@@ -48,6 +48,9 @@ interface Job {
   fetch_bytes: number | null;     // bytes downloaded so far
   fetch_total: number | null;     // the download's total when the site reports it
   vocab_used?: string[];      // P3.8 S1: the vocabulary terms this job's prompt carried ([] = none / an API call)
+  fallback_reason?: "not_english" | "timeout" | "unavailable" | null;   // P11: Parakeet asked for, Whisper answered
+  vocab_skipped?: "parakeet_no_prompt" | null;                           // P11: a prompt/vocabulary a Parakeet chunk dropped
+  model_parts?: { model: string; audio_sec: number; chunks: number }[] | null;   // P11: what ran how much (see "Parakeet routing")
   quiet?: Quiet | null;       // P3.8 S2: what the quiet-speech boost did (null = nothing measured; see "Quiet boost")
   cleanup?: Cleanup | null;   // P3.8 S5: the cleaned copy (null = never cleaned up); see "Text model + Clean up"
   documents: { status: "none" | "running" | "done" | "failed"; error: string | null;
@@ -112,6 +115,10 @@ interface Settings {
   document_retention_days: number | null;    // null = never (default). Deletes generated docs in /data/docs only
   model_idle_unload_min: number; default_language: Lang;   // default "auto" (owner, 2026-10-21; was "ar")
   filler_filter: boolean;      // default true: drop known Whisper credit/subtitle hallucinations (see "Filler filter")
+  final_model: "turbo" | "large-v3" | "parakeet-v2";   // default "turbo"; Parakeet = P11 (English only)
+  live_model: "turbo" | "large-v3" | "parakeet-v2";
+  parakeet_fallback_model: "large-v3" | "turbo";       // P11, default "large-v3": what runs when audio is not English
+  parakeet_min_en_prob: number;                        // P11, read-only: 0.8, the English bar for a Parakeet chunk
   filler_call_rule: boolean;   // default true: two-channel jobs drop any <= 6-word segment spanning >= 20 s (decision 21)
   vocabulary_on: boolean;      // default true (P3.8 S1): send the owner's vocabulary with final jobs and Live sessions
   vocabulary_budget_chars: number;  // default 550: the term list's character budget (see "Vocabulary")
@@ -1076,6 +1083,124 @@ card still cannot take it, answers `507 {"error": "vram_insufficient", "need_mb"
 **Not in this stage:** the app's routing (detect → fallback with `model_note`, Compare 409, Live
 `english_only`, the settings, `vocab_skipped` on the job) is P11 S2 on the Mac side; the Mac worker's own
 Parakeet engine is S1b. The DB columns for `model_note`/`vocab_skipped` land with S2.
+
+## Parakeet routing (P11 MR, app side built 2026-11-01; UI = designs #57 / #64i–m, not built)
+
+The app routes English audio to Parakeet and everything else to Whisper. Additive everywhere: an app or client that
+does not know Parakeet sees the payloads it saw before. The Wyoming (Home Assistant) engine and the console screens
+are P11 S3 / S4 / S5.
+
+### The model key
+- Registry key **`parakeet-v2`**, display / worker id **`parakeet-tdt-0.6b-v2`**. Accepted anywhere a model is taken
+  (`model` fields, settings, compare, Live, `/v1`): `parakeet-v2`, `parakeet`, `parakeet-tdt-0.6b-v2`,
+  `istupakov/parakeet-tdt-0.6b-v2-onnx`. Anything else still follows the old rules.
+- Capability maps (app/models.py): `ENGINE` (`whisper` | `parakeet`), `LANGUAGES` (`null` = any, `["en"]`),
+  `PROMPTABLE` (Parakeet takes no word list), `TRANSLATES` (Parakeet: no).
+- Only a model-managing worker (our CUDA worker) can run it. On a native worker or a plain OpenAI-compatible server a
+  Parakeet job runs on its fallback model with `fallback_reason: "unavailable"`.
+- "Installed" is read from the worker's `/health` Parakeet row (`present`); not installed -> `409
+  {"error", "detail", "code": "model_not_installed"}` on `POST /api/jobs` (and the other job entry points),
+  compare and Live (`reason: "model_missing"`).
+- `GET /api/models` / `/api/health` `models[]` do not list Parakeet yet (the console picker is S4).
+
+### Settings (`GET/PUT /api/settings`)
+```ts
+final_model: "turbo" | "large-v3" | "parakeet-v2";           // default stays "turbo"
+live_model:  "turbo" | "large-v3" | "parakeet-v2";
+parakeet_fallback_model: "large-v3" | "turbo";               // default "large-v3": what runs when a recording is not English
+parakeet_min_en_prob: number;                                // 0.8 (read-only constant today, returned for the UI's copy)
+```
+`parakeet_fallback_model` rejects anything else with 422. `final_model: parakeet-v2` is accepted whether or not
+Parakeet is installed (a job then answers `409 model_not_installed` when it is created).
+
+### Routing (console jobs: upload, record, link, compare; MCP; `/v1`)
+- **The bar:** a chunk goes to Parakeet only when Whisper's own `language_probs["en"]`, averaged over the chunk's
+  check windows (up to 3 x 30 s of the chunk, no prompt, on the fallback model), is **>= 0.8**. A worker that sends no
+  probabilities means *never Parakeet* (nothing is guessed).
+- Language chosen `en` -> every chunk on Parakeet, no check. Chosen anything else -> fallback model,
+  `fallback_reason: "not_english"`.
+- Auto (console): the BUG-10 job vote first (ar/en); a vote for Arabic -> fallback; a vote for English (or unsure)
+  -> every chunk is checked as above, and **the model is stored per chunk**.
+- `/v1`, MCP: `en` -> Parakeet; any other chosen language -> fallback; auto -> the old any-language detection, then
+  Parakeet only when it said English with `en >= 0.8`.
+- A **translation** runs on Large-v3 whatever was asked (`model_note` says so, as for Turbo).
+- A worker `507` on a Parakeet or fallback chunk is the BUG-11 retry/requeue; the job never switches model for it.
+- Parakeet chunks send no prompt: `vocab_used` is `[]` for a job that ran entirely on Parakeet and the job reports
+  `vocab_skipped: "parakeet_no_prompt"` whenever a vocabulary / prompt existed and any chunk ran on Parakeet.
+
+### Job fields (additive; new nullable columns `fallback_reason`, `vocab_skipped`, `model_parts`, idempotent migration)
+```ts
+fallback_reason: "not_english" | "timeout" | "unavailable" | null;
+                 // Parakeet was requested and some audio ran on the fallback model; `timeout` is Home Assistant's (S3)
+vocab_skipped: "parakeet_no_prompt" | null;
+model_parts: { model: string; audio_sec: number; chunks: number }[] | null;
+                 // only for a job whose requested model was Parakeet; one entry per model that ran audio, in
+                 // order of first use ("2 of 3 parts English · the rest with Large-v3"). `model` is a key
+                 // ("parakeet-v2" | "large-v3" | "turbo").
+model: string;   // the model that transcribed the MOST audio (a mixed job is not "mixed")
+model_note: string | null;   // also set for a fallback: "parakeet-tdt-0.6b-v2 is English only — transcribed with large-v3"
+```
+`model_requested` keeps `parakeet-v2`. A re-run / retry starts with the three fields cleared.
+
+### `/v1` and `/openai/v1`
+- `GET /v1/models` lists `large-v3-turbo`, `large-v3` and `parakeet-tdt-0.6b-v2` (`owned_by: "local"`).
+- `model: "parakeet"` (or any alias above) picks Parakeet; `whisper-1` and unknown names use `final_model`.
+- `json` / `verbose_json` carry **`served_by_note`** (the job's `model_note`) when a different model served it, and
+  **`fallback_reason`** (same values as the job) when Parakeet was requested and Whisper answered.
+- The model's `model` on the job is in History as before; `text` / `srt` / `vtt` carry no extras.
+
+### Fixes after live QA (1 Nov)
+- A fallback chunk is decoded in **its own** language when its check strongly disagrees with the job vote (another
+  language, console: ar/en only, at P >= 0.8); the job's `language` follows the audio by duration.
+- The check windows start on speech inside the chunk (no fixed start/middle/end on silence).
+- Auto while the fallback Whisper is not downloaded: the job runs on Parakeet unchecked (`model_note` says so; `language` and
+  `language_source` stay null, nothing is labelled detected); a chosen non-English language is refused at ingest (409 `model_not_installed`, naming the fallback).
+- Compare with Parakeet needs a parent known to be English (unknown -> 409 `english_only`).
+- A Parakeet job's `model` / `transcribed_by` / `vocab_used` are filled after the first chunk (not up front).
+- `speech_need`: under `PARAKEET_PROVIDER=auto` a clip up to `cpu_max_audio_s` is planned at 0 MB.
+
+### Errors
+| where | status | body |
+|---|---|---|
+| `POST /api/jobs/{id}/compare` / `/variants` with `parakeet-v2` on a recording that is not English (its language is known and is not `en`) | **409** | `{"error", "detail", "code": "english_only"}` |
+| `POST /api/live/sessions` with Parakeet (setting or per-session `model`) and `language` not `en` (Auto too) | **422** | `{"reason": "english_only", "error", "detail"}` — Live never falls back |
+| Parakeet asked for but not downloaded: jobs, `/v1`, MCP, compare | **409** | `code: "model_not_installed"` (`/v1`: `error.code`) |
+| Live: not downloaded | **409** | `reason: "model_missing"` (unchanged) |
+
+### GPU sharing
+`speech_need(health, model_id, audio_s)` uses the Parakeet row's `need_mb_long` when the audio is longer than the
+row's `long_audio_s` (fallbacks: 5,450 MB above 120 s), so a long recording makes room for the bigger figure. With
+`PARAKEET_PROVIDER=auto` (worker S1c) a clip longer than the row's `cpu_max_audio_s` runs on the card and is planned
+with `need_mb_long` too. A worker that sends none of the three keys is planned exactly as before.
+
+### Worker side: `PARAKEET_PROVIDER=auto` (CUDA worker S1c, built 2026-11-01)
+`PARAKEET_PROVIDER` takes `cuda` | `cpu` | `auto`; the worker's compose default is now **`auto`** (`cuda` and `cpu`
+behave exactly as before). Under `auto` a transcription of the Parakeet model picks its session by the clip's length
+(read from the container header, no decode):
+- length <= `PARAKEET_CPU_MAX_S` (default 30 s, a voice command) -> a **CPU int8** session: no VRAM, no `nvidia-smi`,
+  no eviction (a resident Turbo stays loaded), its own lock (never waits for a Whisper chunk) and its own cache slot.
+- longer, or a length the header cannot give -> the **GPU fp32** session through the normal VRAM plan
+  (`need_mb` 3,800, `need_mb_long` 5,450 above 120 s, `507 vram_insufficient` with `detail: "parakeet_long_audio"`).
+The two sessions are independent: either can be resident without the other. The CPU copy follows the **`whisper`**
+idle timer (MI) like every speech model. The model id in the response (`model`) is always the public
+`parakeet-tdt-0.6b-v2`, whichever session served it.
+
+The Parakeet row of `/health` `models[]` (and `/api/system`) gains, additively:
+```
+provider: "cuda" | "cpu" | "auto";
+need_mb_long: 5450;          // VRAM a clip longer than long_audio_s needs (the GPU session)
+long_audio_s: 120;           // where "long" starts for need_mb_long
+cpu_max_audio_s: 30 | null;  // auto only: clips up to this many seconds run on the CPU copy; null otherwise
+```
+`need_mb` stays the 3,800 MB GPU load figure. `loaded` is true while either session is resident, and `DELETE`/unload
+act on both (a resident CPU copy blocks the remove with `in_use`). `POST /download` under `auto` fetches **both**
+file sets (int8 + fp32, 3.17 GB, +0.66 GB over `cuda`) and the VAD at a pinned repo revision, then checks the sha256
+of every large file; a mismatch fails the download (`error: "sha256 mismatch, bad files removed: <files>"`) and deletes
+only the mismatching files (the good set stays, the next download refetches just those). `present` needs both sets under `auto`, so a worker that only has the fp32 set reads `present: false`
+until the int8 set is downloaded.
+
+### Worker rows read (additive keys, forwarded verbatim; absent on an older worker)
+`need_mb_long`, `long_audio_s`, `cpu_max_audio_s` on the Parakeet `models[]` row.
 
 ## Language detection (decision 2a)
 - With `language=auto` (also when omitted on `/v1`, `/openai/v1` and MCP), the app detects **once per job** before chunking. It uses ~30 s starting

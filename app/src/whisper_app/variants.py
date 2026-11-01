@@ -22,7 +22,8 @@ from .db import Database
 from .fillers import normalise
 from .ids import now_iso, ulid
 from .jobs import TASK_TRANSCRIBE
-from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, for_task, worker_id_for
+from .models import (DEFAULT_MODEL, DISPLAY, LANGUAGES, ModelInvalid, check_model, english_only_message, english_only_unknown_message,
+                     for_task, supports, worker_id_for)
 
 log = logging.getLogger(__name__)
 MAX_CHANGES = 500
@@ -31,9 +32,10 @@ RARE_MIN_LEN = 4
 
 
 class VariantError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, code: str | None = None):
         super().__init__(message)
         self.status = status
+        self.code = code            # english_only | model_not_installed where a client needs the reason
 
 
 # ---------------------------------------------------------------- word diff
@@ -147,14 +149,23 @@ class VariantService:
         if for_task(model, r["task"] or TASK_TRANSCRIBE)[1]:
             # Owner 29 Oct: Turbo can't translate; a Large-v3 stand-in would only duplicate the main transcript.
             raise VariantError(409, f"{DISPLAY[model]} can't translate; this transcript is an English translation")
+        langs = LANGUAGES.get(model)
+        parent_lang = r["language_detected"] or (r["language_req"] if r["language_req"] != "auto" else None)
+        if langs and parent_lang not in (langs or ()):
+            # P11: an English-only model needs a recording known to be English — unknown counts as not (review W3: it
+            # could otherwise run on Whisper and be stored as the Parakeet variant)
+            raise VariantError(409, english_only_message() if parent_lang else english_only_unknown_message(),
+                               "english_only")
         if pool is not None:
             wrow = pool.target(r["worker_id"] or r["worker_req"])
             if wrow is not None:
                 await pool.probe(wrow)                 # discovers whether this worker manages models
                 wrow = pool.store.row(wrow["id"]) or wrow
+                if not supports(wrow, model):
+                    raise VariantError(409, f"{DISPLAY[model]} isn't available on {wrow['name']}", "model_not_installed")
                 if await pool.model_installed(wrow, worker_id_for(wrow, model)) is False:
                     raise VariantError(409, f"{DISPLAY[model]} isn't downloaded on {wrow['name']}; download it in "
-                                            "System → Models")
+                                            "System → Models", "model_not_installed")
         old = self._variant(job_id, model)
         if old is not None and old["is_original"]:
             raise VariantError(409, f"the original {model} transcript is kept as a variant; use it instead")

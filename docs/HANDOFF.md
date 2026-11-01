@@ -25,6 +25,16 @@
 
 ## Laptop results
 
+### P11 S2 — Parakeet routing core in the app — COMMITTED (LAPTOP-B, 1 Nov)
+`parakeet-v2` model key; settings `final/live_model` accept it, `parakeet_fallback_model` large-v3|turbo (default large-v3);
+console jobs check each chunk (speech windows, p_en ≥ 0.8 → Parakeet, else the fallback in that chunk's own language —
+fixes the bilingual case); jobs store `model_parts`, `fallback_reason`, `vocab_skipped`; translate → Large-v3; a 507 →
+BUG-11 requeue, never a model switch; Live needs `en`; compare needs a known-English parent; /v1 lists Parakeet and adds
+`served_by_note` / `fallback_reason`; a ≤ 30 s clip plans 0 GPU MB (CPU under auto); fallback missing on Auto → Parakeet
+unchecked with a note. QA live: English → Parakeet, Arabic → large-v3 `not_english`, bilingual split with Arabic in
+Arabic, long clip requeue on a full card, short clip on the CPU. App suite 3170 passed (known test_mcp). Review: committable.
+The API contract also carries S1c's worker section. Screens: S4/S5.
+
 ### Supertonic S1 — Arabic number-to-words normaliser — COMMITTED (LAPTOP-B, 1 Nov)
 `app/src/whisper_app/ar_numbers.py` (pure Python, never raises, never logs) via `tts.speech_text`, applied for Arabic
 before sentence splitting in Wyoming, /v1/audio/speech and the sample. Times (12-hour + period word: ظهرًا 12–15,
@@ -2895,7 +2905,7 @@ backend: clean-up guards, history, tone per app, edit-by-voice, assistant key, s
 app half, after the current laptop track. Each P8.1 API goes into `docs/API-CONTRACT.md` first with a "Mac task" note,
 so the Mac can start its Swift side as soon as the contract is there.
 
-- **LOCK app/src/whisper_app/{models,runner,services,api,db,jobs,variants,live,openai_api,mcp_tools,workers,gpu_share}.py, docs/API-CONTRACT.md (Parakeet section) — LAPTOP-B — P11 S2 (routing core) — since 2026-11-01 09:25 +04**
+- **LOCK app/src/whisper_app/{tts_supertonic,tts_paradee,voice_models,wyoming_listeners,tts_lfm3,tts_api}.py (+ services.py after P11 S2 commits), web/src/{lib/wyoming.ts,components/WyomingForm.tsx,components/VoiceModels.tsx,api/types.ts} — LAPTOP-B — Supertonic S3 — since 2026-11-01 14:30 +04**
 ### ⚑ 31 Oct (latest, owner): **LAPTOP-B is now the only laptop session** — it takes over ALL laptop work
 Owner: *"he will take over all other laptop work."* The earlier LAPTOP-A session is retired. LAPTOP-B owns:
 (a) everything LAPTOP-A did — LAPTOP REQUIRED work (CUDA worker image/deploys, GPU spikes, real LAN/HA, KDE/GTK

@@ -7,15 +7,32 @@ MODELS = {
     "turbo": "mlx-community/whisper-large-v3-turbo",
     "large-v3": "mlx-community/whisper-large-v3-mlx",
 }
+# P11 (Parakeet routing): NVIDIA Parakeet TDT 0.6B v2, English only, served by the CUDA worker. It is deliberately not
+# in MODELS (those are the MLX repo ids a native worker is sent, and the Models screens iterate them): it has its own
+# key, aliases and capability maps below.
+PARAKEET = "parakeet-v2"
+PARAKEET_REPO = "istupakov/parakeet-tdt-0.6b-v2-onnx"
+PARAKEET_ALIASES = ("parakeet", "parakeet-tdt-0.6b-v2", PARAKEET_REPO)
 # What a model-managing openai_compatible worker (worker/cuda: per-request `model`) understands.
-WORKER_IDS = {"turbo": "large-v3-turbo", "large-v3": "large-v3"}
-DISPLAY = {"turbo": "large-v3-turbo", "large-v3": "large-v3"}     # the model's own name (labels, /v1 ids)
+WORKER_IDS = {"turbo": "large-v3-turbo", "large-v3": "large-v3", PARAKEET: "parakeet-tdt-0.6b-v2"}
+DISPLAY = {"turbo": "large-v3-turbo", "large-v3": "large-v3",
+           PARAKEET: "parakeet-tdt-0.6b-v2"}                         # the model's own name (labels, /v1 ids)
 SIZES = {"turbo": 1_613_977_880, "large-v3": 3_083_522_487}         # download sizes (worker/worker.py KNOWN_MODELS)
 DEFAULT_MODEL = "turbo"
-NAMES = tuple(MODELS)
+FALLBACK_MODELS = ("large-v3", "turbo")      # what runs when a Parakeet job's audio is not English
+DEFAULT_FALLBACK = "large-v3"
+NAMES = (*MODELS, PARAKEET)
+ENGINE = {"turbo": "whisper", "large-v3": "whisper", PARAKEET: "parakeet"}
+LANGUAGES = {"turbo": None, "large-v3": None, PARAKEET: ("en",)}     # None = every language
+PROMPTABLE = {"turbo": True, "large-v3": True, PARAKEET: False}      # takes a word list / prompt
+# A chunk goes to Parakeet only when Whisper's own P(en), averaged over the chunk's check windows, is at least this.
+PARAKEET_MIN_EN_PROB = 0.8
+# Why a Parakeet job's audio ran on the fallback model (jobs.fallback_reason).
+FALLBACK_REASONS = ("not_english", "timeout", "unavailable")
+VOCAB_SKIPPED_NO_PROMPT = "parakeet_no_prompt"
 # Whisper's translate task (speech -> English). large-v3-turbo was trained on transcription only and just
 # transcribes when asked to translate (owner decision 29 Oct, option A): a translation runs on Large-v3.
-TRANSLATES = {"turbo": False, "large-v3": True}
+TRANSLATES = {"turbo": False, "large-v3": True, PARAKEET: False}
 TRANSLATE_MODEL = "large-v3"
 
 
@@ -34,6 +51,8 @@ def check_model(value, default: str | None = None) -> str:
     for key, repo in MODELS.items():
         if v in (key, repo, DISPLAY[key]):
             return key
+    if isinstance(v, str) and v.lower() in (PARAKEET, DISPLAY[PARAKEET], *PARAKEET_ALIASES):
+        return PARAKEET
     raise ModelInvalid(f"model must be one of {', '.join(NAMES)}")
 
 
@@ -43,6 +62,50 @@ def for_task(key: str, task: str) -> tuple[str, str | None]:
     if task == "translate" and not TRANSLATES.get(key, True):
         return TRANSLATE_MODEL, translate_note(key)
     return key, None
+
+
+def check_fallback(value, default: str = DEFAULT_FALLBACK) -> str:
+    """The model a Parakeet job falls back to: `large-v3` or `turbo` (a key or the model's name)."""
+    v = (value or "").strip().lower() if isinstance(value, str) else value
+    if not v:
+        return default
+    key = next((k for k in FALLBACK_MODELS if v in (k, DISPLAY[k])), None)
+    if key is None:
+        raise ModelInvalid(f"parakeet_fallback_model must be one of {', '.join(FALLBACK_MODELS)}")
+    return key
+
+
+def fallback_note(reason: str, fallback_key: str) -> str:
+    """The sentence behind a fallback (`jobs.model_note`, `/v1` `served_by_note`)."""
+    why = {"not_english": "is English only", "timeout": "didn't answer in time",
+           "unavailable": "isn't available on this worker"}.get(reason, "wasn't used")
+    return f"{DISPLAY[PARAKEET]} {why} — transcribed with {DISPLAY[fallback_key]}"
+
+
+def english_only_message() -> str:
+    return f"{DISPLAY[PARAKEET]} only reads English; this recording is not English"
+
+
+def english_only_unknown_message() -> str:
+    return f"{DISPLAY[PARAKEET]} only reads English, and this recording's language isn't known to be English"
+
+
+def english_only_live_message() -> str:
+    return f"{DISPLAY[PARAKEET]} only reads English: set the session's language to English"
+
+
+def unchecked_note(fallback_key: str, worker_name: str) -> str:
+    """Auto + Parakeet while the fallback Whisper isn't downloaded: the language could not be checked."""
+    return (f"{DISPLAY[fallback_key]} isn't downloaded on {worker_name}, so the language was not checked — "
+            f"transcribed with {DISPLAY[PARAKEET]}")
+
+
+def supports(row, key: str) -> bool:
+    """Can this worker run the model at all? Every Whisper model: yes. Parakeet: only a model-managing worker that
+    is not a native (MLX) one — the Mac worker's own engine is a later stage (S1b)."""
+    if ENGINE.get(key) != "parakeet":
+        return True
+    return bool(row is not None and row["kind"] != "native" and models_capable(row))
 
 
 def translate_note(key: str) -> str:
@@ -91,6 +154,8 @@ def worker_id_for(row, key: str) -> str | None:
     """The `model` to send to a worker: the MLX repo id for native workers, the worker's short id for a
     model-managing openai_compatible worker (`large-v3-turbo` / `large-v3`), None = its own configured model."""
     if row is None:
+        return None
+    if key == PARAKEET and not supports(row, key):
         return None
     if row["kind"] == "native":
         return MODELS[key]

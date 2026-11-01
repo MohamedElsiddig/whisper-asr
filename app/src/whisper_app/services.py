@@ -28,8 +28,8 @@ from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
 from .jobs import (SOURCE_HOMEASSISTANT, JobStore, MarksInvalid, TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, parse_marks,
                    remove_file)
 from .live import LiveManager
-from .models import (DEFAULT_MODEL, DISPLAY, TRANSLATE_MODEL, ModelInvalid, check_model, for_task,
-                     models_capable, translate_missing, worker_id_for)
+from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, PARAKEET, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, ModelInvalid,
+                     check_fallback, check_model, for_task, models_capable, translate_missing, worker_id_for)
 from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
@@ -142,6 +142,7 @@ class Services:
                                 prompt_fn=self.vocabulary.compose_for_job,
                                 quiet_opts=lambda: boost.options(self.runtime_settings()),
                                 default_language=lambda: self.runtime_settings()["default_language"],
+                                parakeet_fallback=lambda: self.runtime_settings()["parakeet_fallback_model"],
                                 on_complete=self._job_complete)
         self.providers = ProviderStore(self.db)
         self.providers.seed_from_env(settings)
@@ -423,6 +424,7 @@ class Services:
         seeds.update(model_idle_unload_min=s.model_idle_unload_min, default_language=lang, filler_filter=True,
                      filler_call_rule=True, live_default=False, live_latency="balanced",
                      final_model=DEFAULT_MODEL, live_model=DEFAULT_MODEL,
+                     parakeet_fallback_model=DEFAULT_FALLBACK,      # P11 MR: what runs when audio is not English
                      vocabulary_on=True, vocabulary_budget_chars=BUDGET_CHARS,
                      # P3.8 S2: quiet/whispered speech boost (design change 34, owner decision D7 = auto)
                      quiet_boost="auto", quiet_target_rms=boost.TARGET_RMS,
@@ -463,6 +465,9 @@ class Services:
                    live_latency=self.db.get_setting("live_latency", "balanced"),
                    final_model=self.db.get_setting("final_model", DEFAULT_MODEL),
                    live_model=self.db.get_setting("live_model", DEFAULT_MODEL),
+                   # P11 MR: Parakeet routing; a stored value that is not a legal fallback reads back as the default
+                   parakeet_fallback_model=self._parakeet_fallback(),
+                   parakeet_min_en_prob=PARAKEET_MIN_EN_PROB,       # read-only: the English bar
                    vocabulary_on=bool(self.db.get_setting("vocabulary_on", True)),
                    vocabulary_budget_chars=self.db.get_setting("vocabulary_budget_chars", BUDGET_CHARS),
                    # P3.8 S2 quiet boost; the values are coerced by boost.options() before use
@@ -622,6 +627,12 @@ class Services:
         if self.history.deleting:
             raise IngestError(503, CLEARING_MESSAGE)
 
+    def _parakeet_fallback(self) -> str:
+        try:
+            return check_fallback(self.db.get_setting("parakeet_fallback_model", DEFAULT_FALLBACK))
+        except ModelInvalid:
+            return DEFAULT_FALLBACK
+
     def check_model(self, model) -> str:
         """A per-job model (422 if unknown); none = the final_model setting."""
         try:
@@ -629,7 +640,8 @@ class Services:
         except ModelInvalid as e:
             raise IngestError(422, str(e)) from e
 
-    async def check_installed(self, model: str, worker_id: str | None, task: str = TASK_TRANSCRIBE) -> None:
+    async def check_installed(self, model: str, worker_id: str | None, task: str = TASK_TRANSCRIBE,
+                              language: str | None = None) -> None:
         """409 when the target worker says this model isn't downloaded (unknown = let it queue). Covers native
         workers and model-managing openai_compatible workers (our CUDA worker). A translation checks the model it
         will really run on (Large-v3 for Turbo, owner 29 Oct) and says why when that one is missing."""
@@ -639,10 +651,19 @@ class Services:
             return
         await self.pool.probe(row)                    # discovers whether this worker manages models
         row = self.workers.row(row["id"]) or row
+        if run_model == PARAKEET and language not in (None, "auto", "en"):
+            # Review W2: a chosen non-English language runs on the fallback Whisper, so that one must be there too
+            # (Auto / English do not need it: Auto then runs Parakeet unchecked, with a note on the job)
+            fb = self._parakeet_fallback()
+            if await self.pool.model_installed(row, worker_id_for(row, fb)) is False:
+                raise IngestError(409, f"{DISPLAY[fb]} isn't downloaded on {row['name']} (it reads this language; "
+                                       f"{DISPLAY[PARAKEET]} is English only); download it in System → Models",
+                                  "model_not_installed")
         if await self.pool.model_installed(row, worker_id_for(row, run_model)) is False:
             if note or task == TASK_TRANSLATE:
                 raise IngestError(409, translate_missing(row["name"]), "model_not_installed")
-            raise IngestError(409, f"{DISPLAY[model]} isn't downloaded on {row['name']}; download it in System → Models")
+            raise IngestError(409, f"{DISPLAY[model]} isn't downloaded on {row['name']}; download it in System → Models",
+                              "model_not_installed")
 
     def check_worker(self, worker_id: str | None) -> str | None:
         """Validate an optional per-job worker choice (422 if unknown or disabled)."""
@@ -700,7 +721,7 @@ class Services:
                 raise IngestError(422, "channels must be 1 or 2")
             channels = int(channels)
             worker_id = self.check_worker(worker_id)
-            await self.check_installed(model, worker_id, task)
+            await self.check_installed(model, worker_id, task, language)
             filename = up.filename or "recording"
             ext = pick_extension(filename, up.content_type)
             if ext is None:
@@ -725,7 +746,7 @@ class Services:
         language, prompt = self._validate(language, prompt)
         model = self.check_model(model)
         worker_id = self.check_worker(worker_id)
-        await self.check_installed(model, worker_id)
+        await self.check_installed(model, worker_id, language=language)
         filename = os.path.basename(real_path)
         ext = pick_extension(filename, None)
         if ext is None:
@@ -756,7 +777,7 @@ class Services:
         language, prompt = self._validate(language, prompt)
         model = self.check_model(model)
         worker_id = self.check_worker(worker_id)
-        await self.check_installed(model, worker_id)      # don't fetch 1 GB for a model that isn't there
+        await self.check_installed(model, worker_id, language=language)      # don't fetch 1 GB for a model that isn't there
         url = await self.fetch.check_url(url)             # SSRF guard (scheme, addresses, redirects)
         return self.fetch.start(url=url, language=language, prompt=prompt, model=model, worker_id=worker_id)
 
@@ -785,6 +806,12 @@ class Services:
             return self.fetch.cancel(job_id)
         return self.runner.cancel(job_id)
 
+    @staticmethod
+    def _retry_model(r) -> str | None:
+        """The model a re-run asks for: what the job really ran on, except for Parakeet — a job that asked for it and
+        was answered by the fallback (not English) must keep asking, or "Re-run as English" could never use it."""
+        return r["model_req"] if r["model_req"] == PARAKEET else (r["model"] or r["model_req"])
+
     async def retry(self, job_id: str, language: str | None = None) -> dict:
         """A new job from the same audio. `language` ("ar" | "en" | "auto", BUG-10) overrides the original's
         language request — "Re-run as Arabic" after a wrong Auto detection; omitted = the original's."""
@@ -800,7 +827,7 @@ class Services:
             # P3.8 S4: a link job that never got its audio is fetched again from its URL.
             if r["source"] == "link" and r["source_url"]:
                 return await self.create_link_job(url=r["source_url"], language=language or r["language_req"],
-                                                  prompt=r["prompt"], model=r["model"] or r["model_req"],
+                                                  prompt=r["prompt"], model=self._retry_model(r),
                                                   worker_id=r["worker_req"])
             raise IngestError(409, "audio is no longer available (deleted by retention)")
         new_id = ulid()
@@ -815,7 +842,7 @@ class Services:
                           audio_path=dest, audio_mime=r["audio_mime"], recorded_at=r["recorded_at"],
                           worker_req=r["worker_req"] if self.workers.row(r["worker_req"]) else None,
                           channels=r["channels"] or 1, marks=self.store.marks(job_id),
-                          model_req=r["model"] or r["model_req"], vocabulary=bool(r["vocabulary"]),
+                          model_req=self._retry_model(r), vocabulary=bool(r["vocabulary"]),
                           task=r["task"] or TASK_TRANSCRIBE)
         self.runner.notify()
         return self.runner.publish(new_id)

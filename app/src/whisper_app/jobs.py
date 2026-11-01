@@ -137,7 +137,8 @@ class JobStore:
         self.db.transaction([
             ("DELETE FROM segments WHERE job_id=?", (job_id,)),
             ("UPDATE jobs SET chunk_bounds=?, chunks_total=?, chunks_done=0, segment_count=0, processing_sec=NULL,"
-             " filtered_count=0, hidden_you=0, hidden_others=0, mic_note=NULL"
+             " filtered_count=0, hidden_you=0, hidden_others=0, mic_note=NULL,"
+             " fallback_reason=NULL, vocab_skipped=NULL, model_parts=NULL"
              " WHERE id=?", (json.dumps(bounds), total, job_id))])
 
     _INSERT_SEG = ("INSERT INTO segments(job_id, idx, start, \"end\", text, speaker, filtered, filter_reason, chunk_end)"
@@ -289,6 +290,10 @@ class JobStore:
             "model": r["model"], "model_requested": r["model_req"], "transcribed_by": r["transcribed_by"],
             # why `model` differs from `model_requested` (a Turbo translation runs on Large-v3); null = it doesn't
             "model_note": r["model_note"] if "model_note" in r.keys() else None,
+            # P11 MR: Parakeet routing. Null on every job that never asked for Parakeet (and on rows older than this).
+            "fallback_reason": r["fallback_reason"] if "fallback_reason" in r.keys() else None,
+            "vocab_skipped": r["vocab_skipped"] if "vocab_skipped" in r.keys() else None,
+            "model_parts": (json.loads(r["model_parts"]) if "model_parts" in r.keys() and r["model_parts"] else None),
             "parent_id": r["parent_id"],
             # P3.8 S1: the vocabulary terms this job's prompt actually carried ([] when none / an API call)
             "vocab_used": json.loads(r["vocab_used"] or "[]"),

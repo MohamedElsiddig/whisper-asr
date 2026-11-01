@@ -2,7 +2,8 @@
 
 Served at /v1 (OpenAI layout, `base_url=http://localhost:9000/v1`) and /openai/v1 (Groq layout,
 `GROQ_BASE_URL=http://localhost:9000/openai/v1`, e.g. for Hermes Agent). `model` large-v3-turbo / large-v3 picks
-that local model; any other name ("whisper-1", ...) uses the final_model setting. Any bearer token is accepted
+that local model (`parakeet` / `parakeet-tdt-0.6b-v2`: English only, P11, Whisper answers the rest with
+`served_by_note` + `fallback_reason`); any other name ("whisper-1", ...) uses the final_model setting. Any bearer token is accepted
 unless API_KEY is set (the app-wide access password is also accepted). Uploads stream to disk.
 
 `POST …/audio/translations` (P8): speech in any language -> English. Owner, 29 Oct: Whisper transcribes, an
@@ -18,7 +19,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .exports import to_flat_text, to_srt, to_vtt
 from .jobs import TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, remove_file
-from .models import lenient
+from .models import DISPLAY, PARAKEET, lenient
 from .services import IngestError, Services
 from .dictation_cleanup import CleanupRequest, cleanup
 from .translate import TranslateRequest, translate
@@ -26,7 +27,8 @@ from .audio_translate import TranslateFailed, _drop as drop_take, translate_audi
 
 log = logging.getLogger(__name__)
 MODEL_ID = "large-v3-turbo"
-MODEL_NAMES = (MODEL_ID, "large-v3")    # the models' own names; lenient() also takes the keys turbo / large-v3
+# the models' own names; lenient() also takes the keys turbo / large-v3 / parakeet-v2 and Parakeet's aliases
+MODEL_NAMES = (MODEL_ID, "large-v3", DISPLAY[PARAKEET])
 FORMATS = ("json", "text", "srt", "vtt", "verbose_json")
 SYNC_TIMEOUT_SEC = 12 * 3600
 PREFIXES = ("/v1", "/openai/v1")
@@ -119,7 +121,7 @@ async def _audio(request: Request, task: str):
         job = await svc.ingest_upload(up, language=language, prompt=f.get("prompt"),
                                       source="api", model=model, vocabulary=False, task=TASK_TRANSCRIBE)
     except IngestError as e:
-        return oai_error(e.status, str(e), "file")
+        return oai_error(e.status, str(e), "file", e.code)
     if task != TASK_TRANSLATE:
         job = await svc.runner.wait_terminal(job["id"], SYNC_TIMEOUT_SEC)
         if (failed := _not_done(job, task)) is not None:
@@ -151,6 +153,8 @@ async def _audio(request: Request, task: str):
         return PlainTextResponse(to_vtt(segs), media_type="text/vtt")
     # which path served a translation (text model / already English / Large-v3), PARAKEET-PLAN §4.2's /v1 name
     extra = {"served_by_note": job["model_note"]} if job.get("model_note") else {}
+    if job.get("fallback_reason"):                    # P11: Parakeet was asked for and Whisper answered
+        extra["fallback_reason"] = job["fallback_reason"]
     if fmt == "verbose_json":
         return {**_verbose(job, segs, text), **extra}
     return {"text": text, **extra}

@@ -436,7 +436,34 @@ def text_need(snap: MemorySnapshot, model: str, footprint: int | None = None) ->
     return Need("text", model, mb)
 
 
-def speech_need(health: dict | None, model_id: str | None) -> Need | None:
+PARAKEET_WORKER_ID = "parakeet-tdt-0.6b-v2"
+PARAKEET_LONG_MB = 5450          # the CUDA Parakeet's figure for a clip above PARAKEET_LONG_AUDIO_S (worker S1a, measured)
+PARAKEET_LONG_AUDIO_S = 120
+
+
+def _parakeet_mb(row: dict, mb: int | None, audio_s) -> int | None:
+    """P11: a Parakeet row's `need_mb` is for a normal clip; a longer one needs the row's `need_mb_long` (fallback:
+    the S1a constants). Unknown length, or a row that publishes neither: the plain `need_mb`, exactly as before.
+
+    On the CUDA provider a clip above `long_audio_s` (120 s) is planned with the long figure. On
+    `PARAKEET_PROVIDER=auto` (worker S1c) a clip up to `cpu_max_audio_s` runs on the CPU and holds no VRAM, so the
+    no VRAM is needed (0), whatever the row's `need_mb` (the card's load figure) says; above it the clip runs on the card, and the long figure applies when the
+    row's `need_mb` says nothing about the card (0): the conservative, bigger figure."""
+    if not isinstance(audio_s, (int, float)) or isinstance(audio_s, bool) or audio_s <= 0:
+        return mb
+    long_mb = _num(row.get("need_mb_long")) or PARAKEET_LONG_MB
+    cpu_max = _num(row.get("cpu_max_audio_s"))
+    if cpu_max is not None:                         # `auto`: the card is only used above the CPU limit
+        if audio_s <= cpu_max:
+            return 0                                # runs on the CPU: no VRAM, whatever need_mb says (review W1)
+        if not mb:
+            return long_mb                          # the row says nothing about the card: plan the bigger figure
+    if mb and audio_s > (_num(row.get("long_audio_s")) or PARAKEET_LONG_AUDIO_S):
+        return max(mb, long_mb)
+    return mb
+
+
+def speech_need(health: dict | None, model_id: str | None, audio_s: float | None = None) -> Need | None:
     """BUG-7: what a transcription needs on that worker, from the worker's own numbers.
 
     `need_mb` of the model's row is the worker's own figure (CUDA: weights + the CUDA context; native: weights +
@@ -446,8 +473,8 @@ def speech_need(health: dict | None, model_id: str | None) -> Need | None:
     bare overhead, which reads as "it fits"). Nothing is decided then, and nothing is guessed.
 
     Parakeet's `need_mb` is **audio-dependent** — 3,800 MB for a normal clip, 5,450 MB above 120 s on the CUDA
-    provider — and this app's model list is Whisper-only today, so an id that reaches here is a Whisper one; a
-    Parakeet id would be planned with its short-clip figure."""
+    provider. Pass `audio_s` and a Parakeet row is planned with its `need_mb_long` for a long clip (`_parakeet_mb`);
+    a Whisper row never reads that (its rows carry no such keys)."""
     if not model_id:
         return None
     h = health or {}
@@ -458,6 +485,8 @@ def speech_need(health: dict | None, model_id: str | None) -> Need | None:
     if kind not in ("vram", "unified"):
         kind = "unified" if h.get("backend") == "mlx" else None
     mb = whisper_mb(row, kind)
+    if row is not None and (row.get("engine") == "parakeet" or model_id == PARAKEET_WORKER_ID):
+        mb = _parakeet_mb(row, mb, audio_s)
     if resident:
         return Need("speech", model_id, mb, resident=True)
     if row is not None and row.get("present") is False:
@@ -1341,7 +1370,7 @@ class GpuShare:
         t0 = self.clock()
         health = await self._health(domain)
         if need is None:
-            need = speech_need(health, model_id)
+            need = speech_need(health, model_id, audio_s)
         if need is None:
             return None                      # the worker publishes no size for this id: nothing is decided
         margin = self.margin_mb()

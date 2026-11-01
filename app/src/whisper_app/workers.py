@@ -242,6 +242,15 @@ def _status_from_native(h: dict) -> str:
     return "busy" if h.get("busy") else "ready"
 
 
+def _engine_label(model: str) -> str:
+    """The engine and model for a job's `transcribed_by`: "Whisper large-v3" for Whisper, "Parakeet TDT 0.6B v2" for
+    Parakeet (P11, `parakeet-tdt-0.6b-v2` on the wire); a name that already says "whisper" is kept as is."""
+    low = model.lower()
+    if low.startswith("parakeet"):
+        return "Parakeet TDT 0.6B v2" if "0.6b-v2" in low else model
+    return model if "whisper" in low else f"Whisper {model}"
+
+
 def machine_label(row, probe: dict | None, model: str | None = None) -> str:
     """For documents: "Whisper large-v3-turbo · Apple M5 Max (MLX)" / "... · RTX 4070 (OpenAI-compatible)".
     `model` = the model this job used (native repo or model-managing worker id; P3.7/P7)."""
@@ -249,9 +258,10 @@ def machine_label(row, probe: dict | None, model: str | None = None) -> str:
     if row["kind"] == "native":
         device, backend = p.get("device"), (p.get("backend") or "mlx").upper()
         model = model or p.get("model") or "large-v3-turbo"
-        return f"Whisper {model} · {device} ({backend})" if device else f"Whisper {model}"
+        label = _engine_label(model) if model.lower().startswith("parakeet") else f"Whisper {model}"
+        return f"{label} · {device} ({backend})" if device else label
     model = model or row["model"] or p.get("model") or "whisper"
-    model = model if "whisper" in model.lower() else f"Whisper {model}"
+    model = _engine_label(model)
     return f"{model} · {p.get('device') or row['name']} (OpenAI-compatible)"
 
 

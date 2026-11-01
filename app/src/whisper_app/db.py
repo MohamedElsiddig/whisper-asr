@@ -295,6 +295,12 @@ COLUMNS = [
     ("jobs", "model_note", "TEXT"),
     # a dictation translation (/v1/audio/translations): the transcript as spoken; the segments hold the English
     ("jobs", "source_text", "TEXT"),
+    # P11 MR (Parakeet routing): why some audio ran on the fallback model (not_english | timeout | unavailable),
+    # that the prompt / vocabulary was not used (parakeet_no_prompt), and what ran how much (JSON list
+    # [{model, audio_sec, chunks}]; only for a job that asked for Parakeet). NULL = nothing of the kind.
+    ("jobs", "fallback_reason", "TEXT"),
+    ("jobs", "vocab_skipped", "TEXT"),
+    ("jobs", "model_parts", "TEXT"),
 ]
 
 # Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on

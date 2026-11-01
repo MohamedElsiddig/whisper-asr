@@ -182,6 +182,7 @@ async def test_stats_and_settings(h, wav):
         "model_idle_unload_min": 5, "default_language": "auto", "filler_filter": True, "filler_call_rule": True,
             "live_default": False, "live_latency": "balanced",
             "final_model": "turbo", "live_model": "turbo", "access_password_set": False,
+            "parakeet_fallback_model": "large-v3", "parakeet_min_en_prob": 0.8,    # P11 MR
             "vocabulary_on": True, "vocabulary_budget_chars": 550,   # P3.8 S1
             "quiet_boost": "auto", "quiet_target_rms": 0.06,         # P3.8 S2
             "quiet_max_gain_db": 18.0, "quiet_min_snr_db": 12.0,

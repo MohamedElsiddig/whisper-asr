@@ -45,7 +45,8 @@ from .channels import GATE_RMS, mic_threshold, span_silent, voiced_islands
 from .config import LANGS
 from .fillers import apply_filters, normalise
 from .ids import ulid
-from .models import DISPLAY, ModelInvalid, check_model, models_capable, used_name, worker_id_for
+from .models import (DISPLAY, LANGUAGES, ModelInvalid, check_model, english_only_live_message, models_capable, supports,
+                     used_name, worker_id_for)
 from .jobs import remove_file
 from .rules import clean_segments
 from .vocabulary import BUDGET_CHARS, build_prompt
@@ -275,6 +276,9 @@ class LiveManager:
             model = check_model(model, self.settings_fn()["live_model"])
         except ModelInvalid as e:
             raise LiveError(422, "invalid", str(e)) from e
+        if LANGUAGES.get(model) and language not in LANGUAGES[model]:
+            # P11: Parakeet reads English only and Live never falls back to another model (Auto is a guess too)
+            raise LiveError(422, "english_only", english_only_live_message())
         prompt = (prompt or "").strip()
         if len(prompt) > MAX_PROMPT:
             raise LiveError(422, "invalid", f"prompt must be at most {MAX_PROMPT} characters")
@@ -295,6 +299,8 @@ class LiveManager:
         # The requested model (per-session, else `live_model`, default Turbo) is used on every worker that takes a
         # model per request. A model-managing GPU worker (our CUDA worker, WHISPER_MAX_LOADED=1) can only keep one
         # model resident, so switching evicts the other: a few seconds once, and the next batch job reloads its own.
+        if not supports(row, model):
+            raise LiveError(409, "model_missing", f"{DISPLAY[model]} isn't available on {row['name']}")
         if await self.pool.model_installed(row, worker_id_for(row, model)) is False:
             raise LiveError(409, "model_missing", f"{DISPLAY[model]} isn't downloaded on {row['name']}")
         sid = ulid()

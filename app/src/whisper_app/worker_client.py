@@ -172,7 +172,9 @@ def align_s16(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
 # recomputed here — and only when the worker sent them, so a worker from before #48 keeps its plain row.
 MODEL_REMOVE_FIELDS = ("disk_mb", "can_remove", "remove_blocked_reason", "remove_reason")
 # GS-2: what a model needs resident and how long its last load took (GPU sharing's numbers), verbatim
-MODEL_GPU_FIELDS = ("need_mb", "need_mb_estimated", "last_load_ms")
+MODEL_GPU_FIELDS = ("need_mb", "need_mb_estimated", "last_load_ms",
+                    # P11: the Parakeet row's engine/provider and its audio-dependent figures (additive, verbatim)
+                    "engine", "provider", "need_mb_long", "long_audio_s", "cpu_max_audio_s")
 
 
 # MI (#64n–p): the per-kind idle timers. `IDLE_KEYS` maps the app's kind to the worker's `POST /config` key.

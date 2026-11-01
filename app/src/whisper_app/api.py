@@ -42,8 +42,11 @@ def _svc(request: Request) -> Services:
     return request.app.state.services
 
 
-def _err(status: int, message: str) -> JSONResponse:
-    return JSONResponse({"error": message, "detail": message}, status_code=status)
+def _err(status: int, message: str, code: str | None = None) -> JSONResponse:
+    body = {"error": message, "detail": message}
+    if code:
+        body["code"] = code                  # a machine-readable reason (model_not_installed, english_only)
+    return JSONResponse(body, status_code=status)
 
 
 def _password_error(changes: dict) -> str | None:
@@ -90,8 +93,10 @@ class SettingsPatch(BaseModel):
     filler_call_rule: bool | None = None
     live_default: bool | None = None
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
-    final_model: Literal["turbo", "large-v3"] | None = None
-    live_model: Literal["turbo", "large-v3"] | None = None
+    # P11 MR: `parakeet-v2` (English only) is accepted here; its aliases are not (the UI sends the key)
+    final_model: Literal["turbo", "large-v3", "parakeet-v2"] | None = None
+    live_model: Literal["turbo", "large-v3", "parakeet-v2"] | None = None
+    parakeet_fallback_model: Literal["large-v3", "turbo"] | None = None   # what runs when audio is not English
     # P3.8 S1: send the owner's vocabulary with final jobs and Live sessions; the prompt character budget
     vocabulary_on: bool | None = None
     vocabulary_budget_chars: int | None = Field(None, ge=20, le=4000)   # 20 > the "Names and terms: " prefix
@@ -199,7 +204,7 @@ def build_router() -> APIRouter:
                                           model=up.fields.get("model") or None,
                                           task=up.fields.get("task") or None)
         except IngestError as e:
-            return _err(e.status, str(e))
+            return _err(e.status, str(e), e.code)
         return JSONResponse(job, status_code=201)
 
     @r.get("/jobs")
@@ -249,7 +254,7 @@ def build_router() -> APIRouter:
         try:
             return JSONResponse(await svc.variants.compare(job_id, body.model, svc.pool), status_code=202)
         except VariantError as e:
-            return _err(e.status, str(e))
+            return _err(e.status, str(e), e.code)
 
     @r.delete("/jobs/{job_id}/variants/{model}", status_code=204)
     async def delete_variant(request: Request, job_id: str, model: str):
@@ -273,7 +278,7 @@ def build_router() -> APIRouter:
         except VariantError as e:
             return _err(e.status, str(e))
         except IngestError as e:
-            return _err(e.status, str(e))
+            return _err(e.status, str(e), e.code)
 
     @r.post("/jobs/{job_id}/refilter")
     async def refilter(request: Request, job_id: str):
@@ -281,7 +286,7 @@ def build_router() -> APIRouter:
         try:
             return await _svc(request).refilter(job_id)
         except IngestError as e:
-            return _err(e.status, str(e))
+            return _err(e.status, str(e), e.code)
 
     @r.post("/jobs/{job_id}/cancel")
     async def cancel_job(request: Request, job_id: str):
@@ -298,7 +303,7 @@ def build_router() -> APIRouter:
         except LinkError as e:                  # retrying a failed link job re-fetches: 502/429/403 are normal
             return JSONResponse(e.payload(), status_code=e.status)
         except IngestError as e:                # 503 while the history is being cleared (change 43)
-            return _err(e.status, str(e))
+            return _err(e.status, str(e), e.code)
 
     @r.delete("/jobs/{job_id}", status_code=204)
     async def delete_job(request: Request, job_id: str):
@@ -466,7 +471,7 @@ def build_router() -> APIRouter:
         if error:
             return _err(422, error)
         for k in ("model_idle_unload_min", "default_language", "filler_filter", "filler_call_rule", "live_default",
-                  "live_latency", "final_model", "live_model", "vocabulary_on", "vocabulary_budget_chars",
+                  "live_latency", "final_model", "live_model", "parakeet_fallback_model", "vocabulary_on", "vocabulary_budget_chars",
                   "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db",
                   "import_enabled", "import_max_minutes", "import_max_mb",
                   "search_semantic", "search_embed_model"):
