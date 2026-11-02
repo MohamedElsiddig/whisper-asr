@@ -257,6 +257,13 @@ nothing loaded, 7,648 MiB free (host processes are invisible in containers). ~54
 missed by 155 MB, so planning must use measured free memory or an explicit reserve.
 
 
+**Owner, 2 Nov (later): investigate more before fixing.** LAPTOP-B: first reproduce and measure — which process held
+the VRAM (`nvidia-smi --query-compute-apps=pid,process_name,used_memory` + `ps -o pid,ppid,etime,args` inside the
+worker), whether it was the TTS or the L13 text `llama-server` (or another path), how it got untracked (crash, restart,
+timeout, eviction race), whether today's code still leaves one behind, and what free figure GPU sharing used vs the real
+one. Write the findings here, then propose the fix (the two items below are the Mac's suggestion, not a decision) and
+get the owner's yes before building.
+
 **Owner, 2 Nov — cause confirmed + what closes it (for LAPTOP-B):** the 31 Oct failure was a `llama-server` that kept
 its VRAM after its model was "unloaded" (killing it freed the card). The worker now kills untracked **TTS**
 `llama-server` orphans and counts them in /health, the proxy stops the speech child before a chat, and LFM3 is retired
