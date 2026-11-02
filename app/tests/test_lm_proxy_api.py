@@ -78,8 +78,12 @@ async def test_default_state_is_off(make_app):
     assert st["model_mode"] == "passthrough" and st["model"] is None and st["allow"] == [] and not st["allow_any"]
     assert st["allow_mcp"] is False and st["allow_load"] is False
     assert "GET /v1/models" in st["routes"]["always"] and "POST /v1/messages" in st["routes"]["always"]
-    assert st["routes"]["switch_load"] == ["POST /api/v1/models/load", "POST /api/v1/models/unload"]
-    assert "POST /api/v1/chat" in st["routes"]["blocked"]
+    assert st["routes"]["switch_load"] == ["POST /api/v1/models/load", "POST /api/v1/models/unload",
+                                           "POST /api/v1/models/download"]
+    assert "POST /api/v1/chat" in st["routes"]["always"] and "POST /v1/embeddings" in st["routes"]["always"]
+    assert "POST /v1/responses/{id}/cancel" in st["routes"]["always"]
+    assert "GET /api/v0/… and /api/v1/… (any read)" in st["routes"]["always"]
+    assert "DELETE /v1/responses/{id}" in st["routes"]["blocked"] and "POST /api/v1/chat" not in st["routes"]["blocked"]
     assert st["upstream"] == {"base_url": "host.docker.internal:1234", "token_set": False, "token_applies": False}
     assert st["limits"]["max_concurrent"] == 4 and st["limits"]["max_body_mb"] == 8
     assert set(st["counters"]) == {"requests", "denied", "unauthorized", "blocked", "busy", "mcp_removed",

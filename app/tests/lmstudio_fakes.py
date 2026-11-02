@@ -68,6 +68,15 @@ def messages_chunks(text: str = "On it.", tool_args: str = '{"name":"light.kitch
     ]
 
 
+def native_chat_chunks(text: str = "On it.") -> list[bytes]:
+    """LM Studio's own /api/v1/chat stream: named events (chat.start, message.delta, chat.end)."""
+    return [
+        sse_event("chat.start", {"type": "chat.start", "model_instance_id": MODELS[0]}),
+        sse_event("message.delta", {"type": "message.delta", "content": text}),
+        sse_event("chat.end", {"type": "chat.end", "result": {"response_id": "resp_fake1"}}),
+    ]
+
+
 class FakeStream(httpx.AsyncByteStream):
     """Yields `chunks`; `gate[i]` (an asyncio.Event) is awaited before chunk i; `delay` before each chunk;
     `break_after` raises a read error after that many chunks; `forever` keeps yielding the last chunk (or waits
@@ -110,6 +119,7 @@ class FakeStream(httpx.AsyncByteStream):
 class FakeLmStudio:
     def __init__(self, *, models=MODELS, require_token: str | None = None):
         self.models = list(models)
+        self.types: dict[str, str] = {}      # model id -> "embedding" (shown as `type` in the native list; default llm)
         self.require_token = require_token
         self.mode: str | None = None
         self.requests: list[dict] = []
@@ -157,7 +167,9 @@ class FakeLmStudio:
         if "/v1/models/" in path and not path.startswith("/api") and "/api/" not in path:
             return httpx.Response(200, json={"id": path.split("/v1/models/", 1)[1], "object": "model"})
         if path.endswith("/api/v0/models") or path.endswith("/api/v1/models"):
-            return httpx.Response(200, json={"models": [{"key": m, "loaded_instances": []} for m in self.models]})
+            return httpx.Response(200, json={"models": [
+                {"key": m, "loaded_instances": [], **({"type": self.types[m]} if m in self.types else {})}
+                for m in self.models]})
         if "/api/v0/models/" in path:
             return httpx.Response(200, json={"id": path.rsplit("/api/v0/models/", 1)[1], "max_context_length": 8192})
         if "/api/v1/models/download/status/" in path:
@@ -166,7 +178,29 @@ class FakeLmStudio:
             return httpx.Response(200, json={"instance_id": "inst-1", "status": "loaded"})
         if path.endswith("/api/v1/models/unload"):
             return httpx.Response(200, json={"instance_id": "inst-1"})
-        if path.endswith(("/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages")):
+        if path.endswith("/embeddings") and request.method == "POST":
+            return httpx.Response(200, json={"object": "list", "model": (body or {}).get("model"),
+                                             "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}]},
+                                  headers=common)
+        if path.endswith("/api/v1/models/download") and request.method == "POST":
+            return httpx.Response(200, json={"job_id": "job_1", "status": "downloading"})
+        if path.endswith("/api/v1/chat") and request.method == "POST":
+            if isinstance(body, dict) and body.get("stream") is True:
+                stream = self.stream_factory(path, body) if self.stream_factory else FakeStream(native_chat_chunks())
+                self.last_stream = stream
+                return httpx.Response(200, stream=stream, headers={
+                    **common, "content-type": "text/event-stream", "cache-control": "no-cache"})
+            return httpx.Response(200, json={"model_instance_id": (body or {}).get("model"), "response_id": "resp_fake1",
+                                             "output": [{"type": "message", "content": "ok"}]}, headers=common)
+        if "/v1/responses/" in path:
+            if request.method == "GET":
+                return httpx.Response(200, json={"id": path.rsplit("/", 1)[1], "object": "response",
+                                                 "status": "completed"}, headers=common)
+            if path.endswith("/cancel") and request.method == "POST":
+                return httpx.Response(200, json={"id": path.split("/")[-2], "status": "cancelled"}, headers=common)
+            return httpx.Response(200, json={"deleted": True})      # a DELETE: the proxy must never get this far
+        if path.endswith(("/v1/chat/completions", "/v0/chat/completions", "/v1/completions", "/v0/completions",
+                          "/v1/responses", "/v1/messages")):
             if isinstance(body, dict) and body.get("stream") is True:
                 if self.stream_factory is not None:
                     stream = self.stream_factory(path, body)
@@ -182,6 +216,8 @@ class FakeLmStudio:
                     "content-length": "999", "connection": "keep-alive"})
             return httpx.Response(200, json={"id": "chatcmpl-1", "model": (body or {}).get("model"),
                                              "choices": [{"message": {"content": "ok"}}]}, headers=common)
+        if request.method == "GET" and path.startswith(("/api/v0/", "/api/v1/")):
+            return httpx.Response(200, json={"read": path}, headers=common)       # any other native read
         return httpx.Response(404, json={"error": "unknown route"})
 
 

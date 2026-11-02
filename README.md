@@ -173,9 +173,11 @@ LM Studio's own 1234: it reuses the System → Wording LM Studio address and its
 (created when you turn it on with `PATCH /api/lm-proxy {"enabled": true}` and shown once; `POST /api/lm-proxy/key`
 rotates it), follows the same allowlist rules as the listeners, and tells GPU sharing which model is answering so it
 is never unloaded mid-answer. In Home Assistant use `http://<this machine>:10320/v1` with the key; backend OpenAI
-Compatible 'Conversations' (recommended), 'Responses' or Anthropic 'Messages'. Only the model list, the chat /
-completions / responses / messages routes and LM Studio's read-only model info pass; load/unload only with "Let Home
-Assistant load and unload models" on; LM Studio's own chat, downloads, deletes and settings are never passed. Outside
+Compatible 'Conversations' (recommended), 'Responses' or Anthropic 'Messages'. The proxy now serves as LM Studio for
+any LM Studio or OpenAI client: chat / completions / responses / messages, LM Studio's own `/api/v1/chat`, the `/api/v0`
+chat and completions, embeddings, stored responses (read and stop, never delete) and every read under `/api/v0/` and
+`/api/v1/` pass; load, unload and download only with "Manage models" on (a load first frees the worker's speech models
+on a shared GPU); deletes and LM Studio's settings are never passed. Outside
 MCP tools are removed unless allowed; the model can be pinned ("Always use"). It is published by the same
 `deploy/compose.wyoming.yml` on `WYOMING_BIND`. Prompts, answers, keys and the token are never logged. See
 docs/API-CONTRACT.md → "LM Studio conversation proxy".

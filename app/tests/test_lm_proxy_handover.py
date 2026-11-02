@@ -28,7 +28,9 @@ def _no_release_grace(monkeypatch):
 
 MODEL = "qwen3.8-4b"
 WHISPER = "large-v3-turbo"
-GENERATION = ("/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages")
+GENERATION = ("/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages",
+              "/api/v1/chat", "/api/v0/chat/completions", "/api/v0/completions",      # #66 S1
+              "/v1/embeddings", "/api/v0/embeddings")                                  # #66 S2
 BIG_MODEL = 5_000_000_000          # qwen3.8-4b on disk: ~5,245 MB resident + 512 MB KV at 8K + 600 MB margin
 
 
@@ -62,6 +64,7 @@ class CardStudio(FakeLmStudio):
             self.log.append("list")
             return httpx.Response(200, json={"models": [
                 {"key": m, "size_bytes": self.sizes.get(m, BIG_MODEL), "max_context_length": 8192,
+                 **({"type": self.types[m]} if m in self.types else {}),
                  "loaded_instances": [{"id": i} for i in self.instances.get(m, [])]} for m in self.models]})
         if path.endswith("/api/v1/models/unload"):
             body = json.loads(request.content or b"{}")
@@ -75,6 +78,8 @@ class CardStudio(FakeLmStudio):
                 if body.get("instance_id") in ids:
                     ids.remove(body["instance_id"])
             return httpx.Response(200, json={"instance_id": body.get("instance_id")})
+        if path.endswith("/api/v1/models/load"):
+            self.log.append("load")
         if self.load_on_chat and path.endswith(GENERATION):
             model = json.loads(request.content or b"{}").get("model") or (
                 self.models[0] if len(self.models) == 1 else None)      # LM Studio's only model is its pick

@@ -3021,12 +3021,37 @@ call is forwarded once, nothing cached, so a retry is safe).
 
 | Routes | |
 |---|---|
-| always passed | `GET /v1/models` (LM Studio's real list, unchanged in "Always use"), `GET /v1/models/{id}`, `POST /v1/chat/completions`, `POST /v1/completions`, `POST /v1/responses` (`previous_response_id` untouched), `POST /v1/messages`, `GET /api/v0/models`, `GET /api/v0/models/{id}`, `GET /api/v1/models`, `GET /api/v1/models/download/status/{job}` |
-| behind `allow_load` (off) | `POST /api/v1/models/load`, `POST /api/v1/models/unload` (else 404 `load_disabled`) |
-| blocked (404 `blocked`) | `POST /api/v1/chat`, `POST /api/v1/models/download`, `POST /api/v0/chat/completions`·`completions`·`embeddings`, `POST /v1/embeddings`, `GET`/`DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, **any** `DELETE`, settings, anything else |
+| always passed (the key is enough) | **Chat and text:** `POST /v1/chat/completions`, `/v1/completions`, `/v1/responses` (`previous_response_id` untouched), `/v1/messages`, `/v1/embeddings`, **`/api/v1/chat`** (LM Studio's own chat), `/api/v0/chat/completions`, `/api/v0/completions`, `/api/v0/embeddings`. **Stored responses:** `GET /v1/responses/{rid}`, `POST /v1/responses/{rid}/cancel` (no body is read or forwarded; the upstream POST still carries `content-type: application/json` with an empty body, because LM Studio answers a POST without it 415). **Looking things up:** `GET /v1/models`, `/v1/models/{id}` (LM Studio's real list, unchanged in "Always use") and **every other `GET` under `/api/v0/` and `/api/v1/`** (`native_read`: models, model info, download status, `/api/v1/settings` and reads LM Studio adds later; the path must match `^/api/v[01]/[A-Za-z0-9._:@/-]{1,200}$`) |
+| behind `allow_load` (off; "Manage models") | `POST /api/v1/models/load`, `/unload` and **`/download`** (else 404 `load_disabled`) |
+| blocked (404 `blocked`) | `DELETE /v1/responses/{id}` (ring route `response_delete`), **any** `DELETE`, any write (`POST`/`PUT`/`PATCH`) to a path not listed above (`/api/v1/settings`, ...), anything else |
 
-`{id}` = `[A-Za-z0-9._:@/-]{1,200}`, `{job}` = `[A-Za-z0-9_-]{1,100}`. A path with `..`, `//`, `\`, `%2f`, `%5c`,
-`%2e` or non-ASCII is 404. **The query string is never forwarded.** A known path with another method is 405 + `Allow`.
+(#66, 2 Nov: the proxy serves as LM Studio. The old "blocked" list — `/api/v1/chat`, `/api/v0/*` generation,
+embeddings, stored responses, download — is now served as above. Owner choices 66d = A: stored responses are read
+and stopped, never deleted; 66e = A: every GET under `/api/v0/`, `/api/v1/` is a passthrough read. The wrong method
+on a table route is still 405 + `Allow`, an unlisted write still 404.)
+
+`GET /api/lm-proxy` → `routes.table` lists the surface for the card (below). New ring route keys (`recent[].route`):
+`native_chat`, `v0_chat`, `v0_completions`, `embeddings`, `v0_embeddings`, `response_get`, `response_cancel`,
+`response_delete`, `download`, `native_read` (plus the existing ones); a `load_disabled` refusal is ring route
+`blocked`, outcome `load_disabled`.
+
+**`/api/v1/chat` and the MCP switch (owner Q1: MCP only):** with `allow_mcp` off, `integrations[]` loses its
+**`ephemeral_mcp`** servers (an object whose `type` starts with `mcp`/`ephemeral_mcp`) and every **`mcp/…` plugin**
+(a plain string, or an object whose `id`/`name` starts with `mcp/`, case-insensitive); other plugins (`lms/...`) pass.
+An emptied `integrations` is removed; the count joins `mcp_removed` and `x-proxy-mcp-removed`. `integrations` that is
+present and not a list → 400 `invalid_json`. `/api/v0/chat/completions` strips `tools[]` like `/v1/chat/completions`.
+**Embeddings (owner Q2):** "Always use this model" applies to chat/completions only; an embedding request keeps the
+caller's `model`, which must still be a valid id. An embedding or chat request without `model` is resolved among
+LM Studio's models **of its own type** (`llm` / `embedding`) for the in-flight count and the handover.
+**Handover (owner Q3, free speech first):** every generation route above (embeddings included) takes the same turn as
+chat (in flight, DR-3 handover before, release after, grace, retry of `Model is unloaded.`). A caller-issued
+`POST /api/v1/models/load` (switch on) runs **only the first half** — the same `_free_speech` (worker's resident
+speech models, then the speech child, never while the worker is transcribing) when the named model is not already
+resident — and releases nothing afterwards: the caller owns the model it loaded. `unload` and `download` have no
+handover (download uses disk only). Every failure forwards the load unchanged.
+
+`{id}` = `[A-Za-z0-9._:@/-]{1,200}`, `{job}` = `[A-Za-z0-9_-]{1,100}`, `{rid}` = `resp_` + `{job}` (a stored response id; never a `/`). A path with `..`, `//`, `\`, `%2f`, `%5c`,
+`%2e` or non-ASCII is 404. **The query string is never forwarded** (so `GET /v1/responses/{rid}?stream=true` and a native read's filters reach LM Studio without it). A known path with another method is 405 + `Allow`.
 404 and 405 are only ever answered to a caller with the key.
 
 **Caller key:** `Authorization: Bearer <key>` or `x-api-key: <key>`; compared as sha256 in constant time; wrong or
@@ -3097,7 +3122,7 @@ caller → `write_stall`; a disconnect → `cancelled`. Each mid-stream abort al
 
 - `GET /api/lm-proxy` → **ProxyState** `{enabled, state: off|listening|error, reason, port, bind, published,
   url_hint, upstream: {base_url (host:port, never credentials), token_set, token_applies}, allow_mcp, allow_load,
-  model_mode, model, allow, allow_any, key: {set, hint (last 4), created_at}, routes: {always, switch_load, blocked},
+  model_mode, model, allow, allow_any, key: {set, hint (last 4), created_at}, routes: {always, switch_load, blocked, table},
   limits, counters: {requests, denied, unauthorized, blocked, busy, mcp_removed, upstream_errors}, warnings, recent}`.
   Never the key, never the token.
   `reason`: `no_key`, `needs_allowlist` (LAN `WYOMING_BIND` + empty allowlist + not `allow_any`), `port_reserved`
@@ -3109,6 +3134,11 @@ caller → `write_stall`; a disconnect → `cancelled`. Each mid-stream abort al
   `recent` (20, memory only): `{at, peer, route, method, model, model_from, stream, status, outcome, first_byte_ms,
   duration_ms, bytes_in, bytes_out, mcp_removed}` — blocked routes (callers with the key) are listed; denied/401
   callers are only counted.
+  `routes.table` (#66b, 19 rows, grouped for the card so the UI never hardcodes the surface): an array of
+  `{group: "Chat and text"|"Stored responses"|"Looking things up"|"Managing models"|"Never", key: string|null (the ring
+  route key; null for a row that is no route), what, method, path, status: "forwarded"|"switch"|"never"}` in display
+  order (Chat and text 9 · Stored responses 3 · Looking things up 2 · Managing models 3 · Never 2). `always` /
+  `switch_load` / `blocked` stay as before (`always` now also ends with `GET /api/v0/… and /api/v1/… (any read)`).
 - `PATCH /api/lm-proxy` `{enabled?, allow_mcp?, allow_load?, model_mode?, model?, allow?, allow_any?}` (strict
   booleans, unknown fields refused) → ProxyState; turning it on the first time creates the key and answers it
   **once** as `key` (`Cache-Control: no-store`). 422 `{error, detail, code, field}` with `bad_value`, `unknown_field`,

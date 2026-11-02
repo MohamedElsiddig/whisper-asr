@@ -62,7 +62,7 @@ import httpx
 import uvicorn
 
 from . import __version__
-from .gpu_share import MARGIN_DEFAULT_MB, estimate_text_mb
+from .gpu_share import MARGIN_DEFAULT_MB, TEXT_FACTOR, estimate_text_mb
 from .ids import now_iso
 from .lmstudio import TOKEN_NEEDED, TOKEN_REFUSED, api_root, current_token, loaded_instances, netloc
 from .wyoming_listeners import RESERVED_PORTS, ListenerInvalid, NetConfig, check_allow, default_gateway
@@ -102,6 +102,7 @@ GRACEFUL_SEC = 3.0                 # a stop waits this long for streams before c
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,200}$")
 JOB_RE = r"[A-Za-z0-9_-]{1,100}"
 ID_RE = r"[A-Za-z0-9._:@/-]{1,200}"
+RESPONSE_ID_RE = rf"resp_{JOB_RE}"   # a stored response id; ID_RE would let a `/` through into the path
 USER_AGENT = f"whisper-asr-lmproxy/{__version__}"
 MODEL_MODES = ("passthrough", "fixed")
 HANDOVER_SEC = 2.0                 # one read of ours (the model list, the worker's /health): past it, forward as before
@@ -135,16 +136,19 @@ class Route:
     pattern: str                   # "/v1/models" or a regex with {id}/{job}
     family: str                    # openai | anthropic | native (the error shape)
     kind: str                      # generation | read | load
-    mcp: str | None = None         # chat | responses | messages: which MCP strip applies
+    mcp: str | None = None         # chat | responses | messages | native: which MCP strip applies
+    model_type: str = "llm"        # llm | embedding: which of LM Studio's models an unnamed request would use
+    body: bool = True              # a POST that carries a JSON body; False = none is read or forwarded (a cancel)
 
     @property
     def regex(self) -> re.Pattern:
         return re.compile("^" + re.escape(self.pattern).replace(r"\{id\}", f"(?P<id>{ID_RE})")
-                          .replace(r"\{job\}", f"(?P<job>{JOB_RE})") + "$")
+                          .replace(r"\{job\}", f"(?P<job>{JOB_RE})")
+                          .replace(r"\{rid\}", f"(?P<rid>{RESPONSE_ID_RE})") + r"\Z")
 
     @property
     def label(self) -> str:
-        return f"{self.method} {self.pattern}"
+        return f"{self.method} {self.pattern.replace('{rid}', '{id}')}"
 
 
 ROUTES = (
@@ -154,22 +158,40 @@ ROUTES = (
     Route("completions", "POST", "/v1/completions", "openai", "generation"),
     Route("responses", "POST", "/v1/responses", "openai", "generation", mcp="responses"),
     Route("messages", "POST", "/v1/messages", "anthropic", "generation", mcp="messages"),
+    # #66 S1: LM Studio's own chat (`integrations[]` is its MCP surface) and the v0 generation routes
+    Route("native_chat", "POST", "/api/v1/chat", "native", "generation", mcp="native"),
+    Route("v0_chat", "POST", "/api/v0/chat/completions", "native", "generation", mcp="chat"),
+    Route("v0_completions", "POST", "/api/v0/completions", "native", "generation"),
+    # #66 S3: stored responses. A read is a plain read; the cancel takes no body (none is read or forwarded) and is no
+    # generation (it stops one, it never loads a model); the DELETE is refused in `classify` (owner 66d = A)
+    Route("response_get", "GET", "/v1/responses/{rid}", "openai", "read"),
+    Route("response_cancel", "POST", "/v1/responses/{rid}/cancel", "openai", "read", body=False),
+    # #66 S2: embeddings take the GPU like a chat does, so they take a full turn (handover, in flight); a caller's
+    # embedding model is never replaced by "Always use this model" (owner Q2: that setting is for chat only)
+    Route("embeddings", "POST", "/v1/embeddings", "openai", "generation", model_type="embedding"),
+    Route("v0_embeddings", "POST", "/api/v0/embeddings", "native", "generation", model_type="embedding"),
     Route("v0_models", "GET", "/api/v0/models", "native", "read"),
     Route("v0_model", "GET", "/api/v0/models/{id}", "native", "read"),
     Route("v1_models", "GET", "/api/v1/models", "native", "read"),
     Route("download_status", "GET", "/api/v1/models/download/status/{job}", "native", "read"),
     Route("load", "POST", "/api/v1/models/load", "native", "load"),
     Route("unload", "POST", "/api/v1/models/unload", "native", "load"),
+    # #66 S4: a download uses the disk of LM Studio's machine, so it sits behind the same switch (66c); it never
+    # loads a model, so it has no GPU handover
+    Route("download", "POST", "/api/v1/models/download", "native", "load"),
 )
+_RESPONSE_RE = re.compile(rf"^/v1/responses/{RESPONSE_ID_RE}\Z")
 _COMPILED = tuple((r, r.regex) for r in ROUTES)
 # The proxy's own two calls for the GPU handover (never the caller's): the model list and one unload by instance id.
 _ROUTE_V1_MODELS = next(r for r in ROUTES if r.key == "v1_models")
 _ROUTE_UNLOAD = next(r for r in ROUTES if r.key == "unload")
 # Shown on the card (never matched: anything not in ROUTES is blocked anyway).
-BLOCKED = ("POST /api/v1/chat", "POST /api/v1/models/download", "POST /api/v0/chat/completions",
-           "POST /api/v0/completions", "POST /api/v0/embeddings", "POST /v1/embeddings", "GET /v1/responses/{id}",
-           "DELETE /v1/responses/{id}", "POST /v1/responses/{id}/cancel", "DELETE (any route)",
-           "LM Studio settings and anything else")
+BLOCKED = ("DELETE /v1/responses/{id}", "DELETE (any route)", "LM Studio settings and anything else")
+# #66 66e = A: every other GET under /api/v0/ and /api/v1/ is a passthrough read (reads LM Studio adds later too).
+# It is not in ROUTES (never matched there): `classify` returns it only after every explicit route missed, GET only,
+# so a write to an unlisted path stays blocked and a management action cannot open up by accident.
+NATIVE_READ = Route("native_read", "GET", "/api/v0/… · /api/v1/…", "native", "read")
+_NATIVE_READ_RE = re.compile(rf"^/api/v[01]/{ID_RE}\Z")
 
 
 @dataclass(frozen=True)
@@ -177,6 +199,7 @@ class Blocked:
     status: int                    # 404 | 405
     code: str                      # blocked | load_disabled | method_not_allowed
     allow: str | None = None       # the Allow header for a 405
+    key: str | None = None         # the ring/log name for a refusal that has one (`response_delete`), else "blocked"
 
 
 def family_for(path: str) -> str:
@@ -201,9 +224,11 @@ def classify(method: str, path: str, *, allow_load: bool = False) -> Route | Blo
     """The route for (method, path), or why it is refused. Any DELETE is blocked; a load/unload with the switch off
     is `load_disabled`; a known path with another method is 405 + Allow."""
     if method == "DELETE":
-        return Blocked(404, "blocked")
+        return Blocked(404, "blocked", key="response_delete" if _RESPONSE_RE.match(path) else None)
     hits = [r for r, rx in _COMPILED if rx.match(path)]
     if not hits:
+        if method == "GET" and _NATIVE_READ_RE.match(path) and ".." not in path and "//" not in path:
+            return NATIVE_READ
         return Blocked(404, "blocked")
     if any(r.kind == "load" for r in hits) and not allow_load:
         return Blocked(404, "load_disabled")
@@ -211,6 +236,44 @@ def classify(method: str, path: str, *, allow_load: bool = False) -> Route | Blo
         if r.method == method:
             return r
     return Blocked(405, "method_not_allowed", ", ".join(sorted({r.method for r in hits})))
+
+
+def route_table() -> list[dict]:
+    """The card's grouped route list (#66b, owner choices 66d = A and 66e = A), served as `routes.table` of
+    GET /api/lm-proxy so the UI never hardcodes the surface: `{group, key, what, method, path, status}` with status
+    forwarded | switch | never. `key` is the route key the Recent requests use (None for a row that is no route)."""
+    def lbl(key: str) -> str:
+        return next(r.pattern for r in ROUTES if r.key == key).replace("{rid}", "{id}")
+
+    def row(group, key, what, method, path, status):
+        return {"group": group, "key": key, "what": what, "method": method, "path": path, "status": status}
+
+    chat = "Chat and text"
+    return [
+        row(chat, "chat", "Conversations", "POST", lbl("chat"), "forwarded"),
+        row(chat, "completions", "Completions", "POST", lbl("completions"), "forwarded"),
+        row(chat, "responses", "Responses", "POST", lbl("responses"), "forwarded"),
+        row(chat, "messages", "Messages (Anthropic)", "POST", lbl("messages"), "forwarded"),
+        row(chat, "native_chat", "LM Studio chat", "POST", lbl("native_chat"), "forwarded"),
+        row(chat, "v0_chat", "Chat, older API (v0)", "POST", lbl("v0_chat"), "forwarded"),
+        row(chat, "v0_completions", "Completions, older API (v0)", "POST", lbl("v0_completions"), "forwarded"),
+        row(chat, "embeddings", "Embeddings", "POST", lbl("embeddings"), "forwarded"),
+        row(chat, "v0_embeddings", "Embeddings, older API (v0)", "POST", lbl("v0_embeddings"), "forwarded"),
+        row("Stored responses", "response_get", "Read a stored response", "GET", lbl("response_get"), "forwarded"),
+        row("Stored responses", "response_cancel", "Stop a running response", "POST", lbl("response_cancel"),
+            "forwarded"),
+        row("Stored responses", "response_delete", "Delete a stored response", "DELETE", "/v1/responses/{id}",
+            "never"),
+        row("Looking things up", "models", "Model list", "GET", "/v1/models · /v1/models/{id}", "forwarded"),
+        row("Looking things up", "native_read", "Anything LM Studio lets you look at", "GET",
+            "/api/v0/… · /api/v1/…", "forwarded"),
+        row("Managing models", "load", "Load a model", "POST", lbl("load"), "switch"),
+        row("Managing models", "unload", "Unload a model", "POST", lbl("unload"), "switch"),
+        row("Managing models", "download", "Download a model", "POST", lbl("download"), "switch"),
+        row("Never", None, "Any delete", "DELETE", "every route", "never"),
+        row("Never", None, "LM Studio settings and any other change", "OTHER", "any write not listed above",
+            "never"),
+    ]
 
 
 # ---------------------------------------------------------------- headers + bodies
@@ -245,7 +308,7 @@ def upstream_headers(route: Route, caller: dict[str, str], token: str | None, *,
     OpenAI-compatible routes, the fixed local key LM Studio accepts without authentication."""
     h = {"user-agent": USER_AGENT, "accept-encoding": "identity",
          **filter_request_headers(route, caller, allow_mcp=allow_mcp)}
-    if has_body:
+    if has_body or route.method == "POST":      # a body-less POST (a cancel) still needs it: LM Studio 415s without
         h["content-type"] = "application/json"
     if token:
         h["authorization"] = f"Bearer {token}"
@@ -277,6 +340,36 @@ def _is_mcp(item) -> bool:
     return isinstance(item, dict) and isinstance(item.get("type"), str) and item["type"].lower().startswith("mcp")
 
 
+def _mcp_string(v) -> bool:
+    return isinstance(v, str) and v.strip().lower().startswith("mcp/")
+
+
+def _is_native_mcp(item) -> bool:
+    """#66 Q1: an `integrations[]` entry that reaches an MCP server: a caller-supplied `ephemeral_mcp` server or an
+    `mcp/…` plugin of LM Studio's, as a plain id string or as an object, whatever its `type`. An object is MCP when
+    its type starts with `mcp`/`ephemeral_mcp`, when it carries a server address (`server_url`, `server_label`,
+    `url`), or when any of its string values — or those one level down — is an `mcp/…` id (`id`, `name`,
+    `plugin_id`, ...). Other plugins (`lms/web-search`) pass."""
+    if _mcp_string(item):
+        return True
+    if not isinstance(item, dict):
+        return False
+    kind = item.get("type")
+    if isinstance(kind, str) and kind.strip().lower().startswith(("mcp", "ephemeral_mcp")):
+        return True
+    if any(k in item for k in ("server_url", "server_label", "url")):
+        return True
+    for v in item.values():
+        if _mcp_string(v):
+            return True
+        if isinstance(v, dict) and (any(_mcp_string(x) for x in v.values()) or
+                                    any(k in v for k in ("server_url", "server_label", "url"))):
+            return True
+        if isinstance(v, list) and any(_mcp_string(x) for x in v):
+            return True
+    return False
+
+
 def strip_mcp(kind: str | None, body: dict) -> tuple[dict, int]:
     """Remove outside MCP tools (a client-chosen server LM Studio would connect to) -> (body, removed). Function
     tools always pass. chat / responses / messages: `tools[]` entries whose type starts with "mcp" (an emptied list is
@@ -284,7 +377,16 @@ def strip_mcp(kind: str | None, body: dict) -> tuple[dict, int]:
     if kind is None:
         return body, 0
     out, removed = dict(body), 0
-    if kind == "messages" and "mcp_servers" in out:
+    if kind == "native":                    # LM Studio's /api/v1/chat: its MCP is `integrations[]`, and the chat strip too
+        integrations = out.get("integrations")
+        if isinstance(integrations, list):
+            kept = [i for i in integrations if not _is_native_mcp(i)]
+            removed += len(integrations) - len(kept)
+            if kept:
+                out["integrations"] = kept
+            else:
+                out.pop("integrations")
+    if kind in ("messages", "native") and "mcp_servers" in out:
         servers = out.pop("mcp_servers")
         removed += len(servers) if isinstance(servers, list) else 1
     tools = out.get("tools")
@@ -472,7 +574,7 @@ MESSAGES = {
     "forbidden": "This address may not use the LM Studio proxy.",
     "invalid_api_key": "Invalid or missing API key for the LM Studio proxy.",
     "blocked": "This route is not passed through by the LM Studio proxy.",
-    "load_disabled": "Loading and unloading models is turned off (Let Home Assistant load and unload models).",
+    "load_disabled": "Loading, unloading and downloading models is turned off (Manage models).",
     "method_not_allowed": "Method not allowed on this route.",
     "body_timeout": "The request body did not arrive in time.",
     "body_too_large": "The request body is too large.",
@@ -493,6 +595,7 @@ class _Turn:
         self.at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         self.route = "blocked"
         self.model: str | None = None
+        self.model_type = "llm"    # the route's: which of LM Studio's models `_resolve_model` looks among
         self.counted = False       # `_model_active[eff_model]` was incremented for this turn
         self.rows: list | None = None   # LM Studio's model list as `_resolve_model` read it (None = not read)
         self.eff_model = ""        # the model the refcount and the handover key on: `model`, or the one LM Studio would pick
@@ -823,13 +926,14 @@ class LmProxy:
         if isinstance(route, Blocked) and route.status == 404:
             self.counters["blocked"] += 1
             turn.status, turn.outcome = 404, route.code
+            turn.route = route.key or turn.route
             await self._send_error(send, family, _Refused(404, route.code))
             return self._finish(turn)
         if isinstance(route, Blocked):                      # 405 + Allow
             turn.status, turn.outcome = 405, route.code
             await self._send_error(send, family, _Refused(405, route.code, headers=[(b"allow", route.allow.encode())]))
             return self._finish(turn)
-        turn.route, turn.path = route.key, path
+        turn.route, turn.path, turn.model_type = route.key, path, route.model_type
         try:
             await self._serve(scope, receive, send, route, cfg, headers, turn)
         except _Refused as e:
@@ -869,7 +973,7 @@ class LmProxy:
 
     async def _serve(self, scope, receive, send, route: Route, cfg: ProxySettings, headers: dict, turn: _Turn):
         body = None
-        if route.method == "POST":
+        if route.method == "POST" and route.body:
             ctype = headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if ctype != "application/json":
                 raise _Refused(415, "unsupported_media_type")
@@ -882,10 +986,13 @@ class LmProxy:
             if route.kind == "generation":
                 if data.get("tools") is not None and not isinstance(data["tools"], list):
                     raise _Refused(400, "invalid_json", "`tools` must be a list.")
+                if route.mcp == "native" and data.get("integrations") is not None \
+                        and not isinstance(data["integrations"], list):
+                    raise _Refused(400, "invalid_json", "`integrations` must be a list.")
                 if not cfg.allow_mcp:
                     data, turn.mcp_removed = strip_mcp(route.mcp, data)
                     self.counters["mcp_removed"] += turn.mcp_removed
-                if cfg.fixed_model:
+                if cfg.fixed_model and route.model_type == "llm":
                     data, turn.model_from = rewrite_model(data, cfg.fixed_model), "fixed"
                 elif "model" in data:
                     turn.model_from = "request"
@@ -894,6 +1001,8 @@ class LmProxy:
                         raise _Refused(400, "invalid_json", "`model` must be an LM Studio model id.")
                 turn.model = data.get("model")      # validated above (or the fixed one); None = LM Studio's choice
                 turn.stream = data.get("stream") is True
+            if route.key == "load" and isinstance(data.get("model"), str) and MODEL_RE.match(data["model"]):
+                turn.model = data["model"]            # S4b: the model the caller asks LM Studio to load
             body = serialise_body(data)
         if route.kind == "generation":
             if self.active >= self.limits.max_concurrent:
@@ -1032,6 +1141,8 @@ class LmProxy:
             # W1: `_handover_before` came back early (no model, not on one machine, LM Studio's list failed) while a
             # cancelled release is still owed for this model: this request inherits it, or nothing would release it
             handed = self._carry.pop(turn.eff_model, None)
+        if route.key == "load":
+            await self._handover_before_load(cfg, turn.model)
         answered = False
         try:
             with track:
@@ -1126,7 +1237,8 @@ class LmProxy:
             rows = data.get("models") if status == 200 else None
             if turn is not None and isinstance(rows, list):
                 turn.rows = rows                  # `_handover_before` reuses it: one read, not two
-            llms = [r for r in rows or () if isinstance(r, dict) and r.get("type", "llm") == "llm"]
+            want = turn.model_type if turn is not None else "llm"
+            llms = [r for r in rows or () if isinstance(r, dict) and r.get("type", "llm") == want]
             keys = [r.get("key") or r.get("id") for r in llms]
             loaded = [k for r, k in zip(llms, keys) if loaded_instances(r)]
             pick = loaded if loaded else keys
@@ -1172,6 +1284,34 @@ class LmProxy:
             log.info("lmproxy handover: could not prepare the card (%s)", type(e).__name__)
             return None
 
+    async def _handover_before_load(self, cfg: ProxySettings, model: str | None) -> None:
+        """#66 S4b (owner Q3, free speech first): a caller-issued `POST /api/v1/models/load` makes the same room on the
+        card as a chat does, through the same `_free_speech`. Only the first half: the caller owns the model it
+        loaded (nothing is released afterwards, nothing is noted for GPU sharing). A model LM Studio already holds, one
+        it does not list, or any failure along the way: forwarded exactly as before. Never raises.
+
+        MUST STAY STATELESS: it never records a `_Handover`, an owed or a carried release, a `_model_active` count or
+        a GPU-sharing note — any of those would make the proxy unload the caller's model later. The one thing it does
+        with the release bookkeeping is to take it away (W2): a release a chat turn left pending for this model is
+        cancelled and its carried entry dropped, so it cannot unload the model the caller is loading right now."""
+        if self.handover is None or not cfg.handover or not model:
+            return
+        try:
+            await self._take_back(model)
+            self._carry.pop(model, None)
+        except Exception as e:                    # noqa: BLE001 - never lose the load
+            log.info("lmproxy handover: could not take back a pending release (%s)", type(e).__name__)
+        try:
+            if not self.handover.shared():
+                return
+            status, data = await self._lm_call(_ROUTE_V1_MODELS)
+            row = _lm_row(data.get("models"), model) if status == 200 else None
+            if row is None or loaded_instances(row):
+                return
+            await self._free_speech(row, model)
+        except Exception as e:                    # noqa: BLE001 - the load is never lost to the handover
+            log.info("lmproxy handover: could not prepare the card for a load (%s)", type(e).__name__)
+
     async def _free_speech(self, row: dict, model: str) -> None:
         """DR-3 half 1: unload the worker's resident speech model(s) when the chat model does not fit next to
         them. Never raises; never while the worker is transcribing (its own 409 is the last guard); the TTS child
@@ -1186,7 +1326,13 @@ class LmProxy:
         if not isinstance(health, dict):
             return
         free = _mb(health.get("vram_free_mb"))
-        estimate = estimate_text_mb(row.get("size_bytes"), _mb(row.get("max_context_length")))
+        if row.get("type") == "embedding":
+            # W3: an embedding model has no chat KV cache: weights x factor only (a small one must not stop speech)
+            size = row.get("size_bytes")
+            ok = isinstance(size, (int, float)) and not isinstance(size, bool) and size > 0
+            estimate = int(size / 2**20 * TEXT_FACTOR) if ok else None
+        else:
+            estimate = estimate_text_mb(row.get("size_bytes"), _mb(row.get("max_context_length")))
         # The learned footprint (what this model really took last time) beats a size estimate: measured on the
         # laptop 2026-10-30, qwen3.8-4b needed 5,442 MB while the estimate said 3,943 MB — the chat then failed
         # to load with the speech model already freed. When there is no footprint, stay conservative (×1.4).
@@ -1868,8 +2014,10 @@ class LmProxyManager:
             "handover": cfg.handover,
             "model_mode": cfg.model_mode, "model": cfg.model, "allow": cfg.allow, "allow_any": cfg.allow_any,
             "key": {"set": cfg.key_hash is not None, "hint": cfg.key_hint, "created_at": cfg.key_created_at},
-            "routes": {"always": [r.label for r in ROUTES if r.kind != "load"],
-                       "switch_load": [r.label for r in ROUTES if r.kind == "load"], "blocked": list(BLOCKED)},
+            "routes": {"always": [*(r.label for r in ROUTES if r.kind != "load"),
+                                  "GET /api/v0/… and /api/v1/… (any read)"],
+                       "switch_load": [r.label for r in ROUTES if r.kind == "load"], "blocked": list(BLOCKED),
+                       "table": route_table()},
             "limits": self.limits.public(), "counters": dict(self.proxy.counters),
             "warnings": self.warnings(cfg, upstream), "recent": self.proxy.recent(),
         }
@@ -1897,5 +2045,6 @@ class LmProxyManager:
 
 __all__ = ["ROUTES", "BLOCKED", "Route", "Blocked", "classify", "path_ok", "filter_request_headers",
            "filter_response_headers", "upstream_headers", "strip_mcp", "rewrite_model", "server_root",
-           "has_credentials", "parse_body", "serialise_body", "ProxySettings", "ProxyLimits", "LmProxy", "ProxyServer",
+           "has_credentials", "route_table", "NATIVE_READ", "parse_body", "serialise_body", "ProxySettings", "ProxyLimits",
+           "LmProxy", "ProxyServer",
            "LmProxyManager", "ProxyInvalid", "error_body", "key_hash", "Handover", "resident_speech"]

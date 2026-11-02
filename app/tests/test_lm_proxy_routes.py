@@ -22,6 +22,19 @@ from whisper_app.lm_proxy import (Blocked, Route, classify, error_body, has_cred
     ("GET", "/api/v0/models/qwen3.8-4b", "v0_model"),
     ("GET", "/api/v1/models", "v1_models"),
     ("GET", "/api/v1/models/download/status/job_1-a", "download_status"),
+    # #66 S1-S3
+    ("POST", "/api/v1/chat", "native_chat"),
+    ("POST", "/api/v0/chat/completions", "v0_chat"),
+    ("POST", "/api/v0/completions", "v0_completions"),
+    ("POST", "/v1/embeddings", "embeddings"),
+    ("POST", "/api/v0/embeddings", "v0_embeddings"),
+    ("GET", "/v1/responses/resp_1", "response_get"),
+    ("POST", "/v1/responses/resp_1/cancel", "response_cancel"),
+    # #66 S4 (66e = A): any other read under /api/v0/ and /api/v1/ is a passthrough
+    ("GET", "/api/v1/settings", "native_read"),
+    ("GET", "/api/v1/models/qwen3.8-4b", "native_read"),
+    ("GET", "/api/v0/anything/new/in/lmstudio", "native_read"),
+    ("GET", "/api/v1/models/download/status/bad.job", "native_read"),
 ])
 def test_always_passed(method, path, key):
     r = classify(method, path)
@@ -29,19 +42,31 @@ def test_always_passed(method, path, key):
 
 
 @pytest.mark.parametrize("method,path", [
-    ("POST", "/api/v1/chat"), ("POST", "/api/v1/models/download"), ("POST", "/api/v0/chat/completions"),
-    ("POST", "/api/v0/completions"), ("POST", "/api/v0/embeddings"), ("POST", "/v1/embeddings"),
-    ("GET", "/v1/responses/resp_1"), ("DELETE", "/v1/responses/resp_1"), ("POST", "/v1/responses/resp_1/cancel"),
-    ("DELETE", "/v1/models"), ("DELETE", "/v1/chat/completions"), ("GET", "/api/v1/settings"),
-    ("POST", "/api/v1/settings"), ("GET", "/"), ("POST", "/v1/audio/transcriptions"), ("GET", "/v1"),
-    ("GET", "/api/v1/models/download/status/bad.job"), ("GET", "/api/v1/models/qwen3.8-4b"),
+    ("DELETE", "/v1/models"), ("DELETE", "/v1/chat/completions"), ("DELETE", "/api/v1/models/qwen3.8-4b"),
+    ("POST", "/api/v1/settings"), ("PUT", "/api/v1/settings"), ("POST", "/api/v1/models/qwen3.8-4b"),
+    ("GET", "/"), ("POST", "/v1/audio/transcriptions"), ("GET", "/v1"), ("GET", "/api/v2/models"),
+    ("GET", "/api/v1/"), ("GET", "/api/v1/a//b"), ("GET", "/api/v1/a/../b"),
+    ("GET", "/v1/responses/not_a_response"), ("GET", "/v1/responses/resp_1/extra"),
+    ("GET", "/v1/responses/resp_a/b"), ("GET", "/api/v1/" + "a" * 201),
 ])
 def test_blocked(method, path):
     assert classify(method, path, allow_load=True) == Blocked(404, "blocked")
 
 
-def test_load_and_unload_follow_the_switch():
-    for path in ("/api/v1/models/load", "/api/v1/models/unload"):
+def test_a_trailing_newline_never_slips_past_the_route_regexes():
+    """S1: `$` would match before a trailing newline; the new patterns end in `\\Z`."""
+    assert classify("GET", "/v1/responses/resp_1\n") == Blocked(404, "blocked")
+    assert classify("GET", "/api/v1/models\n") == Blocked(404, "blocked")
+    assert classify("DELETE", "/v1/responses/resp_1\n") == Blocked(404, "blocked")
+
+
+def test_delete_of_a_stored_response_is_named_in_the_ring():
+    assert classify("DELETE", "/v1/responses/resp_1", allow_load=True) == Blocked(404, "blocked", key="response_delete")
+    assert classify("DELETE", "/v1/responses/x/y") == Blocked(404, "blocked")           # key stays None
+
+
+def test_load_unload_and_download_follow_the_switch():
+    for path in ("/api/v1/models/load", "/api/v1/models/unload", "/api/v1/models/download"):
         assert classify("POST", path) == Blocked(404, "load_disabled")
         assert classify("GET", path) == Blocked(404, "load_disabled")
         assert classify("POST", path, allow_load=True).kind == "load"
@@ -143,8 +168,8 @@ def test_error_shapes():
 
 # ---------------------------------------------------------------- through the ASGI app
 @pytest.mark.parametrize("method,path,family", [
-    ("POST", "/api/v1/chat", "native"), ("POST", "/v1/embeddings", "openai"), ("GET", "/v1/responses/r1", "openai"),
-    ("DELETE", "/v1/models", "openai"), ("POST", "/api/v1/models/download", "native"),
+    ("POST", "/api/v1/settings", "native"), ("POST", "/v1/audio/transcriptions", "openai"),
+    ("DELETE", "/v1/models", "openai"), ("DELETE", "/api/v1/models/qwen3.8-4b", "native"),
     ("POST", "/v1/messages/count_tokens", "anthropic"),
 ])
 async def test_blocked_routes_never_reach_lm_studio(method, path, family):
@@ -220,7 +245,7 @@ async def test_model_info_and_download_status_pass():
 
 # ---------------------------------------------------------------- W2: the key comes before the route
 @pytest.mark.parametrize("method,path,family", [
-    ("POST", "/api/v1/chat", "native"),                  # blocked
+    ("POST", "/api/v1/settings", "native"),              # blocked
     ("POST", "/api/v1/models/load", "native"),           # load_disabled
     ("POST", "/v1/models", "openai"),                     # 405 for a keyed caller
     ("GET", "/v1/models/..%2Fx", "openai"),               # a path trick
@@ -255,7 +280,7 @@ async def test_keyed_caller_still_gets_404_and_405_details():
     async with asgi_client(proxy) as c:
         r1 = await c.post("/api/v1/models/load", headers=AUTH, json={"model": "m"})
         r2 = await c.post("/v1/models", headers=AUTH, json={})
-        r3 = await c.post("/api/v1/chat", headers=AUTH, json={})
+        r3 = await c.post("/api/v1/settings", headers=AUTH, json={})
     assert (r1.status_code, r1.json()["code"]) == (404, "load_disabled")
     assert r2.status_code == 405 and r2.headers["allow"] == "GET"
     assert (r3.status_code, r3.json()["code"]) == (404, "blocked")
