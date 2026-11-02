@@ -10,7 +10,10 @@ Endpoints (see docs/API-CONTRACT.md, "Worker"):
                     {"language", "prompt", "model", "task"} — task "translate" = Whisper's translate task,
                     any language -> English, default "transcribe")
   POST /unload      free the model now
-  POST /config      {"idle_unload_min": number}
+  POST /config      idle unload per kind (MI, #64n–p; docs/API-CONTRACT.md → "Idle unload per kind"):
+                    {"whisper_idle_unload_min"|"text_idle_unload_min": 1-1440|"never", "whisper_floor_min": 0-1440,
+                    legacy "idle_unload_min": 0-1440}; saved in $WORKER_DATA_DIR/idle.json. No TTS here, so
+                    "tts_idle_unload_min" is refused (not_on_this_worker).
   POST /detect      body = PCM, optional X-Options {"model"}
   POST /text/generate  {"system", "user", "max_tokens"} -> one clean-up batch from the built-in mlx-lm model
                        (P3.8 S5; 409 while a transcription runs; untested on Linux — no mlx there)
@@ -19,13 +22,14 @@ Endpoints (see docs/API-CONTRACT.md, "Worker"):
 
 Models (decision 24/26): X-Options `model` (repo id or short name, default MODEL_ID) picks the model per request;
 up to WORKER_MAX_LOADED (2) stay loaded, least recently used dropped first, and each is unloaded after
-MODEL_IDLE_UNLOAD_MIN idle minutes. /health lists the known models (id, name, size, present, loaded).
+the whisper idle timer (the owner's saved value, else MODEL_IDLE_UNLOAD_MIN, else 5 minutes; "never" = no timer). /health lists the known models (id, name, size, present, loaded).
 Models live in ~/.lmstudio/models when LM Studio is installed, else in the app models folder.
 Prompt shaping (Arabic lead-in) and the repeat-collapse filter live in the app, so the
 worker only runs the model with the skill's decoding settings.
 """
 import gc
 import hmac
+import importlib.util
 import json
 import logging
 import os
@@ -68,11 +72,10 @@ DOWNLOAD_ALLOWLIST = tuple(x.strip() for x in os.environ.get(
 SUGGESTED_SIZE = KNOWN_MODELS["mlx-community/whisper-large-v3-turbo"][1]
 MAX_LOADED = int(os.environ.get("WORKER_MAX_LOADED", "2"))   # models kept in GPU memory at once (LRU)
 # P3.8 S5: the built-in text model (mlx-lm) the app uses for Clean up. Mac only — owner decision D1: a CUDA
-# worker keeps its VRAM for Whisper. Loaded on the first POST /text/generate, unloaded after TEXT_IDLE_UNLOAD_MIN
-# idle minutes, so it does not hold memory between clean-ups.
+# worker keeps its VRAM for Whisper. Loaded on the first POST /text/generate, unloaded after the text idle
+# timer (saved value, else TEXT_IDLE_UNLOAD_MIN, else 5 min; "never" = no timer), so it does not hold memory.
 TEXT_MODEL_ID = os.environ.get("TEXT_MODEL_ID", "mlx-community/Qwen2.5-3B-Instruct-4bit")
 TEXT_MODEL_PATH = os.path.expanduser(os.environ.get("TEXT_MODEL_PATH", os.path.join(MODELS_ROOT, TEXT_MODEL_ID)))
-TEXT_IDLE_UNLOAD_MIN = float(os.environ.get("TEXT_IDLE_UNLOAD_MIN", "5"))
 # #44f: the built-in's context, the same three choices the CUDA worker offers, 16K by default. mlx-lm loads a
 # model with its own trained context, so this cannot shrink a KV cache the way llama.cpp's `n_ctx` does; here it
 # is the **request budget**: `POST /text/generate` refuses a batch that would not fit (413, never truncated), and
@@ -88,6 +91,43 @@ TEXT_MAX_SYSTEM_CHARS = 8000      # the instruction block stays small; the app's
 # What `/health` `text_model.models[].download` says when nothing can be downloaded (the native worker has no
 # download route for the built-in model: it must already be in the models folder).
 IDLE_TEXT_DOWNLOAD = {"status": "idle", "model_id": None, "bytes": 0, "total": None, "error": None}
+
+
+def _load_idletimers():
+    """The CUDA worker's pure-stdlib `idletimers` (validation, defaults, idle.json, the /health row), loaded by
+    path so both workers speak exactly one wire format (MI, #64n–p). Nothing else from worker/cuda is imported."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cuda", "idletimers.py")
+    if not os.path.exists(path):
+        raise SystemExit(f"ERROR the native worker needs {path} (idle unload per kind, shared with the CUDA "
+                         "worker); it is missing — restore it from git (git checkout -- worker/cuda/idletimers.py)")
+    spec = importlib.util.spec_from_file_location("whisper_worker_idletimers", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# The Mac worker loads worker/cuda/idletimers.py by path (not `import`): keep that file next to this one.
+idletimers = _load_idletimers()
+# MI: where the owner's idle timers are saved (`idle.json`). Outside the repo, so a re-clone keeps them.
+DATA_DIR = os.path.expanduser(os.environ.get("WORKER_DATA_DIR",
+                                             "~/Library/Application Support/Whisper ASR/worker"))
+# The kinds this worker does not have at all: their `/config` key is refused (contract: `not_on_this_worker`).
+IDLE_NOT_HERE = {"tts": "not_on_this_worker"}
+
+
+def _idle_env(env=None):
+    """The env `idletimers` reads, from this worker's own names: MODEL_IDLE_UNLOAD_MIN (the Mac's name, in .env)
+    or WHISPER_IDLE_UNLOAD_MIN for Whisper, TEXT_IDLE_UNLOAD_MIN for the text model (<= 0 there = never)."""
+    source = os.environ if env is None else env
+    return {"WHISPER_IDLE_UNLOAD_MIN": source.get("MODEL_IDLE_UNLOAD_MIN") or source.get("WHISPER_IDLE_UNLOAD_MIN")
+            or "",
+            "TEXT_IDLE_UNLOAD_MIN": source.get("TEXT_IDLE_UNLOAD_MIN") or ""}
+
+
+# Read at import, so a saved "never" or 60 min is in force from the first second (saved beats the env).
+IDLE = idletimers.IdleSettings(DATA_DIR, env=_idle_env()).load()
+# One `/config` at a time: validate -> save -> apply must not interleave with another request's.
+IDLE_CONFIG_LOCK = threading.Lock()
 
 # Test hook for the app's watchdog (never set for the default worker): the first /transcribe after start hangs,
 # once per marker file, so a supervised restart doesn't stall again.
@@ -105,6 +145,11 @@ log = logging.getLogger("worker")
 
 def _now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _iso(epoch):
+    """Epoch seconds -> `2026-10-31T10:00:00Z` (display only)."""
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def model_present(path=None):
@@ -267,13 +312,6 @@ class Downloader:
 DOWNLOADER = Downloader()
 
 
-def _parse_idle(value):
-    v = float(value)
-    if v < 0 or v > 24 * 60:
-        raise ValueError("idle_unload_min must be between 0 and 1440")
-    return v
-
-
 def _parse_text_n_ctx(value):
     """`TEXT_N_CTX` -> one of TEXT_N_CTX_OPTIONS, else the 16K default (never raises)."""
     try:
@@ -327,10 +365,15 @@ def text_max_reply_tokens(system, user, n_ctx=TEXT_N_CTX_DEFAULT):
 
 class ModelState:
     """Owns the model lifecycle. One request at a time (`busy` lock); up to MAX_LOADED models stay loaded
-    (least recently used is dropped first) and each one is unloaded after `idle_unload_min` idle minutes."""
+    (least recently used is dropped first) and each one is unloaded after `idle_unload_min` idle minutes.
+
+    MI: `idle_unload_min` is None for "never" (no idle timer; LRU still evicts). `floor_min` is Live's transient
+    keep-warm floor (never saved): while > 0 the timer in force is `max(floor, setting)`. Idle time counts from
+    the **end** of the last request (`_touch`)."""
 
     def __init__(self, idle_unload_min):
-        self.idle_unload_min = idle_unload_min
+        self.idle_unload_min = None if idle_unload_min is None else float(idle_unload_min)
+        self.floor_min = 0
         self.busy = threading.Lock()
         self.meta = threading.Lock()  # guards cache/used
         self.cache = OrderedDict()    # model id -> loaded model, least recently used first
@@ -464,13 +507,57 @@ class ModelState:
                 "top": [{"language": k, "probability": round(float(v), 4)} for k, v in top],
                 "model": model_id, "processing_sec": round(time.time() - t, 3)}
 
-    def maybe_idle_unload(self):
-        """Unload each model that has been idle for idle_unload_min (never while a request runs)."""
+    def effective_idle_min(self):
+        """The timer in force: None for "never", else `max(floor, setting)` while Live's floor is set."""
+        if self.idle_unload_min is None:
+            return None
+        return max(float(self.floor_min), self.idle_unload_min) if self.floor_min else self.idle_unload_min
+
+    def set_idle_minutes(self, minutes):
+        """Apply an already validated whisper setting (None = never). The idle clock is **not** reset."""
+        self.idle_unload_min = None if minutes is None else float(minutes)
+        log.info("whisper idle unload set to %s", "never" if minutes is None else f"{minutes:g} min")
+
+    def set_floor(self, minutes):
+        """Live's transient keep-warm floor (0 clears it). Never saved."""
+        self.floor_min = max(0, int(minutes))
+
+    def idle_state(self):
+        """The whisper kind's facts for `/health` -> `idle` (only `meta`, so it answers while a job runs).
+
+        Counted on the most recently used resident model. `vram_mb` is the MLX estimate the model rows publish
+        (weights + NEED_OVERHEAD_MB): unified memory has no per-model figure to read."""
         now = time.time()
         with self.meta:
-            due = [m for m in self.cache if now - self.used.get(m, now) >= self.idle_unload_min * 60]
+            ids = list(self.cache)
+            latest = max((self.used[m] for m in ids if m in self.used), default=None)
+        vram = 0
+        for mid in ids:
+            path = path_for(mid)
+            size = _dir_bytes(path) if model_present(path) else KNOWN_MODELS.get(mid, (None, None))[1]
+            vram += ((int(size) >> 20) + NEED_OVERHEAD_MB) if size else 0
+        return {"models": ids, "loaded": bool(ids), "vram_mb": vram if ids else None,
+                "idle_for_s": (now - latest) if latest is not None else None,
+                "last_used_at": _iso(latest) if latest is not None else None}
+
+    def maybe_idle_unload(self):
+        """Unload each model idle for the timer in force (never while a request runs; nothing for "never")."""
+        minutes = self.effective_idle_min()
+        if minutes is None:
+            return
+        now = time.time()
+        with self.meta:
+            due = [m for m in self.cache if now - self.used.get(m, now) >= minutes * 60]
         if due and self.busy.acquire(blocking=False):
             try:
+                # Re-check under `busy`: a request that finished between the first look and the acquire has a
+                # fresh `used` stamp and must not be unloaded.
+                minutes = self.effective_idle_min()
+                if minutes is None:
+                    return
+                now = time.time()
+                with self.meta:
+                    due = [m for m in self.cache if now - self.used.get(m, now) >= minutes * 60]
                 for m in due:
                     self.unload(f"idle {(now - self.used.get(m, now)) / 60:.1f} min", m)
             finally:
@@ -517,9 +604,9 @@ class ModelState:
             "active_mem_bytes": int(mx.get_active_memory()),
             "peak_mem_bytes": int(mx.get_peak_memory()),
             "total_mem_bytes": self.total_mem,
+            # legacy key: the whisper setting, null for "never" (an older app then stops pushing its value)
             "idle_unload_min": self.idle_unload_min,
-            "last_used_at": datetime.fromtimestamp(last, timezone.utc).isoformat(timespec="seconds")
-            .replace("+00:00", "Z") if last else None,
+            "last_used_at": _iso(last) if last else None,
             "uptime_sec": round(time.time() - self.started, 1),
             "pid": os.getpid(), "started_at": datetime.fromtimestamp(self.started, timezone.utc)
             .isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -532,6 +619,8 @@ class ModelState:
             # #44 C1: the same `text_model` block the CUDA worker publishes, with what a Mac can honestly
             # answer (unified memory is always `room` — owner decision 8). The app's Built-in card reads this.
             "text_model": text_model_block(),
+            # MI (#64n–p, additive): each kind's idle timer, whether it is saved, and the countdown
+            "idle": idle_block_safe(),
         }
 
 
@@ -550,7 +639,7 @@ class TextModelState:
     only — there is no mlx on Linux, so it is untested there."""
 
     def __init__(self, idle_unload_min, n_ctx=None):
-        self.idle_unload_min = idle_unload_min
+        self.idle_unload_min = None if idle_unload_min is None else float(idle_unload_min)   # None = never
         self.lock = threading.Lock()
         self.model = None
         self.tokenizer = None
@@ -598,16 +687,32 @@ class TextModelState:
         log.info("text model %s unloaded (%s), active=%d MB", TEXT_MODEL_ID, reason, mx.get_active_memory() >> 20)
         return True
 
+    def set_idle_minutes(self, minutes):
+        """Apply an already validated text setting (None = never). The idle clock is **not** reset."""
+        self.idle_unload_min = None if minutes is None else float(minutes)
+        log.info("text idle unload set to %s", "never" if minutes is None else f"{minutes:g} min")
+
+    def idle_state(self):
+        """The text kind's facts for `/health` -> `idle`. `busy` = a generation (or load) holds the lock."""
+        loaded, used = self.model is not None, self.used
+        vram = None
+        if loaded and text_model_present():
+            vram = _dir_bytes(TEXT_MODEL_PATH) >> 20      # the weights on disk: mlx-lm has no per-model figure
+        return {"loaded": loaded, "busy": self.lock.locked(), "models": [TEXT_MODEL_ID] if loaded else [],
+                "vram_mb": vram, "idle_for_s": (time.time() - used) if used is not None else None,
+                "last_used_at": _iso(used) if used is not None else None}
+
     def maybe_idle_unload(self):
-        if self.model is None or self.used is None:
+        minutes = self.idle_unload_min
+        if self.model is None or self.used is None or minutes is None:
             return False
-        if time.time() - self.used < self.idle_unload_min * 60:
+        if time.time() - self.used < minutes * 60:
             return False
         if not self.lock.acquire(blocking=False):
             return False
         try:
             if self.model is not None and self.used is not None and \
-                    time.time() - self.used >= self.idle_unload_min * 60:
+                    time.time() - self.used >= minutes * 60:
                 return self.unload(f"idle {(time.time() - self.used) / 60:.1f} min")
             return False
         finally:
@@ -625,7 +730,6 @@ class TextModelState:
                 prompt = self.tokenizer.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
                 t = time.time()
                 text = mlx_generate(self.model, self.tokenizer, prompt=prompt, max_tokens=max_tokens, verbose=False)
-                self.used = time.time()
                 self.error = None
             except HttpError:
                 raise
@@ -633,17 +737,28 @@ class TextModelState:
                 self.error = f"{type(e).__name__}: {e}"[:500]
                 log.exception("text model generation failed")
                 raise HttpError(500, self.error)
+            finally:
+                # The idle time counts from the end of the request (MI), a failed one too: a model loaded by a
+                # failed generation must still reach its idle unload.
+                if self.model is not None:
+                    self.used = time.time()
         return {"text": str(text), "model": TEXT_MODEL_ID, "sec": round(time.time() - t, 3)}
 
 
 TEXT_STATE = None  # set in main()
 
 
+def _text_idle_min():
+    """The text timer in force (None = never): the running state's, else the saved/default value."""
+    state = TEXT_STATE
+    return state.idle_unload_min if state is not None else IDLE.value("text")
+
+
 def text_model_info():
     state = TEXT_STATE
     present = text_model_present()
     return {"available": True, "installed": present, "model": TEXT_MODEL_ID, "path": TEXT_MODEL_PATH,
-            "loaded": bool(state and state.loaded), "idle_unload_min": TEXT_IDLE_UNLOAD_MIN,
+            "loaded": bool(state and state.loaded), "idle_unload_min": _text_idle_min(),
             "n_ctx": int(getattr(state, "n_ctx", None) or TEXT_N_CTX_DEFAULT),
             "size_bytes": _dir_bytes(TEXT_MODEL_PATH) if present else None,
             "runtime": "metal · mlx-lm", "error": getattr(state, "error", None)}
@@ -736,6 +851,47 @@ def text_model_block():
         "unload_default": False,
         "error": getattr(state, "error", None),
     }
+
+
+def idle_block():
+    """`/health` -> `idle` (MI, #64n–p), in the CUDA worker's shape: whisper and text rows from `idletimers`, and
+    `tts` as `not_on_this_worker` (no voice model on the Mac). Plain JSON only (`"never"`, ints, null)."""
+    st, text = STATE, TEXT_STATE
+    w = st.idle_state()
+    kinds = {"whisper": idletimers.kind_view(
+        supported=True, reason=None, minutes=st.idle_unload_min, default=IDLE.defaults["whisper"],
+        floor=st.floor_min, loaded=w["loaded"], busy=st.busy.locked(), models=w["models"], vram_mb=w["vram_mb"],
+        last_used_at=w["last_used_at"], idle_for_s=w["idle_for_s"], effective_min=st.effective_idle_min())}
+    runtime_ok = bool(text_runtime_caps()["installed"])
+    t = text.idle_state() if text is not None else {"loaded": False, "busy": False, "models": [], "vram_mb": None,
+                                                     "idle_for_s": None, "last_used_at": None}
+    minutes = _text_idle_min()
+    kinds["text"] = idletimers.kind_view(
+        supported=runtime_ok, reason=None if runtime_ok else "runtime_missing", minutes=minutes,
+        default=IDLE.defaults["text"], loaded=t["loaded"], busy=t["busy"], models=t["models"],
+        vram_mb=t["vram_mb"], last_used_at=t["last_used_at"], idle_for_s=t["idle_for_s"], effective_min=minutes)
+    kinds["tts"] = {"supported": False, "reason": IDLE_NOT_HERE["tts"]}
+    return {"version": idletimers.VERSION, "saved": IDLE.saved, "kinds": kinds}
+
+
+def idle_block_safe():
+    """`idle_block` for `/health`: the liveness probe never fails over an additive block. A failure is logged
+    with its traceback and the block reads null (the app then waits for it rather than pushing the legacy key)."""
+    try:
+        return idle_block()
+    except Exception:
+        log.exception("idle block failed; /health reports idle: null")
+        return None
+
+
+def apply_idle(changes, floor):
+    """Hand validated values to the runtimes. The idle clocks are not reset: a lower value applies at once."""
+    if "whisper" in changes:
+        STATE.set_idle_minutes(changes["whisper"])
+    if "text" in changes and TEXT_STATE is not None:
+        TEXT_STATE.set_idle_minutes(changes["text"])
+    if floor is not None:
+        STATE.set_floor(floor)
 
 
 class HttpError(Exception):
@@ -871,7 +1027,7 @@ class Handler(BaseHTTPRequestHandler):
                      "translated" if task == "translate" else "transcribed",
                      result["audio_sec"], result["processing_sec"],
                      result["audio_sec"] / max(result["processing_sec"], 1e-6), model_id)
-            if STATE.idle_unload_min == 0:
+            if STATE.effective_idle_min() == 0:      # legacy 0 = unload after every request (no Live floor)
                 STATE.unload("idle_unload_min=0")
             return 200, result
         finally:
@@ -940,8 +1096,6 @@ class Handler(BaseHTTPRequestHandler):
         out = TEXT_STATE.generate(system, user, max_tokens)
         log.info("text model answered %d chars in %.1fs (max_tokens=%d, n_ctx=%d)", len(out["text"]), out["sec"],
                  max_tokens, n_ctx)
-        if TEXT_IDLE_UNLOAD_MIN == 0:
-            TEXT_STATE.unload("idle_unload_min=0")
         return 200, out
 
     def _text_context(self):
@@ -1003,13 +1157,32 @@ class Handler(BaseHTTPRequestHandler):
         return 200, {"download": DOWNLOADER.cancel()}
 
     def _config(self):
+        """Idle unload per kind (MI, #64n–p; docs/API-CONTRACT.md -> "Idle unload per kind"), as the CUDA worker.
+
+        All or nothing: every key is validated first (400 `invalid_idle`), the persisted kinds are written to
+        `$WORKER_DATA_DIR/idle.json` (500 `idle_not_saved` when that fails), and only then is anything applied.
+        The legacy `{idle_unload_min}` is an alias of the whisper timer and keeps its 0 ("unload after every
+        request"). `tts_idle_unload_min` is refused: there is no voice model on this worker."""
+        raw = self._read_body()
         try:
-            body = json.loads(self._read_body() or b"{}")
-            STATE.idle_unload_min = _parse_idle(body["idle_unload_min"])
-        except (ValueError, KeyError, TypeError) as e:
-            raise HttpError(400, f"expected {{\"idle_unload_min\": number}}: {e}")
-        log.info("idle_unload_min set to %s", STATE.idle_unload_min)
-        return 200, STATE.health()
+            body = json.loads(raw) if raw.strip() else None
+        except ValueError:
+            body = None                      # not JSON: parse_config answers the contract's 400 for a non-object
+        with IDLE_CONFIG_LOCK:
+            try:
+                changes, floor, ignored = idletimers.parse_config(body, IDLE_NOT_HERE)
+            except idletimers.InvalidIdle as exc:
+                return 400, exc.payload()
+            if changes:
+                try:
+                    IDLE.save(changes)
+                except idletimers.NotSaved as exc:
+                    log.error("idle settings could not be saved to %s: %s", IDLE.path, exc)
+                    return 500, {"error": "idle_not_saved", "detail": str(exc)}
+            apply_idle(changes, floor)
+        log.info("idle config: %s%s", {k: idletimers.to_wire(v) for k, v in changes.items()},
+                 f" floor={floor}" if floor is not None else "")
+        return 200, {"ok": True, **STATE.health(), "ignored": ignored}
 
 
 def _idle_loop():
@@ -1033,15 +1206,15 @@ def main():
         log.warning("model not found: %s (jobs will fail until it exists)", MODEL_PATH)
     if not text_model_present():
         log.warning("built-in text model not found: %s (Clean up with Built-in will fail)", TEXT_MODEL_PATH)
-    STATE = ModelState(_parse_idle(os.environ.get("MODEL_IDLE_UNLOAD_MIN", "5")))
-    TEXT_STATE = TextModelState(TEXT_IDLE_UNLOAD_MIN)
+    STATE = ModelState(IDLE.value("whisper"))
+    TEXT_STATE = TextModelState(IDLE.value("text"))
     threading.Thread(target=_idle_loop, daemon=True, name="idle-unload").start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
-    log.info("worker on http://%s:%d device=%s model=%s models_root=%s (%s) idle_unload_min=%s text_model=%s "
-             "text_n_ctx=%s",
-             HOST, PORT, STATE.device, MODEL_PATH, MODELS_ROOT, MODELS_ROOT_KIND, STATE.idle_unload_min,
-             TEXT_MODEL_ID, TEXT_STATE.n_ctx)
+    log.info("worker on http://%s:%d device=%s model=%s models_root=%s (%s) text_model=%s text_n_ctx=%s",
+             HOST, PORT, STATE.device, MODEL_PATH, MODELS_ROOT, MODELS_ROOT_KIND, TEXT_MODEL_ID, TEXT_STATE.n_ctx)
+    log.info("idle unload: whisper=%s text=%s (saved=%s, %s)", idletimers.to_wire(IDLE.value("whisper")),
+             idletimers.to_wire(IDLE.value("text")), IDLE.saved, IDLE.path)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -3378,6 +3378,23 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### Owner, 1 Nov — P8.1 order and the Mac pause
+**P8.1 is built Linux-first:** LAPTOP-B builds each P8.1 item (shared app/API + the Linux GTK side) and writes its API
+into `docs/API-CONTRACT.md` with a "Mac task" note; **the Mac starts its Swift side only after the Linux side is done**
+and the owner says go. **The Mac session is paused after MI (Mac native worker half) until further notice.**
+
+### MI — Mac native worker half (1 Nov)
+`worker/worker.py` now implements "Idle unload per kind" (API-CONTRACT) with the CUDA worker's wire format (loads
+`worker/cuda/idletimers.py` by path): `POST /config` per-kind keys + `"never"`, the transient `whisper_floor_min`,
+legacy `idle_unload_min` alias, all-or-nothing `400 invalid_idle`, `tts_idle_unload_min` refused
+(`not_on_this_worker`), saved to `~/Library/Application Support/Whisper ASR/worker/idle.json` (`WORKER_DATA_DIR`),
+`500 idle_not_saved`; `/health` gains the `idle` block, so the console shows "This Mac" in `mode: "worker"`. Also: the
+text model's idle clock now starts after a failed generation too; the idle unload re-checks under the busy lock.
+Tests: `worker/test_worker_idle.py` (17 new); worker suite 81 OK (QA's tests included); app idle tests 161 passed
+in Docker; QA no bugs; review no criticals. **To go live:** `make worker-stop && make worker-start`. The app no longer pushes `model_idle_unload_min` to
+This Mac — it starts on 5 min (`.env`) until the owner picks a value. The console's text timer stays unavailable on
+this Mac (`runtime_missing`) while mlx-lm isn't in `~/whisper-env`.
+
 ### P8 Mac — owner-verified complete (1 Nov)
 Owner confirmed the console Dictation card (Ready · Right ⌥ hold-to-talk · ⌃⌥T → English · all three permissions ·
 launch at login · 0.1.0 running) and the menu/pill/Settings/permissions (#5). With dictation, translate, clean-up and

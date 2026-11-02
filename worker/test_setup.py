@@ -572,7 +572,7 @@ class ComposeTtsCompanionTests(unittest.TestCase):
         t = self.config("tts")["tts-paradee"]
         self.assertEqual(t["profiles"], ["tts"])
         self.assertNotIn("ports", t)
-        self.assertEqual((int(t["mem_limit"]), float(t["cpus"]), int(t["pids_limit"])), (1536 * 1024 * 1024, 4.0, 256))
+        self.assertEqual((int(t["mem_limit"]), float(t["cpus"]), int(t["pids_limit"])), (2560 * 1024 * 1024, 4.0, 256))
 
     def test_make_up_starts_it_after_the_app_and_never_fatally(self):
         with open(os.path.join(self.repo, "Makefile")) as f:

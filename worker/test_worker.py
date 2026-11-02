@@ -20,8 +20,11 @@ from http.server import ThreadingHTTPServer
 
 TMP = tempfile.mkdtemp(prefix="worker-test-")
 os.environ.update(MODELS_ROOT=TMP, WORKER_TOKEN="t" * 20, MODEL_ID="mlx-community/whisper-large-v3-turbo",
-                  WORKER_DOWNLOAD_ALLOWLIST="mlx-community/whisper-large-v3-turbo,tiny/test-repo")
+                  WORKER_DOWNLOAD_ALLOWLIST="mlx-community/whisper-large-v3-turbo,tiny/test-repo",
+                  WORKER_DATA_DIR=os.path.join(TMP, "worker-data"))     # MI idle.json: never the real folder
 os.environ.pop("MODEL_PATH", None)
+for _name in ("MODEL_IDLE_UNLOAD_MIN", "WHISPER_IDLE_UNLOAD_MIN", "TEXT_IDLE_UNLOAD_MIN"):
+    os.environ.pop(_name, None)   # the defaults under test are the code's (5 / 5), not this shell's .env
 sys.path.insert(0, os.path.dirname(__file__))
 
 
@@ -348,6 +351,14 @@ class FakeTextState:
         self.error = None
         self.n_ctx = int(n_ctx or 16384)
         self.unloaded_for = []
+        self.idle_unload_min = 5.0
+
+    def idle_state(self):
+        return {"loaded": self.loaded, "busy": False, "models": ["fake/text"] if self.loaded else [],
+                "vram_mb": None, "idle_for_s": None, "last_used_at": None}
+
+    def set_idle_minutes(self, minutes):
+        self.idle_unload_min = minutes
 
     def maybe_idle_unload(self):
         return False

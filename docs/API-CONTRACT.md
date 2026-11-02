@@ -661,6 +661,14 @@ A JSON object; every key is optional, but at least one known key must be present
   "nothing saved" (the worker still starts); one bad value falls back to that kind's default.
 - Defaults, in order: the saved file → the env (`WHISPER_IDLE_UNLOAD_MIN`, `TEXT_IDLE_UNLOAD_MIN`,
   `TTS_IDLE_UNLOAD_MIN`; for text/tts an env value ≤ 0 means `"never"`, as before) → the code defaults 5 / 5 / 30.
+- **Mac native worker (`worker/worker.py`, built 1 Nov):** the same keys, errors, `idle.json` format and `/health`
+  block — it loads `worker/cuda/idletimers.py` by path, so the two workers share one implementation. Differences:
+  the file is `$WORKER_DATA_DIR/idle.json` (default `~/Library/Application Support/Whisper ASR/worker/idle.json`);
+  the env names are `MODEL_IDLE_UNLOAD_MIN` (else `WHISPER_IDLE_UNLOAD_MIN`) and `TEXT_IDLE_UNLOAD_MIN`;
+  `TEXT_IDLE_UNLOAD_MIN` ≤ 0 now means `"never"` on the Mac too (it used to mean "unload after each generate");
+  there is no voice model, so `tts_idle_unload_min` is refused (`not_on_this_worker`) and the `tts` row is the short
+  form `{"supported": false, "reason": "not_on_this_worker"}`; `vram_mb` is an estimate (Whisper: weights + 300 MB;
+  text: weights on disk). The `text` row is `runtime_missing` while mlx-lm is not in `~/whisper-env`.
 
 #### Worker `GET /health` — new `idle` block (every other key unchanged)
 
