@@ -226,6 +226,29 @@ leftovers (L11, L13, banner, GTK css).
   idle rule; never mid-answer) — in the bug batch, **no mockup** (owner skipped it; frontend builds it directly, owner checks it live) · Q6 A (keep 5 s grace + one automatic retry on "Model is unloaded.") · Q7 A (QA may
   load qwen3.8-4b in the owner's LM Studio for the BUG-11 repro, then unload it).
 
+### BUG-13 — Linux: documents are not saved to `~/Downloads/whisper-asr` (owner, 2 Nov) — OPEN, for LAPTOP-B
+On the Mac every generated document lands in `~/Downloads/whisper-asr/<recording>_<id>/` (e.g. `Conversation-…-EN.html`
++ `.pdf`, `…-System-Requirements.html` + `.pdf`). **The owner wants the laptop to do the same.** The code is the same on
+both machines: `docker-compose.yml` mounts `${HOME}/Downloads/whisper-asr:/output` (`OUTPUT_DIR`, `HOST_OUTPUT_DIR`),
+and `docs_gen/service.py` `_publish_file` copies each file there. **A failed copy is silent:** it only logs
+`could not copy … to OUTPUT_DIR` and sets `host_path: ""`, and the document still opens in the console.
+Mac suspicion (not checked on the laptop):
+- If `~/Downloads/whisper-asr` didn't exist when the container started, Docker created it as **root**. The app runs as
+  uid 1000 (`app/Dockerfile`), so writes fail. Docker Desktop on the Mac hides ownership, which is why the Mac works.
+- Or the laptop user's uid isn't 1000.
+- Or the app on :8010 runs from another compose or folder without that mount.
+Investigate first:
+- `docker logs <app> | grep 'could not copy'`
+- `ls -ld ~/Downloads/whisper-asr` and `id -u`
+- `docker inspect <app>` mounts
+- whether the job's `docs_files` have an empty `host_path`
+Then fix:
+- the folder is owned by the user and `make init` creates it;
+- if the uid differs, run the app as the host user's uid (or similar), never `chmod 777`;
+- a failed copy is shown to the user, not only logged.
+Then: QA with one real document, which must appear in `~/Downloads/whisper-asr/<folder>/` on the laptop; code-reviewer;
+redeploy; the owner checks.
+
 ### BUG-12 — Linux console offers "This Mac (same machine)" (owner screenshot, 31 Oct) — **FIXED 1 Nov (bug batch)**
 GPU sharing → "Share memory with" lists **"This Mac (same machine)"** on the Linux laptop. The app always creates the
 builtin native worker named "This Mac" (`workers.BUILTIN_NAME`), even on Linux, where it is offline (`device: null`);
