@@ -3386,6 +3386,8 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 into `docs/API-CONTRACT.md` with a "Mac task" note; **the Mac starts its Swift side only after the Linux side is done**
 and the owner says go. **The Mac session is paused after MI (Mac native worker half) until further notice.**
 
+### MI on the Mac — **owner-tested 2 Nov: "done tested"** (This Mac shows per-model timers; Whisper unloads on time)
+
 ### MI — Mac native worker half (1 Nov)
 `worker/worker.py` now implements "Idle unload per kind" (API-CONTRACT) with the CUDA worker's wire format (loads
 `worker/cuda/idletimers.py` by path): `POST /config` per-kind keys + `"never"`, the transient `whisper_floor_min`,
