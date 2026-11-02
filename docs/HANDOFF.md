@@ -256,6 +256,19 @@ Owner note (31 Oct): the **desktop holds ~250 MB** of the card permanently — m
 nothing loaded, 7,648 MiB free (host processes are invisible in containers). ~540 MiB of "8 GB" is never ours; BUG-11
 missed by 155 MB, so planning must use measured free memory or an explicit reserve.
 
+
+**Owner, 2 Nov — cause confirmed + what closes it (for LAPTOP-B):** the 31 Oct failure was a `llama-server` that kept
+its VRAM after its model was "unloaded" (killing it freed the card). The worker now kills untracked **TTS**
+`llama-server` orphans and counts them in /health, the proxy stops the speech child before a chat, and LFM3 is retired
+(Supertonic is CPU) — so the voice case is covered. **Still to do to close BUG-11:**
+1. **Orphan sweep for the L13 text `llama-server` too** (today `orphan_pids` only matches the TTS child's port): any
+   untracked text child is reported in /health and SIGKILLed before a load that needs the room. Test like
+   `test_tts_orphans.py`.
+2. **Plan with real free memory + a fixed desktop reserve:** the owner's desktop holds **~250 MB of VRAM permanently**
+   (measured 241 MiB with nothing loaded; invisible inside containers). GPU-sharing decisions must use the freshly
+   measured free figure and keep a reserve of at least 300 MB (configurable), and when still short after freeing,
+   free the next idle model and retry once instead of failing. Repro test: free = need − 155 MB → no 500.
+
 ### Progress checklist page — new link (LAPTOP-B, 31 Oct)
 The checklist artifact is now **https://claude.ai/artifact/JSieEJy3U8Fj3k7MorzKfb** (owner: "publish new page"; the
 earlier page was not reachable from the laptop account). Republish to this URL after every stage.
