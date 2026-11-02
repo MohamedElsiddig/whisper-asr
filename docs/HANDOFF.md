@@ -243,7 +243,10 @@ Investigate first:
 - `docker inspect <app>` mounts
 - whether the job's `docs_files` have an empty `host_path`
 Then fix:
-- the folder is owned by the user and `make init` creates it;
+- **Owner, 2 Nov:** on Linux, `~/Downloads/whisper-asr`, every subfolder and every file must be **owned by the current
+  logged-in user**, so they can open, move and delete them in the file manager without sudo. Never root-owned.
+  Repair what is already there with a one-time `chown` to the user, and confirm it with `ls -ln`;
+- `make init` creates the folder;
 - if the uid differs, run the app as the host user's uid (or similar), never `chmod 777`;
 - a failed copy is shown to the user, not only logged.
 Then: QA with one real document, which must appear in `~/Downloads/whisper-asr/<folder>/` on the laptop; code-reviewer;
