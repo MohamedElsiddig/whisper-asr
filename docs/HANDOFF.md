@@ -187,6 +187,9 @@ a generic Whisper unload error reads "busy or claimed"; `_warm` may wait up to 3
 ### Parallel plan (owner, 31 Oct): after the bug batch passes QA, **Supertonic and Parakeet (P11) run side by side**
 (separate LOCKs; edits to `wyoming_listeners.py` and the HA screens in `web/` go one at a time).
 
+### Sudanese Arabic accent — future note (owner, 2 Nov)
+Owner asked whether Arabic can get a Sudanese accent; parked as a note, no work now. Two sides to research later (read-only first, no weight downloads or paid calls without the owner's OK): **speaking** — Supertonic speaks MSA with no accent setting; options are an open Sudanese/near-dialect TTS model, a voice-cloning model fed a Sudanese speaker's sample (voice + some accent, not dialect words), or fine-tuning on Sudanese recordings; **transcribing** — Whisper already handles Sudanese Arabic but less accurately than MSA; options are vocabulary terms (built), a dialect-fine-tuned Whisper if a good one exists, and measuring the gap on the owner's own Sudanese recordings. When picked up: architect research → plain A/B/C options with sizes/VRAM, blind test like the Arabic TTS one.
+
 ### L11 — parked as a future note (owner, 1 Nov)
 Owner: "everything is working in Home Assistant" (STT Assist EN on Parakeet, Assist AR on Whisper, Speak EN Paradee,
 Speak AR Supertonic — tested by hand 1 Nov). The HA cut-over part of L11 is done. **Future:** build `qa/wyoming_e2e.py`
