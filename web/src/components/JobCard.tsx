@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, urls } from "../api/client";
 import { loadDetail, removeJob, upsertJob, useStore } from "../api/store";
-import type { Job, JobDetail, Segment } from "../api/types";
+import type { Job, JobDetail } from "../api/types";
 import { audioDeletedNote, jobLanguage, langLabel, fmtAudio, fmtChip, fmtClock, fmtLeft, fmtProgressBytes, fmtSec, plural, relTime } from "../lib/format";
 import { healthView } from "../lib/health";
 import { fetchPct, linkSite } from "../lib/link";
@@ -10,6 +10,7 @@ import { jumpQuery } from "../lib/search";
 import { cancelUpload, dismissUpload, type UploadState } from "../lib/upload";
 import { useNow } from "../lib/useNow";
 import { useCleanup } from "./Cleanup";
+import { hiddenToggleWord, HiddenLinesToggle, useHiddenLines, type HiddenLinesApi } from "./HiddenLines";
 import { ExportBar, PortalMenu, UploadAnother, useProviderMenu, type NewAction } from "./ExportBar";
 import { canRerun, rerunLabel, rerunOrder, type RerunLang } from "../lib/rerun";
 import { Icon } from "./Icons";
@@ -533,42 +534,10 @@ function EndedCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => vo
 }
 
 /**
- * Change 27b: a job whose mic had no real speech says so, with "Hidden lines: N (show)".
- * Show fetches the job once with include_filtered=1 and mixes the hidden You lines back in (dimmed, tagged).
+ * Change 27b: a job whose mic had no real speech says so, with "Hidden lines: N (show)". It shares the card's
+ * one useHiddenLines (HiddenLines.tsx) with the toolbar control: one fetch, one on/off state.
  */
-function useHiddenLines(job: JobDetail) {
-  const [show, setShow] = useState(false);
-  const [all, setAll] = useState<Segment[] | null>(null);
-  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
-  useEffect(() => {
-    setShow(false);
-    setAll(null);
-    setState("idle");
-  }, [job.id, job.finished_at]);
-  const toggle = async () => {
-    if (show) return setShow(false);
-    if (!all) {
-      setState("loading");
-      try {
-        const d = await api.job(job.id, true);
-        setAll(d.segments ?? []);
-        setState("idle");
-      } catch {
-        setState("error");
-        return;
-      }
-    }
-    setShow(true);
-  };
-  const merged = useMemo(() => {
-    if (!show || !all) return null;
-    const hidden = all.filter((x) => x.filtered && x.speaker === "you");
-    return [...(job.segments ?? []), ...hidden].sort((a, b) => a.start - b.start || a.idx - b.idx);
-  }, [show, all, job.segments]);
-  return { show, toggle, state, merged };
-}
-
-function NoMicNotice({ job, h }: { job: Job; h: ReturnType<typeof useHiddenLines> }) {
+function NoMicNotice({ job, h }: { job: Job; h: HiddenLinesApi }) {
   const n = job.hidden_count?.you ?? null;
   return (
     <>
@@ -577,7 +546,7 @@ function NoMicNotice({ job, h }: { job: Job; h: ReturnType<typeof useHiddenLines
       {n != null && <span className="hl">· Hidden lines: {n}</span>}{" "}
       {(n == null || n > 0) && (
         <button type="button" className="lnk" aria-expanded={h.show} disabled={h.state === "loading"} onClick={() => void h.toggle()}>
-          {h.state === "loading" ? "(loading…)" : h.state === "error" ? "(couldn't load · try again)" : h.show ? "(hide)" : n == null ? "(show hidden lines)" : "(show)"}
+          {hiddenToggleWord(h, n)}
         </button>
       )}
     </>
@@ -605,7 +574,8 @@ function DoneCard({
   const audioRef = useRef<HTMLAudioElement>(null);
   const hidden = useHiddenLines(job);
   const nomic = job.mic_note === "no_speech";
-  const segs = (nomic && hidden.merged) || job.segments || [];
+  // Hidden lines (every transcript): shown, they are mixed back in by time — the original view only.
+  const segs = hidden.merged || job.segments || [];
   // Change 38: the clean-up switch picks the copy on screen; the original stays untouched beside it.
   const cl = useCleanup(job);
   const shown = cl.mode === "cleaned" && cl.cleaned ? cl.cleaned : segs;
@@ -666,6 +636,9 @@ function DoneCard({
     if (!editable || !Object.keys(edit.edits).length) return shown;
     return shown.map((s) => (s.idx in edit.edits ? { ...s, text: edit.edits[s.idx] } : s));
   }, [shown, editable, edit.edits]);
+  // Copy takes the transcript as kept: hidden lines on screen are a view, never part of the copy
+  // (downloads are built by the server, which leaves them out too).
+  const copySegs = useMemo(() => (hidden.merged ? editedSegs.filter((s) => !s.filtered) : editedSegs), [editedSegs, hidden.merged]);
   // The paragraph filter ("Show only marked moments") is a view, not a copy: keep it out of ExportBar.
   const viewSegs = useMemo(() => (marksOnly && marks.length ? markedOnly(editedSegs, marks) : editedSegs), [editedSegs, marks, marksOnly]);
   /** Change 39 (answer A): a Full-text pencil switches to Timestamps and opens that line's editor there. */
@@ -695,7 +668,7 @@ function DoneCard({
         </div>
       )}
       {/* Change 15/18: sticky grouped toolbar (View · Text · Transcript · Documents) + documents, then player, transcript, stats */}
-      <ExportBar job={job} view={segs.length > 0 ? view : null} onView={setView} marksOnly={marksOnly} onMarksOnly={setMarksOnly} onMark={jumpTo} cleanup={cl} segments={editedSegs} />
+      <ExportBar job={job} view={segs.length > 0 ? view : null} onView={setView} marksOnly={marksOnly} onMarksOnly={setMarksOnly} onMark={jumpTo} cleanup={cl} segments={copySegs} hidden={<HiddenLinesToggle h={hidden} cleaned={cl.mode === "cleaned"} />} />
       {job.audio_available ? (
         <>
           <audio ref={audioRef} src={urls.audio(job.id)} preload="metadata" />

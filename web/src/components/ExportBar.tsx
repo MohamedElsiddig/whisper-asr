@@ -477,7 +477,7 @@ export function CleanupRisk({ text }: { text: string | null }) {
   );
 }
 
-export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, onMark, cleanup, segments: shown }: { job: JobDetail; view: TranscriptView | null; onView: (v: TranscriptView) => void; marksOnly?: boolean; onMarksOnly?: (v: boolean) => void; onMark?: (t: number) => void; cleanup?: CleanupController; segments?: Segment[] }) {
+export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, onMark, cleanup, segments: shown, hidden }: { job: JobDetail; view: TranscriptView | null; onView: (v: TranscriptView) => void; marksOnly?: boolean; onMarksOnly?: (v: boolean) => void; onMark?: (t: number) => void; cleanup?: CleanupController; segments?: Segment[]; hidden?: ReactNode }) {
   const marks = job.marks ?? [];
   const [localErr, setLocalErr] = useState<string | null>(null);
   const [posting, setPosting] = useState(false);
@@ -557,6 +557,8 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
               <span className="tsep" aria-hidden="true" />
             </>
           )}
+          {/* Hidden lines (owner, 2 Nov): a view of the original, so it sits after View. It brings its own separator. */}
+          {hidden}
           {/* Change 38 (approved): the Text group between View and Transcript */}
           {cleanup && (
             <>

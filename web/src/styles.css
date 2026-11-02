@@ -1618,11 +1618,20 @@ table.dt td.muted { color: var(--muted); }
 .nomic .hl { color: var(--muted); }
 .nomic .lnk, .nomicp .lnk { border: 0; background: none; color: var(--primary); font-weight: 600; cursor: pointer; padding: 0; font-size: 12.5px; font-family: inherit; }
 .nomic .lnk:focus-visible, .nomicp .lnk:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 3px; }
-.segs li.hid { opacity: .55; }
+/* Hidden lines on every transcript (owner, 2 Nov): the same quiet link in the toolbar, after View */
+.acts.tb .hidl { font-size: 12.5px; }
+.acts.tb .hidl .hl { color: var(--muted); font-weight: 500; }
+.acts.tb .hidl .lnk { display: inline-flex; align-items: center; gap: 4px; min-height: 31px; border: 0; background: none; color: var(--primary); font-weight: 600; cursor: pointer; padding: 0 2px; font-size: inherit; font-family: inherit; white-space: nowrap; }
+@media (hover: hover) { .acts.tb .hidl .lnk:hover .hl { color: var(--text-2); } }
+.acts.tb .hidl .lnk:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 3px; }
+.acts.tb .hidl .lnk[aria-busy=true] { cursor: progress; }
+/* Hidden lines are dimmed by colour, not opacity, so the reason tag keeps ≥4.5:1 (opacity would take it to ~2.3:1) */
+.segs li.hid > .ts, .segs li.hid > .spk { opacity: .55; }
+.segs li.hid p { color: var(--faint); }
 .htag { font: 600 10px var(--sans); text-transform: uppercase; letter-spacing: .05em; color: var(--faint); border: 1px dashed var(--border-strong); border-radius: 4px; padding: 0 5px; margin-inline-start: 8px; white-space: nowrap; vertical-align: 2px; }
 .ftext .nomicp { direction: ltr; text-align: left; font-size: 12.5px; line-height: 1.6; color: var(--text-2); border: 1px dashed var(--border-strong); border-radius: var(--r-ctl); padding: 8px 10px; margin: 6px 0 10px; }
 .ftext .nomicp .spk { margin: 0 8px 0 0; }
-.ftext .fs.hid { opacity: .55; }
+.ftext .fs.hid { color: var(--faint); }
 .nomicw { margin: 8px 13px 0; }
 .nomicw .ftext { margin: 0; max-height: none; padding: 0; }
 .nomicw > .nomic { margin: 0; }
@@ -3782,6 +3791,9 @@ table.dt td.muted { color: var(--muted); }
   .top .iconbtn { width: 44px; height: 44px; }
   .top .iconbtn svg.i { width: 18px; height: 18px; }
   .top .unl { height: 40px; padding: 0 12px; }
+
+  /* Transcript toolbar: the quiet "Hidden lines: N (show)" link (31 px on a desktop) gets the toolbar's 40 px. */
+  .acts.tb .hidl .lnk { min-height: 40px; }
 
   /* History: the language chips (34 px at 390) and the "Include filtered lines" row (30 px). */
   #p-history .sfilt .seg button { height: 40px; }

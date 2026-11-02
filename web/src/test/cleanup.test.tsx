@@ -98,6 +98,7 @@ const base = {
   language_source: "detected",
   audio_available: false,
   segment_count: 2,
+  filtered_count: 0, // as the backend sends it for every job (no Hidden lines control)
   created_at: new Date().toISOString(),
   finished_at: new Date().toISOString(),
   processing_sec: 5,

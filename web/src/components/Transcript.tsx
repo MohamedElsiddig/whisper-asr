@@ -84,9 +84,30 @@ export function markedOnly(segments: Segment[], marks: FlagMark[]): Segment[] {
   return segments.filter((s) => marks.some((m) => s.end >= m.t - 15 && s.start <= m.t + 15));
 }
 
+/** Change 27b: why a hidden (filtered) line was hidden, in short plain words (fillers.py's reasons). */
+export function hiddenReason(reason: Segment["filter_reason"]): string {
+  switch (reason) {
+    case "filler":
+      return "filler";
+    case "silent":
+      return "silence";
+    case "call_long_span":
+      return "stretched"; // a few words spread over 20 s or more — Whisper guessing over a quiet stretch
+    default:
+      return "not speech";
+  }
+}
+const REASON_TITLE: Record<string, string> = {
+  filler: "Hidden: a filler Whisper often invents (\u201cThank you.\u201d, \u201cBye.\u201d)",
+  silent: "Hidden: this channel was silent here",
+  call_long_span: "Hidden: a few words spread over 20 seconds or more",
+};
 /** Change 27b: the tag on a hidden (filtered) line that "show" reveals. */
 export function hiddenTag(reason: Segment["filter_reason"]): string {
-  return reason === "filler" ? "hidden · filler" : "hidden · not speech";
+  return `hidden · ${hiddenReason(reason)}`;
+}
+function HiddenTag({ reason }: { reason: Segment["filter_reason"] }) {
+  return <span className="htag" title={(reason && REASON_TITLE[reason]) || "Hidden from the transcript"}>{hiddenTag(reason)}</span>;
 }
 
 interface ViewProps {
@@ -209,10 +230,10 @@ function SegRow({ s, on, canSeek, onSeek, mref, two, jump, diff, changed, editab
       ) : (
         <p dir={textDir(text)}>
           {diff ? <MarkedWords tokens={diff} /> : text.trim()}
-          {s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}
+          {s.filtered && <HiddenTag reason={s.filter_reason} />}
         </p>
       )}
-      {editable && !editing && editor && editor.idx == null && (
+      {editable && !s.filtered && !editing && editor && editor.idx == null && (
         <Pencil label="Edit this line" register={(el) => editor.registerPencil(s.idx, el)} onClick={() => editor.open(s.idx, text)} />
       )}
       {saved && editor && <SavedBar start={s.start} error={saved.error} onUndo={() => editor.undo(s.idx)} />}
@@ -411,9 +432,9 @@ function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMar
             title={canSeek ? `Play from ${fmtChip(s.start)}` : fmtChip(s.start)}
             onClick={canSeek ? () => onSeek?.(s.start) : undefined}
           >
-            {d ? <MarkedWords tokens={d} /> : s.text.trim()}{s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}
+            {d ? <MarkedWords tokens={d} /> : s.text.trim()}{s.filtered && <HiddenTag reason={s.filter_reason} />}
             {/* Change 39 (answer A): the pencil hands the line to Timestamps — one editor, one set of states. */}
-            {editable && onEditSentence && <Pencil label="Edit this sentence" className="fsed" onClick={() => onEditSentence(s.idx)} />}{" "}
+            {editable && !s.filtered && onEditSentence && <Pencil label="Edit this sentence" className="fsed" onClick={() => onEditSentence(s.idx)} />}{" "}
             {marks
               ?.filter((m) => m.t >= (i === 0 ? -Infinity : s.start) && m.t < (segments[i + 1]?.start ?? Infinity))
               .map((m) => (

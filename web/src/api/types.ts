@@ -211,7 +211,9 @@ export interface Job {
   model?: string | null;
   /** Change 27b: a 2-channel job whose mic (You) side had no real speech. */
   mic_note?: "no_speech" | null;
-  /** Change 27b: kept-out (filtered) lines per speaker; shown as "Hidden lines: N". */
+  /** Every job: lines kept out of the transcript (fillers, silence, stretched spans); "Hidden lines: N". */
+  filtered_count?: number;
+  /** Change 27b: kept-out (filtered) lines per speaker (2-channel jobs only; null otherwise). */
   hidden_count?: { you: number; others: number } | null;
   /**
    * P3.8 · S4 (change 36): a job fetched from a link. `source_url` is the link the owner pasted; the

@@ -146,7 +146,7 @@ Spacing: 4-pt base. Main padding 14 / 22 / 16 px. Grid gap 14 px. Card header 44
        - linux: Linux · NVIDIA RTX 4070 · Docker GPU ✓ + "Start GPU worker (Docker, CUDA)".
    - **Microphone row** (first in the options panel): a button-select "🎙 MacBook Pro Microphone (default) ▾". It opens a listbox (AirPods Pro, USB Headset) with ✓ and a small live level per device, and the footer "Matches your system input by default · remembered". The choice is stored in localStorage, and the name shows next to You (call recorder) and in the mic recorder header.
    - **Quiet mic** (`state=recording&src=call&quiet=1`): the You track goes flat, reads "−58 dB · very quiet" and gets an amber border. Under it: "Your microphone is very quiet — is the right mic selected?" + "Change microphone", which opens the same picker. The global bar gets an amber "Mic very quiet · Change" chip.
-   - **No speech on mic** (`nomic=1`, 2-channel done job): the meta ends "· No speech detected on your mic" (amber). Timestamps start with a dashed row "[You] No speech detected on your mic · Hidden lines: 22 (show)"; show reveals the dimmed hidden You lines tagged "hidden · filler / not speech". Full text starts with the same notice, followed by the Others paragraph.
+   - **No speech on mic** (`nomic=1`, 2-channel done job): the meta ends "· No speech detected on your mic" (amber). Timestamps start with a dashed row "[You] No speech detected on your mic · Hidden lines: 22 (show)"; show reveals the dimmed hidden You lines tagged "hidden · filler / silence / stretched" (owner, 2 Nov: every transcript has the toolbar's `Hidden lines: N (show)`, which shows hidden lines of any speaker). Full text starts with the same notice, followed by the Others paragraph.
 
 ## States & copy
 

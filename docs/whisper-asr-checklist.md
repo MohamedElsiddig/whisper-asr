@@ -80,7 +80,7 @@ Order (owner, 23 Oct, extended 27 Oct): P3.8 Vocabulary, quiet speech, search, i
 | Use the same app on my RTX 4070 laptop | ✅ P7 done (you tested 23 Oct) — app on :8010/LAN, worker from `worker/cuda`, Turbo + Large-v3, Live/final/Compare parity, VRAM, password, model-switch fix |
 | Recording must not stop or be lost when I switch to another page (bug found 22 Oct) | ✅ |
 | Remove fake "Thank you." lines on my side of call recordings | ✅ |
-| Show the hidden (filtered) lines in the app when I want to see them | 🟡 Partly — a call whose mic had no real speech shows `Hidden lines: N (show)` and mixes them back in, tagged (change 27b, P3.7), and Search has `Include filtered lines` (P3.8 S3); a show/hide switch on every transcript still needs a small design |
+| Show the hidden (filtered) lines in the app when I want to see them | 🟡 Partly — a call whose mic had no real speech shows `Hidden lines: N (show)` and mixes them back in, tagged (change 27b, P3.7), and Search has `Include filtered lines` (P3.8 S3); **built 2 Nov:** every finished transcript now has `Hidden lines: N (show)` in its toolbar (lines mixed back in by time, dimmed, tagged filler / silence / stretched; Copy and downloads still leave them out; owner waived the mockup) — awaiting your test |
 | See the transcript live while recording, with an option to switch live transcription on or off | ✅ |
 | Mark important moments during a meeting (Mark button or M key) and see them in the transcript and documents | ✅ |
 | Option to transcribe with Groq or OpenAI instead of the Mac | ⬜ P6 |

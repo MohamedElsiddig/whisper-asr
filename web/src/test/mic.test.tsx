@@ -217,7 +217,7 @@ describe("no speech on the mic (27b)", () => {
     await waitFor(() => expect(spy).toHaveBeenCalledWith("jn", true));
     await waitFor(() => expect(container.querySelectorAll("li.hid")).toHaveLength(2));
     expect(screen.getByText("hidden · filler")).toBeInTheDocument();
-    expect(screen.getByText("hidden · not speech")).toBeInTheDocument();
+    expect(screen.getByText("hidden · silence")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "(hide)" }));
     expect(container.querySelectorAll("li.hid")).toHaveLength(0);
     // Full text starts with the same notice
