@@ -3013,20 +3013,43 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
-**For LAPTOP-B — progress pages, owner 6 Nov:**
-- **The before/after table is now the main progress page.** Use the `before-after-table` skill, which the owner has
-  installed globally on the laptop.
-  - Source: `docs/whisper-asr-before-after.md`.
-  - After every stage you land, update its rows: status, the "After (now)" cell, the eyebrow date and the summary
-    paragraph.
-  - Rebuild with `python3 -I ~/.claude/skills/before-after-table/scripts/build_before_after.py --md
-    docs/whisper-asr-before-after.md --html docs/whisper-asr-before-after.html`, then commit and push both files.
-  - Republish to https://claude.ai/artifact/QQHoo5ASMQdKKPC17HzDy3 if your account can reach it. Otherwise the Mac
-    republishes after it pulls; never create a new URL.
-  - Statuses: only the legend's seven. Mark "Done & tested" only when the owner's test is recorded.
-- **The checklist is now only the record of the owner's original requests.** Update `docs/whisper-asr-checklist.md`
-  only when a requested item changes status (a phase lands, the owner tests) or the plan order changes.
-  - Its artifact is https://claude.ai/artifact/JSieEJy3U8Fj3k7MorzKfb (CLAUDE.md now points there).
+**For LAPTOP-B — ONE tracker page replaces the checklist (owner, 6 Nov, later; supersedes the earlier split):**
+- **There is now a single tracker for the owner:** `docs/whisper-asr-before-after.md` → `.html`, published at the ONE fixed
+  link https://claude.ai/artifact/QQHoo5ASMQdKKPC17HzDy3. Use the `before-after-table` skill, which is installed globally on
+  the laptop.
+- **The checklist is retired.** `docs/whisper-asr-checklist.md` stays as an archive only; never edit it again. Its old link
+  (JSieEJy3…) is republished as a short "this has moved" note.
+- **Sections, in this order:**
+  1. `# Whisper ASR tracker` + `<!-- eyebrow: For the owner · status <date> -->`
+  2. **Now**: Just finished · Waiting for the owner's test · Being built · Next
+  3. **Status legend** `| Status | Meaning | Rows |`: Done & tested · Done (live) · Built – awaiting owner test ·
+     In progress · Designed – not built · Planned · Dropped
+  4. **Phase plan** `| Phase | What it delivers | Dates | Phase status |`: ✅ tested · 🟡 built, awaiting test ·
+     🔵 in progress · ⬜ planned · ✖ dropped
+  5. **Area tables** `## N. <Area>` with `| Area | Before | After (now) | Requirement / decision ref | Status |`
+  6. **Requirements coverage**: a `Score: X done · Y partly · Z not yet` line, then
+     `| Ref | What was asked | Covered by | Coverage |` listing EVERY item the owner asked for, marked ✅ / 🟡 / ⬜, each
+     with where it is answered (area › row, or "not yet: <phase>")
+  7. **Not yet / planned** and **Dropped by decision**
+  8. **Open items**
+  The builder counts only tables whose last column is exactly `Status`, so the phase plan and coverage tables end with a
+  differently named column.
+- **Accuracy:**
+  - "Before" only from evidence, otherwise "—".
+  - "tested" only when the owner tested it. Built or reviewed by agents does not count.
+  - A row that mixes tested and untested parts keeps the untested status.
+  - The area tables, phase plan, Now and coverage must agree with each other.
+  - Every decision is recorded with its reference.
+  - "Dropped" (not "on hold") once the owner has decided.
+- **Keep it current without being asked:** after every build, review, test or decision you land:
+  1. Update Now, the phase plan, the rows and the coverage, and bump the eyebrow date.
+  2. Rebuild with `python3 -I ~/.claude/skills/before-after-table/scripts/build_before_after.py --md
+     docs/whisper-asr-before-after.md --html docs/whisper-asr-before-after.html`.
+  3. Commit both files and push.
+  4. Republish to the same link if your account can reach it. Otherwise the Mac republishes after it pulls; never
+     create a new link.
+  5. Give the owner the new counts in one line.
+- **One writer at a time:** post a `LOCK tracker — <machine>` line here while editing the .md, and pull first.
 **LOCK (Mac, 6 Nov): P6 Cloud transcription (Groq + OpenAI).** Owner, 6 Nov: *"do P6 first"*. P6 moves from LAPTOP-B
 to the Mac and goes ahead of P8.1 → P4 → P9 → P5 on the Mac. Shape: a separate module (`app/src/whisper_app/cloud_stt.py`)
 that plugs into the existing `openai_compatible` worker kind and the provider key store. Changes to shared files are
@@ -3037,7 +3060,10 @@ Laptop part: one check on the Linux console after the Mac pushes.
 **LOCK (Mac, 6 Nov) — P6-2/P6-3 in progress:** `app/src/whisper_app/{workers,workers_api,utterance,runner,services,api,live,
 wyoming_listeners,mcp_tools,db}.py` (small guarded "cloud" branches only) + `cloud_stt.py`, `chunking.py` (`quiet_cuts`).
 **LOCK (Mac, 6 Nov) — P11 S1b Parakeet on the Mac:** `worker/worker.py`, `worker/setup.sh`, `worker/test_*.py`, `Makefile`
-(one `setup-parakeet` target). No app/, web/ or worker/cuda/ change.
+(one `setup-parakeet` target). **Correction, 6 Nov (QA found it):** the app also needs one small change, because
+`app/src/whisper_app/models.py` `supports()`/`worker_id_for()` still exclude a native worker's Parakeet. That means
+`models.py` plus `app/tests/test_parakeet_routing.py` and `test_wyoming_parakeet.py`. There is still no web/ or
+worker/cuda/ change.
 **LOCK (LAPTOP-B, 2 Nov):** **#66** S5 proxy card UI (`web/src/components/LmProxy.tsx`, `web/src/lib/lmproxy.ts`) in QA; then S6 laptop L7 re-run.
 **Done 2 Nov (LAPTOP-B): #66 backend S1–S4b** — `lm_proxy.py` serves LM Studio's own API: `/api/v1/chat` (native SSE untouched), `/api/v0/chat/completions` + `/api/v0/completions`, `/v1/embeddings` + `/api/v0/embeddings` (caller's model kept under the pin, Q2; embedding VRAM = size ×1.10), stored responses read + cancel (delete blocked, 66d=A), every GET under `/api/v0|v1/` (66e=A), download behind Manage models, `routes.table` (19 rows) in `GET /api/lm-proxy`, GPU handover + take-back before a caller-issued load (Q3). MCP strip on native chat (Q1): `integrations[]` entries with MCP types, `mcp/` ids/values (≤1 level) or `server_url`/`server_label`/`url`, plus the chat `tools[]` strip; non-MCP plugins pass. Body-less cancel now sends `content-type: application/json` (real LM Studio 415'd without it). Gates: app 3246 passed / 1 known MCP fail; QA fake stack all PASS (twice); real LM Studio check (throwaway :8012, saved token read at runtime, never printed): all routes as expected; this LM Studio build doesn't implement GET/cancel of stored responses (answers 200 with its own error body). Review: no Criticals; W1–W3 fixed, re-review clean. Note: the real-LM-Studio check left `home-3b-v3` + the nomic embedding model loaded on the owner's LM Studio.
 **Done 2 Nov (LAPTOP-B):** show hidden lines on every transcript (owner waived the mockup) — `web/src/components/HiddenLines.tsx` shared hook (request token against stale fetches, resets on `filtered_count`), toolbar `Hidden lines: N (show)` after View, reason tags filler/silence/stretched, no pencils on hidden rows, Copy/downloads exclude them, cleaned view says "Original only"; colour-dimmed rows keep the tag ≥4.5:1. QA on a throwaway :8013 with seeded jobs: all PASS; web 1469; review clean after W1–W3. Owner, 2 Nov: "mark it as complete" → checklist ✅.
