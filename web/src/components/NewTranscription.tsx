@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "../api/store";
 import type { Lang, ModelKey } from "../api/types";
@@ -11,7 +11,9 @@ import { useRecorderCtx } from "../lib/RecorderContext";
 import { Icon } from "./Icons";
 import { RecorderPanel } from "./Recorder";
 import { MicPicker } from "./MicPicker";
-import { defaultWorker, WorkerSelect } from "./Workers";
+import { defaultWorker, jobDefaultCloud, WorkerSelect } from "./Workers";
+import { PrivacyNote } from "./Cloud";
+import { cloudOptionNote, cloudUsable, fmtUsdHour, isCloud, providerLabel, providerOf, useCloudCatalogue } from "../lib/cloud";
 import { LiveModelSeg, liveModelHint, ModelSelect, parakeetLiveHint } from "./Models";
 import { fallbackOf, isEnglishOnly, isInstalled, isOffered, MODELS, setupMissing, useWorkerModels } from "../lib/models";
 import { hrefFor } from "../lib/router";
@@ -58,8 +60,22 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const linux = isLinux(useHostPlatform());
   // 31c: the Model select follows the worker, not the platform: a worker that manages its own models (the
   // native MLX worker, or the CUDA worker on Linux) takes a per-request model. Other workers pick their own.
-  const target = workerId ? workers?.find((w) => w.id === workerId) : defaultWorker(workers);
-  const showModel = !target || target.kind === "native" || !!target.models_capable;
+  // P6 (#67c3): with nothing picked, new transcriptions go to the cloud default when one is set.
+  const cloudDef = jobDefaultCloud(workers, settings?.job_default_worker);
+  const target = workerId ? workers?.find((w) => w.id === workerId) : cloudDef ?? defaultWorker(workers);
+  // #67c2: a cloud worker's model is set on its row; the Model select is not shown (nor sent).
+  const cloud = isCloud(target) ? target! : null;
+  const cloudP = cloud ? providerLabel(providerOf(cloud)) : "";
+  // Review W6: a cloud default without a working key is not a working default — the server refuses new jobs.
+  const cloudBroken = !!cloud && !workerId && !cloudUsable(cloud);
+  const cloudRegion = useCloudCatalogue(!!cloud).data?.providers?.find((p) => p.id === providerOf(cloud))?.region ?? "US";
+  // A picked cloud worker that stops being usable (key cleared or rejected) is un-picked, not silently kept.
+  useEffect(() => {
+    if (workerId && cloud && !cloudUsable(cloud)) setWorkerId("");
+  }, [workerId, cloud]);
+  const mlId = useId();
+  const cloudPrice = cloud ? fmtUsdHour(cloud.cloud?.usd_per_hour) : null;
+  const showModel = !cloud && (!target || target.kind === "native" || !!target.models_capable);
   const modelOut = showModel && model && isInstalled(models, model as ModelKey) ? model : null;
   const [over, setOver] = useState(false);
   const upload = useUpload();
@@ -202,7 +218,7 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
 
   // ---- the one summary line: what the next job will use, so nothing is hidden silently.
   const langLabel = LANGS.find((l) => l.v === lang)?.label ?? "Auto";
-  const workerLabel = target ? (workerId ? target.name : `Default · ${target.name}`) : "Default";
+  const workerLabel = target ? `${workerId ? "" : "Default · "}${target.name}${cloud ? " (cloud)" : ""}` : "Default";
   const finalKey = (MODELS[settings?.final_model as ModelKey] ? settings?.final_model : "turbo") as ModelKey;
   // #57c: what the job will ask for — the picked model, else the default for final transcripts.
   const asked: ModelKey | null = showModel ? ((modelOut as ModelKey | null) ?? finalKey) : null;
@@ -210,7 +226,7 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const fb = MODELS[fallbackOf(settings)].label;
   /** English-only routing in words: Auto → "Parakeet v2, else Large-v3", Arabic → the fallback, English → Parakeet. */
   const routed = (k: ModelKey) => (!pk ? MODELS[k].label : lang === "en" ? MODELS[k].label : lang === "auto" ? `${MODELS[k].label}, else ${fb}` : fb);
-  const modelLabel = showModel ? (modelOut && MODELS[modelOut as ModelKey] ? routed(modelOut as ModelKey) : `Default · ${routed(finalKey)}`) : "Worker's model";
+  const modelLabel = cloud ? cloud.model ?? "Worker's model" : showModel ? (modelOut && MODELS[modelOut as ModelKey] ? routed(modelOut as ModelKey) : `Default · ${routed(finalKey)}`) : "Worker's model";
   // #57g: with English + Parakeet no chunk takes a word list, so the names field says so instead of pretending.
   const namesOff = pk && lang === "en";
   const sourceLabel = mode === "call" && CALL_OK ? "Mic + call audio" : "Mic only";
@@ -232,6 +248,12 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
         <WorkerSelect value={workerId} onChange={setWorkerId} disabled={noSetup} />
         {/* 31c: wide only on Linux — the Mac header layout stays exactly as reviewed in change 26. */}
         {showModel && <ModelSelect value={model} onChange={setModel} disabled={noSetup} wide={linux} />}
+        {cloud && (
+          <span className="wsel cl-mfix">
+            <span className="lab" id={mlId}>Model</span>
+            <output className="cl-ro" aria-labelledby={mlId} title={`Set on the ${cloud.name} worker (System → Workers)`}>{cloud.model}</output>
+          </span>
+        )}
         <label className={`field${namesOff ? " p57-off" : ""}`} title={namesOff ? "Parakeet v2 can't take a word list. Pick a Whisper model to use names and terms." : undefined}>
           <Icon name="tag" />
           <span className="sr">Names and terms</span>
@@ -246,6 +268,29 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
           />
         </label>
       </div>
+      {cloudBroken && (
+        <p className="cloud-note cl-warn cl-ctlnote" role="alert">
+          <Icon name="alert" className="cl-ic" />
+          <span>
+            <b>{cloud!.name} is the default for new transcriptions, but {cloudOptionNote(cloud!).trim() === "(no key)" ? "it has no API key" : "its API key was rejected"}.</b>{" "}
+            New uploads and recordings are refused until it's fixed. <a href={hrefFor.systemTab("workers")}>Fix it in Workers</a>, or pick {defaultWorker(workers)?.name ?? "a local worker"} above.
+          </span>
+        </p>
+      )}
+      {cloud && !cloudBroken && (
+        <PrivacyNote
+          className="cl-ctlnote"
+          region={cloudRegion}
+          provider={cloudP}
+          extra={
+            !workerId ? (
+              <>
+                {cloud.name} is the default for new transcriptions{cloudPrice ? ` · ${cloudPrice} per hour of audio` : ""} · <a href={hrefFor.systemTab("workers")}>Change</a>
+              </>
+            ) : cloudPrice ? `${cloudPrice} per hour of audio` : undefined
+          }
+        />
+      )}
       {pk && lang === "auto" && (
         <p className="p57-note" role="note">
           <Icon name="alert" />
@@ -288,7 +333,12 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
         <div className="orow">
           <span className="olab" id="opt-live">Live transcript</span>
           <span className="octl"><LiveSwitch stateText labelledBy="opt-live" /></span>
-          <span className="ohint">{recCtx.liveOn ? "Text appears a few seconds behind; the final transcript replaces it when you stop" : "The transcript appears after you stop"}</span>
+          <span className={`ohint${cloud ? " cl-live" : ""}`}>
+            {cloud ? (
+              // #67c2 / F21: Live never runs on a cloud worker — only the final transcript goes there.
+              <><b>Live stays on {linux ? "this machine" : "This Mac"}</b> — only the final transcript goes to {cloudP}.</>
+            ) : recCtx.liveOn ? "Text appears a few seconds behind; the final transcript replaces it when you stop" : "The transcript appears after you stop"}
+          </span>
         </div>
         {recCtx.liveOn && (
           <div className="orow sub">

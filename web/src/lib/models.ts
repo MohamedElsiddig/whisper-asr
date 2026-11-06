@@ -272,7 +272,8 @@ export function defaultCompare(a: ModelKey, choices: CompareChoice[]): ModelKey 
  * `/api/workers`) but is switched off, so it would point downloads at a worker that isn't there.
  */
 export function modelWorker(list: WorkerInfo[] | null | undefined): WorkerInfo | null {
-  const on = (list ?? []).filter((w) => w.enabled && w.available !== false);
+  // P6: a cloud worker has no model files: it never owns the Models list.
+  const on = (list ?? []).filter((w) => w.enabled && w.available !== false && w.kind !== "cloud");
   return (
     on.find((w) => w.builtin && w.kind === "native") ??
     on.find((w) => w.is_default && w.kind === "native") ??

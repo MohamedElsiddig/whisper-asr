@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
+import { useStore } from "../api/store";
 import type { IdleKind, IdleValue, WorkerIdle } from "../api/types";
 import { decodeIdle, encodeIdle, errorKind, IDLE_KINDS, IDLE_UNREADABLE, idleUnusable, idleChoices, idleErrorText, idleReadText, idleStatus, KIND_LABEL, kindSub, reasonText, roomHint } from "../lib/idle";
 
@@ -106,7 +107,13 @@ function useBeat(on: boolean): number {
 
 type RowMsg = { tone: "ok" | "err"; text: string } | null;
 
-export function IdleBlock({ workerId, place = "the graphics card", mem = "GPU memory", fallback = null }: {
+/** P6: a cloud worker has no idle unload (the server answers 409 not_applicable): the block is never drawn for one. */
+export function IdleBlock(props: Parameters<typeof IdleBlockInner>[0]) {
+  const cloud = useStore((s) => s.workers?.some((w) => w.id === props.workerId && w.kind === "cloud") ?? false);
+  return cloud ? null : <IdleBlockInner {...props} />;
+}
+
+function IdleBlockInner({ workerId, place = "the graphics card", mem = "GPU memory", fallback = null }: {
   workerId: string;
   /** #64o: where the space is ("the graphics card", "the Mac's memory"). */
   place?: string;

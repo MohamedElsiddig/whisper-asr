@@ -163,7 +163,7 @@ export function headerPill(ls: WyListener[]): { tone: Tone; icon: "dot" | "stop"
 export const isBindAll = (bind: string | null | undefined) => bind === "0.0.0.0" || bind === "::";
 
 /** The strip copy under a red/amber row (56f / 56j / 60a5). `bindAll`: the app listens on every address (W1). */
-export function stripText(l: WyListener, kind: NonNullable<StatusView["strip"]>["kind"], o: { workerName: string; bind: string; bindAll?: boolean }): { b: string; rest: string } {
+export function stripText(l: WyListener, kind: NonNullable<StatusView["strip"]>["kind"], o: { workerName: string; bind: string; bindAll?: boolean; workerNative?: boolean }): { b: string; rest: string } {
   switch (kind) {
     case "refused":
       return { b: "Not listening:", rest: " this port is open to your network and has no allowlist." };
@@ -178,7 +178,7 @@ export function stripText(l: WyListener, kind: NonNullable<StatusView["strip"]>[
       if (l.type === "stt") return { b: `${o.workerName} isn't answering.`, rest: " Home Assistant gets an error until it is back." };
       return { b: "The voice engine isn't running.", rest: " Home Assistant gets an error until it is back (run make up)." };
     case "fallback":
-      return parakeetWhy(l, o.workerName, true);
+      return parakeetWhy(l, o.workerName, true, o.workerNative);
     case "loading":
       return { b: "Loading the voice…", rest: "" };
     case "engine":
@@ -188,29 +188,33 @@ export function stripText(l: WyListener, kind: NonNullable<StatusView["strip"]>[
           return { b: `${engineLabel(l)} isn't available here.`, rest: " Update the app." };
         return { b: `${engineLabel(l)} isn't downloaded on this machine.`, rest: " Home Assistant gets an error until you download it." };
       }
-      if (l.engine === "parakeet" && l.engine_state && !l.engine_state.ready) return parakeetWhy(l, o.workerName, false);
+      if (l.engine === "parakeet" && l.engine_state && !l.engine_state.ready) return parakeetWhy(l, o.workerName, false, o.workerNative);
       return { b: `${engineLabel(l)} isn't available on ${o.workerName}.`, rest: " Home Assistant gets an error until you install it." };
   }
 }
 
 /** #64m: why Parakeet v2 can't answer on this listener, and what happens meanwhile (`fb`: its fallback answers). */
-function parakeetWhy(l: WyListener, worker: string, fb: boolean): { b: string; rest: string } {
+/** P11 S1b: the native Mac worker's Parakeet is a separate add-on (`make setup-parakeet`), not a worker update. */
+export const MAC_PARAKEET_SETUP = "make setup-parakeet";
+
+function parakeetWhy(l: WyListener, worker: string, fb: boolean, native = false): { b: string; rest: string } {
   const fbName = engineLabel({ type: "stt", engine: "whisper", model: listenerFallback(l) });
   const b =
     l.engine_state?.reason === "model_missing" ? `Parakeet v2 isn't downloaded on ${worker}.`
-    : l.engine_state?.reason === "addon_missing" ? `Parakeet v2 isn't available on ${worker} — update the worker.`
+    : l.engine_state?.reason === "addon_missing"
+      ? native ? `Parakeet v2 isn't set up on ${worker} — run ${MAC_PARAKEET_SETUP}.` : `Parakeet v2 isn't available on ${worker} — update the worker.`
     : `${worker} can't run Parakeet v2.`;
   if (fb) return { b, rest: ` ${fbName} answers meanwhile.` };
   return { b, rest: ` ${fbName}, its fallback, isn't installed either, so Home Assistant gets an error until you download one of them.` };
 }
 
 /** #64m: the Parakeet engine card's amber sub-line while editing a listener whose Parakeet can't answer. */
-export function parakeetCardWhy(reason: string | null | undefined, worker: string): string | null {
+export function parakeetCardWhy(reason: string | null | undefined, worker: string, native = false): string | null {
   switch (reason) {
     case "model_missing":
       return `not downloaded on ${worker} · Workers & models`;
     case "addon_missing":
-      return `not on ${worker} · update the worker`;
+      return native ? `not set up on ${worker} · run ${MAC_PARAKEET_SETUP}` : `not on ${worker} · update the worker`;
     case "not_supported":
       return `${worker} can't run it · pick another worker`;
     case "offline":

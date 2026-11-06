@@ -18,9 +18,10 @@ import type { HostActionKind, WorkerSetupCreated, WorkerSetupProgress, WorkerSet
 import { copyText } from "../lib/clipboard";
 import { fmtClock } from "../lib/format";
 import { Icon } from "./Icons";
+import { CloudWorkerForm } from "./CloudWorkerForm";
 import { WorkerForm } from "./WorkerForm";
 
-type View = "choose" | "url" | "machine" | "code" | "progress" | "done" | "failed";
+type View = "choose" | "url" | "cloud" | "machine" | "code" | "progress" | "done" | "failed";
 
 export interface WorkerSetupProps {
   /** Called on close; the new worker's id when one was created, so the card can highlight its row (50d). */
@@ -59,7 +60,7 @@ export function WorkerSetup({ onClose }: WorkerSetupProps) {
   const linuxGpuOk = platform !== "linux" || !!host?.gpu?.docker_gpu;
   const canStart = hostStatus === "ok" && platformKnown && linuxGpuOk;
   const [view, setView] = useState<View>("choose");
-  const [choice, setChoice] = useState<"auto" | "existing">("auto");
+  const [choice, setChoice] = useState<"auto" | "existing" | "cloud">("auto");
   // The honest default: the machine this app runs on points at the same kind of worker (Mac → Mac).
   const [target, setTarget] = useState<WorkerSetupTarget>(platform === "darwin" ? "mac" : "nvidia");
   const touchedTarget = useRef(false);
@@ -398,7 +399,7 @@ export function WorkerSetup({ onClose }: WorkerSetupProps) {
             <>
               <h4 className="w50-h">How do you want to add a worker?</h4>
               <p className="w50-sub">
-                A worker is a machine that does the transcribing. It can be this one, or another one on your network.
+                A worker is what does the transcribing: this machine, another one on your network, or a cloud service.
               </p>
               <label className={`w50-src${choice === "auto" ? " on" : ""}`}>
                 <input
@@ -441,6 +442,21 @@ export function WorkerSetup({ onClose }: WorkerSetupProps) {
                   <small>Paste its URL and token — the same fields as today.</small>
                 </span>
               </label>
+              {/* P6 (#67a1): the third way — Groq or OpenAI with the owner's own key. */}
+              <label className={`w50-src${choice === "cloud" ? " on" : ""}`}>
+                <input
+                  type="radio"
+                  name="w50-choice"
+                  value="cloud"
+                  checked={choice === "cloud"}
+                  onChange={() => setChoice("cloud")}
+                />
+                <span className="w50-src-t">
+                  <b>Use a cloud service</b>
+                  <small>Groq or OpenAI transcribes with your API key. Audio leaves this machine.</small>
+                </span>
+                <span className="w50-eta">Groq · OpenAI<br />pay per use</span>
+              </label>
               <button type="button" className="w50-link" onClick={() => setView("machine")}>
                 Run this app on the worker machine itself → Set up this machine
               </button>
@@ -455,6 +471,14 @@ export function WorkerSetup({ onClose }: WorkerSetupProps) {
                 The token travels in plain HTTP on your LAN unless the worker is behind TLS. Anyone on the network can read it.
               </p>
               <WorkerForm cancelLabel="Back" onCancel={() => setView("choose")} onDone={() => close()} />
+            </>
+          )}
+
+          {view === "cloud" && (
+            <>
+              <h4 className="w50-h">Add a cloud service</h4>
+              <p className="w50-sub">Paste your API key, press Test, then pick a model.</p>
+              <CloudWorkerForm onCancel={() => setView("choose")} onDone={(w) => close(w?.id)} />
             </>
           )}
 
@@ -641,7 +665,7 @@ export function WorkerSetup({ onClose }: WorkerSetupProps) {
           )}
         </div>
 
-        {view !== "url" && (
+        {view !== "url" && view !== "cloud" && (
           <div className="lf w50-lf">
             {view === "choose" && (
               <>
@@ -651,7 +675,7 @@ export function WorkerSetup({ onClose }: WorkerSetupProps) {
                   type="button"
                   className="btn primary"
                   disabled={creating}
-                  onClick={() => (choice === "auto" ? void start() : setView("url"))}
+                  onClick={() => (choice === "auto" ? void start() : setView(choice === "cloud" ? "cloud" : "url"))}
                 >
                   {creating ? "Starting…" : "Continue"}
                 </button>

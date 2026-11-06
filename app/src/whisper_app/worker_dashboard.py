@@ -31,7 +31,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from .workers import LOCAL_CUDA_URL
+from .workers import LOCAL_CUDA_URL, is_cloud
 
 # A ticket lives one minute: long enough for the browser to follow a redirect, short enough that a leaked URL
 # is dead before it is worth anything.
@@ -171,7 +171,7 @@ def build_router() -> APIRouter:
         row = svc.workers.row(wid)
         if row is None:
             return _err(404, "worker not found")
-        if row["kind"] != "openai_compatible":
+        if row["kind"] != "openai_compatible" or is_cloud(row):
             return _err(409, "this worker has no dashboard")
         url = (row["url"] or "").strip()
         parsed = urlparse(url)

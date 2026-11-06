@@ -200,6 +200,8 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
   }, [active, load, panelOpen]);
   const onPanel = useCallback((o: boolean) => setPanelOpen(o), []);
 
+  // P11 S1b: the native Mac worker sets Parakeet up with `make setup-parakeet`, so its copy differs.
+  const workerKind = (id: string | null) => (id ? workers.find((x) => x.id === id) : workers.find((x) => x.is_default))?.kind ?? null;
   const workerName = (id: string | null) => {
     const w = id ? workers.find((x) => x.id === id) : workers.find((x) => x.is_default);
     return w ? w.name : id ? "a removed worker" : "the default worker";
@@ -425,7 +427,7 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
                       const strip = st.strip;
                       const subs: React.ReactNode[] = [];
                       if (strip) {
-                        const tx = stripText(l, strip.kind, { workerName: workerName(l.worker_id), bind: view.bind, bindAll });
+                        const tx = stripText(l, strip.kind, { workerName: workerName(l.worker_id), workerNative: workerKind(l.worker_id) === "native", bind: view.bind, bindAll });
                         subs.push(
                           <div key="strip" className={`ha-why ${strip.tone}`} role={strip.tone === "red" ? "alert" : "status"}>
                             {strip.tone === "red" ? I.stop : I.warn}

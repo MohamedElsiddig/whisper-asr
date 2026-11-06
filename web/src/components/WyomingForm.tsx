@@ -251,7 +251,11 @@ export function ListenerForm({
     return f === "large-v3" ? "large-v3" : "turbo";
   });
   const [howOpen, setHowOpen] = useState(false);
-  const [worker, setWorker] = useState<string>(editing?.worker_id ?? "");
+  // P6: a listener pinned to a cloud worker (only possible by hand) shows as the default worker, never the cloud id.
+  const [worker, setWorker] = useState<string>(() => {
+    const id = editing?.worker_id ?? "";
+    return id && workers.some((w) => w.id === id && w.kind === "cloud") ? "" : id;
+  });
   const [voice, setVoice] = useState<string | null>(init?.voice ?? null);
   // #65a: the text-to-speech engine comes from the listener or the preset, else the language default (en → Paradee).
   // Supertonic S3/S5: an engine that no longer speaks the language (or is retired) opens on the language default.
@@ -289,7 +293,8 @@ export function ListenerForm({
   const chosenVoice = voice && vlist.some((v) => v.name === voice) ? voice : vdefault;
   const lanBind = isLan(ov.bind);
   // BUG-12: never offer a worker that can't run on this host (the builtin "This Mac" on Linux)
-  const enabledWorkers = workers.filter((w) => w.enabled && w.available !== false);
+  // P6: a listener never runs on a cloud worker (the server answers 422 cloud_not_allowed), so none is offered.
+  const enabledWorkers = workers.filter((w) => w.enabled && w.available !== false && w.kind !== "cloud");
 
   const setLanguage = (l: string) => {
     if (l === lang) return;
@@ -426,12 +431,10 @@ export function ListenerForm({
       </label>
     );
   };
-  const workerLabel = (() => {
-    const w = worker ? workers.find((x) => x.id === worker) : workers.find((x) => x.is_default);
-    return w?.name ?? "the worker";
-  })();
+  const workerRow = worker ? workers.find((x) => x.id === worker) : workers.find((x) => x.is_default);
+  const workerLabel = workerRow?.name ?? "the worker";
   // #64m: while editing a Parakeet listener that can't answer, its card says why in amber (it stays selectable).
-  const pkWhy = editing?.engine === "parakeet" && editing.engine_state && !editing.engine_state.ready && (editing.worker_id ?? "") === worker ? parakeetCardWhy(editing.engine_state.reason, workerLabel) : null;
+  const pkWhy = editing?.engine === "parakeet" && editing.engine_state && !editing.engine_state.ready && (editing.worker_id ?? "") === worker ? parakeetCardWhy(editing.engine_state.reason, workerLabel, workerRow?.kind === "native") : null;
   const fbLabel = fallback === "large-v3" ? "Whisper Large-v3" : "Whisper Turbo";
   const sizeMb = vrow?.size_bytes ? diskSize(vrow.size_bytes) : null;
   const vstate = vrow?.state;
@@ -561,6 +564,7 @@ export function ListenerForm({
                 // S10: a listener pinned to a worker that is now disabled (or gone) still shows what it is set to.
                 if (!worker || enabledWorkers.some((w) => w.id === worker)) return null;
                 const w = workers.find((x) => x.id === worker);
+                if (w?.kind === "cloud") return null;
                 return <option value={worker}>{w ? `${w.name} (disabled)` : "A removed worker"}</option>;
               })()}
             </select>

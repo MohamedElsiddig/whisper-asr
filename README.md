@@ -2,13 +2,15 @@
 
 A self-hosted transcription app for meetings, calls and voice notes. It runs **Whisper large-v3-turbo (or large-v3) on your own GPU** — Apple Silicon with MLX on a Mac, or an NVIDIA GPU through the CUDA worker on Linux — keeps everything on your machine, and puts a web console, an OpenAI/Groq-compatible API and an MCP server on top.
 
-- **Fast and private:** about 30–45× realtime on an M-series Mac, so a 26-minute meeting takes about 40 s. No cloud is needed for transcription.
+- **Fast and private:** about 30–45× realtime on an M-series Mac, so a 26-minute meeting takes about 40 s. No cloud is needed for transcription; Groq or OpenAI can be added as an option.
 - **Arabic + English (any language):** automatic language detection. A detect-first step stops Whisper from translating the opening of the recording.
 - **Call recording:** records your mic **and** the other side of a Slack, Meet or Teams call (Chrome system audio), on two channels labelled **You / Others**.
 - **Live transcript (optional):** text a few seconds behind the speakers, with Faster, Balanced or Accurate latency, and **⚑ Mark** for important moments.
 - **Documents:** turns a transcript into a **requirements spec or meeting notes** (the type is detected automatically), plus a full **English translation**, as HTML and PDF. Uses the LLM provider you choose (Claude, OpenAI, OpenCode Zen/Go or any OpenAI-compatible API), or your MCP client (e.g. Claude Desktop) writes them on its own subscription.
 - **Safe recording:** recording survives page switches, partial audio is never discarded, and a crash backup brings it back after a reload.
 - **Clean transcripts:** a repetition-loop collapse and a filter for Whisper's typical hallucinated lines. Filtering never deletes: hidden lines can be restored.
+- **Parakeet v2 for fast English (optional):** on the laptop's CUDA worker, and on the Mac with `make setup-parakeet` (a hashed, wheel-only add-on in `.worker-env/parakeet`; the model is read from LM Studio's `mlx-community/parakeet-tdt-0.6b-v2` folder). English goes to Parakeet and every other language to Large-v3. Without the add-on, Parakeet simply isn't offered. `make uninstall-parakeet` removes it.
+- **Cloud transcription (optional, off by default):** add **Groq** or **OpenAI** as a worker in System → Workers → Add worker → *Use a cloud service* (your own API key; Test is free). Pick it per job, or make it the *default for new transcriptions* (uploads, recordings, links). Live, dictation, Home Assistant, MCP and the `/v1` API always stay local. Audio leaves the machine only when you choose a cloud worker. Each job shows an estimated cost. If the key is rejected, the account has no credit or the provider is down, the job fails clearly and offers **Run on This Mac**. Plan and limits: `docs/CLOUD-PLAN.md`.
 
 ## Architecture
 
@@ -330,4 +332,4 @@ use a scratch `HOME`; in Docker run them with `docker run --init` so finished st
 
 ## Status
 
-Work in progress. See `docs/whisper-asr-checklist.md` for what's done and what's planned: speaker diarization, Google Meet and Teams import, and Groq and OpenAI transcription engines. A choice of local models (Turbo / Large-v3) with A/B compare is built (P3.7).
+Work in progress. The tracker `docs/whisper-asr-before-after.md` shows what's done, what's being built and every request with its status. Planned next: dictation extras (P8.1), speaker diarization (P4), notes and collaboration (P9), Google Meet and Teams import (P5). Built: local Turbo / Large-v3 with A/B compare, Parakeet v2, and Groq / OpenAI cloud transcription (P6).

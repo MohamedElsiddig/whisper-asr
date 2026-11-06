@@ -240,6 +240,21 @@ export interface Job {
   vocab_skipped?: "parakeet_no_prompt" | null;
   /** P11: what ran how much, in order of first use; only for a job that asked for Parakeet. `model` is a key. */
   model_parts?: ModelPart[] | null;
+  /** P6 (#67d): null / false on a job that ran locally. */
+  cloud_provider?: CloudProviderId | null;
+  cloud_model?: string | null;
+  cloud_sent_sec?: number | null;
+  cloud_requests?: number | null;
+  /** Estimate in USD (list price × audio sent); null = no known price. */
+  cost_usd_est?: number | null;
+  /** The model gave no segment timestamps: lines are placed within about 30 s. */
+  timestamps_approx?: boolean;
+  /** The worker that was asked for (null = the default). */
+  worker_requested?: string | null;
+  /** P6 review W8: why a cloud job failed (null on a local job or an older backend; then the text is matched). */
+  error_code?: CloudErrorCode | null;
+  /** P6 review W8: a queued cloud job waits for the provider until this time (epoch seconds; null = not waiting). */
+  cloud_wait_until?: number | string | null;
 }
 
 /** P11: one model's share of a Parakeet-requested job. */
@@ -641,6 +656,8 @@ export interface Settings {
   search_semantic?: boolean;
   /** The embedding model baked into the image; only names in the image's allowlist are accepted. */
   search_embed_model?: string;
+  /** P6 (#67b): the worker new uploads, recordings and links use when none is picked (null = the local default). */
+  job_default_worker?: string | null;
 }
 /**
  * The write side of `PUT /api/settings`. The access password is write-only: it lives here, never on
@@ -831,8 +848,51 @@ export interface PromptVersion {
   is_current: boolean;
 }
 
-export type WorkerKind = "native" | "openai_compatible";
-export type WorkerStatus = "ready" | "busy" | "offline" | "model_missing" | "auth_failed" | "not_set_up";
+/** P6 (#67): `cloud` = Groq / OpenAI speech-to-text with the owner's key. Audio leaves the machine. */
+export type WorkerKind = "native" | "openai_compatible" | "cloud";
+/** P6: a cloud row adds `no_key` (key cleared) and `rate_limited` (until `cloud.rate_limited_until`). */
+export type WorkerStatus = "ready" | "busy" | "offline" | "model_missing" | "auth_failed" | "not_set_up" | "no_key" | "rate_limited";
+export type CloudProviderId = "groq" | "openai";
+export type CloudErrorCode = "cloud_auth" | "cloud_quota" | "cloud_unavailable" | "cloud_no_key" | "cloud_refused" | (string & {});
+/** P6-2: the `cloud` block of a cloud worker (no network on a status poll). */
+export interface WorkerCloud {
+  privacy_note: string;
+  /** The catalogue's list price per hour of audio; null for a free-text model. */
+  usd_per_hour: number | null;
+  /** "segment" = line timestamps; "approx" = pieces of about 30 s. */
+  timestamps: "segment" | "approx";
+  deprecated?: boolean;
+  /** Epoch seconds of the last Test (null = never tested). */
+  last_test_at: number | null;
+  /** Epoch seconds of the last request that worked (a job); with `last_test_at` it decides "untested". */
+  last_ok_at?: number | null;
+  /** Epoch seconds the provider said to come back (only while rate limited). */
+  rate_limited_until: number | null;
+}
+/** `GET /api/workers/cloud/catalogue` (static, no network). */
+export interface CloudCatalogueModel {
+  id: string;
+  segments: boolean;
+  translate: boolean;
+  prompt: boolean;
+  max_sec: number | null;
+  usd_per_hour: number | null;
+  min_billed_sec: number;
+  deprecated?: boolean;
+}
+export interface CloudCatalogueProvider {
+  id: CloudProviderId;
+  label: string;
+  base_url: string;
+  region: string;
+  max_upload_mb: number;
+  format: string;
+  privacy_note: string;
+  models: CloudCatalogueModel[];
+}
+export interface CloudCatalogue {
+  providers: CloudCatalogueProvider[];
+}
 export interface WorkerInfo {
   id: string;
   name: string;
@@ -862,6 +922,12 @@ export interface WorkerInfo {
    */
   available?: boolean;
   reason?: string | null;
+  /** P6: the provider of a cloud row ("groq" | "openai"); null for every other kind. */
+  provider?: CloudProviderId | null;
+  /** P6: only on a cloud row. */
+  cloud?: WorkerCloud;
+  /** P6: a free-text cloud model outside the catalogue (create/update answers only). */
+  warning?: string;
 }
 export interface Routing {
   fallback: "wait" | "next_ready";
@@ -869,10 +935,15 @@ export interface Routing {
 export interface WorkerInput {
   name: string;
   kind: WorkerKind;
+  /** Ignored for a cloud worker (derived from the provider). */
   url: string;
   token?: string;
   model?: string | null;
   is_default?: boolean;
+  /** P6: cloud only. */
+  provider?: CloudProviderId;
+  /** P6: copy the saved Documents OpenAI key server-side (OpenAI cloud worker only). */
+  key_from_provider?: string;
 }
 export interface WorkerTest {
   ok: boolean;

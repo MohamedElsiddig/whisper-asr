@@ -37,6 +37,61 @@ class SetupScriptTests(unittest.TestCase):
             f.write("#!/bin/sh\nexit %d\n" % (0 if ok else 1))
         os.chmod(py, 0o755)
 
+    def test_setup_parakeet_dry_run_is_a_hash_pinned_repair_into_the_overlay_only(self):
+        """P11 S1b: remove the old overlay, then `pip --target <env>/parakeet` binary-only, hash-checked, no deps."""
+        env = os.path.join(self.run_dir, "worker-env")
+        self.fake_env(env)
+        os.makedirs(os.path.join(env, "parakeet"))                          # an old overlay to repair
+        code, out = self.sh("setup-parakeet", DRY_RUN="1")
+        self.assertEqual(code, 0, out)
+        lines = [line for line in out.splitlines() if line.startswith("+ ")]
+        self.assertEqual(lines[0], f"+ rm -rf {env}/parakeet")              # only the overlay, and first
+        req = os.path.join(os.path.dirname(SCRIPT), "parakeet-requirements.txt")
+        self.assertEqual(lines[1], f"+ {env}/bin/python -m pip install --disable-pip-version-check --no-deps "
+                                   f"--only-binary=:all: --upgrade --require-hashes --target {env}/parakeet -r {req}")
+        self.assertTrue(os.path.isdir(os.path.join(env, "parakeet")))       # dry run: nothing removed
+        self.assertEqual(len(lines), 2)
+
+    def test_the_parakeet_requirements_are_exact_pins_with_hashes_and_no_worker_env_packages(self):
+        with open(os.path.join(os.path.dirname(SCRIPT), "parakeet-requirements.txt")) as f:
+            text = f.read().replace("\\\n", " ")
+        reqs = [line.split() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertIn("parakeet-mlx==0.5.3", [r[0] for r in reqs])
+        for r in reqs:
+            self.assertRegex(r[0], r"^[A-Za-z0-9_.-]+==[0-9][0-9A-Za-z.]*$")
+            self.assertTrue(r[1:] and all(h.startswith("--hash=sha256:") and len(h) == 14 + 64 for h in r[1:]), r[0])
+        names = {r[0].split("==")[0].lower() for r in reqs}
+        for forbidden in ("numpy", "scipy", "mlx", "mlx-lm", "huggingface-hub", "huggingface_hub", "mlx-whisper"):
+            self.assertNotIn(forbidden, names)
+
+    def test_setup_parakeet_honours_parakeet_env_dir(self):
+        env = os.path.join(self.run_dir, "worker-env")
+        self.fake_env(env)
+        code, out = self.sh("setup-parakeet", DRY_RUN="1", PARAKEET_ENV_DIR=os.path.join(self.run_dir, "elsewhere"))
+        self.assertIn(f"--target {self.run_dir}/elsewhere ", out)
+
+    def test_setup_parakeet_refuses_without_a_usable_worker_env(self):
+        code, out = self.sh("setup-parakeet")
+        self.assertEqual(code, 1)
+        self.assertIn("make setup-worker first", out)
+
+    def test_setup_parakeet_refuses_off_apple_silicon(self):
+        code, out = self.sh("setup-parakeet", DRY_RUN="1", SETUP_UNAME_S="Linux", SETUP_UNAME_M="x86_64")
+        self.assertEqual(code, 1)
+        self.assertIn("Apple Silicon", out)
+
+    def test_uninstall_parakeet_removes_only_the_overlay(self):
+        env = os.path.join(self.run_dir, "worker-env")
+        self.fake_env(env)
+        overlay = os.path.join(env, "parakeet")
+        os.makedirs(os.path.join(overlay, "parakeet_mlx"))
+        code, out = self.sh("uninstall-parakeet")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(overlay))
+        self.assertTrue(os.path.exists(os.path.join(env, "bin", "python")))   # the worker env stays
+        code, out = self.sh("uninstall-parakeet")
+        self.assertIn("nothing to remove", out)
+
     def test_fresh_mac_dry_run_creates_app_venv_and_installs_there_only(self):
         code, out = self.sh("setup", DRY_RUN="1")
         app_env = os.path.join(self.run_dir, "worker-env")

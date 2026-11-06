@@ -53,7 +53,7 @@ from .vocabulary import BUDGET_CHARS, build_prompt
 from .worker_client import (WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerModelNotInstalled,
                             WorkerOffline, WorkerStatusError, WorkerVramInsufficient, idle_mode)
 from . import boost
-from .workers import LiveBusy
+from .workers import LiveBusy, is_cloud
 
 log = logging.getLogger(__name__)
 
@@ -286,6 +286,8 @@ class LiveManager:
             r = self.pool.store.row(worker_id)
             if r is None or not r["enabled"]:
                 raise LiveError(422, "invalid", f"unknown or disabled worker: {worker_id}")
+            if is_cloud(r):             # P6: Live is always local, audio never goes to a cloud provider
+                raise LiveError(422, "cloud_not_allowed", f"{r['name']} is a cloud worker: Live runs on a local worker")
         self.sweep()
         if len(self.sessions) >= MAX_SESSIONS:
             raise LiveError(429, "too_many", f"at most {MAX_SESSIONS} live sessions at a time")

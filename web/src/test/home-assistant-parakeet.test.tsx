@@ -293,6 +293,25 @@ describe("64l/64m · the listener row and Last requests", () => {
     expect(screen.getByText("1 not listening")).toBeInTheDocument();
   });
 
+  it("P11 S1b: addon_missing on the native Mac worker says to run make setup-parakeet (not 'update the worker')", async () => {
+    // unit: the strip and the engine card's sub-line
+    const es = pk({ engine_state: { ready: false, reason: "addon_missing", fallback_ready: true } });
+    expect(stripText(es, "fallback", { workerName: "This Mac", bind: "127.0.0.1", workerNative: true })).toEqual({
+      b: "Parakeet v2 isn't set up on This Mac — run make setup-parakeet.",
+      rest: " Whisper Turbo answers meanwhile.",
+    });
+    expect(parakeetCardWhy("addon_missing", "This Mac", true)).toBe("not set up on This Mac · run make setup-parakeet");
+    // a CUDA worker keeps its wording
+    expect(stripText(es, "fallback", { workerName: "gpu-laptop", bind: "127.0.0.1", workerNative: false }).b).toBe("Parakeet v2 isn't available on gpu-laptop — update the worker.");
+    // the card: the default worker is the builtin native "This Mac"
+    act(() => setStateForTests({ workers: [{ id: "wm", name: "This Mac", kind: "native", builtin: true, is_default: true, enabled: true, available: true }] as unknown as WorkerInfo[] }));
+    const red = pk({ engine_state: { ready: false, reason: "addon_missing", fallback_ready: false } });
+    mockApi({ "GET /api/wyoming": () => json(overview({ listeners: [red] })), "GET /api/tts/models": voices });
+    render(<HomeAssistantCard />);
+    expect(await screen.findByText("Parakeet v2 isn't set up on This Mac — run make setup-parakeet.")).toBeInTheDocument();
+    expect(screen.queryByText(/update the worker/)).toBeNull();
+  });
+
   it("not_supported offers Pick another worker (opens Edit)", async () => {
     mockApi({
       "GET /api/wyoming": () => json(overview({ listeners: [pk({ engine_state: { ready: false, reason: "not_supported", fallback_ready: true } })] })),

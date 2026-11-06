@@ -3,6 +3,8 @@
 Kinds:
   native             our MLX worker contract (worker/worker.py; later cuda/cpu Docker workers)
   openai_compatible  any OpenAI-style STT server (e.g. the owner's RTX laptop container), used as-is
+  cloud              Groq / OpenAI speech-to-text (P6, cloud_stt.py): audio leaves the machine. Never the default,
+                     never a fallback target, never probed over the network.
 
 Tokens are stored in the DB (same protection as provider keys) and never returned in full.
 """
@@ -12,6 +14,8 @@ import os
 import time
 from urllib.parse import urlparse
 
+from .cloud_stt import CATALOGUE, PROVIDERS, CloudSTTWorker, forget_status, status_for
+from .cloud_stt import is_cloud as _is_cloud
 from .db import Database
 from .watchdog import RestartLog
 from .ids import now_iso, ulid
@@ -19,7 +23,7 @@ from .worker_client import (OpenAICompatWorker, TranscriptionWorker, WorkerAuthE
                             WorkerError, WorkerModelMissing, WorkerOffline, idle_mode)
 
 log = logging.getLogger(__name__)
-KINDS = ("native", "openai_compatible")
+KINDS = ("native", "openai_compatible", "cloud")
 FALLBACKS = ("wait", "next_ready")
 BUILTIN_NAME = "This Mac"
 # The app's own CUDA worker (worker/cuda, started by the host helper's `start_gpu`): an openai_compatible row the
@@ -34,11 +38,37 @@ class WorkerInvalid(ValueError):
 
 
 class WorkerConflict(Exception):
-    """Not allowed in the current state (409)."""
+    """Not allowed in the current state (409). `code` is a stable machine code for the API (e.g. cloud_not_default)."""
+
+    def __init__(self, message: str, code: str | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 def token_hint(token: str | None) -> str | None:
     return ("••••" + token[-4:]) if token else None
+
+
+def is_cloud(row) -> bool:
+    """cloud_stt.is_cloud for a dict or a sqlite3.Row (host.py hands the pool raw rows)."""
+    return _is_cloud(row if row is None or isinstance(row, dict) else dict(row))
+
+
+def cloud_provider(row) -> str | None:
+    """The provider id of a cloud row: its column, or (a hand-added openai_compatible row) the one for its host."""
+    if not is_cloud(row):
+        return None
+    row = dict(row)
+    if row.get("provider") in PROVIDERS:
+        return row["provider"]
+    host = (urlparse(row["url"]).hostname or "").lower().rstrip(".")      # the same normalising as is_cloud
+    return next((k for k, p in PROVIDERS.items() if p["host"] == host), None)
+
+
+def _label(row) -> str:
+    """The provider's display name; a cloud row whose provider can't be resolved still lists (never a crash)."""
+    prov = cloud_provider(row)
+    return PROVIDERS[prov]["label"] if prov else "Cloud"
 
 
 def _check_url(url: str) -> str:
@@ -55,23 +85,46 @@ class WorkerStore:
         # `models_root`/`max_loaded` marker), not stored in the DB: `models_capable` on the row dicts below is
         # filled from this process's last probe.
         self._models_capable: dict[str, bool] = {}
+        # The model list of that same probe (id + present), so `models.supports` can tell a Mac that lists Parakeet
+        # from one that does not (P11 S1b). Only for model-capable local workers, never cloud.
+        self._models_listed: dict[str, list[dict]] = {}
         db.execute("""CREATE TABLE IF NOT EXISTS workers (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, url TEXT NOT NULL, token TEXT,
             model TEXT, is_default INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
             builtin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)""")
+        # P6 migration: the cloud provider id ("groq" | "openai"); NULL for every other kind. Reversible: SQLite
+        # ignores an unused column, so an older build keeps working on a migrated database.
+        if "provider" not in {c["name"] for c in db.all("PRAGMA table_info(workers)")}:
+            db.execute("ALTER TABLE workers ADD COLUMN provider TEXT")
+        for r in db.all("SELECT * FROM workers WHERE is_default=1"):      # a cloud worker is never the default
+            if is_cloud(r):
+                db.execute("UPDATE workers SET is_default=0 WHERE id=?", (r["id"],))
 
     def _view(self, r):
         if r is None:
             return None
         row = dict(r)
         row["models_capable"] = bool(self._models_capable.get(row["id"], False))
+        listed = self._models_listed.get(row["id"])
+        if row["models_capable"] and listed is not None and not is_cloud(row):
+            row["models"] = [dict(m) for m in listed]          # absent (not empty) until a probe has listed them
         return row
 
-    def set_models_capable(self, wid: str, capable: bool) -> None:
+    def set_models_capable(self, wid: str, capable: bool, listed=None) -> None:
         self._models_capable[wid] = bool(capable)
+        if capable and isinstance(listed, list):
+            self._models_listed[wid] = [{"id": m.get("id"), "present": bool(m.get("present"))}
+                                        for m in listed if isinstance(m, dict) and m.get("id")]
+        else:
+            self._models_listed.pop(wid, None)
+
+    def forget_models_list(self, wid: str) -> None:
+        """Drop the last probe's model list (it may be stale); `models.supports` then fails closed for Parakeet."""
+        self._models_listed.pop(wid, None)
 
     def forget_capability(self, wid: str) -> None:
         self._models_capable.pop(wid, None)
+        self._models_listed.pop(wid, None)
 
     def rows(self):
         return [self._view(r) for r in
@@ -82,9 +135,9 @@ class WorkerStore:
 
     def default(self):
         r = self.db.one("SELECT * FROM workers WHERE is_default=1")
-        if r is not None:
+        if r is not None and not is_cloud(r):       # a cloud-host row made default earlier is ignored
             return self._view(r)
-        rows = self.rows()
+        rows = [r for r in self.rows() if not is_cloud(r)]     # a cloud worker is never the default
         return rows[0] if rows else None
 
     def disable_builtin(self) -> bool:
@@ -99,7 +152,7 @@ class WorkerStore:
         was_default = bool(b["is_default"])
         self.db.execute("UPDATE workers SET enabled=0 WHERE id=?", (b["id"],))
         if was_default:
-            nxt = self.db.one("SELECT id FROM workers WHERE builtin=0 AND enabled=1 ORDER BY created_at LIMIT 1")
+            nxt = self.db.one("SELECT id FROM workers WHERE builtin=0 AND enabled=1 AND kind!='cloud' ORDER BY created_at LIMIT 1")
             self.db.execute("UPDATE workers SET is_default=0 WHERE is_default=1")
             if nxt is not None:
                 self.db.execute("UPDATE workers SET is_default=1 WHERE id=?", (nxt["id"],))
@@ -126,7 +179,7 @@ class WorkerStore:
             self.db.execute("UPDATE workers SET url=?, token=?, kind='native', enabled=1 WHERE id=?",
                             (url.rstrip("/"), token or None, b["id"]))
         if self.db.one("SELECT COUNT(*) AS n FROM workers WHERE is_default=1")["n"] == 0:
-            self.set_default(self.rows()[0]["id"])
+            self.set_default(next(r for r in self.rows() if not is_cloud(r))["id"])
 
     def seed_local_cuda_token(self, token: str) -> bool:
         """#50 S0: the local CUDA row takes WORKER_TOKEN from config when it has none, like "This Mac" does.
@@ -164,7 +217,15 @@ class WorkerStore:
                         ", ".join(disagree))
         return bool(filled)
 
-    def validate(self, *, name, kind, url, model=None) -> dict:
+    @staticmethod
+    def model_warning(provider: str | None, model: str | None) -> str | None:
+        """A cloud model that is not in the catalogue is accepted as free text; the answer carries this warning."""
+        if provider and model and (provider, model) not in CATALOGUE:
+            return (f"{model} is not in the built-in {PROVIDERS[provider]['label']} list: it is used as typed, "
+                    "with approximate timestamps and no price estimate")
+        return None
+
+    def validate(self, *, name, kind, url, model=None, provider=None, token=None, need_key=False) -> dict:
         if kind not in KINDS:
             raise WorkerInvalid(f"kind must be one of {', '.join(KINDS)}")
         name = (name or "").strip()
@@ -173,15 +234,30 @@ class WorkerStore:
         model = (model or "").strip() or None
         if model and len(model) > 200:
             raise WorkerInvalid("model is too long")
-        return {"name": name, "kind": kind, "url": _check_url(url), "model": model}
+        if kind != "cloud":
+            return {"name": name, "kind": kind, "url": _check_url(url), "model": model, "provider": None}
+        provider = (provider or "").strip().lower()
+        if provider not in PROVIDERS:
+            raise WorkerInvalid(f"provider must be one of {', '.join(PROVIDERS)}")
+        if not model:
+            raise WorkerInvalid("model is required for a cloud worker")
+        if need_key and not (token or "").strip():
+            raise WorkerInvalid("an API key is required for a cloud worker")
+        # the address comes from the provider: whatever url was sent is ignored, so a key can only go to its provider
+        return {"name": name, "kind": kind, "url": PROVIDERS[provider]["base_url"], "model": model,
+                "provider": provider}
 
-    def create(self, *, name, kind, url, token=None, model=None, is_default=False, enabled=True):
-        v = self.validate(name=name, kind=kind, url=url, model=model)
+    def create(self, *, name, kind, url=None, token=None, model=None, is_default=False, enabled=True, provider=None):
+        v = self.validate(name=name, kind=kind, url=url if kind != "cloud" else None, model=model,
+                          provider=provider, token=token, need_key=True if kind == "cloud" else False)
+        if is_default and kind == "cloud":
+            raise WorkerConflict("a cloud worker can't be the default worker: it would send every job, dictation "
+                                 "and Live session to the provider", "cloud_not_default")
         wid = ulid()
         self.db.execute("INSERT INTO workers(id, name, kind, url, token, model, is_default, enabled, builtin,"
-                        " created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        " created_at, provider) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         (wid, v["name"], v["kind"], v["url"], (token or "").strip() or None, v["model"], 0,
-                         int(enabled), 0, now_iso()))
+                         int(enabled), 0, now_iso(), v["provider"]))
         if is_default:
             self.set_default(wid)
         return self.row(wid)
@@ -192,12 +268,24 @@ class WorkerStore:
             return None
         if r["builtin"] and any(k in fields and fields[k] is not None for k in ("kind", "url", "token")):
             raise WorkerInvalid("This Mac is managed by .env (WORKER_URL / WORKER_TOKEN)")
-        v = self.validate(name=fields.get("name") or r["name"], kind=fields.get("kind") or r["kind"],
+        kind = fields.get("kind") or r["kind"]
+        if (kind == "cloud") != (r["kind"] == "cloud"):
+            raise WorkerInvalid("a worker can't be changed to or from a cloud worker: add a new one")
+        if kind == "cloud" and fields.get("provider") and fields["provider"].strip().lower() != r["provider"] \
+                and not (fields.get("token") or "").strip():
+            raise WorkerInvalid("changing the provider needs that provider's API key: the old key is not reused")
+        token = fields["token"].strip() or None if fields.get("token") is not None else r["token"]
+        v = self.validate(name=fields.get("name") or r["name"], kind=kind,
                           url=fields.get("url") or r["url"],
-                          model=fields["model"] if "model" in fields else r["model"])
+                          model=fields["model"] if "model" in fields else r["model"],
+                          provider=fields.get("provider") or r["provider"], token=token)
+        if fields.get("is_default") and is_cloud({**r, **v}):          # refused before anything is written
+            raise WorkerConflict("a cloud worker can't be the default worker", "cloud_not_default")
         upd = dict(v)
+        if kind != "cloud":
+            upd.pop("provider")
         if fields.get("token") is not None:
-            upd["token"] = fields["token"].strip() or None        # "" clears the token
+            upd["token"] = fields["token"].strip() or None        # "" clears the token (cloud: status no_key)
         if fields.get("enabled") is not None:
             if not fields["enabled"] and r["is_default"]:
                 raise WorkerConflict("the default worker can't be disabled; make another worker the default first")
@@ -206,11 +294,17 @@ class WorkerStore:
         self.db.execute(f"UPDATE workers SET {cols} WHERE id=?", (*upd.values(), wid))
         if ("kind" in upd and upd["kind"] != r["kind"]) or ("url" in upd and upd["url"] != r["url"]):
             self.forget_capability(wid)           # a different server: re-discover its model list on the next probe
+        if kind == "cloud" and any(upd.get(k, r[k]) != r[k] for k in ("token", "model", "provider")):
+            status_for(wid).reset()               # a new key / model: what the old one taught us no longer holds
         if fields.get("is_default"):
             self.set_default(wid)
         return self.row(wid)
 
     def set_default(self, wid: str) -> None:
+        r = self.row(wid)
+        if r is not None and is_cloud(r):
+            raise WorkerConflict("a cloud worker can't be the default worker: it would send every job, dictation "
+                                 "and Live session to the provider", "cloud_not_default")
         self.db.transaction([("UPDATE workers SET is_default=0", ()),
                              ("UPDATE workers SET is_default=1, enabled=1 WHERE id=?", (wid,))])
 
@@ -224,6 +318,7 @@ class WorkerStore:
             raise WorkerConflict("the default worker can't be removed; make another worker the default first")
         self.db.execute("DELETE FROM workers WHERE id=?", (wid,))
         self.forget_capability(wid)
+        forget_status(wid)
         return True
 
     def routing(self) -> dict:
@@ -262,6 +357,8 @@ def machine_label(row, probe: dict | None, model: str | None = None) -> str:
         return f"{label} · {device} ({backend})" if device else label
     model = model or row["model"] or p.get("model") or "whisper"
     model = _engine_label(model)
+    if is_cloud(row):
+        return f"{model} · {_label(row)} (cloud)"
     return f"{model} · {p.get('device') or row['name']} (OpenAI-compatible)"
 
 
@@ -376,7 +473,7 @@ class WorkerPool:
             return self.no_worker
         if row["builtin"] and self.builtin_client is not None:
             return self.builtin_client
-        key = (row["kind"], row["url"], row["token"], row["model"])
+        key = (row["kind"], row["url"], row["token"], row["model"], dict(row).get("provider"))
         cached = self._clients.get(row["id"])
         if cached and cached[0] == key:
             return cached[1]
@@ -384,6 +481,11 @@ class WorkerPool:
             asyncio.ensure_future(cached[1].aclose())
         if row["kind"] == "native":
             c = WorkerClient(row["url"], row["token"] or "")
+        elif is_cloud(row):
+            if cloud_provider(row) is None:        # a broken cloud row: offline, never an unguarded client
+                return self.no_worker
+            c = CloudSTTWorker(cloud_provider(row), row["token"], row["model"], status=status_for(row["id"]),
+                               tmp_dir=self.tmp_dir, transport=self.transport)
         else:
             c = OpenAICompatWorker(row["url"], row["token"], row["model"], tmp_dir=self.tmp_dir,
                                    transport=self.transport)
@@ -401,6 +503,8 @@ class WorkerPool:
 
     # --- probes (cached) ---
     async def probe(self, row, force: bool = False) -> dict:
+        if is_cloud(row):                   # in-memory status only (no network): nothing to cache
+            return await self._probe(row)
         hit = self._probes.get(row["id"])
         if hit and not force and time.monotonic() - hit[0] < self.ttl:
             return hit[1]
@@ -414,6 +518,8 @@ class WorkerPool:
         prev = self._probes.get(row["id"], (0, {}))[1]
         base["last_seen_at"] = prev.get("last_seen_at")
         base["idle_mode"] = prev.get("idle_mode")     # MI: a failed probe keeps the last known mode (Live's warm)
+        if is_cloud(row):
+            return {**base, **self._cloud_probe(row)}
         t0 = time.monotonic()
         try:
             client = self.client(row)
@@ -439,16 +545,29 @@ class WorkerPool:
                         "idle_mode": idle_mode(p)}   # MI: Live's keep-warm when /health fails (`cached_idle_mode`)
             info["latency_ms"] = round((time.monotonic() - t0) * 1000)
             info["last_seen_at"] = now_iso()
-            self.store.set_models_capable(row["id"], info["models_capable"])
+            self.store.set_models_capable(row["id"], info["models_capable"], info.get("models"))
             return {**base, **info}
         except WorkerAuthError as e:
+            self.store.forget_models_list(row["id"])
             return {**base, "status": "auth_failed", "error": str(e)}
         except WorkerModelMissing as e:
             return {**base, "status": "model_missing", "error": str(e)}
         except WorkerBusy as e:
+            self.store.forget_models_list(row["id"])
             return {**base, "status": "busy", "error": str(e)}
         except WorkerError as e:
+            self.store.forget_models_list(row["id"])
             return {**base, "status": "offline", "error": str(e)}
+
+    def _cloud_probe(self, row) -> dict:
+        """Plan 3.6: the status of a cloud worker comes from the key and the last Test or job. No request is made."""
+        st = status_for(row["id"])
+        state = st.state(bool(row["token"]))
+        prov = _label(row)
+        return {"status": "ready" if state == "untested" else state, "device": prov, "backend": "cloud",
+                "model": row["model"], "models": None, "models_capable": False,
+                "model_line": f"{prov} · {row['model']} · cloud", "error": st.last_error if state in (
+                    "auth_failed", "offline") else None, "last_seen_at": None, "idle_mode": None}
 
     async def model_installed(self, row, model_id: str | None) -> bool | None:
         """True/False when the worker lists that model (native repo id or model-managing worker id); None when
@@ -478,6 +597,8 @@ class WorkerPool:
         """Remember a failure seen during a job (so routing skips the worker until the next probe)."""
         prev = self._probes.get(wid, (0, {}))[1]
         self._probes[wid] = (time.monotonic(), {**prev, "status": status, "error": error})
+        if status in ("offline", "busy"):
+            self.store.forget_models_list(wid)      # a stale model list must not outlive a failure
 
     def cached_idle_mode(self, wid: str) -> str | None:
         """MI: the idle mode (`worker_client.idle_mode`) from the last good probe of a worker, without a request;
@@ -490,6 +611,7 @@ class WorkerPool:
     def forget(self, wid: str) -> None:
         self._probes.pop(wid, None)
         self.store.forget_capability(wid)
+        forget_status(wid)
         c = self._clients.pop(wid, None)
         if c:
             asyncio.ensure_future(c[1].aclose())
@@ -510,7 +632,7 @@ class WorkerPool:
         ok = self.available(row)
         setup = self.setup_state_fn() if row["builtin"] and probe["status"] == "offline" else "ready"
         not_set_up = bool(row["enabled"]) and setup in ("missing", "app-only")
-        return {"id": row["id"], "name": row["name"], "kind": row["kind"], "url": row["url"],
+        out = {"id": row["id"], "name": row["name"], "kind": row["kind"], "url": row["url"],
                 "has_token": bool(row["token"]), "token_hint": token_hint(row["token"]), "model": row["model"],
                 "is_default": bool(row["is_default"]), "enabled": bool(row["enabled"]), "builtin": bool(row["builtin"]),
                 "status": "not_set_up" if not_set_up else probe["status"] if row["enabled"] else "offline",
@@ -523,7 +645,31 @@ class WorkerPool:
                 "models": probe.get("models") or None,
                 "status_note": "app-only mode" if setup == "app-only" and not_set_up else None,
                 # BUG-12: false (+ reason "not_this_platform") for the Mac-only builtin row on a Linux host
-                "available": ok, "reason": None if ok else "not_this_platform"}
+                "available": ok, "reason": None if ok else "not_this_platform",
+                "provider": cloud_provider(row)}
+        if is_cloud(row):
+            out["cloud"] = self._cloud_block(row)
+        return out
+
+    @staticmethod
+    def _cloud_block(row) -> dict:
+        prov = cloud_provider(row)
+        cap = CATALOGUE.get((prov, row["model"] or ""))
+        st = status_for(row["id"])
+        where = f"{PROVIDERS[prov]['label']} ({PROVIDERS[prov]['region']})" if prov else "a cloud provider"
+        block = {"privacy_note": f"Audio leaves this machine. It is sent to {where} for transcription and billed "
+                                 "to your key.",
+                 "usd_per_hour": cap["usd_per_hour"] if cap else None,
+                 "timestamps": "segment" if cap and cap["segments"] else "approx",
+                 "last_test_at": st.last_test_at,
+                 # the last time the key was seen to work: a passing Test or a finished request of a job (epoch s)
+                 "last_ok_at": max((t for t in (st.last_ok_at, st.last_test_at if st.last_test_ok else None) if t),
+                                   default=None),
+                 "rate_limited_until": st.rate_limited_until
+                 if st.state(bool(row["token"])) == "rate_limited" else None}
+        if cap and cap.get("deprecated"):
+            block["deprecated"] = True
+        return block
 
     async def public(self, row, force: bool = False) -> dict:
         return self.to_public(row, await self.probe(row, force))
@@ -534,7 +680,7 @@ class WorkerPool:
         return [self.to_public(r, p) for r, p in zip(rows, probes)]
 
     async def ready_count(self, force: bool = False) -> int:
-        rows = [r for r in self.store.rows() if r["enabled"]]
+        rows = [r for r in self.store.rows() if r["enabled"] and not is_cloud(r)]   # /v1 says "online" for local only
         probes = await asyncio.gather(*(self.probe(r, force) for r in rows))
         return sum(p["status"] == "ready" for p in probes)
 
@@ -556,10 +702,12 @@ class WorkerPool:
         st = "busy" if target["id"] in busy else (await self.probe(target))["status"]
         if st == "ready":
             return target, self.batch_client(target)
-        if st == "busy" or self.store.routing()["fallback"] != "next_ready":
+        if st in ("busy", "rate_limited") or self.store.routing()["fallback"] != "next_ready":
+            return None
+        if is_cloud(target):               # D4: never fall back from the cloud to a local worker automatically
             return None
         for r in self.store.rows():
-            if r["id"] == target["id"] or not r["enabled"] or r["id"] in busy:
+            if r["id"] == target["id"] or not r["enabled"] or r["id"] in busy or is_cloud(r):
                 continue
             if (await self.probe(r))["status"] == "ready":
                 log.info("routing: %s is %s, falling back to %s", target["name"], st, r["name"])

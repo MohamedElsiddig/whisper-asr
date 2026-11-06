@@ -80,6 +80,8 @@ class RetryBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     language: Literal["ar", "en", "auto"] | None = None
+    # P6: "Run on This Mac" after a cloud failure; any enabled worker (a cloud one needs its key)
+    worker_id: str | None = Field(None, max_length=100)
 
 
 class SettingsPatch(BaseModel):
@@ -115,6 +117,9 @@ class SettingsPatch(BaseModel):
     # all a future model needs.
     search_semantic: bool | None = None
     search_embed_model: str | None = Field(None, max_length=200)
+    # P6: the worker new uploads, recordings and link imports use when none is picked (null = the local default).
+    # Live, dictation, Home Assistant, MCP and /v1 never read it.
+    job_default_worker: str | None = Field(None, max_length=100)
     # Write-only: never returned by the API. Typed `Any` on purpose so a bad value is rejected by
     # _password_error() (below) instead of Pydantic echoing the secret in the 422 `detail`.
     access_password: Any = None
@@ -299,7 +304,9 @@ def build_router() -> APIRouter:
     async def retry_job(request: Request, job_id: str, body: RetryBody | None = None):
         try:
             language = body.language if body is not None else None
-            return JSONResponse(await _svc(request).retry(job_id, language=language), status_code=201)
+            worker_id = body.worker_id if body is not None else None
+            return JSONResponse(await _svc(request).retry(job_id, language=language, worker_id=worker_id),
+                                status_code=201)
         except LinkError as e:                  # retrying a failed link job re-fetches: 502/429/403 are normal
             return JSONResponse(e.payload(), status_code=e.status)
         except IngestError as e:                # 503 while the history is being cleared (change 43)
@@ -477,6 +484,10 @@ def build_router() -> APIRouter:
                   "search_semantic", "search_embed_model"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
+        if changes.get("job_default_worker"):
+            row = _svc(request).workers.row(changes["job_default_worker"])
+            if row is None or not row["enabled"]:
+                return _err(422, "job_default_worker must be an enabled worker (or null for the local default)")
         if "search_embed_model" in changes:
             if not _svc(request).embeddings.supported(changes["search_embed_model"]):
                 return _err(422, "search_embed_model must be a model built into this image")

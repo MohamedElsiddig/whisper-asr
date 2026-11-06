@@ -151,15 +151,23 @@ class JobStore:
                 s.get("filter_reason"), s.get("chunk_end"))
 
     def append_chunk(self, job_id: str, segments: list[dict], chunks_done: int, wall_sec: float,
-                     language: str | None, progress: float) -> None:
+                     language: str | None, progress: float, extra: dict | None = None) -> None:
         """Persist one finished chunk (resume point after a restart). Filtered segments are kept, flagged."""
         stmts = [(self._INSERT_SEG, self._seg_row(job_id, s["idx"], s)) for s in segments]
         stmts.append(("UPDATE jobs SET chunks_done=?,"
                       " processing_sec=ROUND(COALESCE(processing_sec, 0)+?, 3), language_detected=COALESCE(?, language_detected),"
                       " progress=? WHERE id=?",
                       (chunks_done, round(wall_sec, 3), language, progress, job_id)))
+        stmts += self._extra(job_id, extra)
         stmts.append((self._COUNTS, (job_id,)))
         self.db.transaction(stmts)
+
+    @staticmethod
+    def _extra(job_id: str, extra: dict | None) -> list[tuple]:
+        """Other job columns written in the same transaction as a finished chunk (P6 usage + language)."""
+        if not extra:
+            return []
+        return [(f"UPDATE jobs SET {', '.join(f'{k}=?' for k in extra)} WHERE id=?", (*extra.values(), job_id))]
 
     def replace_segments(self, job_id: str, segments: list[dict], **fields) -> None:
         """Swap a finished job's transcript for `segments` (a dictation translation: the English that was pasted)
@@ -181,7 +189,7 @@ class JobStore:
         self.db.transaction(stmts)
 
     def merge_chunk(self, job_id: str, segments: list[dict], chunks_done: int, wall_sec: float,
-                    language: str | None, progress: float) -> None:
+                    language: str | None, progress: float, extra: dict | None = None) -> None:
         """Two channels: add a chunk's segments and re-merge everything by start time (then You before Others),
         renumbering idx so starts stay monotonic for the UI."""
         order = {"you": 0, "others": 1}
@@ -192,6 +200,7 @@ class JobStore:
         stmts.append(("UPDATE jobs SET chunks_done=?, processing_sec=ROUND(COALESCE(processing_sec, 0)+?, 3),"
                       " language_detected=COALESCE(?, language_detected), progress=? WHERE id=?",
                       (chunks_done, round(wall_sec, 3), language, progress, job_id)))
+        stmts += self._extra(job_id, extra)
         stmts.append((self._COUNTS, (job_id,)))
         self.db.transaction(stmts)
 
@@ -295,6 +304,16 @@ class JobStore:
             "vocab_skipped": r["vocab_skipped"] if "vocab_skipped" in r.keys() else None,
             "model_parts": (json.loads(r["model_parts"]) if "model_parts" in r.keys() and r["model_parts"] else None),
             "parent_id": r["parent_id"],
+            # P6 cloud: null / false on a job that ran locally (docs/CLOUD-PLAN.md 3.8)
+            "cloud_provider": r["cloud_provider"] if "cloud_provider" in r.keys() else None,
+            "cloud_model": r["cloud_model"] if "cloud_model" in r.keys() else None,
+            "cloud_sent_sec": r["cloud_sent_sec"] if "cloud_sent_sec" in r.keys() else None,
+            "cloud_requests": r["cloud_requests"] if "cloud_requests" in r.keys() else None,
+            "cost_usd_est": r["cost_usd_est"] if "cost_usd_est" in r.keys() else None,
+            "timestamps_approx": bool(r["timestamps_approx"]) if "timestamps_approx" in r.keys() else False,
+            "error_code": r["error_code"] if "error_code" in r.keys() else None,
+            "cloud_wait_until": (r["cloud_wait_until"] if "cloud_wait_until" in r.keys() and r["status"] == "queued"
+                                 else None),
             # P3.8 S1: the vocabulary terms this job's prompt actually carried ([] when none / an API call)
             "vocab_used": json.loads(r["vocab_used"] or "[]"),
             # P3.8 S2: what the quiet-speech boost did (null = not measured: loud enough, boost off, or a job

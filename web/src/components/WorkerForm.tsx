@@ -23,7 +23,8 @@ interface FormState {
   model: string;
 }
 
-export const URL_HINT: Record<WorkerKind, string> = { native: "http://192.168.1.50:9001", openai_compatible: "http://192.168.1.50:9000/v1" };
+// P6: a cloud worker has no URL field (CloudWorkerForm); its key is only here so the record stays total.
+export const URL_HINT: Record<WorkerKind, string> = { native: "http://192.168.1.50:9001", openai_compatible: "http://192.168.1.50:9000/v1", cloud: "" };
 
 export function validateWorker(f: FormState): string | null {
   if (!f.name.trim()) return "Give the worker a name.";

@@ -7,21 +7,24 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from .cloud_stt import CATALOGUE, PROVIDERS, CloudSTTWorker
 from .services import IdleError, IngestError, Services
 from .worker_client import OpenAICompatWorker, WorkerClient, WorkerError
-from .workers import WorkerConflict, WorkerInvalid
+from .workers import WorkerConflict, WorkerInvalid, WorkerStore, cloud_provider, is_cloud
 
-Kind = Literal["native", "openai_compatible"]
+Kind = Literal["native", "openai_compatible", "cloud"]
 
 
 class WorkerCreate(BaseModel):
     name: str = Field(..., max_length=80)
     kind: Kind
-    url: str = Field(..., max_length=500)
+    url: str | None = Field(None, max_length=500)          # cloud: ignored, derived from `provider`
     token: str | None = Field(None, max_length=1000)
     model: str | None = Field(None, max_length=200)
     is_default: bool = False
     enabled: bool = True
+    provider: str | None = Field(None, max_length=40)       # cloud: "groq" | "openai"
+    key_from_provider: str | None = Field(None, max_length=80)   # cloud openai: copy the saved Documents key
 
 
 class WorkerPatch(BaseModel):
@@ -32,13 +35,17 @@ class WorkerPatch(BaseModel):
     model: str | None = Field(None, max_length=200)
     is_default: bool | None = None
     enabled: bool | None = None
+    provider: str | None = Field(None, max_length=40)
+    key_from_provider: str | None = Field(None, max_length=80)
 
 
 class WorkerTest(BaseModel):
     kind: Kind
-    url: str = Field(..., max_length=500)
+    url: str | None = Field(None, max_length=500)
     token: str | None = Field(None, max_length=1000)
     model: str | None = Field(None, max_length=200)
+    provider: str | None = Field(None, max_length=40)
+    key_from_provider: str | None = Field(None, max_length=80)
 
 
 class RoutingBody(BaseModel):
@@ -85,14 +92,58 @@ def _err(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message, "detail": message}, status_code=status)
 
 
+def _conflict(e: WorkerConflict) -> JSONResponse:
+    return JSONResponse({"error": e.code or str(e), "detail": str(e)}, status_code=409)
+
+
+def _not_applicable(what: str) -> JSONResponse:
+    msg = f"{what} is not available on a cloud worker"
+    return JSONResponse({"error": "not_applicable", "detail": msg}, status_code=409)
+
+
 def _svc(request: Request) -> Services:
     return request.app.state.services
+
+
+def _is_cloud_id(svc: Services, wid: str) -> bool:
+    return is_cloud(svc.workers.row(wid))
+
+
+def _saved_openai_key(svc: Services, provider: str | None, ref: str) -> str:
+    """The key of the saved Documents provider `ref`, copied server-side (it never reaches the browser). Only the
+    real OpenAI provider's key may go to OpenAI: a custom endpoint's key must not be sent to another host."""
+    if provider != "openai":
+        raise WorkerInvalid("key_from_provider is only for an OpenAI cloud worker")
+    p = svc.providers.row(ref)
+    if p is None or p["kind"] != "openai":
+        raise WorkerInvalid("key_from_provider must name a saved OpenAI provider")
+    if not p["api_key"]:
+        raise WorkerInvalid("that provider has no API key saved")
+    return p["api_key"]
+
+
+def catalogue() -> dict:
+    """Static: the providers and models a cloud worker can use, with capabilities and prices (no network)."""
+    out = []
+    for pid, info in PROVIDERS.items():
+        models = [{"id": m, "segments": c["segments"], "translate": c["translate"], "prompt": c["prompt"],
+                   "max_sec": c["max_sec"], "usd_per_hour": c["usd_per_hour"], "min_billed_sec": c["min_billed_sec"],
+                   **({"deprecated": True} if c.get("deprecated") else {})}
+                  for (p, m), c in CATALOGUE.items() if p == pid]
+        out.append({"id": pid, "label": info["label"], "base_url": info["base_url"], "region": info["region"],
+                    "max_upload_mb": info["max_upload_mb"], "format": info["format"],
+                    "privacy_note": f"Audio leaves this machine. It is sent to {info['label']} ({info['region']}) "
+                                    "for transcription and billed to your key.",
+                    "models": models})
+    return {"providers": out}
 
 
 async def _test_client(client, kind: str) -> dict:
     """{ok, latency_ms, models?, device?, error?} for a saved or unsaved worker."""
     t0 = time.monotonic()
     try:
+        if isinstance(client, CloudSTTWorker):            # GET {base}/models with the key: free, never raises
+            return await client.test()
         if kind == "native":
             h = await client.health()
             out = {"ok": h.get("model_present", True) is not False, "device": h.get("device"),
@@ -108,8 +159,30 @@ async def _test_client(client, kind: str) -> dict:
     return out
 
 
+async def _test_unsaved_cloud(svc: Services, body: WorkerTest):
+    provider = (body.provider or "").strip().lower()
+    if provider not in PROVIDERS:
+        return _err(422, f"provider must be one of {', '.join(PROVIDERS)}")
+    model = (body.model or "").strip()
+    if not model:
+        return _err(422, "model is required for a cloud worker")
+    try:
+        token = _saved_openai_key(svc, provider, body.key_from_provider) if body.key_from_provider else body.token
+    except WorkerInvalid as e:
+        return _err(422, str(e))
+    client = CloudSTTWorker(provider, token, model, tmp_dir=svc.tmp, transport=svc.pool.transport)
+    try:
+        return await _test_client(client, "cloud")
+    finally:
+        await client.aclose()
+
+
 def build_router() -> APIRouter:
     r = APIRouter(prefix="/api/workers")
+
+    @r.get("/cloud/catalogue")
+    async def cloud_catalogue():
+        return catalogue()
 
     @r.get("")
     async def list_workers(request: Request):
@@ -119,12 +192,22 @@ def build_router() -> APIRouter:
     @r.post("", status_code=201)
     async def create_worker(request: Request, body: WorkerCreate):
         svc = _svc(request)
+        fields = body.model_dump()
+        ref = fields.pop("key_from_provider")
         try:
-            row = svc.workers.create(**body.model_dump())
+            if ref and fields["kind"] != "cloud":
+                raise WorkerInvalid("key_from_provider is only for a cloud worker")
+            if ref:
+                fields["token"] = _saved_openai_key(svc, (fields["provider"] or "").lower(), ref)
+            row = svc.workers.create(**fields)
         except WorkerInvalid as e:
             return _err(422, str(e))
+        except WorkerConflict as e:
+            return _conflict(e)
         svc.runner.notify()
-        return JSONResponse(await svc.pool.public(row, force=True), status_code=201)
+        out = await svc.pool.public(row, force=True)
+        warn = WorkerStore.model_warning(cloud_provider(row), row["model"])
+        return JSONResponse({**out, **({"warning": warn} if warn else {})}, status_code=201)
 
     @r.put("/routing")
     async def put_routing(request: Request, body: RoutingBody):
@@ -136,7 +219,9 @@ def build_router() -> APIRouter:
     @r.post("/test")
     async def test_unsaved(request: Request, body: WorkerTest):
         svc = _svc(request)
-        url = body.url.strip().rstrip("/")
+        if body.kind == "cloud":
+            return await _test_unsaved_cloud(svc, body)
+        url = (body.url or "").strip().rstrip("/")
         if not url.startswith(("http://", "https://")):
             return _err(422, "url must be an http(s) URL")
         client = (WorkerClient(url, body.token or "") if body.kind == "native" else
@@ -149,17 +234,27 @@ def build_router() -> APIRouter:
     @r.patch("/{wid}")
     async def patch_worker(request: Request, wid: str, body: WorkerPatch):
         svc = _svc(request)
+        fields = body.model_dump(exclude_unset=True)
+        ref = fields.pop("key_from_provider", None)
         try:
-            row = svc.workers.update(wid, body.model_dump(exclude_unset=True))
+            if ref:
+                cur = svc.workers.row(wid)
+                if cur is not None and cur["kind"] != "cloud":
+                    raise WorkerInvalid("key_from_provider is only for a cloud worker")
+                prov = (fields.get("provider") or (cur or {}).get("provider") or "").lower()
+                fields["token"] = _saved_openai_key(svc, prov, ref)
+            row = svc.workers.update(wid, fields)
         except WorkerInvalid as e:
             return _err(422, str(e))
         except WorkerConflict as e:
-            return _err(409, str(e))
+            return _conflict(e) if e.code else _err(409, str(e))
         if row is None:
             raise HTTPException(404, "worker not found")
         svc.pool.forget_probe(wid)
         svc.runner.notify()
-        return await svc.pool.public(row, force=True)
+        out = await svc.pool.public(row, force=True)
+        warn = WorkerStore.model_warning(cloud_provider(row), row["model"])
+        return {**out, **({"warning": warn} if warn else {})}
 
     @r.delete("/{wid}", status_code=204)
     async def delete_worker(request: Request, wid: str):
@@ -188,6 +283,8 @@ def build_router() -> APIRouter:
         row = svc.workers.row(wid)
         if row is None:
             raise HTTPException(404, "worker not found")
+        if is_cloud(row):                       # the model list of a provider is GET /api/workers/cloud/catalogue
+            return _not_applicable("a model list")
         client = svc.pool.client(row)
         try:
             if row["kind"] == "native":
@@ -205,6 +302,8 @@ def build_router() -> APIRouter:
     @r.post("/{wid}/download", status_code=202)
     async def download(request: Request, wid: str, body: DownloadBody | None = None):
         svc = _svc(request)
+        if _is_cloud_id(svc, wid):
+            return _not_applicable("downloading models")
         try:
             res = await svc.start_download(wid, body.model_id if body else None)
         except IngestError as e:
@@ -214,6 +313,8 @@ def build_router() -> APIRouter:
     @r.post("/{wid}/download/cancel")
     async def cancel_download(request: Request, wid: str):
         svc = _svc(request)
+        if _is_cloud_id(svc, wid):
+            return _not_applicable("downloading models")
         try:
             return await svc.cancel_download(wid)
         except IngestError as e:
@@ -228,6 +329,8 @@ def build_router() -> APIRouter:
         A worker without the per-model route (the native Mac worker today) is 409.
         """
         svc = _svc(request)
+        if _is_cloud_id(svc, wid):
+            return _not_applicable("unloading a model")
         try:
             return await svc.unload_model(wid, model_id)
         except IngestError as e:
@@ -237,6 +340,8 @@ def build_router() -> APIRouter:
     async def get_idle(request: Request, wid: str):
         """Unload when idle, per kind (#64n–p): the worker's timers (`mode: worker`) or, on a legacy worker, the
         whisper value it reports (`mode: legacy`). docs/API-CONTRACT.md → "Idle unload per kind"."""
+        if _is_cloud_id(_svc(request), wid):
+            return _not_applicable("idle unload")
         try:
             return await _svc(request).worker_idle(wid)
         except IdleError as e:
@@ -246,6 +351,8 @@ def build_router() -> APIRouter:
     async def put_idle(request: Request, wid: str):
         """Set one or more kinds; answers the GET shape re-read from the worker. A bad body is a 422 naming the
         field (`idle_changes`), checked before the worker is looked up or called."""
+        if _is_cloud_id(_svc(request), wid):
+            return _not_applicable("idle unload")
         try:
             raw = await request.json()
         except ValueError:
@@ -269,6 +376,8 @@ def build_router() -> APIRouter:
         console never shows a removal that did not happen.
         """
         svc = _svc(request)
+        if _is_cloud_id(svc, wid):
+            return _not_applicable("removing a model")
         try:
             return await svc.delete_model(wid, model_id)
         except IngestError as e:

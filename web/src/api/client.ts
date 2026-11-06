@@ -1,4 +1,4 @@
-import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut } from "./types";
+import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -215,8 +215,11 @@ export const api = {
   job: (id: string, includeFiltered = false) => req<JobDetail>(`/api/jobs/${encodeURIComponent(id)}${includeFiltered ? "?include_filtered=1" : ""}`),
   cancel: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   /** BUG-10: `language` re-runs a finished job as Arabic/English (the API copies the audio to a new job). */
-  retry: (id: string, language?: "ar" | "en") =>
-    req<Job>(`/api/jobs/${encodeURIComponent(id)}/retry`, language ? json("POST", { language }) : { method: "POST" }),
+  retry: (id: string, language?: "ar" | "en", workerId?: string) =>
+    req<Job>(
+      `/api/jobs/${encodeURIComponent(id)}/retry`,
+      language || workerId ? json("POST", { ...(language ? { language } : {}), ...(workerId ? { worker_id: workerId } : {}) }) : { method: "POST" },
+    ),
   remove: (id: string) => req<void>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
   // Without provider_id the backend uses the default document provider. Change 38: documents follow the
   // job's stored `cleanup_mode` (PATCH /api/jobs/{id}), not a flag on this call (D9).
@@ -239,6 +242,8 @@ export const api = {
   removeWorker: (id: string) => req<void>(`/api/workers/${encodeURIComponent(id)}`, { method: "DELETE" }),
   testWorker: (id: string) => req<WorkerTest>(`/api/workers/${encodeURIComponent(id)}/test`, { method: "POST" }),
   testWorkerDraft: (w: WorkerInput) => req<WorkerTest>("/api/workers/test", json("POST", w)),
+  /** P6 (#67a): the cloud providers and models (static, no network). */
+  cloudCatalogue: () => req<CloudCatalogue>("/api/workers/cloud/catalogue"),
   workerModels: (id: string) => req<{ models: string[] }>(`/api/workers/${encodeURIComponent(id)}/models`),
   /**
    * 27 Oct 2026 (owner decision): a one-time link to one worker's dashboard. POST — a GET could be cached or

@@ -114,14 +114,25 @@ def test_parakeet_never_translates_and_whisper_ids_are_unchanged():
     assert MODELS["turbo"].endswith("turbo") and "parakeet-v2" not in MODELS
 
 
-def test_only_a_model_managing_worker_runs_parakeet():
+def test_only_a_model_managing_worker_that_lists_parakeet_runs_it():
     cuda = {"kind": "openai_compatible", "models_capable": True}
     native = {"kind": "native", "models_capable": True}
     plain = {"kind": "openai_compatible", "models_capable": False}
     assert worker_id_for(cuda, "parakeet-v2") == PK
-    assert worker_id_for(native, "parakeet-v2") is None and worker_id_for(plain, "parakeet-v2") is None
+    assert worker_id_for(native, "parakeet-v2") is None          # W4: a native worker with no list fails closed
+    assert worker_id_for(plain, "parakeet-v2") is None
     assert worker_id_for(native, "turbo") == MODELS["turbo"] and worker_id_for(cuda, "turbo") == TURBO_ID
-    assert supports(cuda, "parakeet-v2") and not supports(native, "parakeet-v2") and supports(plain, "turbo")
+    assert supports(cuda, "parakeet-v2") and supports(plain, "turbo")
+    assert not supports(plain, "parakeet-v2") and not supports(None, "parakeet-v2")
+    # W4: a native worker with no (or a non-list) model list fails closed; a model-managing CUDA one stays open
+    assert not supports(native, "parakeet-v2") and not supports({**native, "models": None}, "parakeet-v2")
+    assert supports({"kind": "openai_compatible", "models_capable": True, "models": None}, "parakeet-v2")
+    # a native worker whose model list is known and lacks the row does not support it; one that lists it does
+    without = {**native, "models": [{"id": MODELS["turbo"], "present": True}]}
+    with_row = {**native, "models": [{"id": MODELS["turbo"], "present": True}, {"id": PK, "present": True}]}
+    assert not supports(without, "parakeet-v2") and supports(with_row, "parakeet-v2")
+    assert supports(without, "turbo") and worker_id_for(without, "parakeet-v2") is None
+    assert worker_id_for(with_row, "parakeet-v2") == PK
 
 
 def test_machine_label_names_the_engine():
@@ -273,11 +284,67 @@ async def test_a_507_requeues_while_the_window_is_open(make_harness, wav):
     assert done["status"] == "done" and done["model"] == "parakeet-v2"
 
 
-async def test_a_worker_that_cannot_run_parakeet_falls_back_as_unavailable(h, wav):
-    """The default builtin worker is a native (Mac) one: no Parakeet there yet. Never a failure, never silent."""
+async def test_the_pool_puts_the_probes_model_list_on_capable_rows_only(make_harness):
+    h, stt, w = await harness(make_harness)
+    store = h.svc.pool.store
+    await h.svc.pool.probe(store.row(w["id"]), force=True)
+    row = store.row(w["id"])
+    assert PK in [m["id"] for m in row["models"]] and supports(row, "parakeet-v2")
+    store.forget_capability(w["id"])
+    assert "models" not in store.row(w["id"])
+    store.set_models_capable(w["id"], False, [{"id": PK, "present": True}])     # not model-capable: no list either
+    assert "models" not in store.row(w["id"])
+
+
+def mac_lists_parakeet(h, monkeypatch):
+    """The Mac worker after P11 S1b: /health lists the Parakeet row (id = the short name, like the CUDA worker) and the
+    worker takes it as a request model."""
+    row = {"id": PK, "name": PK, "present": True, "loaded": False, "size_bytes": 2_471_000_000, "engine": "parakeet",
+           "languages": ["en"], "licence": "cc-by-4.0", "provider": "mlx", "need_mb": 1478, "need_mb_long": 3300,
+           "long_audio_s": 120, "last_load_ms": None}
+    orig = h.worker._health
+
+    async def health():
+        out = await orig()
+        return {**out, "models": [*out["models"], row]}
+    monkeypatch.setattr(h.worker, "_health", health)
+    h.worker.installed.add(PK)
+    h.svc.pool._probes.clear()                      # the pool re-reads /health (and so the row's list) on the next call
+
+
+async def test_a_native_worker_that_lists_parakeet_runs_english_on_it(h, wav, monkeypatch):
+    mac_lists_parakeet(h, monkeypatch)
+    await h.svc.pool.probe(h.svc.pool.store.rows()[0], force=True)
+    assert supports(h.svc.pool.store.rows()[0], "parakeet-v2")            # the probe's list carries the row
+    done = await h.wait_status((await h.upload(wav, language="en", model="parakeet-v2"))["id"])
+    assert done["status"] == "done" and done["model"] == "parakeet-v2" and done["fallback_reason"] is None
+    assert [c["model"] for c in h.worker.calls] == [PK] and h.worker.calls[0]["language"] == "en"
+    assert not h.worker.calls[0]["prompt"]                                     # Parakeet takes no word list
+
+
+async def test_a_native_worker_that_lists_parakeet_sends_arabic_to_large_v3(h, wav, monkeypatch):
+    mac_lists_parakeet(h, monkeypatch)
     done = await h.wait_status((await h.upload(wav, language="ar", model="parakeet-v2"))["id"])
+    assert done["status"] == "done" and done["model"] == "large-v3" and done["fallback_reason"] == "not_english"
+    assert [c["model"] for c in h.worker.calls] == [MODELS["large-v3"]]
+
+
+async def test_native_without_the_row_english_stays_on_whisper_not_a_failed_job(h, wav):
+    """A Mac whose /health has no Parakeet row (no add-on or no weights): `supports` is False once it has been probed,
+    so an English job falls back to Whisper with a note (as the old exclusion did), never reaching Parakeet."""
+    await h.svc.pool.probe(h.svc.pool.store.rows()[0], force=True)       # the pool's list is what `supports` reads
+    row = h.svc.pool.store.rows()[0]
+    assert row["models_capable"] and row["models"] and not supports(row, "parakeet-v2")
+    done = await h.wait_status((await h.upload(wav, language="en", model="parakeet-v2"))["id"])
     assert done["status"] == "done" and done["model"] == "large-v3" and done["fallback_reason"] == "unavailable"
-    assert h.worker.calls[0]["model"] == MODELS["large-v3"] and "isn't available" in done["model_note"]
+    assert [c["model"] for c in h.worker.calls] == [MODELS["large-v3"]]
+
+
+async def test_native_without_the_row_sends_arabic_to_large_v3(h, wav):
+    await h.svc.pool.probe(h.svc.pool.store.rows()[0], force=True)
+    done = await h.wait_status((await h.upload(wav, language="ar", model="parakeet-v2"))["id"])
+    assert done["status"] == "done" and done["model"] == "large-v3"
+    assert [c["model"] for c in h.worker.calls] == [MODELS["large-v3"]]
 
 
 async def test_parakeet_not_installed_is_a_409_with_a_code(make_harness, wav):
@@ -617,3 +684,28 @@ async def test_a_resumed_job_does_not_flip_language_on_its_last_short_chunk(make
     assert done["status"] == "done" and not stt.busy_once               # the resume really happened
     assert [p["model"] for p in done["model_parts"]] == ["parakeet-v2", "large-v3"]
     assert stt.seq[-1][1]["language"] == "ar" and done["language"] == "en"
+
+
+async def test_a_failed_probe_or_an_offline_mark_drops_the_stale_model_list(h):
+    store = h.svc.pool.store
+    wid = store.rows()[0]["id"]
+    await h.svc.pool.probe(store.row(wid), force=True)
+    assert store.row(wid)["models"]
+    h.svc.pool.mark(wid, "busy", "x")
+    assert "models" not in store.row(wid)
+    await h.svc.pool.probe(store.row(wid), force=True)
+    assert store.row(wid)["models"]
+    h.svc.pool.mark(wid, "offline", "x")
+    assert "models" not in store.row(wid)
+
+
+async def test_parakeet_gone_mid_job_runs_the_chunk_on_the_whisper_fallback(h, wav, monkeypatch):
+    """The list said Parakeet was there, the worker answers 'not installed' for it: that chunk falls back to the job's
+    Whisper model (reason `unavailable`); the job is never failed for it."""
+    mac_lists_parakeet(h, monkeypatch)
+    await h.svc.pool.probe(h.svc.pool.store.rows()[0], force=True)
+    h.worker.installed.discard(PK)                  # the weights vanished after the probe listed them
+    done = await h.wait_status((await h.upload(wav, language="en", model="parakeet-v2"))["id"])
+    assert done["status"] == "done", done["error"]
+    assert done["fallback_reason"] == "unavailable" and done["model"] != "parakeet-v2"
+    assert h.worker.calls[-1]["model"] == MODELS["large-v3"] or h.worker.calls[-1]["model"] == MODELS["turbo"]

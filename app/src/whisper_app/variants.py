@@ -18,6 +18,7 @@ import shutil
 from collections import Counter
 from difflib import SequenceMatcher
 
+from .workers import is_cloud
 from .db import Database
 from .fillers import normalise
 from .ids import now_iso, ulid
@@ -156,8 +157,13 @@ class VariantService:
             # could otherwise run on Whisper and be stored as the Parakeet variant)
             raise VariantError(409, english_only_message() if parent_lang else english_only_unknown_message(),
                                "english_only")
+        # P6 (decision 7A): a compare of a cloud job runs on the local default, so it is a local-vs-cloud A/B and the
+        # audio is not sent out a second time
+        worker_req = r["worker_id"] or r["worker_req"]
+        if pool is not None and is_cloud(pool.store.row(worker_req)):
+            worker_req = None
         if pool is not None:
-            wrow = pool.target(r["worker_id"] or r["worker_req"])
+            wrow = pool.target(worker_req)
             if wrow is not None:
                 await pool.probe(wrow)                 # discovers whether this worker manages models
                 wrow = pool.store.row(wrow["id"]) or wrow
@@ -186,7 +192,7 @@ class VariantService:
         self.store.create(job_id=run_id, filename=r["filename"], source="compare", size_bytes=r["size_bytes"],
                           audio_sec=r["audio_sec"], language_req=lang,
                           prompt=r["prompt"], audio_path=dest, audio_mime=r["audio_mime"],
-                          recorded_at=r["recorded_at"], worker_req=r["worker_id"] or r["worker_req"],
+                          recorded_at=r["recorded_at"], worker_req=worker_req,
                           channels=r["channels"] or 1, model_req=model, parent_id=job_id,
                           vocabulary=bool(r["vocabulary"]), task=r["task"] or TASK_TRANSCRIBE)
         log.info("compare %s with %s queued as %s", job_id, model, run_id)

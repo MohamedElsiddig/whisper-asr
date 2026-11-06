@@ -41,6 +41,24 @@ def plan_chunks(pcm_path: str, chunk_sec: int = CHUNK_SEC, search_sec: int = SEA
     return bounds
 
 
+def quiet_cuts(pcm_path: str, sa: int, sb: int, piece_sec: float, search_sec: float = 3) -> list[int]:
+    """Boundaries `[sa, cut1, ..., sb]` (samples) splitting [sa, sb) into ~`piece_sec` pieces, each cut at the
+    quietest 100 ms frame within +-`search_sec` of the nominal boundary (cloud STT pieces, P6)."""
+    step = max(FRAME * 2, int(piece_sec * SAMPLE_RATE))
+    search = int(search_sec * SAMPLE_RATE)
+    bounds = [sa]
+    with open(pcm_path, "rb") as f:
+        while sb - (bounds[-1] + step) > search:
+            nominal = bounds[-1] + step
+            lo = max(bounds[-1] + FRAME, nominal - search)
+            hi = min(sb - FRAME, nominal + search)
+            bounds.append(_quietest(f, lo, hi))
+    if len(bounds) > 1 and sb - bounds[-1] < SAMPLE_RATE:    # never leave a ~1 s tail piece: merge it back
+        bounds.pop()
+    bounds.append(sb)
+    return bounds
+
+
 DETECT_SEC = 30
 SCAN_SEC = 600            # look for the first speech within the first 10 minutes
 SPEECH_RMS_MIN = 0.01     # absolute floor; also >= 4x the quiet level of the recording

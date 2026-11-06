@@ -106,6 +106,7 @@ class CloudAuthError(WorkerError), CloudQuotaError(WorkerError), CloudUnavailabl
 - **401/403:** `CloudAuthError` (a `WorkerError`, so the runner's `_fail` path is used instead of the requeue loop at `runner.py:635`). Message: "Groq rejected the API key — update it in System → Workers". The status is also marked `auth_failed`.
 - **413:** halve the piece and retry once, then fail. **400:** fail with the provider's message, redacted and truncated to 300 chars (`_error`).
 - **Timeouts:** connect 10 s, write 120 s, read `60 + 0.5 × piece_sec` s.
+- **Requeue mid-chunk (v1):** a `CloudRateLimited`/`WorkerOffline` requeue re-sends the whole chunk, including pieces already transcribed (up to ~30 requests for a 15-min gpt-4o chunk). Accepted for v1; per-piece resume is a later optimisation.
 
 ### 3.8 Cost and usage
 - New job columns: `cloud_provider`, `cloud_model`, `cloud_sent_sec`, `cloud_requests`, `cost_usd_est`, `timestamps_approx`.

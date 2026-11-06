@@ -38,7 +38,7 @@ from .rules import clean_segments
 from .vocabulary import BUDGET_CHARS, build_prompt
 from .worker_client import (WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerModelNotInstalled,
                             WorkerOffline, WorkerTimeout, WorkerVramInsufficient)
-from .workers import LiveBusy
+from .workers import LiveBusy, is_cloud
 from .wyoming import ERROR_TEXT
 
 log = logging.getLogger(__name__)
@@ -248,11 +248,14 @@ class WhisperEngine:
     # --- worker choice (as WorkerPool.pick, but live: never waits behind a batch chunk) ---
     def _candidates(self, worker_id: str | None) -> list:
         target = self.pool.target(worker_id)
+        if target is not None and is_cloud(target):      # utterances (Wyoming, dictation) are always local
+            target = self.pool.store.default()
         if target is None:
             return []
         rows = [target]
         if self.pool.store.routing()["fallback"] == "next_ready":
-            rows += [r for r in self.pool.store.rows() if r["enabled"] and r["id"] != target["id"]]
+            rows += [r for r in self.pool.store.rows()
+                     if r["enabled"] and r["id"] != target["id"] and not is_cloud(r)]   # never fall back to cloud
         return rows
 
     async def _acquire(self, worker_id: str | None):
@@ -426,7 +429,7 @@ class ParakeetEngine:
 
     async def state(self, worker_id: str | None = None, fallback: str | None = None) -> tuple[bool, str | None, bool]:
         """(ready, reason, fallback_ready) for the listener card: is Parakeet usable on this listener's worker? Reason
-        `offline` (no answer), `not_supported` (a native or plain server), `addon_missing` (a CUDA worker whose
+        `offline` (no answer), `not_supported` (a plain server), `addon_missing` (a CUDA or native worker whose
         /health lists no Parakeet at all: an older worker), `model_missing` (listed, not downloaded). The fallback is
         ready unless its model is known not to be installed. A fallback that is ready keeps the listener amber."""
         pool = self.whisper.pool
@@ -438,7 +441,7 @@ class ParakeetEngine:
             return False, "offline", False
         fb = check_fallback(fallback, "turbo")
         fb_ready = await pool.model_installed(row, worker_id_for(row, fb)) is not False
-        capable = row["kind"] != "native" and bool(probe.get("models_capable") or models_capable(row))
+        capable = bool(probe.get("models_capable") or models_capable(row))
         if not capable:
             return False, "not_supported", fb_ready
         listed = probe.get("models") or (probe.get("health") or {}).get("models") or []

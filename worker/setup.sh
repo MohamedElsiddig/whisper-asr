@@ -4,6 +4,9 @@
 #   sh worker/setup.sh uninstall     make uninstall-worker: remove the app's venv (never ~/whisper-env)
 #   sh worker/setup.sh check         is the env usable? (writes the status file the app reads)
 #   sh worker/setup.sh python        print the interpreter the worker runs with
+#   sh worker/setup.sh setup-parakeet      make setup-parakeet (P11 S1b): the Parakeet add-on, pinned and `--no-deps`, into
+#                                    .worker-env/parakeet only (pip --target; the worker env is never modified)
+#   sh worker/setup.sh uninstall-parakeet  make uninstall-parakeet: delete .worker-env/parakeet
 #   sh worker/setup.sh up            make up (decision 27): decide whether to start the local worker. Prints one word
 #                                    on stdout: start | app-only | none (prompts and messages go to stderr)
 #   sh worker/setup.sh worker-start  make worker-start: start worker/worker.py under worker/supervisor.sh
@@ -33,6 +36,10 @@ STATUS="$RUN/worker-setup.json"
 EXISTING="$HOME/whisper-env"
 APP_ENV="${WORKER_ENV_DIR:-$ROOT/.worker-env}"
 PKGS="mlx-whisper huggingface_hub"
+# P11 S1b: the Parakeet add-on (parakeet-mlx and its pure-Python/wheel dependencies, versions measured in S0-M on
+# Python 3.14). `--no-deps` keeps numpy/scipy/mlx/huggingface_hub the worker env's own: this list excludes them.
+PARAKEET_DIR="${PARAKEET_ENV_DIR:-$APP_ENV/parakeet}"    # the same resolution worker.py uses
+PARAKEET_REQ="$ROOT/worker/parakeet-requirements.txt"    # exact pins + sha256 of every wheel (--require-hashes)
 DRY="${DRY_RUN:-0}"
 ENVF="${ENV_FILE:-$ROOT/.env}"
 PIDF="$RUN/worker.pid"
@@ -284,6 +291,23 @@ info() {  # key=value lines for the host helper's detect
   if apple_silicon; then echo "apple_silicon=1"; else echo "apple_silicon=0"; fi
 }
 
+setup_parakeet() {  # install the add-on into $PARAKEET_DIR with the worker env's python (never into the env)
+  env=$(pick_env)
+  if ! apple_silicon; then echo "ERROR the Parakeet add-on is for the native MLX worker (Apple Silicon Mac)" >&2; return 1; fi
+  if [ "$DRY" != 1 ] && ! usable "$env"; then
+    echo "ERROR no usable worker env ($env); run make setup-worker first" >&2; return 1
+  fi
+  [ -f "$PARAKEET_REQ" ] || { echo "ERROR missing $PARAKEET_REQ" >&2; return 1; }
+  echo "installing the Parakeet add-on into $PARAKEET_DIR (the worker env is not modified)"
+  # A repair path: a half-installed or older overlay is removed first (only this folder), then reinstalled.
+  case "$PARAKEET_DIR" in ""|/) echo "ERROR refusing to remove '$PARAKEET_DIR'" >&2; return 1 ;; esac
+  [ ! -d "$PARAKEET_DIR" ] || run rm -rf "$PARAKEET_DIR"
+  run "$env/bin/python" -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --upgrade \
+    --require-hashes --target "$PARAKEET_DIR" -r "$PARAKEET_REQ"
+  echo "Parakeet add-on ready: $PARAKEET_DIR. The worker lists the model once its weights are on disk"
+  echo "  (~/.lmstudio/models/mlx-community/parakeet-tdt-0.6b-v2); restart the worker to pick it up."
+}
+
 cmd="${1:-check}"
 case "$cmd" in
   python)
@@ -350,6 +374,11 @@ case "$cmd" in
     worker_stop ;;
   gpu-start)
     gpu_start ;;
+  setup-parakeet)
+    setup_parakeet ;;
+  uninstall-parakeet)
+    if [ -d "$PARAKEET_DIR" ]; then run rm -rf "$PARAKEET_DIR"; echo "removed $PARAKEET_DIR"
+    else echo "nothing to remove ($PARAKEET_DIR does not exist)"; fi ;;
   uninstall)
     if [ -d "$APP_ENV" ]; then run rm -rf "$APP_ENV"; echo "removed $APP_ENV"
     else echo "nothing to remove ($APP_ENV does not exist)"; fi
@@ -359,6 +388,6 @@ case "$cmd" in
       write_status missing "$APP_ENV" "uninstalled"
     fi ;;
   *)
-    echo "usage: $0 setup|uninstall|check|python|up|worker-start|worker-stop|gpu-start|check-python|create-env|install|use-existing|mode-set|info"
+    echo "usage: $0 setup|uninstall|setup-parakeet|uninstall-parakeet|check|python|up|worker-start|worker-stop|gpu-start|check-python|create-env|install|use-existing|mode-set|info"
     exit 2 ;;
 esac

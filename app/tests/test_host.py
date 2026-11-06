@@ -230,7 +230,7 @@ async def test_setup_done_registers_this_mac_as_default(h, helper):
     laptop = st.create(name="QA-laptop", kind="native", url="http://192.168.1.50:9", token="t" * 20)
     st.set_default(laptop["id"])
     st.update(mac["id"], {"enabled": False})
-    h.svc.pool._clients[laptop["id"]] = ((laptop["kind"], laptop["url"], laptop["token"], laptop["model"]), Offline())
+    h.svc.pool._clients[laptop["id"]] = ((laptop["kind"], laptop["url"], laptop["token"], laptop["model"], None), Offline())
     helper.alive()
     helper.host()
     assert (await h.client.get("/api/host")).json()["worker"]["state"] == "not_set_up"
@@ -249,7 +249,7 @@ async def test_setup_done_keeps_a_ready_default(h, helper, fake_worker):
     mac = st.default()
     other = st.create(name="QA-other", kind="native", url="http://192.168.1.50:9", token="t" * 20)
     st.set_default(other["id"])
-    h.svc.pool._clients[other["id"]] = ((other["kind"], other["url"], other["token"], other["model"]), fake_worker)
+    h.svc.pool._clients[other["id"]] = ((other["kind"], other["url"], other["token"], other["model"], None), fake_worker)
     helper.alive()
     helper.status("01cccccccccccccccccccccccc", "setup", "done")
     await h.svc.host.apply_outcomes()
@@ -264,7 +264,7 @@ async def test_uninstall_done_unregisters_this_mac(h, helper, fake_worker):
     await h.svc.host.apply_outcomes()                                             # no other worker: stays default
     assert st.row(mac["id"])["is_default"] and st.row(mac["id"])["enabled"]
     other = st.create(name="QA-other", kind="native", url="http://192.168.1.50:9", token="t" * 20)
-    h.svc.pool._clients[other["id"]] = ((other["kind"], other["url"], other["token"], other["model"]), fake_worker)
+    h.svc.pool._clients[other["id"]] = ((other["kind"], other["url"], other["token"], other["model"], None), fake_worker)
     helper.status("01eeeeeeeeeeeeeeeeeeeeeeee", "uninstall", "done")
     await h.svc.host.apply_outcomes()
     assert st.default()["id"] == other["id"] and not st.row(mac["id"])["enabled"]

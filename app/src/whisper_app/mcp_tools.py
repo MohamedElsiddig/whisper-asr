@@ -221,7 +221,7 @@ def build_mcp(backend: Backend) -> MCPServer:
     @mcp.tool(description="Transcribe an audio/video file on the owner's Mac (path under ~/Downloads, ~/Desktop "
                           "or ~/Documents; ~ is allowed). language: auto (default, detects the language), ar (Arabic with English terms) "
                           "or en. prompt: names and jargon to help spelling. worker_id: optional worker (see the app's "
-                          "Workers list; the default worker otherwise). model: turbo (large-v3-turbo, fast) or large-v3 "
+                          "Workers list; the default worker otherwise; a cloud worker is refused, MCP always runs locally). model: turbo (large-v3-turbo, fast) or large-v3 "
                           "(slower, more accurate) or parakeet-v2 (English only, fastest; anything else is transcribed with large-v3 "
                           "and the result says so); the app's final model setting otherwise. Waits in the queue (up to the "
                           "recording's duration) and returns the job id, language, duration and the "

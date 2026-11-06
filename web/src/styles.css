@@ -3776,6 +3776,99 @@ table.dt td.muted { color: var(--muted); }
 .acts-why { margin: 0; padding: 0 13px 10px; font-size: 12px; color: var(--muted); }
 @media (max-width: 700px) { .acts-why { padding: 0 14px 10px; font-size: 12.5px; } }
 
+/* ---- P6 #67 cloud transcription (approved 6 Nov; copied from design/whisper-ui/changes/67-cloud.js, p67- prefix
+   renamed cl-). Badge, privacy note, job chips, the cloud form, the Workers row, New transcription and Models. */
+.cl-ic { width: 14px; height: 14px; flex: none; }
+.ktag.cloud { display: inline-flex; align-items: center; gap: 4px; color: var(--primary); background: var(--primary-soft); border-color: var(--primary-soft-border); }
+.ktag.cloud .cl-ic { width: 11px; height: 11px; }
+.cloud-note { display: flex; align-items: flex-start; gap: 8px; line-height: 1.45; padding: 7px 10px; border-radius: var(--r-ctl); background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent); font-size: 12px; color: var(--text-2); }
+.cloud-note .cl-ic { color: var(--amber); margin-top: 2px; }
+.cloud-note b { font-weight: 600; color: var(--text); }
+.cloud-note .cl-m { color: var(--muted); }
+.cloud-note a { color: var(--primary); font-weight: 600; }
+.jchip { display: inline-flex; align-items: center; gap: 5px; height: 19px; padding: 0 7px; border-radius: var(--r-chip); font-size: 11px; font-weight: 600; white-space: nowrap; background: var(--inset); color: var(--text-2); border: 1px solid var(--border); }
+.jchip.cloud { background: var(--primary-soft); color: var(--primary); border-color: var(--primary-soft-border); }
+.jchip.cloud .cl-ic { width: 11px; height: 11px; }
+.jchip.warn { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
+.jchip.ok { background: var(--green-soft); color: var(--green-ink); border-color: transparent; }
+.jchip.bad { background: var(--red-soft); color: var(--red); border-color: transparent; }
+/* 67a: the cloud form (one column inside the 520 px dialog) */
+.cl-form.wform { grid-template-columns: minmax(0, 1fr); margin-top: 6px; }
+.cl-form .fl small { font-weight: 400; color: var(--faint); }
+.cl-form .fl > label:first-child { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.cl-models { display: flex; flex-direction: column; gap: 6px; }
+.cl-mrow { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 9px; align-items: start; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--surface); cursor: pointer; }
+.cl-mrow.on { border-color: var(--primary); background: var(--primary-soft); }
+.cl-mrow:focus-within { outline: 2px solid var(--primary); outline-offset: 1px; }
+.cl-mrow input { width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--primary); grid-row: span 2; }
+.cl-mrow .cl-mn { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text); }
+.cl-mrow .cl-mn code { font: 600 12px var(--mono); }
+.cl-mrow .cl-mn .cl-sub { color: var(--muted); font-weight: 400; }
+.cl-mrow .cl-cs { display: flex; flex-wrap: wrap; gap: 5px; }
+.cl-mrow.dep .cl-mn code { color: var(--text-2); }
+.cl-usekey { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer; line-height: 1.4; }
+.cl-usekey input { width: 15px; height: 15px; margin: 1px 0 0; accent-color: var(--primary); flex: none; }
+.cl-usekey small { display: block; color: var(--muted); }
+.cl-form .field.cl-off { background: var(--inset); color: var(--muted); font-size: 12px; }
+.cl-how summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--primary); list-style: none; }
+.cl-how summary::-webkit-details-marker { display: none; }
+.cl-how summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+.cl-how p { margin: 6px 0 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.cl-form .facts .btn { min-height: 32px; }
+.cl-testrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cl-testrow .btn { min-height: 32px; }
+/* 67b: the Workers row */
+.wlist > li.cl-row .wrow { min-height: 56px; }
+.cl-rsub { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 0 13px 10px; }
+.cl-rsub .cloud-note { flex: 1 1 360px; min-width: 0; }
+.cl-rsub .lswitch { white-space: nowrap; text-align: left; }
+.cl-rsub .lswitch:disabled { opacity: .55; cursor: not-allowed; }
+.cl-rsub .lswitch .cl-sw-l { font-weight: 600; }
+.cl-rsub .lswitch .cl-sw-s { display: block; font-size: 11.5px; font-weight: 400; color: var(--muted); text-align: left; }
+.cl-defcol { font-size: 12px; color: var(--faint); }
+.cl-price { font-size: 12.5px; color: var(--text-2); }
+.cl-price small { display: block; color: var(--muted); font-size: 11.5px; }
+.wsdot .cl-ring { display: inline-block; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid currentColor; box-sizing: border-box; flex: none; }
+.cl-never { color: var(--faint); font-size: 12px; margin-left: 2px; }
+.cl-uses { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-2); padding: 8px 13px; border-top: 1px solid var(--border); background: var(--inset); }
+.cl-uses b { font-weight: 600; color: var(--text); }
+.cl-uses .cl-bad { flex-basis: 100%; color: var(--red); font-weight: 600; }
+.cloud-note.cl-warn { background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 35%, transparent); }
+.cloud-note.cl-warn .cl-ic { color: var(--red); }
+.cl-uses .cl-ic { width: 12px; height: 12px; vertical-align: -2px; color: var(--primary); }
+/* 67c: New transcription */
+.cl-ro { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px dashed var(--border-strong); border-radius: var(--r-ctl); background: var(--inset); font: 500 12px var(--mono); color: var(--text-2); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.cloud-note.cl-ctlnote { flex-basis: 100%; margin: 6px 0 0; }
+.optdrw > .cl-ctlnote, .optsheet .cl-ctlnote { margin: 8px 0 2px; }
+.orow .ohint.cl-live { color: var(--text-2); }
+.orow .ohint.cl-live b { font-weight: 600; }
+/* 67d: the job */
+.jh .qline.cl-q { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.cl-jerr { display: flex; flex-direction: column; gap: 4px; }
+.cl-jerr b { font-weight: 600; }
+.cl-jerr .cl-m { color: var(--text-2); font-weight: 400; }
+.acts .cl-lnk { font-size: 12.5px; font-weight: 600; color: var(--primary); text-decoration: none; align-self: center; }
+.cl-qtbox { display: flex; flex-direction: column; gap: 3px; }
+.cl-qtbox b { font-weight: 600; color: var(--text); }
+/* 67e: Models (option A) */
+.mnote.cl-mnote { display: flex; align-items: flex-start; gap: 6px; }
+.mnote.cl-mnote .cl-ic { color: var(--primary); width: 13px; height: 13px; margin-top: 2px; }
+@media (hover: hover) {
+  .acts .cl-lnk:hover { text-decoration: underline; }
+}
+@media (max-width: 1480px) {
+  .cl-defcol { display: none; }
+}
+@media (max-width: 700px) {
+  .cl-rsub { padding: 0 12px 12px; gap: 10px; }
+  .cl-rsub .cloud-note { flex-basis: 100%; }
+  .cl-rsub .lswitch { min-height: 44px; white-space: normal; }
+  .cl-ro { height: 40px; width: 100%; }
+  .cl-form .facts .btn, .cl-testrow .btn { min-height: 44px; }
+  .cl-mrow { padding: 10px; }
+  .acts .cl-lnk { display: inline-flex; align-items: center; min-height: 44px; }
+}
+
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the
    same controls sit at 30–33 px on a desktop. This block raises the measured ones to ≥44 px (40 px for a

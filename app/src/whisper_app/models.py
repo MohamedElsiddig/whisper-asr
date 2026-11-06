@@ -100,12 +100,23 @@ def unchecked_note(fallback_key: str, worker_name: str) -> str:
             f"transcribed with {DISPLAY[PARAKEET]}")
 
 
+def _lists_parakeet(row) -> bool:
+    """A native worker (P11 S1b) has Parakeet only when its model list has the row. A row that carries no list says
+    nothing: fail closed for a native worker (a stale or absent list must not route a chunk to Parakeet)."""
+    listed = _field(row, "models")
+    if not isinstance(listed, (list, tuple)):
+        return False
+    return any(isinstance(m, dict) and m.get("id") == WORKER_IDS[PARAKEET] for m in listed)
+
+
 def supports(row, key: str) -> bool:
-    """Can this worker run the model at all? Every Whisper model: yes. Parakeet: only a model-managing worker that
-    is not a native (MLX) one — the Mac worker's own engine is a later stage (S1b)."""
+    """Can this worker run the model at all? Every Whisper model: yes. Parakeet: a model-managing worker (the CUDA
+    worker, or the Mac's native one once it lists the Parakeet row; a native worker whose list lacks it: no)."""
     if ENGINE.get(key) != "parakeet":
         return True
-    return bool(row is not None and row["kind"] != "native" and models_capable(row))
+    if row is None or not models_capable(row):
+        return False
+    return row["kind"] != "native" or _lists_parakeet(row)
 
 
 def translate_note(key: str) -> str:
@@ -157,6 +168,8 @@ def worker_id_for(row, key: str) -> str | None:
         return None
     if key == PARAKEET and not supports(row, key):
         return None
+    if key == PARAKEET:
+        return WORKER_IDS[PARAKEET]        # the CUDA row's id on every worker, native included (never the onnx repo)
     if row["kind"] == "native":
         return MODELS[key]
     if models_capable(row):

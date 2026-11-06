@@ -12,6 +12,7 @@ import numpy as np
 from .audio import EXT_MIME, DecodeError, pick_extension, probe_channels, probe_duration
 from .auth import AccessGuard
 from .cleanup import CleanupService
+from .cloud_stt import status_for
 from .config import LANGS, Settings
 from .db import Database
 from .docs_gen.prompt_store import PromptStore
@@ -43,7 +44,7 @@ from .voice_models import SampleCache, VoiceModels
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
 from .worker_client import (IDLE_KINDS, TranscriptionWorker, WorkerBusy, WorkerError, WorkerOffline,
                             WorkerStatusError, idle_block)
-from .workers import WorkerPool, WorkerStore
+from .workers import WorkerPool, WorkerStore, is_cloud
 from .wyoming_listeners import Limits, ListenerStore, NetConfig, WyomingManager
 from .lm_proxy import LmProxyManager, ProxyLimits
 from .wyoming_server import ListenerConfig, UtteranceRecord
@@ -61,6 +62,10 @@ class IngestError(Exception):
         self.status = status
         self.code = code            # a machine-readable reason where a client needs one (e.g. model_not_installed)
 
+
+# P6 (docs/CLOUD-PLAN.md section 4): the only job sources that may run on a cloud worker (the owner picks it, or it is
+# the "default for new transcriptions"). Live, dictation, Home Assistant, MCP and /v1 are always local.
+CLOUD_SOURCES = frozenset({"upload", "record", "link"})
 
 IDLE_OPTIONS = [1, 2, 5, 10, 15, 30, 60, 120, 480, 1440, "never"]   # the card's choices (#64n)
 IDLE_UPDATE_NEEDED = {"supported": False, "reason": "worker_update_needed"}
@@ -225,7 +230,8 @@ class Services:
         wy_net = NetConfig.from_settings(settings)
         wy_limits = Limits.from_settings(settings)
         self.wyoming_listeners = ListenerStore(self.db, net=wy_net, max_listeners=wy_limits.max_listeners,
-                                               worker_exists=lambda wid: self.workers.row(wid) is not None)
+                                               worker_exists=lambda wid: self.workers.row(wid) is not None,
+                                               worker_is_cloud=lambda wid: is_cloud(self.workers.row(wid)))
         self.wyoming = WyomingManager(self.wyoming_listeners,
                                       engines={("stt", "whisper"): lambda _cfg: self.whisper_engine,
                                                ("stt", "parakeet"): lambda _cfg: self.parakeet_engine,
@@ -444,7 +450,9 @@ class Services:
                      builtin_model=None, unload_whisper=None, builtin_n_ctx=None,
                      # P3.8 S7: meaning search is opt-in and off by default (owner decision D2); enabling it
                      # does not start a 4-minute build — the Search page's `Build index` does (design #41d).
-                     search_semantic=False, search_embed_model=EMBED_MODEL)
+                     search_semantic=False, search_embed_model=EMBED_MODEL,
+                     # P6: the worker for new uploads / recordings / links when none is picked (None = local default)
+                     job_default_worker=None)
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -497,6 +505,7 @@ class Services:
                    # P3.8 S7 meaning search (validated by EmbeddingIndex.model / PUT /api/settings)
                    search_semantic=bool(self.db.get_setting("search_semantic", False)),
                    search_embed_model=self.db.get_setting("search_embed_model", EMBED_MODEL),
+                   job_default_worker=self.db.get_setting("job_default_worker"),
                    access_password_set=self.auth.password_set)
         return out
 
@@ -651,7 +660,7 @@ class Services:
         will really run on (Large-v3 for Turbo, owner 29 Oct) and says why when that one is missing."""
         run_model, note = for_task(model, task)
         row = self.pool.target(worker_id)
-        if row is None:
+        if row is None or is_cloud(row):              # a cloud worker has no model list to check (P6)
             return
         await self.pool.probe(row)                    # discovers whether this worker manages models
         row = self.workers.row(row["id"]) or row
@@ -669,14 +678,57 @@ class Services:
             raise IngestError(409, f"{DISPLAY[model]} isn't downloaded on {row['name']}; download it in System → Models",
                               "model_not_installed")
 
-    def check_worker(self, worker_id: str | None) -> str | None:
-        """Validate an optional per-job worker choice (422 if unknown or disabled)."""
+    def check_worker(self, worker_id: str | None, *, source: str = "upload", model: str | None = None,
+                     task: str = TASK_TRANSCRIBE, apply_default: bool = True, model_explicit: bool = True) -> str | None:
+        """Validate an optional per-job worker choice (422 if unknown or disabled). With none picked, a console job
+        (upload / record / link) uses the `job_default_worker` setting (P6); the other sources never do. A cloud
+        worker (audio leaves this machine) is refused for Parakeet, for a translation and for every other source,
+        and needs a working key (409 `cloud_no_key` / `cloud_auth`). `model_explicit` False = the request named no model
+        (the console's `final_model` is then not applied to a cloud worker, which uses its own model)."""
         if not worker_id:
-            return None
+            return self._job_default_worker(source, model, task, model_explicit) if apply_default else None
         r = self.workers.row(worker_id)
         if r is None or not r["enabled"]:
             raise IngestError(422, f"unknown or disabled worker: {worker_id}")
+        self._check_cloud(r, source, model, task, model_explicit)
         return worker_id
+
+    def _cloud_model(self, worker_id: str | None, explicit) -> str | None:
+        """The model key a job gets: the request's, else `final_model` for a local worker; a cloud worker runs its
+        own model, so the job just records the default key (never `final_model`, which may be Parakeet)."""
+        if not explicit and worker_id and is_cloud(self.workers.row(worker_id)):
+            return DEFAULT_MODEL
+        return None
+
+    def _check_cloud(self, r: dict, source: str, model: str | None, task: str, model_explicit: bool = True) -> None:
+        if not is_cloud(r):
+            return
+        if source not in CLOUD_SOURCES:
+            raise IngestError(422, f"{r['name']} is a cloud worker: {source} jobs always run on a local worker",
+                              "cloud_not_allowed")
+        if model == PARAKEET and model_explicit:
+            raise IngestError(422, f"{DISPLAY[PARAKEET]} runs locally: pick a local worker, or Whisper for the cloud",
+                              "cloud_not_allowed")
+        if task == TASK_TRANSLATE:
+            raise IngestError(422, "translate runs locally: pick a local worker", "cloud_not_allowed")
+        if not r.get("token"):
+            raise IngestError(409, f"{r['name']} has no API key: add one in System → Workers", "cloud_no_key")
+        if status_for(r["id"]).auth_failed:      # the provider rejected the key (a job or a Test saw it)
+            raise IngestError(409, f"{r['name']}'s API key was rejected: update it in System → Workers", "cloud_auth")
+
+    def _job_default_worker(self, source: str, model: str | None, task: str, model_explicit: bool = True) -> str | None:
+        """The `job_default_worker` setting for a console job, else None (= the local default). A stale value (the
+        worker was deleted or disabled) and a job the cloud can't take (Parakeet, translate) stay local."""
+        wid = self.db.get_setting("job_default_worker")
+        if not wid or source not in CLOUD_SOURCES:
+            return None
+        r = self.workers.row(wid)
+        if r is None or not r["enabled"]:
+            return None
+        if is_cloud(r) and ((model == PARAKEET and model_explicit) or task == TASK_TRANSLATE):
+            return None
+        self._check_cloud(r, source, model, task, model_explicit)
+        return wid
 
     async def _register(self, *, job_id: str, dest: str, ext: str, filename: str, source: str, size: int,
                         language: str, prompt: str, recorded_at: str | None, worker_id: str | None = None,
@@ -716,6 +768,7 @@ class Services:
             self._assert_can_ingest()          # change 43: 503 while the history is being cleared
             language, prompt = self._validate(language, prompt)
             task = self._task(task)
+            asked = bool(model)               # P6: a cloud worker with no model asked for never gets `final_model`
             model = self.check_model(model)
             try:
                 marks = parse_marks(marks)
@@ -724,7 +777,8 @@ class Services:
             if str(channels) not in ("1", "2"):
                 raise IngestError(422, "channels must be 1 or 2")
             channels = int(channels)
-            worker_id = self.check_worker(worker_id)
+            worker_id = self.check_worker(worker_id, source=source, model=model, task=task, model_explicit=asked)
+            model = self._cloud_model(worker_id, asked) or model
             await self.check_installed(model, worker_id, task, language)
             filename = up.filename or "recording"
             ext = pick_extension(filename, up.content_type)
@@ -748,8 +802,10 @@ class Services:
         and re-play behave the same as for uploads."""
         self._assert_can_ingest()              # change 43: before the copy, so no orphan file is left behind
         language, prompt = self._validate(language, prompt)
+        asked = bool(model)
         model = self.check_model(model)
-        worker_id = self.check_worker(worker_id)
+        worker_id = self.check_worker(worker_id, source=source, model=model, model_explicit=asked)
+        model = self._cloud_model(worker_id, asked) or model
         await self.check_installed(model, worker_id, language=language)
         filename = os.path.basename(real_path)
         ext = pick_extension(filename, None)
@@ -773,14 +829,18 @@ class Services:
 
     # --- link import (P3.8 S4) ---
     async def create_link_job(self, *, url: str, language: str | None = None, prompt: str | None = None,
-                              model: str | None = None, worker_id: str | None = None) -> dict:
+                              model: str | None = None, worker_id: str | None = None,
+                              apply_default: bool = True) -> dict:
         """POST /api/jobs/from-url: validate everything, then start the fetch as a `fetching` job."""
         self._assert_can_ingest()              # change 43: before any URL lookup, 503 while a clear is running
         if not self.runtime_settings()["import_enabled"]:
             raise LinkError(403, "disabled", DISABLED_MESSAGE)
         language, prompt = self._validate(language, prompt)
+        asked = bool(model)
         model = self.check_model(model)
-        worker_id = self.check_worker(worker_id)
+        worker_id = self.check_worker(worker_id, source="link", model=model, apply_default=apply_default,
+                                      model_explicit=asked)
+        model = self._cloud_model(worker_id, asked) or model
         await self.check_installed(model, worker_id, language=language)      # don't fetch 1 GB for a model that isn't there
         url = await self.fetch.check_url(url)             # SSRF guard (scheme, addresses, redirects)
         return self.fetch.start(url=url, language=language, prompt=prompt, model=model, worker_id=worker_id)
@@ -814,25 +874,54 @@ class Services:
     def _retry_model(r) -> str | None:
         """The model a re-run asks for: what the job really ran on, except for Parakeet — a job that asked for it and
         was answered by the fallback (not English) must keep asking, or "Re-run as English" could never use it."""
-        return r["model_req"] if r["model_req"] == PARAKEET else (r["model"] or r["model_req"])
+        if r["model_req"] == PARAKEET or r["cloud_provider"]:     # a cloud job's `model` is the provider's name
+            return r["model_req"]
+        return r["model"] or r["model_req"]
 
-    async def retry(self, job_id: str, language: str | None = None) -> dict:
+    def _retry_worker(self, r, worker_id: str | None) -> str | None:
+        """The worker a re-run asks for: the one given ("Run on This Mac" after a cloud failure, P6), else the
+        original's while it still exists. Checked like a new job (a cloud worker needs its key, no Parakeet)."""
+        model, task = self._retry_model(r), r["task"] or TASK_TRANSCRIBE
+        if worker_id:
+            return self.check_worker(worker_id, source=r["source"], model=model, task=task)
+        row = self.workers.row(r["worker_req"])
+        if row is None:
+            return None
+        self._check_cloud(row, r["source"], model, task)
+        return row["id"]
+
+    async def retry(self, job_id: str, language: str | None = None, worker_id: str | None = None) -> dict:
         """A new job from the same audio. `language` ("ar" | "en" | "auto", BUG-10) overrides the original's
-        language request — "Re-run as Arabic" after a wrong Auto detection; omitted = the original's."""
+        language request — "Re-run as Arabic" after a wrong Auto detection; omitted = the original's.
+        `worker_id` (P6) runs it on another worker: "Run on This Mac" after a cloud job failed."""
         self._assert_can_ingest()              # change 43: a retry creates a new job, so it waits for the clear
         if language is not None and language not in LANGS:
             raise IngestError(422, "language must be one of ar, en, auto")
         r = self.store.row(job_id)
         if r is None:
             raise IngestError(404, "job not found")
+        replaces = False
         if r["status"] not in ("done", "failed", "cancelled"):
-            raise IngestError(409, "job is still queued or running")
+            # P6 "Run on This Mac": a job QUEUED on a cloud worker (e.g. behind a rate limit) can be re-run on a local
+            # worker in one step: the new job is created, then the waiting cloud one is cancelled. Never a cloud id.
+            waiting_on_cloud = r["status"] == "queued" and is_cloud(self.workers.row(r["worker_req"]))
+            if not (worker_id and waiting_on_cloud):
+                raise IngestError(409, "job is still queued or running")
+            if is_cloud(self.workers.row(worker_id)):
+                raise IngestError(422, "a job waiting on a cloud worker can only be moved to a local worker",
+                                  "cloud_not_allowed")
+            replaces = True
+        target = self._retry_worker(r, worker_id)
         if not r["audio_available"] or not r["audio_path"] or not os.path.exists(r["audio_path"]):
             # P3.8 S4: a link job that never got its audio is fetched again from its URL.
             if r["source"] == "link" and r["source_url"]:
-                return await self.create_link_job(url=r["source_url"], language=language or r["language_req"],
+                made = await self.create_link_job(url=r["source_url"], language=language or r["language_req"],
                                                   prompt=r["prompt"], model=self._retry_model(r),
-                                                  worker_id=r["worker_req"])
+                                                  worker_id=target, apply_default=False)    # the original's choice
+                if replaces:                                # the waiting cloud job stops here too
+                    self.runner.cancel(job_id)
+                    self.runner.drop_pcm(job_id, r["channels"] or 1)
+                return made
             raise IngestError(409, "audio is no longer available (deleted by retention)")
         new_id = ulid()
         ext = os.path.splitext(r["audio_path"])[1]
@@ -844,10 +933,13 @@ class Services:
         self.store.create(job_id=new_id, filename=r["filename"], source=r["source"], size_bytes=r["size_bytes"],
                           audio_sec=r["audio_sec"], language_req=language or r["language_req"], prompt=r["prompt"],
                           audio_path=dest, audio_mime=r["audio_mime"], recorded_at=r["recorded_at"],
-                          worker_req=r["worker_req"] if self.workers.row(r["worker_req"]) else None,
+                          worker_req=target,
                           channels=r["channels"] or 1, marks=self.store.marks(job_id),
                           model_req=self._retry_model(r), vocabulary=bool(r["vocabulary"]),
                           task=r["task"] or TASK_TRANSCRIBE)
+        if replaces:
+            self.runner.cancel(job_id)                  # the cloud job stops waiting (its kept answers are dropped)
+            self.runner.drop_pcm(job_id, r["channels"] or 1)
         self.runner.notify()
         return self.runner.publish(new_id)
 
@@ -864,6 +956,8 @@ class Services:
         if not r["audio_available"] or not r["audio_path"] or not os.path.exists(r["audio_path"]):
             raise IngestError(409, "audio is no longer available", "audio_gone")
         worker_id = r["worker_id"] if self.workers.row(r["worker_id"]) else None
+        if is_cloud(self.workers.row(worker_id)):
+            worker_id = None                   # P6: a translation runs locally, never on the cloud worker
         row = self.pool.target(worker_id)
         if row is not None:
             await self.pool.probe(row)

@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 from .ids import now_iso
+from .workers import is_cloud
 from .lmstudio import LmStudioClient, LmStudioError, LmStudioUnsupported, api_root, is_loaded, loaded_instances, netloc
 from .worker_client import WorkerBusy, WorkerTtsError, idle_block
 
@@ -932,7 +933,7 @@ class GpuShare:
     # ------------------------------------------------------------ the worker choices (BUG-12)
     def _detected_same_machine(self, row, lm_base_url: str | None) -> bool:
         """"Same machine" from the real detection (the URLs and the host's own addresses), never a fixed label."""
-        if not lm_base_url:
+        if not lm_base_url or is_cloud(row):      # P6: a provider is never this machine (and is never looked up)
             return False
         return same_machine(row["url"], lm_base_url, self._local) or (
             self._on_this_host(row["url"]) and self._on_this_host(lm_base_url))
@@ -952,7 +953,7 @@ class GpuShare:
             if not w.get("enabled") or w.get("available") is False or w.get("status") not in ("ready", "busy"):
                 continue
             row = self.workers.row(w["id"])
-            if row is not None:
+            if row is not None and not is_cloud(row):        # P6: a cloud worker has no GPU to share
                 out.append({"id": w["id"], "name": w["name"], "default": bool(w.get("is_default")),
                             "same_machine": self._detected_same_machine(row, base_url)})
         return out
@@ -991,7 +992,9 @@ class GpuShare:
             row = self.workers.row(worker_id)
         elif setting != "auto":
             row = self.workers.row(setting)
-        return row if row is not None else self.workers.default()
+        if row is None or is_cloud(row):            # P6: a provider has no memory to share (and is never resolved)
+            return self.workers.default()
+        return row
 
     async def prime(self, worker_id: str | None, lm_base_url: str | None) -> None:
         """Review W2 (round 3): resolve the names `domain_for` would need, off the event loop, before a decision —

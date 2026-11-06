@@ -4,7 +4,8 @@
  * so it resumes by itself when the worker frees up. Recording is never affected.
  */
 import { useSyncExternalStore } from "react";
-import type { QuietReason } from "../api/types";
+import type { QuietReason, WorkerInfo } from "../api/types";
+import { getState } from "../api/store";
 import { mergeLive, type LiveSeg, type LiveWindow } from "./liveWindow";
 
 export type LiveStatus = "off" | "starting" | "live" | "paused" | "offline" | "error" | "ended";
@@ -64,6 +65,26 @@ function readLiveQuiet(d: unknown): { gainDb?: number; quietReason?: QuietReason
   return out;
 }
 
+/**
+ * P6 (#67c2, plan F21): Live never runs on a cloud worker. A job sent to Groq / OpenAI keeps its Live session on the
+ * local default, so the session is created with `worker_id: null` (the server refuses a cloud id with 422 anyway).
+ */
+export function liveWorkerId(workerId: string | null, workers: WorkerInfo[] | null | undefined = getState().workers): string | null {
+  if (!workerId) return null;
+  const w = workers?.find((x) => x.id === workerId);
+  return w?.kind === "cloud" ? null : workerId;
+}
+
+async function refusedCloud(r: Response): Promise<boolean> {
+  try {
+    const b = (await r.clone().json()) as Record<string, unknown> | null;
+    const d = (b?.detail ?? null) as Record<string, unknown> | null;
+    return [b?.reason, b?.code, b?.error, d?.reason, d?.code].includes("cloud_not_allowed");
+  } catch {
+    return false;
+  }
+}
+
 export class LiveSession {
   state: LiveState = { ...initial };
   private subs = new Set<() => void>();
@@ -103,10 +124,17 @@ export class LiveSession {
     this.creating = (async () => {
       try {
         const body: Record<string, unknown> = { channels: this.opts.channels, language: this.opts.language || "auto", prompt: this.opts.prompt };
-        if (this.opts.workerId) body.worker_id = this.opts.workerId;
+        if (this.opts.workerId) body.worker_id = liveWorkerId(this.opts.workerId);
         if (this.opts.model) body.model = this.opts.model;
-        const r = await this.fetchFn("/api/live/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        let r = await this.fetchFn("/api/live/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         if (this.ended) return;
+        // Review nit: the worker list wasn't loaded, so a cloud id could not be told apart — the server refuses it
+        // (422 cloud_not_allowed) and Live goes to the local default instead, as with a known cloud id.
+        if (r.status === 422 && body.worker_id && (await refusedCloud(r))) {
+          body.worker_id = null;
+          r = await this.fetchFn("/api/live/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          if (this.ended) return;
+        }
         if (r.ok) {
           const body = (await r.json()) as { session_id: string };
           const { session_id } = body;

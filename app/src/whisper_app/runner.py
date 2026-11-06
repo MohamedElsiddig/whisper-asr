@@ -24,12 +24,14 @@ import numpy as np
 
 from .audio import SAMPLE_RATE, DecodeError, decode_to_pcm
 from .channels import mic_threshold, rms_per_second, span_silent, speech_energy, split_stereo, voiced_islands
+from .cloud_stt import (PROVIDERS, _redact, CloudAuthError, CloudNoKey, CloudQuotaError, CloudUnavailable, forget_pieces,
+                        status_for)
 from .chunking import SPEECH_RMS_MIN, plan_chunks, speech_window, speech_windows
 from .fillers import apply_filters
 from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, NAMES, PARAKEET, PARAKEET_MIN_EN_PROB,
                      VOCAB_SKIPPED_NO_PROMPT, check_fallback, fallback_note, unchecked_note, for_task, translate_missing, used_name,
                      worker_id_for)
-from .workers import machine_label
+from .workers import cloud_provider, is_cloud, machine_label
 from .events import Broker
 from .health import HealthMonitor
 from .ids import now_iso
@@ -117,6 +119,7 @@ class JobRunner:
         self.tmp_dir = tmp_dir
         self.retry_sec = retry_sec
         self.retention_days = retention_days  # callable -> int | None (None = keep forever)
+        self._claimed: set[str] = set()    # claimed by the dispatcher, run_job has not started yet
         self.active: dict[str, str] = {}   # worker_id -> job_id currently running there
         self._tasks: set[asyncio.Task] = set()
         self._cancel: set[str] = set()
@@ -141,9 +144,15 @@ class JobRunner:
         r = self.store.row(job_id)
         if not r:
             return None
-        if r["status"] == "queued":
+        if r["status"] == "queued" and job_id in self._claimed:
+            self._cancel.add(job_id)                 # claimed by the dispatcher, not started yet: run_job stops it
+            self.store.update(job_id, cloud_wait_until=None)
+        elif r["status"] == "queued":
             self._forget_vram(job_id)
-            self.store.update(job_id, status="cancelled", finished_at=now_iso(), progress=0, eta_sec=None)
+            for _, pth in self.lanes(job_id, r["channels"] or 1):
+                forget_pieces(pth)                   # P6: a rate-limited cloud job kept finished answers
+            self.store.update(job_id, status="cancelled", finished_at=now_iso(), progress=0, eta_sec=None,
+                              cloud_wait_until=None)
             self._resolve(job_id)
         elif r["status"] == "running":
             self._cancel.add(job_id)
@@ -167,6 +176,9 @@ class JobRunner:
 
     def forget(self, job_id: str) -> None:
         """Called on DELETE: if it is running, the result is discarded when the worker returns."""
+        r = self.store.row(job_id)
+        for _, pth in self.lanes(job_id, (r["channels"] if r else 1) or 1):
+            forget_pieces(pth)
         if job_id in self.active.values():
             self._cancel.add(job_id)
         self._forget_vram(job_id)
@@ -217,6 +229,7 @@ class JobRunner:
                 continue                    # running, or backing off after a 507 (it holds no worker slot meanwhile)
             picked = await self.pool.pick(row["worker_req"], busy)
             if picked is None:
+                await self._fail_unusable_cloud(row)
                 continue
             if self._held_back():          # a network apply may have been queued during pick's await: start nothing
                 break
@@ -224,6 +237,7 @@ class JobRunner:
             busy.add(wrow["id"])
             running.add(row["id"])
             self.active[wrow["id"]] = row["id"]
+            self._claimed.add(row["id"])
             task = asyncio.create_task(self._slot(row, wrow, client), name=f"job-{row['id']}")
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
@@ -231,6 +245,34 @@ class JobRunner:
             await asyncio.wait_for(self._wake.wait(), self.retry_sec)
         except asyncio.TimeoutError:
             pass
+
+    async def _fail_unusable_cloud(self, row) -> None:
+        """P6: a queued job whose cloud worker has no key or has its key rejected would wait for ever (the pool never
+        moves a cloud job elsewhere on its own): fail it with the reason, so the card offers Run on This Mac. A rate
+        limit or an outage is a wait, not a failure."""
+        target = self.pool.target(row["worker_req"])
+        if not is_cloud(target):
+            return
+        status = (await self.pool.probe(target))["status"]
+        if status == "rate_limited":             # others wait behind the same limit: say until when
+            until = status_for(target["id"]).rate_limited_until
+            if until and row["cloud_wait_until"] != until:
+                self.store.update(row["id"], cloud_wait_until=until)
+                self.publish(row["id"])
+            return
+        if status not in ("auth_failed", "no_key"):
+            return
+        label = cloud_provider(target) and PROVIDERS[cloud_provider(target)]["label"] or target["name"]
+        self._fail(row["id"], f"{label} has no API key: add one in System → Workers" if status == "no_key"
+                   else f"{label} rejected the API key: update it in System → Workers",
+                   "cloud_no_key" if status == "no_key" else "cloud_auth")
+        self.drop_pcm(row["id"], row["channels"] or 1)
+
+    def drop_pcm(self, job_id: str, channels: int) -> None:
+        """Remove a queued job's kept PCM and the cloud answers kept for its resume."""
+        for _, pth in self.lanes(job_id, channels):
+            remove_file(pth)
+            forget_pieces(pth)
 
     def _held_back(self) -> bool:
         if self.hold_fn is None:
@@ -246,6 +288,7 @@ class JobRunner:
             await self.run_job(row, wrow, client)
         finally:
             self.active.pop(wrow["id"], None)
+            self._claimed.discard(row["id"])
             self.notify()
 
     async def stop(self) -> None:
@@ -262,6 +305,93 @@ class JobRunner:
             if not fut.done():
                 fut.set_result(None)
 
+    def _start_cloud(self, job_id: str, wrow, *, fresh: bool) -> None:
+        """P6: record where the job runs. The usage counters are real billing, so they start at zero once and are
+        never reset by a resume (or a re-decode); the per-language seconds restart with the chunks."""
+        r = self.store.row(job_id)
+        fields = {"cloud_provider": cloud_provider(wrow), "cloud_model": wrow["model"]}
+        if r["cloud_requests"] is None:
+            fields.update(cloud_sent_sec=0.0, cloud_requests=0, cost_usd_est=0.0, timestamps_approx=0)
+        if fresh:
+            fields["cloud_langs"] = None
+        self.store.update(job_id, **fields)
+
+    def _cloud_usage_fields(self, job_id: str, parts: list[dict]) -> dict:
+        """P6 (plan 3.8): the job's usage columns after adding `parts` (cloud blocks): seconds, requests, estimate
+        (null for a model without a known price) and the approximate-timestamps flag. Counts only; never any text."""
+        r = self.store.row(job_id)
+        sent, reqs, cost, approx = r["cloud_sent_sec"] or 0.0, r["cloud_requests"] or 0, r["cost_usd_est"], \
+            bool(r["timestamps_approx"])
+        for c in parts:
+            sent += c.get("sent_sec") or 0.0
+            reqs += c.get("requests") or 0
+            cost = None if (c.get("usd_est") is None or cost is None) else cost + c["usd_est"]
+            approx = approx or c.get("timestamps") == "approx"
+        last = parts[-1]
+        return {"cloud_provider": last.get("provider"), "cloud_model": last.get("model"),
+                "cloud_sent_sec": round(sent, 3), "cloud_requests": reqs,
+                "cost_usd_est": None if cost is None else round(cost, 6), "timestamps_approx": int(approx)}
+
+    def _note_cloud(self, job_id: str, parts: list[dict]) -> None:
+        """Write usage that is not part of a finished chunk (an interruption, a cancel, a failure)."""
+        self.store.update(job_id, **self._cloud_usage_fields(job_id, parts))
+        self._log_cloud(job_id)
+
+    def _log_cloud(self, job_id: str) -> None:
+        r = self.store.row(job_id)
+        if r is not None:
+            log.info("job %s cloud: %s %s, %.0f s sent in %s request(s)%s", job_id, r["cloud_provider"],
+                     r["cloud_model"], r["cloud_sent_sec"] or 0, r["cloud_requests"],
+                     "" if r["cost_usd_est"] is None else f", ~${r['cost_usd_est']:.4f}")
+
+    @staticmethod
+    def _cloud_code(e: Exception) -> str | None:
+        """The job's `error_code` for a failure on a cloud worker (null for a decode error)."""
+        if isinstance(e, CloudNoKey):
+            return "cloud_no_key"
+        if isinstance(e, CloudAuthError):
+            return "cloud_auth"
+        if isinstance(e, CloudQuotaError):
+            return "cloud_quota"
+        if isinstance(e, CloudUnavailable):
+            return "cloud_unavailable"
+        return "cloud_refused" if isinstance(e, WorkerError) else None
+
+    def _note_partial(self, job_id: str, e: Exception) -> None:
+        """P6: a chunk that was cut short (rate limit, outage, a later piece failing) still sent some pieces: count
+        them now (the resume reuses their results and does not send or bill them again)."""
+        c = getattr(e, "cloud", None)
+        if isinstance(c, dict):
+            self._note_cloud(job_id, [c])
+
+    @staticmethod
+    def _cloud_lang_fields(chunk_langs: list[tuple[str, float]], restricted: bool) -> dict:
+        """The running seconds per reported language (persisted with the chunk) and the interim majority as the job's
+        language."""
+        totals: dict[str, float] = {}
+        for lg, sec in chunk_langs:
+            totals[lg] = totals.get(lg, 0.0) + sec
+        fields = {"cloud_langs": json.dumps({k: round(v, 3) for k, v in totals.items()})}
+        votes = {k: v for k, v in totals.items() if not restricted or k in AUTO_LANGS}
+        if votes:
+            fields["language_detected"] = max(votes, key=lambda lg: (votes[lg], lg == "ar"))
+        return fields
+
+    def _settle_cloud_language(self, job_id: str, chunk_langs: list[tuple[str, float]], restricted: bool) -> None:
+        """P6 Auto: the duration-weighted majority of what the provider reported over ALL chunks. A console source
+        only takes Arabic or English (BUG-10); with nothing usable (no language in the answers, e.g. the gpt-4o
+        family, or another language) the Settings default language, else English, and `unsure` says it was a
+        fallback. The job's language is never left empty."""
+        usable = [(lg, s) for lg, s in chunk_langs if not restricted or lg in AUTO_LANGS]
+        if usable:
+            self._settle_language(job_id, usable)
+            self.store.update(job_id, language_confidence=None)
+            return
+        fallback = self._default_language() or "en"
+        log.info("job %s: the provider reported no usable language; using %s", job_id, fallback)
+        self.store.update(job_id, language_detected=fallback, language_confidence="unsure")
+        self.publish(job_id)
+
     def _requeue(self, job_id: str, reason: str) -> None:
         log.warning("job %s back to queue: %s", job_id, reason)
         r = self.store.row(job_id)
@@ -274,10 +404,11 @@ class JobRunner:
         self._vram_tries.pop(job_id, None)
         self._not_before.pop(job_id, None)
 
-    def _fail(self, job_id: str, error: str) -> None:
+    def _fail(self, job_id: str, error: str, code: str | None = None) -> None:
         log.warning("job %s failed: %s", job_id, error)
         self._forget_vram(job_id)
-        self.store.update(job_id, status="failed", error=error[:1000], finished_at=now_iso(), eta_sec=None)
+        self.store.update(job_id, status="failed", error=error[:1000], finished_at=now_iso(), eta_sec=None,
+                          error_code=code, cloud_wait_until=None)
         self.publish(job_id)
         self._resolve(job_id)
 
@@ -413,14 +544,26 @@ class JobRunner:
         job_id = row["id"]
         lanes = self.lanes(job_id, row["channels"] or 1)
         keep_pcm = False
+        # The dispatcher claimed this job a moment ago: a cancel (or a retry on another worker) since then wins.
+        fresh_row = self.store.row(job_id)
+        self._claimed.discard(job_id)
+        if fresh_row is None or fresh_row["status"] != "queued":
+            self._cancel.discard(job_id)
+            return
+        if job_id in self._cancel:
+            self.drop_pcm(job_id, row["channels"] or 1)
+            return self._finish_cancel(job_id)
         probe = await self.pool.probe(wrow)
         wrow = self.pool.store.row(wrow["id"]) or wrow      # picks up the model-management capability from the probe
+        cloud = is_cloud(wrow)                              # P6: audio goes to a provider; the guards below key on it
         name = row["model_req"] if row["model_req"] in NAMES else DEFAULT_MODEL
+        if cloud and name == PARAKEET:
+            name = DEFAULT_MODEL                            # Parakeet never runs on the cloud (refused at ingest)
         # Owner 29 Oct: Turbo can't translate, so a translate job runs on Large-v3 (and says so). A worker that
         # serves its own configured model (plain OpenAI-compatible server) can't be switched: no note there.
         # Parakeet can't translate either, so it never reaches the routing below on a translation.
         name, note = for_task(name, row["task"] or TASK_TRANSCRIBE)
-        route = self._route_for(wrow, name)                 # P11: a job that asked for Parakeet, else None
+        route = None if cloud else self._route_for(wrow, name)   # P11: a job that asked for Parakeet, else None
         if route is not None:
             # Detection (and every non-English chunk) runs on the fallback Whisper; Parakeet only ever gets a chunk
             # that was checked as English. A worker that cannot run it makes the whole job a fallback one.
@@ -433,14 +576,18 @@ class JobRunner:
         shown = {} if route is not None else {      # a Parakeet job names its model once a chunk has really run
             "model": used_name(wrow, name), "transcribed_by": machine_label(wrow, probe, DISPLAY[name] if model else None)}
         self.store.update(job_id, status="running", started_at=row["started_at"] or now_iso(), error=None,
+                          error_code=None, cloud_wait_until=None,
                           worker_id=wrow["id"], worker_label=wrow["name"], model_note=note if model else None,
                           **shown)
         self.publish(job_id)
+        unnoted: list[dict] = []       # P6: `cloud` blocks of billed requests not yet written to the job (see finally)
         try:
             bounds, done, decoded = await self._prepare_pcm(row, lanes)
             if decoded:
                 # Fresh (unboosted) PCM: the stored record no longer describes these files, so measure again.
                 self.store.update(job_id, quiet=None)
+            if cloud:
+                self._start_cloud(job_id, wrow, fresh=not done)
             quiet, measured = await self._quiet(self.store.row(job_id), lanes)   # P3.8 S2: one gain per lane, once
             total_sec = max(b[-1] for b in bounds) / SAMPLE_RATE
             work = self.work_items(bounds)
@@ -472,7 +619,7 @@ class JobRunner:
             first_model = model
             if route is not None and route.parakeet and row["language_req"] == "en":
                 first_model = route.parakeet           # a chosen-English job loads Parakeet first (no detection)
-            if first_model and self.gpu_share is not None:
+            if first_model and self.gpu_share is not None and not cloud:     # a provider has no GPU to make room on
                 try:
                     await self.gpu_share.prepare_speech(worker_id=wrow["id"], model_id=first_model,
                                                         task="transcription", audio_s=row["audio_sec"])
@@ -485,6 +632,9 @@ class JobRunner:
             lean = "en"                                    # the unsure + Auto case's fallback: ar/en, never id/de
             restricted = r["source"] in AUTO_RESTRICTED_SOURCES   # Auto picks only ar/en (console jobs)
             chunk_langs: list[tuple[str, float]] = []      # unsure + Auto: (language, seconds) per chunk
+            if cloud and done and lang_req == "auto" and r["cloud_langs"]:
+                # a resumed Auto job (rate limit): the languages its finished chunks reported still count
+                chunk_langs.extend((lg, float(sec)) for lg, sec in json.loads(r["cloud_langs"]).items())
             if route is not None and route.parakeet and lang_req == "auto":
                 # Review W2: Auto needs the fallback Whisper to check the language. Without it on the worker, skip the
                 # detection and run Parakeet, saying so (English-capable job, never a failure).
@@ -494,6 +644,11 @@ class JobRunner:
             if lang_req != "auto":
                 language = lang_req
                 self.store.update(job_id, language_source="chosen", language_detected=lang_req)
+            elif cloud:
+                # P6 (plan 3.5): no app-side detection (it would be extra paid calls with no probabilities): the
+                # provider detects per request, and `_settle_language` takes the duration-weighted majority below.
+                language = None
+                self.store.update(job_id, language_source="detected")
             elif route is not None and route.unchecked:
                 # Review W2: only the routing assumes English here; nothing is written as "detected" (it was not).
                 # The job's language stays null and `model_note` says the language was not checked.
@@ -539,6 +694,7 @@ class JobRunner:
                 lane, i = work[n]
                 chunk_lang = language
                 chunk = None                                # P11: where this chunk ran (None = silent / not routed)
+                lang_fields: dict = {}                      # P6: columns written with this chunk (cloud language seconds)
                 speaker, pcm = lanes[lane]
                 start, end = bounds[lane][i], bounds[lane][i + 1]
                 chunk_sec = (end - start) / SAMPLE_RATE
@@ -549,8 +705,9 @@ class JobRunner:
                 else:
                     # Mic channel of a call: send only its voiced islands (decision 21), else the whole chunk.
                     c0, c1 = start / SAMPLE_RATE, end / SAMPLE_RATE
+                    # P6: a cloud worker gets the whole lane chunk (one request, not many tiny billed ones).
                     spans = (voiced_islands(rms[lane], c0, c1, mic_threshold(rms[lane]))
-                             if stereo and speaker == "you" else [(c0, c1)])
+                             if stereo and speaker == "you" and not cloud else [(c0, c1)])
                     result = {"segments": [], "language": None}
                     chunk_lang, chunk_model, chunk_prompt = language, model, prompt
                     if route is not None and spans:
@@ -561,7 +718,7 @@ class JobRunner:
                         chunk_lang, chunk_model, cur_key = chunk.language, chunk.model, chunk.key
                         if chunk.key == PARAKEET:
                             chunk_prompt = ""                   # a transducer takes no word list
-                    elif language is None and restricted and spans:
+                    elif language is None and restricted and spans and not cloud:
                         # W5: once per chunk window (from its first voiced span), reused by every island of it
                         chunk_lang = await self._chunk_language(
                             client, pcm, int(spans[0][0] * SAMPLE_RATE), int(c1 * SAMPLE_RATE), model, wrow,
@@ -570,12 +727,27 @@ class JobRunner:
                         if job_id in self._cancel:
                             break                               # cancel also works between islands
                         sa, sb = int(a * SAMPLE_RATE), int(b * SAMPLE_RATE)
-                        task = asyncio.create_task(self._guarded(wrow, chunk_model, row["audio_sec"], lambda: client.transcribe(
-                            pcm, chunk_lang, chunk_prompt, (sb - sa) / SAMPLE_RATE, start_byte=sa * 4,
-                            length=(sb - sa) * 4, model=chunk_model, task=job_task)))
-                        await self._track_progress(job_id, task, time.monotonic(), done_sec + (a - c0), b - a,
-                                                   total_work, client if wrow["kind"] == "native" else None)
-                        part = task.result()
+                        for attempt in (0, 1):
+                            task = asyncio.create_task(self._guarded(wrow, chunk_model, row["audio_sec"], lambda: client.transcribe(
+                                pcm, chunk_lang, chunk_prompt, (sb - sa) / SAMPLE_RATE, start_byte=sa * 4,
+                                length=(sb - sa) * 4, model=chunk_model, task=job_task)))
+                            try:
+                                await self._track_progress(job_id, task, time.monotonic(), done_sec + (a - c0), b - a,
+                                                           total_work, client if wrow["kind"] == "native" else None)
+                                part = task.result()
+                                break
+                            except WorkerModelNotInstalled:
+                                if attempt or route is None or chunk is None or chunk.key != PARAKEET:
+                                    raise
+                                # Parakeet was listed but is gone (stale list): this chunk runs on the job's Whisper
+                                # fallback, never a failed job
+                                log.warning("job %s: Parakeet is not installed on %s; chunk %d runs on %s", job_id,
+                                            wrow["name"], i + 1, route.fallback_key)
+                                self.pool.store.forget_models_list(wrow["id"])
+                                chunk = ChunkRoute(route.fallback_key, route.fallback, chunk_lang, "unavailable")
+                                chunk_model, cur_key, chunk_prompt = chunk.model, chunk.key, prompt
+                        if part.get("cloud"):
+                            unnoted.append(part["cloud"])
                         result["language"] = result["language"] or part.get("language")
                         # Clamp to the island: Whisper pads a short input to 30 s and can report an end inside the
                         # padding, which made short real phrases look >= 20 s long (call rule) (QA round 5).
@@ -586,6 +758,9 @@ class JobRunner:
                     if restricted and result["segments"] and chunk_lang and (
                             language is None or (route is not None and lang_req == "auto")):
                         chunk_langs.append((chunk_lang, chunk_sec))
+                    if cloud and lang_req == "auto" and result["segments"] and result.get("language"):
+                        chunk_langs.append((result["language"], chunk_sec))     # what the provider detected
+                        lang_fields = self._cloud_lang_fields(chunk_langs, restricted)
                     if len(spans) != 1 or spans[0] != (c0, c1):
                         log.info("job %s: %s chunk %d: sent %d voiced island(s), %.0f of %.0f s", job_id, speaker,
                                  i + 1, len(spans), sum(b - a for a, b in spans), c1 - c0)
@@ -611,16 +786,22 @@ class JobRunner:
                 # An unsure ar/en job never locks onto chunk 0 (a resume would keep it): the final language is the
                 # duration-weighted majority of its chunks, written after the loop. Any-language jobs keep chunk 0's.
                 first_lang = (result.get("language") if n == 0 and lang_req == "auto" and not language_fixed
-                              and not restricted else None)
-                if not restricted:
+                              and not restricted and not cloud else None)
+                if not restricted and not cloud:
                     language = language or result.get("language")
                 self._forget_vram(job_id)                # W1: progress ends the 507 wait; only a stuck job times out
                 done_sec += chunk_sec
                 progress = min(0.99, done_sec / total_work)
+                # P6: the chunk's usage and language seconds are written in the chunk's own transaction, so a crash
+                # can neither lose them nor count them twice on the resume
+                extra = {**(self._cloud_usage_fields(job_id, unnoted) if unnoted else {}), **lang_fields} or None
                 if stereo:
-                    self.store.merge_chunk(job_id, segs, n + 1, wall, first_lang, progress)
+                    self.store.merge_chunk(job_id, segs, n + 1, wall, first_lang, progress, extra)
                 else:
-                    self.store.append_chunk(job_id, segs, n + 1, wall, first_lang, progress)
+                    self.store.append_chunk(job_id, segs, n + 1, wall, first_lang, progress, extra)
+                if unnoted:
+                    self._log_cloud(job_id)
+                unnoted.clear()
                 log.info("job %s chunk %d/%d%s: %.0fs audio in %.1fs (%.1fx), %d segments", job_id, n + 1, len(work),
                          f" ({speaker})" if speaker else "", chunk_sec, wall, chunk_sec / wall if wall else 0, len(segs))
                 if route is not None and chunk is not None:
@@ -630,15 +811,22 @@ class JobRunner:
                                                  "chunks_done": n + 1, "chunks_total": len(work)})
             if route is not None:
                 self._sync_parts(job_id, wrow, probe, route, terms, has_prompt, final=True)
-            if chunk_langs and (not language_fixed or any(lg != language for lg, _ in chunk_langs)):
+            if cloud and lang_req == "auto":
+                self._settle_cloud_language(job_id, chunk_langs, restricted)
+            elif chunk_langs and (not language_fixed or any(lg != language for lg, _ in chunk_langs)):
                 self._settle_language(job_id, chunk_langs)    # a fixed job language only moves on a real override
         except (WorkerOffline, WorkerBusy, WorkerAuthError, WorkerModelMissing) as e:
             if isinstance(e, (WorkerTimeout, WorkerStalled)) and wrow["kind"] == "native":
                 await self._watchdog_restart(wrow, client, job_id, str(e))
-            status = {WorkerOffline: "offline", WorkerAuthError: "auth_failed", WorkerModelMissing: "model_missing",
-                      WorkerBusy: "busy"}[type(e)] if type(e) in (WorkerOffline, WorkerAuthError, WorkerModelMissing,
-                                                                   WorkerBusy) else "offline"
+            status = ("auth_failed" if isinstance(e, WorkerAuthError) else
+                      "model_missing" if isinstance(e, WorkerModelMissing) else
+                      "busy" if isinstance(e, WorkerBusy) else "offline")
             self.pool.mark(wrow["id"], status, str(e))
+            self._note_partial(job_id, e)
+            if getattr(e, "until", None):
+                # P6: the provider said when to come back; the job keeps its finished chunks and waits for it
+                self._not_before[job_id] = time.monotonic() + max(0.0, e.until - time.time())
+                self.store.update(job_id, cloud_wait_until=e.until)
             if wrow["is_default"] and status != "busy":
                 self.health.mark_offline(str(e), auth=status == "auth_failed")
                 if status == "model_missing":
@@ -667,18 +855,31 @@ class JobRunner:
             return self._fail(job_id, f"{DISPLAY.get(cur_key, cur_key)} isn't downloaded on {wrow['name']}; download it in "
                                       "System → Models, then retry")
         except (WorkerError, DecodeError) as e:
-            return self._fail(job_id, str(e))
+            self._note_partial(job_id, e)
+            if unnoted:
+                self._note_cloud(job_id, unnoted)
+                unnoted.clear()
+            return self._fail(job_id, str(e), self._cloud_code(e) if cloud else None)
         except asyncio.CancelledError:
             keep_pcm = True
             self._requeue(job_id, "app shutting down")
             raise
         except Exception as e:
             log.exception("job %s crashed", job_id)
-            return self._fail(job_id, f"internal error: {type(e).__name__}: {e}")
+            self._note_partial(job_id, e)
+            if unnoted:                     # write the billed usage before _fail publishes the final card
+                self._note_cloud(job_id, unnoted)
+                unnoted.clear()
+            return self._fail(job_id, f"internal error: {type(e).__name__}: "
+                                      f"{_redact(str(e), wrow.get('token'))}")
         finally:
+            if unnoted:                     # a cancel, a crash or a failure right after billed requests: count them
+                self._note_cloud(job_id, unnoted)
+                unnoted.clear()
             if not keep_pcm:
                 for _, pth in lanes:
                     remove_file(pth)
+                    forget_pieces(pth)      # the results kept for a resume are not needed any more
         self._complete(job_id)
 
     @staticmethod
@@ -1007,7 +1208,7 @@ class JobRunner:
         except WorkerVramInsufficient as first:
             log.warning("worker %s: not enough GPU memory (need %s MB, %s MB free) — freeing and retrying once",
                         wrow["name"], first.need_mb, first.free_mb)
-            if model and self.gpu_share is not None:
+            if model and self.gpu_share is not None and not is_cloud(wrow):
                 try:
                     await self.gpu_share.prepare_speech(worker_id=wrow["id"], model_id=model,
                                                         task="transcription", audio_s=audio_s)

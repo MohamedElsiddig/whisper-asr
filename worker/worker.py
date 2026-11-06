@@ -24,6 +24,8 @@ Models (decision 24/26): X-Options `model` (repo id or short name, default MODEL
 up to WORKER_MAX_LOADED (2) stay loaded, least recently used dropped first, and each is unloaded after
 the whisper idle timer (the owner's saved value, else MODEL_IDLE_UNLOAD_MIN, else 5 minutes; "never" = no timer). /health lists the known models (id, name, size, present, loaded).
 Models live in ~/.lmstudio/models when LM Studio is installed, else in the app models folder.
+P11 S1b: when the Parakeet add-on (.worker-env/parakeet, `make setup-parakeet`) and mlx-community/parakeet-tdt-0.6b-v2
+are both on disk, that model is one more row (engine "parakeet", English only: other languages and translate answer 400).
 Prompt shaping (Arabic lead-in) and the repeat-collapse filter live in the app, so the
 worker only runs the model with the skill's decoding settings.
 """
@@ -70,6 +72,37 @@ MODEL_PATH = os.path.expanduser(os.environ.get("MODEL_PATH", os.path.join(MODELS
 DOWNLOAD_ALLOWLIST = tuple(x.strip() for x in os.environ.get(
     "WORKER_DOWNLOAD_ALLOWLIST", ",".join(KNOWN_MODELS)).split(",") if x.strip())
 SUGGESTED_SIZE = KNOWN_MODELS["mlx-community/whisper-large-v3-turbo"][1]
+# P11 S1b: Parakeet TDT 0.6B v2 (English only, parakeet-mlx). It is a model row like the Whisper ones, but only when the
+# add-on (packages in PARAKEET_ENV, `make setup-parakeet`) and the weights are both on disk: otherwise the worker simply
+# does not list it. It has no download route (not in DOWNLOAD_ALLOWLIST): the weights come from LM Studio's folder or
+# the app models folder. Packages are lazy-imported from the END of sys.path, so ~/whisper-env's own always win.
+PARAKEET_ID = "mlx-community/parakeet-tdt-0.6b-v2"
+PARAKEET_NAME = "parakeet-tdt-0.6b-v2"
+PARAKEET_ALIASES = ("parakeet-v2", "parakeet")
+PARAKEET_LICENCE = "cc-by-4.0"
+PARAKEET_SIZE = 2_471_000_000      # the F32 safetensors on the Hub, shown until the folder is read
+
+
+def _parakeet_env(env=None):
+    """The add-on folder, resolved exactly as worker/setup.sh does: PARAKEET_ENV_DIR, else $WORKER_ENV_DIR/parakeet,
+    else <repo>/.worker-env/parakeet."""
+    env = os.environ if env is None else env
+    if env.get("PARAKEET_ENV_DIR"):
+        return os.path.expanduser(env["PARAKEET_ENV_DIR"])
+    base = env.get("WORKER_ENV_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                     ".worker-env")
+    return os.path.join(os.path.expanduser(base), "parakeet")
+
+
+PARAKEET_ENV = _parakeet_env()
+# Long audio: the library's own windowed path, re-done on arrays (it only takes a file path): 120 s windows with a
+# 15 s overlap merged on tokens, then sentences of at most ~15 s become the transcript segments (PARAKEET-PLAN 4.3/4.4).
+PARAKEET_LONG_MB = 3300            # measured MLX peak (active+cache) on a 861 s clip: 3.26 GB; the row's `need_mb_long`
+PARAKEET_LONG_AUDIO_S = 120        # where "long" starts, as on the CUDA row (one window)
+PARAKEET_WINDOW_S = 120.0
+PARAKEET_OVERLAP_S = 15.0
+PARAKEET_SENTENCE_MAX_S = 15.0
+PARAKEET_SILENCE_GAP_S = 1.0
 MAX_LOADED = int(os.environ.get("WORKER_MAX_LOADED", "2"))   # models kept in GPU memory at once (LRU)
 # P3.8 S5: the built-in text model (mlx-lm) the app uses for Clean up. Mac only — owner decision D1: a CUDA
 # worker keeps its VRAM for Whisper. Loaded on the first POST /text/generate, unloaded after the text idle
@@ -169,9 +202,37 @@ def text_model_present(path=None):
                ("model.safetensors", "model.safetensors.index.json", "weights.safetensors", "weights.npz"))
 
 
+def is_parakeet(model_id):
+    return model_id == PARAKEET_ID
+
+
+def parakeet_weights_present(path=None):
+    path = os.path.join(MODELS_ROOT, PARAKEET_ID) if path is None else path
+    return os.path.isfile(os.path.join(path, "config.json")) and os.path.isfile(
+        os.path.join(path, "model.safetensors"))
+
+
+def parakeet_addon_present():
+    return os.path.isdir(os.path.join(PARAKEET_ENV, "parakeet_mlx"))
+
+
+def parakeet_available():
+    """The add-on and the weights are both on disk. Anything less and Parakeet is not listed (owner decision)."""
+    return parakeet_addon_present() and parakeet_weights_present()
+
+
+def present_for(model_id, path):
+    """The model's files are on disk (Parakeet's weights are `model.safetensors`, Whisper's `weights.*`)."""
+    return parakeet_weights_present(path) if is_parakeet(model_id) else model_present(path)
+
+
 def model_ids():
-    """Models this worker knows: the default, the known ones and anything allowlisted (in that order)."""
-    return list(dict.fromkeys([MODEL_ID, *KNOWN_MODELS, *DOWNLOAD_ALLOWLIST]))
+    """Models this worker knows: the default, the known ones and anything allowlisted (in that order), then
+    Parakeet when it is installed (add-on + weights)."""
+    ids = [MODEL_ID, *KNOWN_MODELS, *DOWNLOAD_ALLOWLIST]
+    if parakeet_available():
+        ids.append(PARAKEET_ID)
+    return list(dict.fromkeys(ids))
 
 
 def path_for(model_id):
@@ -191,6 +252,8 @@ def resolve_model(value):
         raise HttpError(400, "model must be a string")
     for mid in model_ids():
         if value == mid or value == KNOWN_MODELS.get(mid, (None,))[0]:
+            return mid
+        if is_parakeet(mid) and value in (PARAKEET_NAME, *PARAKEET_ALIASES):
             return mid
     raise HttpError(400, f"unknown model: {value!r}; known: {', '.join(model_ids())}")
 
@@ -325,6 +388,13 @@ def _parse_text_n_ctx(value):
 NEED_OVERHEAD_MB = 300
 
 
+def need_mb_for(model_id, size):
+    """The resident estimate: weights + overhead. Parakeet's F32 file is loaded as bfloat16 (half; ~1.2 GB measured)."""
+    if not size:
+        return None
+    return (int(size) >> (21 if is_parakeet(model_id) else 20)) + NEED_OVERHEAD_MB
+
+
 def free_mem_mb():
     """Free physical memory in MB (the Mac's unified memory is the whole machine's), None when unreadable.
 
@@ -363,6 +433,115 @@ def text_max_reply_tokens(system, user, n_ctx=TEXT_N_CTX_DEFAULT):
     return max(0, int(n_ctx) - text_prompt_tokens(system, user))
 
 
+_PARAKEET_IMPORT = threading.Lock()
+# A failed import or load is remembered (with a fingerprint of the files it depends on) so every request answers the same
+# 503 at once instead of re-running a half-initialised import. A changed add-on or weights folder (a repair, a download)
+# changes the fingerprint and allows one fresh try; a restart always does.
+_PARAKEET_FAIL = {"key": None, "message": None}
+
+
+def _parakeet_fingerprint():
+    def stat(path):
+        try:
+            st = os.stat(path)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+    weights = path_for(PARAKEET_ID)
+    return (PARAKEET_ENV, stat(os.path.join(PARAKEET_ENV, "parakeet_mlx")), stat(os.path.join(weights, "config.json")),
+            stat(os.path.join(weights, "model.safetensors")))
+
+
+def _parakeet_failed(exc):
+    """Remember a failure and return the 503 for it (a clear one-line message, never a traceback)."""
+    message = f"parakeet_unavailable: {type(exc).__name__}: {exc}"[:300]
+    _PARAKEET_FAIL.update(key=_parakeet_fingerprint(), message=message)
+    log.error("parakeet unavailable (cached until the add-on or weights change): %s", message, exc_info=exc)
+    return HttpError(503, message)
+
+
+def _parakeet_cached_failure():
+    if _PARAKEET_FAIL["message"] and _PARAKEET_FAIL["key"] == _parakeet_fingerprint():
+        return HttpError(503, _PARAKEET_FAIL["message"])
+    return None
+
+
+def parakeet_modules():
+    """Import parakeet-mlx from the add-on folder (added at the END of sys.path, once) and return the parts used.
+    Any failure (missing, broken or incompatible add-on, not just ImportError) is a 503 `parakeet_unavailable`."""
+    with _PARAKEET_IMPORT:
+        cached = _parakeet_cached_failure()
+        if cached:
+            raise cached
+        if PARAKEET_ENV not in sys.path:
+            sys.path.append(PARAKEET_ENV)
+        try:
+            import parakeet_mlx
+            from parakeet_mlx import alignment, audio, utils
+        except Exception as e:     # noqa: BLE001 - e.g. a wheel that cannot load raises OSError/AttributeError
+            for name in [m for m in sys.modules if m == "parakeet_mlx" or m.startswith("parakeet_mlx.")]:
+                sys.modules.pop(name, None)        # never keep a half-initialised package for the next try
+            raise _parakeet_failed(e)
+    return {"pkg": parakeet_mlx, "alignment": alignment, "audio": audio, "utils": utils}
+
+
+def _parakeet_window(model, audio, start, end, mods):
+    """One window's tokens, offset to the recording's clock."""
+    mel = mods["audio"].get_logmel(audio[start:end], model.preprocessor_config)
+    result = model.generate(mel)[0]
+    offset = start / SAMPLE_RATE
+    for sentence in result.sentences:
+        for token in sentence.tokens:
+            token.start += offset
+            token.end = token.start + token.duration
+    return result.tokens
+
+
+def parakeet_segments(model, pcm):
+    """Float32 16 kHz PCM -> `[{start, end, text}]` (sentence segments, offsets in seconds from the PCM start).
+
+    Up to PARAKEET_WINDOW_S the clip is one pass; longer audio is cut into overlapping windows whose tokens are merged
+    (contiguous first, longest common subsequence when that fails) exactly as `BaseParakeet.transcribe(chunk_duration=)`
+    does it, then split into sentences capped at ~15 s so segments stay about Whisper's length."""
+    mods = parakeet_modules()
+    al = mods["alignment"]
+    cfg = mods["pkg"].DecodingConfig(sentence=al.SentenceConfig(max_duration=PARAKEET_SENTENCE_MAX_S,
+                                                               silence_gap=PARAKEET_SILENCE_GAP_S))
+    hop = model.preprocessor_config.hop_length
+    # float32 on purpose, as the library's own `load_audio` returns it: `get_logmel` views its complex STFT as the
+    # audio's dtype, so a bfloat16 input would give 4 reals per bin and break the mel matmul. Only the weights are bf16.
+    audio = mx.array(pcm, dtype=mx.float32)
+    n = int(audio.shape[0])
+    if n < hop:
+        return []
+    window, overlap = int(PARAKEET_WINDOW_S * SAMPLE_RATE), int(PARAKEET_OVERLAP_S * SAMPLE_RATE)
+    if n <= window:
+        tokens = _parakeet_window(model, audio, 0, n, mods)
+    else:
+        tokens = []
+        for start in range(0, n, window - overlap):
+            end = min(start + window, n)
+            if end - start < hop:
+                break
+            chunk = _parakeet_window(model, audio, start, end, mods)
+            if not tokens:
+                tokens = chunk
+                continue
+            try:
+                tokens = al.merge_longest_contiguous(tokens, chunk, overlap_duration=PARAKEET_OVERLAP_S)
+            except RuntimeError:
+                tokens = al.merge_longest_common_subsequence(tokens, chunk, overlap_duration=PARAKEET_OVERLAP_S)
+    if not tokens:
+        return []
+    out = []
+    for sentence in al.tokens_to_sentences(tokens, cfg.sentence):
+        text = str(sentence.text).strip()
+        if text:
+            out.append({"start": round(float(sentence.start), 3), "end": round(float(sentence.end), 3),
+                        "text": text})
+    return out
+
+
 class ModelState:
     """Owns the model lifecycle. One request at a time (`busy` lock); up to MAX_LOADED models stay loaded
     (least recently used is dropped first) and each one is unloaded after `idle_unload_min` idle minutes.
@@ -397,9 +576,29 @@ class ModelState:
         from mlx_whisper.load_models import load_model
         return load_model(path, dtype=mx.float16)
 
+    @staticmethod
+    def _load_parakeet(path):
+        """Parakeet from the local folder only (config + weights; no hub call), cast to bfloat16 like the library's
+        own loader. Importing the add-on is lazy, so a worker without it still serves Whisper."""
+        utils = parakeet_modules()["utils"]
+        cached = _parakeet_cached_failure()
+        if cached:
+            raise cached
+        try:
+            with open(os.path.join(path, "config.json"), encoding="utf-8") as f:
+                config = json.load(f)
+            model = utils.from_config(config)
+            model.load_weights(os.path.join(path, "model.safetensors"))
+            model.set_dtype(mx.bfloat16)
+            mx.eval(model.parameters())
+        except Exception as e:     # noqa: BLE001 - a corrupt config/weights file or an unsupported model
+            raise _parakeet_failed(e)
+        return model
+
     def _model(self, model_id):
-        """The loaded model for `model_id` (loading it, and evicting the LRU one beyond MAX_LOADED). Installs it in
-        mlx_whisper's ModelHolder so mlx_whisper.transcribe uses it instead of loading its own copy."""
+        """The loaded model for `model_id` (loading it, and evicting the LRU one beyond MAX_LOADED). Installs a
+        Whisper model in mlx_whisper's ModelHolder so mlx_whisper.transcribe uses it instead of loading its own copy;
+        Parakeet shares the cache, the LRU and the whisper idle timer but never touches the holder."""
         from mlx_whisper.transcribe import ModelHolder
         path = path_for(model_id)
         with self.meta:
@@ -407,7 +606,7 @@ class ModelState:
         if model is None:
             # loaded outside `meta` so /health keeps answering (requests are serialised by `busy`)
             t = time.time()
-            model = self._load_model(path)
+            model = self._load_parakeet(path) if is_parakeet(model_id) else self._load_model(path)
             with self.meta:
                 self.load_ms[model_id] = int((time.time() - t) * 1000)
             log.info("model %s loaded in %.1fs, active=%d MB", model_id, time.time() - t,
@@ -419,7 +618,8 @@ class ModelState:
             evict = [m for m in list(self.cache)[:-MAX_LOADED]] if MAX_LOADED > 0 else []
         for m in evict:
             self.unload(f"LRU (max {MAX_LOADED} loaded)", m)
-        ModelHolder.model, ModelHolder.model_path = model, path
+        if not is_parakeet(model_id):
+            ModelHolder.model, ModelHolder.model_path = model, path
         return model, path
 
     def unload(self, reason, model_id=None):
@@ -463,6 +663,8 @@ class ModelState:
             open(STALL_MARKER, "w").close()
             log.warning("WORKER_DEBUG_STALL_ONCE: simulating a stalled transcription")
             time.sleep(24 * 3600)
+        if is_parakeet(model_id):
+            return self._transcribe_parakeet(pcm, model_id, task)
         _, path = self._model(model_id)
         t = time.time()
         try:
@@ -487,6 +689,18 @@ class ModelState:
             "processing_sec": round(time.time() - t, 3),
             "audio_sec": round(len(pcm) / SAMPLE_RATE, 3),
         }
+
+    def _transcribe_parakeet(self, pcm, model_id, task):
+        if task != "transcribe":      # the handler refuses first (400); this is the backstop for direct callers
+            raise HttpError(400, f"{PARAKEET_NAME} is English only and cannot {task}", "task_unsupported")
+        model, _ = self._model(model_id)
+        t = time.time()
+        try:
+            segments = parakeet_segments(model, pcm)
+        finally:
+            self._touch(model_id)
+        return {"language": "en", "task": "transcribe", "segments": segments, "model": model_id,
+                "processing_sec": round(time.time() - t, 3), "audio_sec": round(len(pcm) / SAMPLE_RATE, 3)}
 
     def detect(self, pcm, model_id=None):
         """Language id on (up to) the first 30 s of `pcm`, exactly as mlx_whisper.transcribe does it
@@ -534,8 +748,8 @@ class ModelState:
         vram = 0
         for mid in ids:
             path = path_for(mid)
-            size = _dir_bytes(path) if model_present(path) else KNOWN_MODELS.get(mid, (None, None))[1]
-            vram += ((int(size) >> 20) + NEED_OVERHEAD_MB) if size else 0
+            size = _dir_bytes(path) if present_for(mid, path) else KNOWN_MODELS.get(mid, (None, None))[1]
+            vram += need_mb_for(mid, size) or 0
         return {"models": ids, "loaded": bool(ids), "vram_mb": vram if ids else None,
                 "idle_for_s": (now - latest) if latest is not None else None,
                 "last_used_at": _iso(latest) if latest is not None else None}
@@ -572,14 +786,29 @@ class ModelState:
             load_ms = dict(self.load_ms)
         for mid in model_ids():
             path = path_for(mid)
-            present = model_present(path)
+            present = present_for(mid, path)
             name, expected = KNOWN_MODELS.get(mid, (mid.rsplit("/", 1)[-1], None))
+            if is_parakeet(mid):
+                expected = PARAKEET_SIZE
             size = _dir_bytes(path) if present else expected
-            out.append({"id": mid, "name": name, "path": path, "present": present, "loaded": mid in loaded,
-                        "size_bytes": size, "default": mid == MODEL_ID,
-                        "downloadable": mid in DOWNLOAD_ALLOWLIST,
-                        "need_mb": (int(size) >> 20) + NEED_OVERHEAD_MB if size else None,
-                        "need_mb_estimated": True, "last_load_ms": load_ms.get(mid)})
+            row = {"id": mid, "name": name, "path": path, "present": present, "loaded": mid in loaded,
+                   "size_bytes": size, "default": mid == MODEL_ID,
+                   "downloadable": mid in DOWNLOAD_ALLOWLIST,
+                   "need_mb": need_mb_for(mid, size),
+                   "need_mb_estimated": True, "last_load_ms": load_ms.get(mid),
+                   # P11 (additive, the CUDA worker's keys): which engine runs it, in which languages, licence.
+                   # `languages: null` = unrestricted (Whisper); `provider` only on a Parakeet row.
+                   "engine": "parakeet" if is_parakeet(mid) else "whisper",
+                   "languages": ["en"] if is_parakeet(mid) else None,
+                   "licence": PARAKEET_LICENCE if is_parakeet(mid) else "mit"}
+            if is_parakeet(mid):
+                # The CUDA worker's row, so the app's lookups work unchanged: `id` is the short name the app sends
+                # (`models.WORKER_IDS`); the repo id stays here and is accepted as a request `model` too.
+                row["id"], row["repo_id"] = PARAKEET_NAME, mid
+                row["provider"] = "mlx"
+                row["need_mb_long"] = PARAKEET_LONG_MB
+                row["long_audio_s"] = PARAKEET_LONG_AUDIO_S
+            out.append(row)
         return out
 
     def health(self):
@@ -895,9 +1124,10 @@ def apply_idle(changes, floor):
 
 
 class HttpError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None):
         super().__init__(message)
         self.status = status
+        self.code = code        # machine-readable (P11: language_unsupported, task_unsupported), additive
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -952,7 +1182,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(status, obj)
         except HttpError as e:
             self.close_connection = True  # body may be unread
-            self._send(e.status, {"error": str(e)})
+            self._send(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
         except Exception as e:  # never let a bad request kill the server
             log.exception("request failed")
             self.close_connection = True
@@ -982,6 +1212,8 @@ class Handler(BaseHTTPRequestHandler):
         language = opts.get("language")
         if language == "auto":
             language = None
+        if isinstance(language, str) and language.strip().lower() == "en":
+            language = "en"             # "EN" / " en ": the CUDA worker lower-cases and strips the same way
         if language is not None:
             from mlx_whisper.tokenizer import LANGUAGES
             if not isinstance(language, str) or language not in LANGUAGES:
@@ -992,7 +1224,22 @@ class Handler(BaseHTTPRequestHandler):
         task = opts.get("task") or "transcribe"
         if task not in ("transcribe", "translate"):
             raise HttpError(400, f"unsupported task: {task!r}")
-        return language, prompt, self._model_opt(opts), task
+        model_id = self._model_opt(opts)
+        self._engine_refusal(model_id, language, task)
+        return language, prompt, model_id, task
+
+    @staticmethod
+    def _engine_refusal(model_id, language, task):
+        """Parakeet is English only and has no translate task (PARAKEET-PLAN 4.2), as on the CUDA worker: a clear 400
+        with a code instead of a transcript in the wrong language. No language (Auto) is the app's decision."""
+        if not is_parakeet(model_id):
+            return
+        if task == "translate":
+            raise HttpError(400, f"{PARAKEET_NAME} is English only and cannot translate; use a Whisper model",
+                            "task_unsupported")
+        if language not in (None, "en"):
+            raise HttpError(400, f"{PARAKEET_NAME} is English only (language={language} was requested)",
+                            "language_unsupported")
 
     def _model_opt(self, opts=None):
         """X-Options `model` -> repo id whose files are present (503 model_not_found otherwise)."""
@@ -1004,7 +1251,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(opts, dict):
                 raise HttpError(400, "X-Options must be a JSON object")
         model_id = resolve_model(opts.get("model"))
-        if not model_present(path_for(model_id)):
+        if not present_for(model_id, path_for(model_id)):
             if model_id == MODEL_ID:      # the default model missing = the worker can't work (jobs wait)
                 raise HttpError(503, f"model_not_found: {path_for(model_id)}")
             # another model not downloaded: only requests for it fail; the worker stays ready
@@ -1035,6 +1282,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _detect(self):
         model_id = self._model_opt()
+        if is_parakeet(model_id):
+            raise HttpError(400, f"{PARAKEET_NAME} has no language detection; use a Whisper model",
+                            "detect_unsupported")
         n = self._length()
         if n == 0 or n % 4:
             raise HttpError(400, "body must be non-empty float32 PCM (length multiple of 4)")
@@ -1204,6 +1454,8 @@ def main():
         sys.exit(2)
     if not model_present():
         log.warning("model not found: %s (jobs will fail until it exists)", MODEL_PATH)
+    log.info("parakeet: addon=%s weights=%s -> %s", parakeet_addon_present(), parakeet_weights_present(),
+             "listed" if parakeet_available() else "not listed")
     if not text_model_present():
         log.warning("built-in text model not found: %s (Clean up with Built-in will fail)", TEXT_MODEL_PATH)
     STATE = ModelState(IDLE.value("whisper"))

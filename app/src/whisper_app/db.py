@@ -301,6 +301,22 @@ COLUMNS = [
     ("jobs", "fallback_reason", "TEXT"),
     ("jobs", "vocab_skipped", "TEXT"),
     ("jobs", "model_parts", "TEXT"),
+    # P6 cloud transcription (docs/CLOUD-PLAN.md 3.8): which provider/model ran the job, the audio seconds and
+    # requests it was billed for, the cost estimate (USD, NULL = no known price) and 1 = the model gave chunk-level
+    # (approximate) timestamps. All NULL / 0 for a job that ran locally. Reversible: an older build ignores them.
+    ("jobs", "cloud_provider", "TEXT"),
+    ("jobs", "cloud_model", "TEXT"),
+    ("jobs", "cloud_sent_sec", "REAL"),
+    ("jobs", "cloud_requests", "INTEGER"),
+    ("jobs", "cost_usd_est", "REAL"),
+    ("jobs", "timestamps_approx", "INTEGER NOT NULL DEFAULT 0"),
+    # P6: seconds per language the provider reported so far (JSON {lang: sec}), so an Auto job that was requeued
+    # (rate limit) settles its language over ALL its chunks, not only the ones after the resume.
+    ("jobs", "cloud_langs", "TEXT"),
+    # P6: why a cloud job failed (cloud_auth | cloud_quota | cloud_unavailable | cloud_no_key | cloud_refused; NULL
+    # otherwise) and, while it is queued behind a rate limit, the epoch second it may resume (NULL otherwise).
+    ("jobs", "error_code", "TEXT"),
+    ("jobs", "cloud_wait_until", "REAL"),
 ]
 
 # Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on

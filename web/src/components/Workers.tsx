@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { api } from "../api/client";
-import { loadHealth, loadWorkers, setRouting, setWorkers, useStore } from "../api/store";
+import { loadHealth, loadWorkers, setRouting, setSettings, setWorkers, useStore } from "../api/store";
 import type { Routing, WorkerInfo, WorkerKind, WorkerTest } from "../api/types";
 import { fmtLeft, fmtProgressBytes, relTime } from "../lib/format";
 import { modelState, shortModelId, useDownloadLeft } from "../lib/modelState";
@@ -11,13 +11,29 @@ import { Icon } from "./Icons";
 import { AddButton } from "./Buttons";
 import { testText, WorkerForm } from "./WorkerForm";
 import { WorkerSetup } from "./WorkerSetup";
+import { CloudBadge, CloudIcon, PrivacyNote } from "./Cloud";
+import { CloudWorkerForm } from "./CloudWorkerForm";
+import { cloudOptionNote, cloudPriceLine, cloudState, cloudTestText, cloudUsable, fmtClockAt, isCloud, PROVIDER_HOST, providerLabel, providerOf } from "../lib/cloud";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-export const KIND_TAG: Record<WorkerKind, string> = { native: "native MLX", openai_compatible: "OpenAI-compatible" };
+export const KIND_TAG: Record<WorkerKind, string> = { native: "native MLX", openai_compatible: "OpenAI-compatible", cloud: "cloud" };
 const usableWorker = (w: WorkerInfo) => w.enabled && (w.status === "ready" || w.status === "busy");
 
+/** The system default worker. P6: never a cloud row (a cloud worker can't be the default). */
 export function defaultWorker(list: WorkerInfo[] | null | undefined): WorkerInfo | null {
-  return list?.find((w) => w.is_default) ?? list?.[0] ?? null;
+  const local = (list ?? []).filter((w) => !isCloud(w));
+  return local.find((w) => w.is_default) ?? local[0] ?? null;
+}
+
+/**
+ * P6 (#67b/#67c3): the cloud worker new uploads, recordings and links use when none is picked; null = the local
+ * default. It is returned even when its key is missing or rejected (review W6): the server then refuses new jobs
+ * (409 cloud_no_key), so the screens must say so — check `cloudUsable` before treating it as a working default.
+ */
+export function jobDefaultCloud(list: WorkerInfo[] | null | undefined, id: string | null | undefined): WorkerInfo | null {
+  if (!id) return null;
+  const w = (list ?? []).find((x) => x.id === id);
+  return w && isCloud(w) && w.enabled ? w : null;
 }
 
 // ---------------------------------------------------------------- model missing / download
@@ -191,23 +207,44 @@ export function WorkerSelect({ value, onChange, disabled }: { value: string; onC
   const uid = useId();
   // On Linux there is no native MLX worker: the builtin "This Mac" row is Mac-only, so neither the
   // default label nor the option list may offer it (the CUDA worker is the machine).
+  const jobDefault = useStore((s) => s.settings?.job_default_worker ?? null);
   const shown = shownWorkers(workers, linux);
   if (shown.length === 0) return null;
   const def = defaultWorker(shown);
+  // 67c3: the cloud row new transcriptions use when none is picked (else the local default).
+  const cloudDef = jobDefaultCloud(shown, jobDefault);
   const note = (w: WorkerInfo) =>
-    w.status === "offline" ? " (offline)" : w.status === "model_missing" ? " (model missing)" : w.status === "auth_failed" ? " (auth failed)" : w.status === "busy" ? " (busy)" : "";
+    isCloud(w) ? cloudOptionNote(w)
+      : w.status === "offline" ? " (offline)" : w.status === "model_missing" ? " (model missing)" : w.status === "auth_failed" ? " (auth failed)" : w.status === "busy" ? " (busy)" : "";
+  const on = shown.filter((w) => w.enabled);
+  const local = on.filter((w) => !isCloud(w));
+  const cloud = on.filter(isCloud);
+  const opt = (w: WorkerInfo) =>
+    isCloud(w) ? (
+      // 67c1: a rejected / keyless cloud row stays visible but can't be picked, with its reason in words.
+      <option key={w.id} value={w.id} disabled={!cloudUsable(w)}>
+        {providerLabel(providerOf(w))} · {w.model}{w.name !== providerLabel(providerOf(w)) ? ` (${w.name})` : ""}{note(w)}
+      </option>
+    ) : (
+      <option key={w.id} value={w.id} disabled={!usableWorker(w)}>
+        {w.name}{note(w)}
+      </option>
+    );
+  const defLabel = cloudDef ? `Default · ${cloudDef.name} (cloud${cloudUsable(cloudDef) ? "" : `, ${cloudOptionNote(cloudDef).trim().replace(/[()]/g, "")}`})` : `Default · ${def?.name ?? "—"}`;
   return (
     <label className="wsel" htmlFor={`${uid}-w`}>
       <span className="lab">Worker</span>
       <select id={`${uid}-w`} className="sel" aria-label="Worker" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-        <option value="" title={def ? `${def.name}${note(def)}` : undefined}>Default · {def?.name ?? "—"}</option>
-        {shown
-          .filter((w) => w.enabled)
-          .map((w) => (
-            <option key={w.id} value={w.id} disabled={!usableWorker(w)}>
-              {w.name}{note(w)}
-            </option>
-          ))}
+        <option value="" title={cloudDef ? `${cloudDef.name} (cloud)` : def ? `${def.name}${note(def)}` : undefined}>{defLabel}</option>
+        {cloud.length ? (
+          <>
+            {/* 67c1: native optgroups — keyboard, screen reader and the phone picker all keep working. */}
+            <optgroup label="Local">{local.map(opt)}</optgroup>
+            <optgroup label="Cloud — audio leaves this machine">{cloud.map(opt)}</optgroup>
+          </>
+        ) : (
+          local.map(opt)
+        )}
       </select>
     </label>
   );
@@ -234,6 +271,151 @@ function StatusDot({ w }: { w: WorkerInfo }) {
     default:
       return <span className="wsdot off"><span className="dot" />offline</span>;
   }
+}
+
+// ---------------------------------------------------------------- System: a cloud row (#67b1–b3)
+function CloudStatus({ w }: { w: WorkerInfo }) {
+  const st = cloudState(w);
+  const at = w.cloud?.last_test_at;
+  const until = w.cloud?.rate_limited_until;
+  const [dot, word, sub] =
+    st === "ready" ? ["ok", "ready", at ? `tested ${relTime(new Date(at * 1000).toISOString())}` : ""]
+      : st === "untested" ? ["off", "untested", "press Test — free, no audio"]
+        : st === "rate_limited" ? ["warn", "rate limited", until ? `until ${fmtClockAt(until)} · jobs wait` : "jobs wait"]
+          : st === "auth_failed" ? ["bad", "key rejected", "update the key · Edit"]
+            : st === "no_key" ? ["warn", "no key", "add a key · Edit"]
+              : ["off", "unreachable", "jobs wait · Test to check"];
+  return (
+    <div className="wst" aria-live="polite">
+      <span className={`wsdot ${dot}`}>{st === "untested" ? <span className="cl-ring" aria-hidden="true" /> : <span className="dot" />}{word}</span>
+      {sub && <small>{sub}</small>}
+    </div>
+  );
+}
+
+function CloudRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState<"" | "test" | "remove" | "switch">("");
+  const [err, setErr] = useState<string | null>(null);
+  const jobDefault = useStore((s) => s.settings?.job_default_worker ?? null);
+  const prov = providerOf(w) ?? "groq";
+  const P = providerLabel(prov);
+  const localDefaultName = defaultWorker(useStore((s) => s.workers))?.name ?? "This Mac";
+  const st = cloudState(w);
+  const on = jobDefault === w.id;
+  const usable = cloudUsable(w);
+  const price = cloudPriceLine(w);
+  const uid = useId();
+  async function run(what: typeof busy, fn: () => Promise<void>) {
+    setBusy(what);
+    setErr(null);
+    try {
+      await fn();
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy("");
+    }
+  }
+  // 67b2: one cloud row at a time — the setting names one worker, so turning this on moves it from another row.
+  const toggle = () =>
+    run("switch", async () => {
+      setSettings(await api.saveSettings({ job_default_worker: on ? null : w.id }));
+    });
+  return (
+    <li className={["cl-row", editing ? "editing" : "", fresh ? "fresh" : ""].filter(Boolean).join(" ")}>
+      <div className="wrow">
+        <div className="wname">
+          <b>{w.name}</b>
+          <CloudBadge />
+          <small>{PROVIDER_HOST[prov]} · {w.model}</small>
+        </div>
+        {w.has_token ? (
+          <span className="kst on"><span className="dot" />key saved <code>{w.token_hint ?? "••••"}</code></span>
+        ) : (
+          <span className="kst off"><span className="dot" />no key</span>
+        )}
+        <CloudStatus w={w} />
+        <div className="wdev cl-price">{price.price}<small>{price.sub}</small></div>
+        <span className="cl-defcol" title="A cloud service can't be the system default">
+          <span aria-hidden="true">—</span>
+          <span className="sr">A cloud service can't be the system default</span>
+        </span>
+        <div className="pacts">
+          <button
+            type="button"
+            className="btn sm"
+            disabled={busy === "test"}
+            onClick={() =>
+              run("test", async () => {
+                setTest(cloudTestText(await api.testWorker(w.id), prov));
+                loadWorkers(true);
+              })
+            }
+          >
+            {busy === "test" && <span className="spin" aria-hidden="true" />}Test
+          </button>
+          <button type="button" className="btn sm ghost" aria-expanded={editing} onClick={() => setEditing((e) => !e)} style={editing ? { color: "var(--primary)" } : undefined}>Edit</button>
+          <button
+            type="button"
+            className="btn sm ghost danger"
+            disabled={busy === "remove"}
+            onClick={() => {
+              if (!confirm(on ? `Remove ${w.name}? New transcriptions go to ${localDefaultName} again.` : `Remove ${w.name}?`)) return;
+              run("remove", async () => {
+                await api.removeWorker(w.id);
+                setWorkers((l) => l.filter((x) => x.id !== w.id));
+                if (on) setSettings(await api.settings());
+              });
+            }}
+          >
+            Remove
+          </button>
+        </div>
+      </div>
+      <div className="cl-rsub">
+        <PrivacyNote provider={P} />
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          className={`lswitch${on ? " on" : ""}`}
+          // A keyless / rejected row can't be turned on; one that is on can always be turned off.
+          disabled={busy === "switch" || (!on && !usable)}
+          aria-describedby={`${uid}-sws`}
+          title={!on && !usable ? "Needs a working key first" : undefined}
+          onClick={toggle}
+        >
+          <span className="ltrack" aria-hidden="true"><i /></span>
+          <span className="cl-swl">
+            <span className="cl-sw-l">Default for new transcriptions</span>
+            <span className="cl-sw-s" id={`${uid}-sws`}>{!on && !usable ? "needs a working key first" : "uploads, recordings and links"}</span>
+          </span>
+        </button>
+      </div>
+      {st === "auth_failed" && !test && <div className="perr" role="alert">✗ {P} rejected the API key. Edit to paste a new one.</div>}
+      {test && <div className={test.ok ? "wtest" : "perr"} role={test.ok ? "status" : "alert"}>{test.text}</div>}
+      {err && <div className="perr" role="alert">{err}</div>}
+      {editing && (
+        <div className="padd" style={{ paddingTop: 0 }}>
+          <CloudWorkerForm initial={w} cancelLabel="Cancel" onDone={() => setEditing(false)} />
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** 67b2: who uses what, once a cloud row is the default for new transcriptions. */
+function CloudUses({ w, linux }: { w: WorkerInfo; linux: boolean }) {
+  const ok = cloudUsable(w);
+  return (
+    <div className="cl-uses" role="note">
+      <span><CloudIcon /> <b>New transcriptions:</b> {w.name} (cloud)</span>
+      {!ok && <span className="cl-bad">{cloudState(w) === "no_key" ? "It has no key" : "Its key was rejected"}: new transcriptions are refused until you fix the key or turn the switch off.</span>}
+      <span><b>Live, dictation, Home Assistant, MCP and the API:</b> {linux ? "this machine" : "This Mac"}</span>
+    </div>
+  );
 }
 
 function WorkerRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
@@ -397,6 +579,8 @@ export function WorkersCard() {
   // On Linux there is no native MLX worker: the builtin "This Mac" row is Mac-only noise. Same helper as
   // the System count chip (change 32a), so the list and the number cannot drift apart.
   const shown = shownWorkers(workers, linux);
+  const hasCloud = shown.some(isCloud);
+  const cloudDef = jobDefaultCloud(shown, useStore((s) => s.settings?.job_default_worker ?? null));
   const [adding, setAdding] = useState(false);
   const [fresh, setFresh] = useState<string | null>(null);
   const [rErr, setRErr] = useState<string | null>(null);
@@ -435,7 +619,7 @@ export function WorkersCard() {
         </div>
       ) : (
         <ul className="prov wlist">
-          {shown.map((w) => <WorkerRow key={w.id} w={w} fresh={fresh === w.id} />)}
+          {shown.map((w) => (isCloud(w) ? <CloudRow key={w.id} w={w} fresh={fresh === w.id} /> : <WorkerRow key={w.id} w={w} fresh={fresh === w.id} />))}
           <li className="padd">
             <AddButton id="w50-add-worker" aria-expanded={adding} onClick={() => setAdding((a) => !a)}>Add worker</AddButton>
             {adding && <WorkerSetup onClose={closeSetup} />}
@@ -444,12 +628,13 @@ export function WorkersCard() {
             <fieldset className="route">
               <legend>If the default is offline:</legend>
               <label className="radio"><input type="radio" name="route" checked={routing?.fallback === "wait"} onChange={() => setRoute("wait")} /><span>wait</span></label>
-              <label className="radio"><input type="radio" name="route" checked={(routing?.fallback ?? "next_ready") === "next_ready"} onChange={() => setRoute("next_ready")} /><span>use the next ready worker</span></label>
+              <label className="radio"><input type="radio" name="route" checked={(routing?.fallback ?? "next_ready") === "next_ready"} onChange={() => setRoute("next_ready")} /><span>use the next ready worker</span>{hasCloud && <span className="cl-never"> · never a cloud service</span>}</label>
               {rErr && <span className="tres bad" role="alert">{rErr}</span>}
             </fieldset>
           </li>
         </ul>
       )}
+      {cloudDef && <CloudUses w={cloudDef} linux={linux} />}
       <div className="foot">The app stays on localhost. Remote workers are reached from {linux ? "this machine" : "this Mac"} only; use a token on the LAN.</div>
     </section>
   );

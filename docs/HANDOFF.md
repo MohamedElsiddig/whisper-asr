@@ -3058,24 +3058,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     linking to the tracker. The Mac can't open that link (it belongs to the laptop's account). The Mac has already
     done this for the old Mac link EeNzitbrWB83ky9Sjmzf78.
   - If your account can't open the tracker link either, just push the .md/.html and the Mac republishes it.
-**LOCK (Mac, 6 Nov): P6 Cloud transcription (Groq + OpenAI).** Owner, 6 Nov: *"do P6 first"*. P6 moves from LAPTOP-B
-to the Mac and goes ahead of P8.1 → P4 → P9 → P5 on the Mac. Shape: a separate module (`app/src/whisper_app/cloud_stt.py`)
-that plugs into the existing `openai_compatible` worker kind and the provider key store. Changes to shared files are
-small and guarded by "is this a cloud worker". Expected areas: `workers.py`, `worker_client.py`, `gpu_share.py`,
-`runner.py`, `providers.py`, and the Models/Workers screens in `web/`. Each one gets a line here before it is edited.
-**LAPTOP-B: don't start P6.** Avoid big edits in those files until the Mac's P6 lands, or post a LOCK line first.
-Laptop part: one check on the Linux console after the Mac pushes.
-**LOCK (Mac, 6 Nov) — P6-2/P6-3 in progress:** `app/src/whisper_app/{workers,workers_api,utterance,runner,services,api,live,
-wyoming_listeners,mcp_tools,db}.py` (small guarded "cloud" branches only) + `cloud_stt.py`, `chunking.py` (`quiet_cuts`).
-**LOCK (Mac, 6 Nov) — P6-5 cloud screens (#67, all 15 approved):** `web/src/api/types.ts`,
-`web/src/components/{WorkerForm,Workers,NewTranscription,JobCard,Models,GpuSharing,IdleBlock}.tsx` and any new cloud
-component, `web/src/lib/{models,liveSession}.ts`, `web/src/styles.css` (one cloud block). The #66 files of LAPTOP-B
-(`LmProxy.tsx`, `lib/lmproxy.ts`) are untouched.
-**LOCK (Mac, 6 Nov) — P11 S1b Parakeet on the Mac:** `worker/worker.py`, `worker/setup.sh`, `worker/test_*.py`, `Makefile`
-(one `setup-parakeet` target). **Correction, 6 Nov (QA found it):** the app also needs one small change, because
-`app/src/whisper_app/models.py` `supports()`/`worker_id_for()` still exclude a native worker's Parakeet. That means
-`models.py` plus `app/tests/test_parakeet_routing.py` and `test_wyoming_parakeet.py`. There is still no web/ or
-worker/cuda/ change.
+**LOCKs released (Mac, 6 Nov):** P6 cloud transcription and P11 S1b Mac Parakeet are committed (`6de81de`, `db45203`, `9ca4da8`) and live on the Mac. See "Mac results" → 6 Nov.
 **LOCK (LAPTOP-B, 2 Nov):** **#66** S5 proxy card UI (`web/src/components/LmProxy.tsx`, `web/src/lib/lmproxy.ts`) in QA; then S6 laptop L7 re-run.
 **Done 2 Nov (LAPTOP-B): #66 backend S1–S4b** — `lm_proxy.py` serves LM Studio's own API: `/api/v1/chat` (native SSE untouched), `/api/v0/chat/completions` + `/api/v0/completions`, `/v1/embeddings` + `/api/v0/embeddings` (caller's model kept under the pin, Q2; embedding VRAM = size ×1.10), stored responses read + cancel (delete blocked, 66d=A), every GET under `/api/v0|v1/` (66e=A), download behind Manage models, `routes.table` (19 rows) in `GET /api/lm-proxy`, GPU handover + take-back before a caller-issued load (Q3). MCP strip on native chat (Q1): `integrations[]` entries with MCP types, `mcp/` ids/values (≤1 level) or `server_url`/`server_label`/`url`, plus the chat `tools[]` strip; non-MCP plugins pass. Body-less cancel now sends `content-type: application/json` (real LM Studio 415'd without it). Gates: app 3246 passed / 1 known MCP fail; QA fake stack all PASS (twice); real LM Studio check (throwaway :8012, saved token read at runtime, never printed): all routes as expected; this LM Studio build doesn't implement GET/cancel of stored responses (answers 200 with its own error body). Review: no Criticals; W1–W3 fixed, re-review clean. Note: the real-LM-Studio check left `home-3b-v3` + the nomic embedding model loaded on the owner's LM Studio.
 **Done 2 Nov (LAPTOP-B):** show hidden lines on every transcript (owner waived the mockup) — `web/src/components/HiddenLines.tsx` shared hook (request token against stale fetches, resets on `filtered_count`), toolbar `Hidden lines: N (show)` after View, reason tags filler/silence/stretched, no pencils on hidden rows, Copy/downloads exclude them, cleaned view says "Original only"; colour-dimmed rows keep the tag ≥4.5:1. QA on a throwaway :8013 with seeded jobs: all PASS; web 1469; review clean after W1–W3. Owner, 2 Nov: "mark it as complete" → checklist ✅.
@@ -3490,6 +3473,50 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 (6) dictation clients' APP_URL. Build everything now so it moves unchanged.
 
 ## Mac results
+
+### 6 Nov — P6 cloud transcription and P11 S1b Parakeet on the Mac: DONE, live on the Mac, owner test next
+**Commits:**
+- `6de81de`: the Mac worker's Parakeet engine.
+- `db45203`: the P6 backend + the app's Parakeet routing.
+- `9ca4da8`: the P6 screens #67.
+
+**Deployed:**
+- App container `a1af2e74a371`, created 14:54 +04, healthy.
+- The Mac worker restarted from HEAD; `/health` lists `parakeet-tdt-0.6b-v2`.
+- Smoke: a 61 s Arabic clip in 2.4 s. The test job was deleted.
+
+- **P6:**
+  - `cloud_stt.py`: Groq turbo / large-v3; OpenAI whisper-1, gpt-4o(-mini)-transcribe.
+  - Worker kind `cloud` + `provider`. A cloud worker is never the system default or a fallback.
+  - `job_default_worker` applies to upload / record / link only.
+  - Live, Wyoming, MCP, `/v1`, dictation, Parakeet and translate never go to the cloud.
+  - Cost columns; `error_code`, `cloud_wait_until`, `cloud.last_ok_at`.
+  - Run on This Mac is an atomic retry of a queued cloud job onto a local worker.
+  - A piece cache means a resume is never billed twice.
+  - Screens #67a1–67e, all 15 approved.
+  - Plan: `docs/CLOUD-PLAN.md`. Contract: `docs/API-CONTRACT.md` (cloud sections).
+- **P11 S1b:**
+  - `make setup-parakeet` installs a hashed, wheel-only add-on in `.worker-env/parakeet`.
+  - Weights come from LM Studio's `mlx-community/parakeet-tdt-0.6b-v2`.
+  - The row matches the CUDA one (`id` parakeet-tdt-0.6b-v2, `need_mb_long` 3300).
+  - The app routes English to a Mac worker that lists the row, and fails closed without it. A stale list falls back per chunk.
+  - Home Assistant shows "run make setup-parakeet" on the Mac.
+- **QA:**
+  - App suite: 3483 passed.
+  - Worker suite: 114 OK.
+  - Web: tsc clean, vitest 1529/1529 (run with `--maxWorkers=3`; the default parallelism is flaky under load in Docker).
+  - End to end on an isolated app with fake Groq/OpenAI over real HTTPS, plus a second Mac worker copy: all PASS.
+  - Code review: 4 rounds (backend), 2 (web), 2 (worker). No open Critical or Warning.
+- **For LAPTOP-B:**
+  - Pull and check the Linux console once:
+    1. Workers → Add worker shows the cloud card.
+    2. A cloud row is never offered under Home Assistant "Runs on" or GPU sharing.
+    3. Parakeet on the CUDA worker is unchanged.
+  - Note that `supports()` now also checks a CUDA worker's model list: a CUDA worker that doesn't list the Parakeet row no longer gets Parakeet.
+  - One flaky test seen once: `test_wyoming_listeners_tts.py::test_api_test_engine_states_and_no_text_anywhere` (409 vs 200). It passes alone and in reruns.
+- **Owner:**
+  - Test the cloud screens and Parakeet English on the Mac.
+  - Then add the real Groq/OpenAI keys and approve one ≤ 30 s real call per provider.
 
 ### Owner, 1 Nov — P8.1 order and the Mac pause
 **P8.1 is built Linux-first:** LAPTOP-B builds each P8.1 item (shared app/API + the Linux GTK side) and writes its API

@@ -268,9 +268,11 @@ class ListenerStore:
     list and the flags as bools."""
 
     def __init__(self, db: Database, *, net: NetConfig, max_listeners: int = 8,
-                 worker_exists: Callable[[str], bool] | None = None):
+                 worker_exists: Callable[[str], bool] | None = None,
+                 worker_is_cloud: Callable[[str], bool] | None = None):
         self.db, self.net, self.max_listeners = db, net, max_listeners
         self.worker_exists = worker_exists or (lambda _wid: False)
+        self.worker_is_cloud = worker_is_cloud or (lambda _wid: False)     # P6: Home Assistant is always local
         self._migrate_lfm3_language()
         self._migrate_lfm3_arabic_to_supertonic()
         self._migrate_lfm3_english_to_paradee()
@@ -460,6 +462,9 @@ class ListenerStore:
         worker_id = r.get("worker_id") or None
         if worker_id is not None and (not isinstance(worker_id, str) or not self.worker_exists(worker_id)):
             raise ListenerInvalid("unknown_worker", "worker_id", "unknown worker")
+        if worker_id is not None and self.worker_is_cloud(worker_id):
+            raise ListenerInvalid("cloud_not_allowed", "worker_id",
+                                  "a cloud worker can't serve Home Assistant: audio would leave this machine")
         fallback = r.get("fallback_model")
         if engine == "parakeet":                      # P11 S3: required, turbo by default, never "none"
             fallback = "turbo" if fallback in (None, "") else fallback

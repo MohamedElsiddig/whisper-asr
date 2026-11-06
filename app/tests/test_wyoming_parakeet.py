@@ -162,7 +162,7 @@ async def test_vram_on_the_fallback_is_the_no_vram_code(make_harness):
     assert e.value.code == "no_vram"
 
 
-async def test_a_native_worker_cannot_run_parakeet_so_turbo_answers(make_harness):
+async def test_a_native_worker_without_the_row_falls_back_to_turbo(make_harness):
     h, stt, w, whisper = await rig(make_harness)
     native = h.svc.pool.store.rows()[0]
     assert native["kind"] == "native"
@@ -170,6 +170,18 @@ async def test_a_native_worker_cannot_run_parakeet_so_turbo_answers(make_harness
     r = await ParakeetEngine(whisper).transcribe(EngineRequest(pcm=PCM, language="en", model="parakeet-v2",
                                                                worker_id=native["id"], fallback_model="turbo"))
     assert (r.model, r.fallback_reason) == ("turbo", "unavailable")
+
+
+async def test_a_native_worker_that_lists_the_row_answers_on_parakeet(make_harness, monkeypatch):
+    from test_parakeet_routing import mac_lists_parakeet
+    h, stt, w, whisper = await rig(make_harness)
+    mac_lists_parakeet(h, monkeypatch)
+    native = h.svc.pool.store.rows()[0]
+    h.worker.segments = [{"start": 0.0, "end": 1.0, "text": "mac parakeet words"}]
+    r = await ParakeetEngine(whisper).transcribe(EngineRequest(pcm=PCM, language="en", model="parakeet-v2",
+                                                               worker_id=native["id"], fallback_model="turbo"))
+    assert (r.text, r.model, r.fallback_reason) == ("mac parakeet words", "parakeet-v2", None)
+    assert h.worker.calls[-1]["model"] == PK and h.worker.calls[-1]["language"] == "en"
 
 
 def test_segments_join_without_a_stray_period():
@@ -182,7 +194,7 @@ def test_segments_join_without_a_stray_period():
 
 
 # ---------------------------------------------------------------- state
-async def test_engine_state_reasons(make_harness):
+async def test_engine_state_reasons(make_harness, monkeypatch):
     h, stt, w, whisper = await rig(make_harness)
     eng = ParakeetEngine(whisper)
     assert await eng.state(w["id"], "turbo") == (True, None, True)
@@ -198,7 +210,11 @@ async def test_engine_state_reasons(make_harness):
     h.svc.pool._probes.clear()
     assert (await eng.state(w["id"], "large-v3"))[2] is False                  # Large-v3 is not downloaded
     native = h.svc.pool.store.rows()[0]["id"]
-    assert (await eng.state(native, "turbo"))[:2] == (False, "not_supported")
+    assert (await eng.state(native, "turbo"))[:2] == (False, "addon_missing")      # a Mac without the add-on: no row
+    from test_parakeet_routing import mac_lists_parakeet
+    mac_lists_parakeet(h, monkeypatch)
+    h.svc.pool._probes.clear()
+    assert (await eng.state(native, "turbo"))[:2] == (True, None)
     stt.mode = "offline"
     h.svc.pool._probes.clear()
     assert (await eng.state(w["id"], "turbo"))[:2] == (False, "offline")

@@ -194,7 +194,8 @@ async def test_stats_and_settings(h, wav):
             "builtin_model": None, "unload_whisper": None, "builtin_n_ctx": None,
             # P3.8 S7: meaning search (off by default; the model is the one baked into the image)
             "search_semantic": False,
-            "search_embed_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"}
+            "search_embed_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+            "job_default_worker": None}
     r = await h.client.put("/api/settings", json={"model_idle_unload_min": 1})
     assert r.json()["model_idle_unload_min"] == 1 and h.worker.config_calls[-1] == 1   # pushed to the worker
     assert (await h.client.put("/api/settings", json={"audio_retention_days": -1})).status_code == 422

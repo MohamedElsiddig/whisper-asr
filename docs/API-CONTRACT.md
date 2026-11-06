@@ -427,14 +427,17 @@ This lets Claude Desktop or Claude Code write the SRS and translation on the own
 ## Workers (design change 11, approved 2026-10-21)
 
 ```ts
-type WorkerKind = "native" | "openai_compatible";
+type WorkerKind = "native" | "openai_compatible" | "cloud";   // P6: cloud = Groq / OpenAI STT
 interface WorkerInfo {
   id: string; name: string; kind: WorkerKind;
   url: string;                       // native: http://127.0.0.1:9001 ; openai_compatible: base URL incl. /v1
   has_token: boolean; token_hint: string | null;   // native X-Worker-Token or OpenAI Bearer key; never returned in full
   model: string | null;              // openai_compatible: model name sent in the request (picker from GET {url}/models)
   is_default: boolean; enabled: boolean; builtin: boolean;   // builtin = "This Mac" seeded from .env (cannot be removed)
-  status: "ready" | "busy" | "offline" | "model_missing" | "auth_failed";
+  status: "ready" | "busy" | "offline" | "model_missing" | "auth_failed" | "no_key" | "rate_limited";   // last two: cloud only
+  provider: "groq" | "openai" | null;   // P6: cloud rows (also a hand-added openai_compatible row at a cloud host); else null
+  cloud?: { privacy_note: string; usd_per_hour: number | null; timestamps: "segment" | "approx"; deprecated?: true;
+            last_test_at: number | null; rate_limited_until: number | null };   // P6: cloud rows only
   device: string | null; model_line: string | null;  // e.g. "Apple M5 Max · large-v3-turbo · MLX fp16"
   latency_ms: number | null; last_seen_at: string | null;
   error: string | null;              // last probe/job error, e.g. "unreachable at http://…: ConnectTimeout"
@@ -455,6 +458,20 @@ interface Routing { fallback: "wait" | "next_ready" }   // default next_ready
 | POST | `/api/workers/{id}/download/cancel` | | `{download}` with `status: "cancelled"` (partial files removed); 409 if nothing is running |
 | POST | `/api/workers/{id}/models/{model_id}/unload` | — | the worker's own `{ok, unloaded, was_loaded, freed_mb, models}`; 200 also when it was not resident, 404 unknown id, 409 busy (or the worker has no per-model unload, e.g. native) |
 | DELETE | `/api/workers/{id}/models/{model_id}` | — | the worker's own `{ok, removed, freed_mb, freed_bytes, models}`; 409 `busy` / `model_loaded` / `downloading` (or the worker has no such route: native, or a plain OpenAI-compatible server), 404 `model_not_found`, 500 the volume refused the unlink |
+
+**Cloud workers (P6-2, docs/CLOUD-PLAN.md).** `POST/PATCH /api/workers` and `POST /api/workers/test` with `kind: "cloud"` take
+`provider` (`groq` | `openai`; 422 otherwise), `model` (required; in the catalogue, or free text, and then the answer carries
+`warning`), `token` (required on create) and optionally `key_from_provider: "<Documents provider id>"`, which copies the saved
+OpenAI key server-side (only for `provider: "openai"` and a saved provider of kind `openai`, else 422; the key never reaches the
+browser). `url` is ignored: it is derived from the provider. A cloud row can't be changed to or from another kind. Only
+`token_hint` is ever returned. A cloud worker is never the default (`is_default: true` → 409 `{error: "cloud_not_default"}`),
+never a `next_ready` fallback target, and does not count in `ready_count` (`/v1` health). Its status is computed without a
+network call: `no_key` (key cleared), `auth_failed`, `rate_limited` (busy for routing, `cloud.rate_limited_until`), `offline`,
+else `ready`. `POST /api/workers/{id}/test` is `GET {provider}/models` with the key (free) and updates `cloud.last_test_at`.
+`GET /api/workers/cloud/catalogue` (static, no network) → `{providers: [{id, label, base_url, region, max_upload_mb, format,
+privacy_note, models: [{id, segments, translate, prompt, max_sec, usd_per_hour, min_billed_sec, deprecated?}]}]}`.
+`GET …/models`, `POST …/download` and `…/download/cancel`, `GET/PUT …/idle`, `POST …/models/{id}/unload` and
+`DELETE …/models/{id}` on a cloud worker → 409 `{error: "not_applicable", detail}`. Deleting the row itself is allowed.
 
 Notes (as built): the builtin "This Mac" mirrors `WORKER_URL`/`WORKER_TOKEN` from `.env` on every boot, so its kind, url and token can't be
 edited (422); the default worker can't be disabled or removed (409). PATCH/POST validate `kind`, `url` (http/https) and `name` (1–80).
@@ -1174,8 +1191,9 @@ model_note: string | null;   // also set for a fallback: "parakeet-tdt-0.6b-v2 i
   (and the fallback) to the new engine's.
 - **Preset `assist_en`** is now `{engine: "parakeet", model: "parakeet-v2", fallback_model: "turbo", language: "en"}`
   and fills the form for a **new** listener only; a stored listener is never migrated.
-- **`engine_state`** of a Parakeet row: `{ready, reason, fallback_ready}`, `reason` `addon_missing` (a model-managing worker whose
-  `/health` lists no Parakeet: an older worker) | `not_supported` (a native or plain server) | `model_missing`
+- **`engine_state`** of a Parakeet row: `{ready, reason, fallback_ready}`, `reason` `addon_missing` (a model-managing worker, CUDA or a
+  native Mac worker, whose `/health` lists models but no Parakeet row: add-on or weights missing) | `not_supported` (a
+  plain server, or an older native worker whose `/health` has no models list) | `model_missing`
   (listed, not downloaded) | `offline` | null. `fallback_ready` is false only when the fallback model is known not to be
   installed. The listener stays `state: "listening"` (amber on its fallback) whenever the fallback is ready.
 - **Routing of one command** (one 20 s budget; **no language check** since 1 Nov — the listener is English only and a Turbo
@@ -4137,3 +4155,84 @@ POSIX `sh`, `set -eu`. Flags: `--code`, `--app`, `--repo DIR`, `--port N`, `--im
   most **20** setups — finished ones are evicted first, then the oldest one still waiting (that command's code
   dies with it), so the memory cannot grow with abandoned wizard windows.
 - `deploy/nginx-tls.conf` now forwards `$http_host` (the port), which needs a `make tls` reload to take effect.
+
+## Cloud transcription: jobs, settings and routing (P6-3, built 2026-11-06; plan = docs/CLOUD-PLAN.md)
+
+Additive. The worker side (kind `cloud`, `provider`, catalogue, test) is P6-2; this is the job path.
+
+### Settings (`GET/PUT /api/settings`)
+```ts
+job_default_worker: string | null;   // default null = the local default worker
+```
+The worker new **uploads, recordings and link imports** use when none is picked. Never read by Live, dictation, Home
+Assistant (Wyoming), MCP or `/v1`. `PUT` with an unknown or disabled worker id -> 422; `null` clears it. A stale value
+(the worker was deleted or disabled later) is ignored at ingest (the job runs locally). A Parakeet or translate job
+ignores a cloud default and runs locally (it is not refused: the owner did not pick the cloud for it). A cloud default
+whose key was cleared -> 409 `cloud_no_key` on every new job until fixed.
+
+### Job fields (new nullable columns, idempotent migration; null / false for a local job)
+```ts
+cloud_provider: "groq" | "openai" | null;
+cloud_model: string | null;        // the row's model, e.g. "whisper-large-v3-turbo"
+cloud_sent_sec: number | null;     // audio seconds sent (a resumed job adds only what it sent)
+cloud_requests: number | null;
+cost_usd_est: number | null;       // estimate, USD; null = no known price for the model
+timestamps_approx: boolean;        // true = the model gave no segment timestamps (pieces of about 30 s)
+```
+`model` / `transcribed_by` name the cloud model and provider. A re-run from the first chunk starts the counters again.
+
+### Job path
+- **Language:** a chosen `ar`/`en` is sent as is; Auto is sent without `language` and the provider detects per
+  request. `language` on the job = the duration-weighted majority of the detected languages. No app-side detection.
+- **Audio:** the whole lane chunk is sent (call recordings send no voiced islands); a silent lane is still skipped.
+- **Failures:** bad key (401/403) -> job `failed` "<Provider> rejected the API key: update it in System > Workers";
+  no credit / quota -> `failed`; provider down for more than 10 minutes -> `failed`. None is requeued or loops. A
+  rate limit longer than 60 s requeues the job (finished chunks kept) until the provider's resume time. Errors carry
+  no transcript, prompt or key. The job card offers **Run on This Mac**: `POST /api/jobs/{id}/retry {worker_id}`.
+- Logs carry the job id, provider, model, sizes, timings and status codes; never text or keys.
+
+### `POST /api/jobs/{id}/retry`
+Body `{language?, worker_id?}`. `worker_id` runs the new job on that worker (checked like a new job; a cloud worker
+needs its key). Without it the original's worker is kept. A cloud job's retry asks for the job's requested model
+(`model_requested`), not the provider's model name.
+
+### Refusals (422 `{error, detail, code: "cloud_not_allowed"}` unless noted)
+- A cloud `worker_id` with `model: parakeet-v2`, with `task: translate`, or from a source other than
+  upload / record / link (`api`, `mcp`, `wyoming`, dictation, live): `cloud_not_allowed`.
+- A cloud worker without a key: 409 `cloud_no_key` (also on retry).
+- `POST /api/live/sessions` with a cloud `worker_id`: 422 `{reason: "cloud_not_allowed"}`.
+- Wyoming listener `worker_id` of a cloud worker (`POST/PATCH /api/wyoming/listeners`): 422 `code: "cloud_not_allowed"`,
+  `field: "worker_id"`.
+- MCP `transcribe(worker_id=<cloud>)`: the tool error `... is a cloud worker: mcp jobs always run on a local worker`.
+- `/v1`, `/openai/v1` and dictation take no worker id and always use the local default.
+- **Compare** of a cloud job runs on the local default worker (a local-vs-cloud A/B); the audio is not sent again.
+- The dictation translation backup (`whisper_translate`) never runs on a cloud worker.
+
+### P6-3 additions: failure codes, resume time, last OK, model rule (2026-11-06)
+```ts
+// Job (additive; new nullable columns `error_code`, `cloud_wait_until`)
+error_code: "cloud_auth" | "cloud_no_key" | "cloud_quota" | "cloud_unavailable" | "cloud_refused" | null;
+            // set when a job on a cloud worker fails (auth = the key was rejected; no_key = the key was cleared;
+            // quota = no credit; unavailable = the provider was down for 10+ minutes; refused = any other provider
+            // answer that failed the request). Null on every other job, and cleared when the job runs again.
+cloud_wait_until: number | null;     // epoch seconds; only while status is "queued" behind a provider rate limit
+                                     // (the one that hit it, and any other queued job for that worker); cleared
+                                     // when the job runs
+// Worker `cloud` block (GET /api/workers, additive)
+last_ok_at: number | null;           // epoch seconds of the last passing Test OR finished job request; null = the
+                                     // key was never seen to work ("untested")
+```
+- **Model rule:** a job for a cloud worker (picked, or `job_default_worker`) with **no `model` in the request** does not
+  take the console's `final_model` (which may be `parakeet-v2`): the job records the default key (`model_requested:
+  "turbo"`) and the worker runs its own model. Only an explicit `model: "parakeet-v2"` with a cloud worker is a 422
+  `cloud_not_allowed`; with only the default set, an explicit Parakeet request runs on the local default.
+- **Rejected key:** a cloud worker (picked or default) whose key the provider rejected (`auth_failed`, set by a job or a
+  Test) refuses new jobs and retries with **409 `cloud_auth`**; a passing Test or a new key clears it. A cleared key is
+  409 `cloud_no_key` as before. A job already queued when that happens fails with the same `error_code`.
+- **Run on This Mac while queued:** `POST /api/jobs/{id}/retry {worker_id}` with a **local** `worker_id` is also accepted
+  for a job that is `queued` on a cloud worker (e.g. waiting on a rate limit): the new local job is created and the
+  waiting cloud job is cancelled in one call (its kept answers and PCM are dropped); `201` returns the new job. A cloud
+  `worker_id` there is `422 cloud_not_allowed`; without a `worker_id`, or for a running job, it stays `409`.
+  The new local job uses the default Whisper model of the retried job (`model_requested` as the original), never the
+  console's `final_model` (which may be Parakeet) unless that was the original's request. A link job without its
+  audio is fetched again and the waiting cloud job is cancelled the same way.

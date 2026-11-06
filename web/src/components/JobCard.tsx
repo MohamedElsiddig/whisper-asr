@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { api, urls } from "../api/client";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { api, ApiError, urls } from "../api/client";
 import { loadDetail, removeJob, upsertJob, useStore } from "../api/store";
 import type { Job, JobDetail } from "../api/types";
 import { audioDeletedNote, jobLanguage, langLabel, fmtAudio, fmtChip, fmtClock, fmtLeft, fmtProgressBytes, fmtSec, plural, relTime } from "../lib/format";
@@ -23,9 +23,30 @@ import { useLineEditor } from "./LineEdit";
 import { fallbackNote, modelKeyOf, MODELS } from "../lib/models";
 import { quietChip } from "../lib/quiet";
 import { QuietChip } from "./Quiet";
+import { CloudJobChips } from "./Cloud";
+import { cloudFailure, cloudState, epochSec, fmtClockAt, fmtCost, isCloud, localDefault, providerLabel, providerOf, runLocalLabel } from "../lib/cloud";
+import type { WorkerInfo } from "../api/types";
+
+/**
+ * P6 (#67d4): a queued cloud job waiting for the provider: its provider and the resume time. The job's own
+ * `cloud_wait_until` decides (review W8); an older backend falls back to its worker's rate-limit state.
+ */
+function rateLimitedOn(job: Job, workers: WorkerInfo[] | null): { provider: string | null; until: number | null } | null {
+  if (job.status !== "queued") return null;
+  const id = job.worker_id ?? job.worker_requested ?? null;
+  const w = id ? workers?.find((x) => x.id === id) : null;
+  const wait = epochSec(job.cloud_wait_until);
+  if (wait != null && wait > Date.now() / 1000) return { provider: job.cloud_provider ?? providerOf(w) ?? null, until: wait };
+  if (job.cloud_wait_until === undefined && w && isCloud(w) && cloudState(w) === "rate_limited") return { provider: providerOf(w), until: w.cloud?.rate_limited_until ?? null };
+  return null;
+}
 
 function JobHeader({ job, children }: { job: JobDetail; children?: React.ReactNode }) {
   const now = useNow(5000);
+  const workers = useStore((s) => s.workers);
+  const limited = rateLimitedOn(job, workers);
+  // P6 (#67d1): a cloud job names the service and its model ("on Groq · whisper-large-v3-turbo").
+  const cloudP = job.cloud_provider ? providerLabel(job.cloud_provider) : null;
   const parts: string[] = [];
   if (job.status === "fetching") {
     // Change 36: where a worker name sits on other jobs, the site; then the length we know from the link.
@@ -41,10 +62,11 @@ function JobHeader({ job, children }: { job: JobDetail; children?: React.ReactNo
       parts.push(relTime(job.finished_at ?? job.created_at, now));
     } else if (job.status === "running") parts.push(`started ${relTime(job.started_at ?? job.created_at, now)}`);
     else parts.push(relTime(job.created_at, now));
-    if (job.worker_label && job.status !== "queued") parts.push(`on ${job.worker_label}`);
+    if (cloudP) parts.push(`on ${cloudP}${job.cloud_model ? ` · ${job.cloud_model}` : ""}`);
+    else if (job.worker_label && job.status !== "queued") parts.push(`on ${job.worker_label}`);
   }
-  // P3.7: which local model produced it ("· turbo" / "· large-v3").
-  const mk = modelKeyOf(job.model);
+  // P3.7: which local model produced it ("· turbo" / "· large-v3"). A cloud model is named above instead.
+  const mk = cloudP ? null : modelKeyOf(job.model);
   if (mk) parts.push(MODELS[mk].short);
   // P3.8 · S2 (change 34c): what the quiet-speech boost did — its own line, so the meta line stays uncrowded.
   const qchip = job.status === "done" ? quietChip(job.quiet) : null;
@@ -54,11 +76,12 @@ function JobHeader({ job, children }: { job: JobDetail; children?: React.ReactNo
     job.status === "done" ? <span className="jst ok">✓ Done</span>
     : job.status === "running" ? <span className="jst run">● Running</span>
     : job.status === "fetching" ? <span className="jst run">● Fetching</span>
+    : limited ? <span className="jst wait">Waiting · {providerLabel(limited.provider)} rate limit</span>
     : job.status === "queued" ? <span className="jst wait">Queued · #{job.queue_position ?? "?"}</span>
     : job.status === "failed" ? <span className="jst bad">✗ Failed</span>
     : <span className="jst wait">Cancelled</span>;
   return (
-    <div className={`ch jh${qchip ? " q2" : ""}`}>
+    <div className={`ch jh${qchip || cloudP ? " q2" : ""}`}>
       <span className="fic"><Icon name="note" size={12} /></span>
       <div className="fname">
         <h2 id={`h-job-${job.id}`} className="fn" title={job.filename}>{job.filename}</h2>
@@ -67,7 +90,12 @@ function JobHeader({ job, children }: { job: JobDetail; children?: React.ReactNo
           {job.status === "done" && job.mic_note === "no_speech" && <span className="nomicm"> · No speech detected on your mic</span>}
         </small>
       </div>
-      {qchip && <div className="qline"><QuietChip chip={qchip} /></div>}
+      {(qchip || cloudP) && (
+        <div className={`qline${cloudP ? " cl-q" : ""}`}>
+          <CloudJobChips job={job} soFar={job.status === "queued" || job.status === "running"} />
+          {qchip && <QuietChip chip={qchip} />}
+        </div>
+      )}
       <div className="right">{children}</div>
     </div>
   );
@@ -213,13 +241,76 @@ export function UploadCard({ u }: { u: UploadState }) {
   );
 }
 
+// ---------------------------------------------------------------- P6 Run on This Mac (#67d3/#67d4, review W2/W3)
+/** Per job: in flight + the last error, outside React so a double click, or the card remounting, sees the same. */
+const runLocalState = new Map<string, { busy: boolean; err: string | null }>();
+const runLocalSubs = new Set<() => void>();
+const RL_IDLE = { busy: false, err: null };
+function setRunLocal(id: string, v: { busy: boolean; err: string | null }) {
+  runLocalState.set(id, v);
+  runLocalSubs.forEach((f) => f());
+}
+function useRunLocal(id: string): { busy: boolean; err: string | null } {
+  return useSyncExternalStore(
+    (f) => {
+      runLocalSubs.add(f);
+      return () => runLocalSubs.delete(f);
+    },
+    () => runLocalState.get(id) ?? RL_IDLE,
+  );
+}
+export function resetRunLocalForTests() {
+  runLocalState.clear();
+}
+const msgOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * A new job on the local default, never automatic (plan 4A). The replacement is started FIRST; the old job is
+ * cancelled only after that, best effort, so a failed retry never leaves it silently cancelled. The server only
+ * retries an ended job, so a queued one (waiting on a rate limit) that is refused with 409 is cancelled and retried
+ * once; if that second try fails too, the error says the job is cancelled now and the ended card offers this again.
+ */
+export async function runLocal(job: Job, local: WorkerInfo): Promise<void> {
+  if (runLocalState.get(job.id)?.busy) return; // a double click
+  setRunLocal(job.id, { busy: true, err: null });
+  let cancelled = false;
+  try {
+    let n: Job;
+    try {
+      n = await api.retry(job.id, undefined, local.id);
+    } catch (e) {
+      if (!(job.status === "queued" && e instanceof ApiError && e.status === 409)) throw e;
+      upsertJob(await api.cancel(job.id));
+      cancelled = true;
+      n = await api.retry(job.id, undefined, local.id);
+    }
+    if (job.status === "queued" && !cancelled) {
+      try {
+        upsertJob(await api.cancel(job.id));
+      } catch {
+        /* best effort: the new job is already running locally */
+      }
+    }
+    upsertJob(n);
+    setRunLocal(job.id, RL_IDLE);
+    navigate(hrefFor.job(n.id));
+  } catch (e) {
+    setRunLocal(job.id, {
+      busy: false,
+      err: `Couldn't start it on ${local.name}: ${msgOf(e)}${cancelled ? " This job is cancelled now; try again from here." : ""}`,
+    });
+  }
+}
+
 function CancelButton({ job }: { job: Job }) {
   const [busy, setBusy] = useState(false);
+  // Review W3: no Cancel while Run on This Mac is starting the replacement (it cancels the old job itself).
+  const moving = useRunLocal(job.id).busy;
   return (
     <button
       type="button"
       className="btn sm"
-      disabled={busy}
+      disabled={busy || moving}
       onClick={async () => {
         setBusy(true);
         try {
@@ -281,6 +372,34 @@ function RetryButton({ job }: { job: Job }) {
         }}
       >
         <Icon name="restart" />Retry
+      </button>
+    </>
+  );
+}
+
+/**
+ * P6 (#67d3/#67d4, plan 4A): run this recording on the local default worker instead — a new job, never automatic.
+ * A queued job (waiting on a rate limit) is cancelled first: the server only retries an ended job.
+ */
+function RunLocalButton({ job }: { job: Job }) {
+  const local = localDefault(useStore((s) => s.workers));
+  const run = useRunLocal(job.id);
+  if (!local || (!job.audio_available && !(job.source === "link" && job.source_url))) return null;
+  const label = runLocalLabel(local);
+  return (
+    <>
+      {/* The error lives in the run-local store, so it survives the card switching (queued → cancelled). */}
+      {run.err && <span className="note" role="alert" style={{ color: "var(--red)" }}>{run.err}</span>}
+      <button
+        type="button"
+        className="btn sm"
+        disabled={run.busy}
+        aria-busy={run.busy || undefined}
+        title={`A new job on ${local.name}; nothing more is sent to the cloud`}
+        onClick={() => void runLocal(job, local)}
+      >
+        {run.busy ? <span className="spin" aria-hidden="true" /> : <Icon name="srv" />}
+        {label}
       </button>
     </>
   );
@@ -407,13 +526,28 @@ function QueuedCard({ job }: { job: JobDetail }) {
   // While the worker can't take jobs, say so instead of "starts after the current job" (QA 2026-10-21).
   const health = useStore((s) => s.health);
   const blocked = health?.error ? healthView(health, null) : null;
+  const workers = useStore((s) => s.workers);
+  const limited = rateLimitedOn(job, workers);
+  const until = limited?.until ?? null;
+  const P = limited ? providerLabel(limited.provider) : "";
+  const done = job.chunks_done ?? 0;
   return (
     <section className="card job" aria-labelledby={`h-job-${job.id}`}>
       <JobHeader job={job}>
+        {limited && <RunLocalButton job={job} />}
         <CancelButton job={job} />
       </JobHeader>
       <div className="tbox">
-        {blocked ? (
+        {limited ? (
+          // #67d4: a long rate limit requeues the job; finished parts are kept and not sent (or billed) again.
+          <span className="cl-qtbox">
+            <b>{P}'s rate limit is reached — this job resumes {until ? `about ${fmtClockAt(until)}` : "by itself"}.</b>
+            <span>
+              {done > 0 && job.chunks_total ? `${done} of ${job.chunks_total} parts are done and kept. ` : ""}
+              {runLocalLabel(localDefault(workers))} to finish it now on your own machine.
+            </span>
+          </span>
+        ) : blocked ? (
           <>{blocked.label}{blocked.hint ? ` (${blocked.hint})` : ""} · this job waits in the queue and starts when the worker is back{ahead > 0 ? ` · ${plural(ahead, "job")} ahead` : ""}.</>
         ) : (
           <>Waiting for the GPU{ahead > 0 ? ` · ${plural(ahead, "job")} ahead` : " · starts after the current job"}.</>
@@ -510,13 +644,23 @@ function FetchingCard({ job }: { job: JobDetail }) {
 
 function EndedCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => void }) {
   const failed = job.status === "failed";
+  // P6 (#67d3): a cloud failure leads with one sentence; nothing switches by itself (plan 4A).
+  const cf = failed && job.cloud_provider ? cloudFailure(job) : null;
+  // Review W2: a cancelled cloud job (e.g. a rate-limited one) can be run locally too.
+  const cloudEnded = !!job.cloud_provider && (failed || job.status === "cancelled");
   // Change 36: a link whose download never finished has its own copy — nothing was saved.
   const linkNoAudio = job.source === "link" && !job.audio_sec;
+  const workers = useStore((s) => s.workers);
   return (
     <section className="card job" aria-labelledby={`h-job-${job.id}`}>
       <JobHeader job={job} />
       <div className={`tbox${failed ? " err" : ""}`} role={failed ? "alert" : undefined}>
-        {failed ? (
+        {cf ? (
+          <span className="cl-jerr">
+            <b>{cf.sentence}</b>
+            <span className="cl-m">{job.cost_usd_est ? `Audio sent before it stopped may be billed (≈ ${fmtCost(job.cost_usd_est)}). ` : "Nothing was transcribed and nothing was billed. "}{runLocalLabel(localDefault(workers))} uses your own machine instead.</span>
+          </span>
+        ) : failed ? (
           <>{linkNoAudio ? "Download failed" : "Transcription failed"}: {job.error ?? "unknown error"}</>
         ) : linkNoAudio ? (
           "The download was cancelled. Nothing was saved, and no transcript was made."
@@ -527,6 +671,8 @@ function EndedCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => vo
       <Stats job={job} />
       <div className="acts">
         {linkNoAudio && !failed ? <DeleteJobButton job={job} /> : <RetryButton job={job} />}
+        {cloudEnded && <RunLocalButton job={job} />}
+        {cf?.workersLink && <a className="cl-lnk" href={hrefFor.systemTab("workers")}>Open Workers</a>}
         <button type="button" className="btn sm primary push" onClick={() => onNew("file")}><Icon name="up" />Upload another</button>
       </div>
     </section>

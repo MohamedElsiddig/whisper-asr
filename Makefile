@@ -23,7 +23,7 @@ APP_TLS_PORT := 8443
 endif
 
 .NOTPARALLEL:
-.PHONY: helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test
+.PHONY: helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
 	@mkdir -p run/helper/requests "$(HOME)/Downloads/whisper-asr"
@@ -85,6 +85,12 @@ setup-worker:  ## fresh Mac: venv + mlx-whisper in .worker-env/ (or reuse ~/whis
 uninstall-worker:  ## remove .worker-env/ (never ~/whisper-env)
 	@$(MAKE) --no-print-directory worker-stop
 	@sh worker/setup.sh uninstall
+
+setup-parakeet:  ## Mac: the Parakeet (English) add-on, pinned, into .worker-env/parakeet only; DRY_RUN=1 to preview
+	@sh worker/setup.sh setup-parakeet
+
+uninstall-parakeet:  ## remove .worker-env/parakeet
+	@sh worker/setup.sh uninstall-parakeet
 
 worker-start:  ## start the worker under worker/supervisor.sh (restarts it when it exits; pid = supervisor)
 	@sh worker/setup.sh worker-start

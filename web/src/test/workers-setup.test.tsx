@@ -156,7 +156,8 @@ describe("#50 S2 · 50a the chooser", () => {
     const dlg = screen.getByRole("dialog", { name: "Add a worker" });
     expect(dlg).toHaveClass("li-dlg", "w50");
     expect(screen.getByText("How do you want to add a worker?")).toBeInTheDocument();
-    expect(screen.getByText("A worker is a machine that does the transcribing. It can be this one, or another one on your network.")).toBeInTheDocument();
+    // #67a1 (approved 6 Nov): the sub-line names the third way too.
+    expect(screen.getByText("A worker is what does the transcribing: this machine, another one on your network, or a cloud service.")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /Set up automatically/ })).toBeChecked();
     expect(screen.getByText(/~10 min · PC GPU/)).toBeInTheDocument();
     expect(screen.getByText(/~3 min · Mac/)).toBeInTheDocument();

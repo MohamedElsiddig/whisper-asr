@@ -15,6 +15,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api, ApiError } from "../api/client";
+import { useStore } from "../api/store";
 import type { GpuShareLmModel, GpuSharePatch, GpuSharePolicy, GpuShareState, WorkerInfo } from "../api/types";
 import { useHostPlatform } from "../lib/platform";
 import {
@@ -74,6 +75,7 @@ export function GpuSharing() {
   const [saveErr, setSaveErr] = useState("");
   const [changing, setChanging] = useState(false);
   const [workers, setWorkers] = useState<WorkerInfo[] | null>(null);
+  const storeWorkers = useStore((s) => s.workers);
   /** Review W5: every instance with an unload in flight (two rows can be unloaded at once). */
   const [acting, setActing] = useState<ReadonlySet<string>>(new Set());
   /** Review W4: where focus goes once the list is read again after an unload (the next row, else the policy). */
@@ -285,7 +287,9 @@ export function GpuSharing() {
     </span>
   );
 
-  const options = share.worker_options ?? workerChoices(workers ?? []);
+  // P6: a cloud worker has no GPU to share — never offered, whichever list the choices come from.
+  const cloudIds = new Set([...(workers ?? []), ...(storeWorkers ?? [])].filter((w) => w.kind === "cloud").map((w) => w.id));
+  const options = (share.worker_options ?? workerChoices((workers ?? []).filter((w) => w.kind !== "cloud"))).filter((o) => !cloudIds.has(o.id));
   const names = Object.fromEntries([...(workers ?? []), ...options].map((w) => [w.id, w.name]));
   // Platform-dynamic (BUG-12): Linux reads "This machine"; a Mac (or a platform not reported yet) keeps "This Mac".
   const Here = platform === "linux" ? "This machine" : "This Mac";

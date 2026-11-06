@@ -7,10 +7,10 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 ## Now
 
-- **Just finished:** you confirmed P1.5, P1.6, P3.4, P3.5, P3.7 and P3.8 as tested (6 Nov). you approved all 15 P6 cloud screens (#67, 6 Nov). P6 cloud module and the cloud worker type are built and passed QA after fixes. Parakeet on the Mac: the engine is built and passed QA, and an app recognition fix is in progress. This tracker is set up.
-- **Waiting for your test:** #50 remote worker setup.
-- **Being built:** the P6 cloud screens, P6 job routing (review fixes) and the Parakeet app fix on the Mac. On the laptop: the #66 proxy screen (in QA) and the BUG-11 investigation.
-- **Next:** P6 backend + screens QA and review, then you test cloud transcription (with one ≤ 30 s real call per provider, your OK). BUG-13 is next on the laptop. After that: P8.1 → live screen updates → P4 → P9 → P5.
+- **Just finished:** P6 cloud transcription (Groq + OpenAI: backend and all 15 screens) and Parakeet on the Mac. Both are built, QA-passed end to end, committed and live on the Mac (6 Nov).
+- **Waiting for your test:** cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); Parakeet English on the Mac; #50 remote worker setup.
+- **Being built:** nothing on the Mac. On the laptop: the #66 proxy screen (in QA) and the BUG-11 investigation.
+- **Next:** your test of P6 + Mac Parakeet, then one ≤ 30 s real call per provider with your keys. BUG-13 on the laptop. Then P8.1 (Linux first) → live screen updates → P4 → P9 → P5.
 
 ## Status legend
 
@@ -18,8 +18,8 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 56 |
 | Done (live) | Live and checked by QA, no owner test recorded | 20 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 1 |
-| In progress | Being built, designed or investigated now | 7 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 6 |
+| In progress | Being built, designed or investigated now | 2 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 11 |
 | Dropped | Dropped or parked by your decision | 9 |
@@ -41,14 +41,14 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | P3.8 Vocabulary, search, clean-up | Vocabulary, quiet speech, search by words and meaning, link import, Clean up, line editing | Built 23–24 Oct; you tested (confirmed 6 Nov) | ✅ |
 | P4 Speakers | Speaker labels, voice fingerprints, echo removal | After P8.1 | ⬜ |
 | P5 Meet and Teams | Meeting import with real names, calendars, "Record this call?", action items | After P9 | ⬜ |
-| P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); moved ahead of P8.1 (you, 6 Nov) | 🔵 |
+| P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); built, QA-passed and live on the Mac 6 Nov | 🟡 |
 | P7 Laptop and merge | Laptop app + CUDA worker from this repo, Turbo/Large-v3, VRAM, password, stats-only dashboard | 23 Oct; you tested 23 Oct | ✅ |
 | P8 Dictation anywhere | Whisper Dictate on the Mac and Linux: hotkey, hold-to-talk, translate, clean-up | Mac you tested 1 Nov; Linux you tested 2 Nov | ✅ |
 | P8.1 Dictation extras | Dictation history, tone per app, edit by voice, assistant key, streaming | After P6 | ⬜ |
 | P9 Notes & Collaboration | Notes workspace, AI Summary, ask your note, follow-up email, Share, consent notice | After P4 | ⬜ |
 | P10 Home Assistant | Wyoming speech-to-text and text-to-speech, LM Studio proxy, GPU hand-over | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (laptop) | Parakeet v2 for English on the laptop, in jobs and Home Assistant | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
-| P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker | Started 6 Nov | 🔵 |
+| P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker | Built and live on the Mac 6 Nov | 🟡 |
 | P12 Desktop app | Console in its own native window on the Mac and Linux | Parked 30 Oct | ⬜ |
 
 ## 1. Transcription & jobs
@@ -70,7 +70,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Transcribe from a link | — | Paste a YouTube or audio link, preview, then queue (with safety checks) | P3.8 S4 | Done & tested |
 | Quiet or whispered speech | — | Boost: auto / off / always, shown on the job | P3.8 S2 | Done & tested |
 | Parakeet v2 on the laptop | English ran on Whisper | English → Parakeet (Home Assistant commands about 0.3 s on the processor); other languages → Large-v3, chunk by chunk | P11 S1a–S5 | Done & tested |
-| Parakeet on the Mac | Parakeet on the laptop only | MLX Parakeet engine in the Mac worker (`make setup-parakeet`); engine built and passed QA; app recognition fix in progress | P11 S1b | In progress |
+| Parakeet on the Mac | Parakeet on the laptop only | English → Parakeet on the Mac worker too (`make setup-parakeet`, about 94× realtime); Arabic → Large-v3; without the add-on it simply isn't offered | P11 S1b | Built – awaiting owner test |
 | Full card no longer fails a job | Same call failed 3× with "not enough GPU memory" | Frees idle models, then waits and retries for up to about 5 min | BUG-11 (bug batch, 1 Nov) | Done (live) |
 
 ## 2. Transcript editing, vocabulary, search, clean-up
@@ -166,10 +166,10 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Cloud module (Groq + OpenAI) | Local only | Separate module for Groq and OpenAI; keys never logged; built, QA passed after fixes, not live yet | P6, #67 1A/3A/9A | In progress |
-| Cloud worker type | — | Groq / OpenAI as a worker type, never the system default; built, QA passed after fixes, not live yet | P6, #67 1A/2A | In progress |
-| Cloud job routing | — | Only "default for new transcriptions"; never used by Live, dictation, Home Assistant, MCP or /v1; clear failure with Run on This Mac; review fixes in progress | P6, #67 2A/4A–7A | In progress |
-| Cloud screens | — | All 15 approved (6 Nov): cloud row in Workers, Add worker → cloud service, grouped worker picker with the privacy note, job cost and failure states; being built | P6, #67 (67a1–67e, 67e = A) | In progress |
+| Cloud module (Groq + OpenAI) | Local only | Separate module for Groq and OpenAI; keys never logged; audio split under 25 MB; a resume is never billed twice | P6, #67 1A/3A/9A | Built – awaiting owner test |
+| Cloud worker type | — | Groq / OpenAI as a worker type with a free key Test; never the system default or a fallback | P6, #67 1A/2A | Built – awaiting owner test |
+| Cloud job routing | — | Only "default for new transcriptions"; never used by Live, dictation, Home Assistant, MCP or /v1; estimated cost per job; clear failure with Run on This Mac | P6, #67 2A/4A–7A | Built – awaiting owner test |
+| Cloud screens | — | All 15 approved (6 Nov): cloud row in Workers, Add worker → cloud service, grouped worker picker with the privacy note, job cost and failure states | P6, #67 (67a1–67e, 67e = A) | Built – awaiting owner test |
 
 ## 10. Security & setup
 
@@ -188,7 +188,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 ## Requirements coverage
 
-Score: 66 done · 1 partly · 22 not yet (89 requests)
+Score: 68 done · 0 partly · 21 not yet (89 requests)
 
 | Ref | What was asked | Covered by | Coverage |
 |---|---|---|---|
@@ -238,7 +238,7 @@ Score: 66 done · 1 partly · 22 not yet (89 requests)
 | A40 | Show the hidden (filtered) lines when I want | 1 › Fake filler lines | ✅ |
 | A41 | Live transcript while recording, on/off | 1 › Live transcription | ✅ |
 | A42 | Mark important moments during a meeting | 1 › Live transcription | ✅ |
-| A43 | Transcribe with Groq or OpenAI instead of the Mac | not yet: P6 (in progress, 9 › Cloud transcription) | ⬜ |
+| A43 | Transcribe with Groq or OpenAI instead of the Mac | 9 › Cloud worker type; 9 › Cloud job routing | ✅ |
 | A44 | Warn when my mic is too quiet; pick the microphone | 1 › Mic picker and quiet-mic warning | ✅ |
 | A45 | Detect this machine and set it up as a worker | 4 › This machine card | ✅ |
 | A46 | Use Whisper large-v3 (Live stays on Turbo) | 1 › Model choice | ✅ |
@@ -280,7 +280,7 @@ Score: 66 done · 1 partly · 22 not yet (89 requests)
 | A82 | System page opens on This machine; pages jump to the top | 8 › System page | ✅ |
 | A83 | Mac dictation (first working version) | 6 › Mac dictation app | ✅ |
 | A84 | Home Assistant voice through Wyoming | 7 › Home Assistant speech-to-text | ✅ |
-| A85 | Parakeet v2 for fast English on both machines | 1 › Parakeet v2 on the laptop (done); 1 › Parakeet on the Mac (in progress) | 🟡 |
+| A85 | Parakeet v2 for fast English on both machines | 1 › Parakeet v2 on the laptop; 1 › Parakeet on the Mac | ✅ |
 
 ## Not yet / planned
 
@@ -314,7 +314,7 @@ Score: 66 done · 1 partly · 22 not yet (89 requests)
 ## Open items
 
 **For you (the owner):**
-1. P6: test cloud transcription when the screens are built; OK the one ≤ 30 s real call per provider (a few cents) after adding your keys.
+1. P6 + Mac Parakeet: test them (cloud worker, one job, Run on This Mac; an English job on Parakeet). Then add your Groq/OpenAI keys and OK one ≤ 30 s real call per provider (a few cents).
 2. Were any of the remaining "Done (live)" features already tested by you? (P1.5, P1.6 and P3.4–P3.8 confirmed tested 6 Nov.)
 3. BUG-11: the laptop will send a fix proposal for your yes before building.
 4. #66: test the proxy screen once the laptop's QA passes.

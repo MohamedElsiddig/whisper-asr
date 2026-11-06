@@ -12,6 +12,8 @@ import { useRecorderCtx } from "../lib/RecorderContext";
 import { CopyButton } from "./ExportBar";
 import { Icon } from "./Icons";
 import { VoiceModelsGroup } from "./VoiceModels";
+import { CloudIcon } from "./Cloud";
+import { hrefFor } from "../lib/router";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -359,6 +361,13 @@ export function ModelsSection() {
           {`Parakeet v2 is English only: Arabic, and anything Auto doesn't hear as English, uses the model you pick here. Live uses Parakeet only when you set the language to English.`}
         </p>
       )}
+      {/* P6 (#67e, owner: A): cloud models are not listed here — nothing is downloaded, each cloud row sets its own. */}
+      <p className="mnote cl-mnote">
+        <CloudIcon />
+        <span>
+          Cloud services aren't listed here: nothing is downloaded, and each cloud worker's model is set on its row in <a href={hrefFor.systemTab("workers")}>Workers</a>.
+        </span>
+      </p>
       {err && <p className="merr" role="alert">{err}</p>}
       {/* #60b (MU56): the Voices group sits under the Final/Live defaults, so those radios stay about transcription */}
       <VoiceModelsGroup />
