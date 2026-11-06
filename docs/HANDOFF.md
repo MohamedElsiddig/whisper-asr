@@ -3059,6 +3059,10 @@ small and guarded by "is this a cloud worker". Expected areas: `workers.py`, `wo
 Laptop part: one check on the Linux console after the Mac pushes.
 **LOCK (Mac, 6 Nov) — P6-2/P6-3 in progress:** `app/src/whisper_app/{workers,workers_api,utterance,runner,services,api,live,
 wyoming_listeners,mcp_tools,db}.py` (small guarded "cloud" branches only) + `cloud_stt.py`, `chunking.py` (`quiet_cuts`).
+**LOCK (Mac, 6 Nov) — P6-5 cloud screens (#67, all 15 approved):** `web/src/api/types.ts`,
+`web/src/components/{WorkerForm,Workers,NewTranscription,JobCard,Models,GpuSharing,IdleBlock}.tsx` and any new cloud
+component, `web/src/lib/{models,liveSession}.ts`, `web/src/styles.css` (one cloud block). The #66 files of LAPTOP-B
+(`LmProxy.tsx`, `lib/lmproxy.ts`) are untouched.
 **LOCK (Mac, 6 Nov) — P11 S1b Parakeet on the Mac:** `worker/worker.py`, `worker/setup.sh`, `worker/test_*.py`, `Makefile`
 (one `setup-parakeet` target). **Correction, 6 Nov (QA found it):** the app also needs one small change, because
 `app/src/whisper_app/models.py` `supports()`/`worker_id_for()` still exclude a native worker's Parakeet. That means

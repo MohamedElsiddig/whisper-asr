@@ -907,3 +907,31 @@ the job fails clearly with Retry + Run on This Mac (no silent fallback) · 5A no
 cloud in P6 · 7A Compare of a cloud job runs on This Mac · 8A one real ≤ 30 s non-meeting clip per provider at the end ·
 9A models: Groq whisper-large-v3-turbo + whisper-large-v3; OpenAI whisper-1 (deprecated chip) + gpt-4o-transcribe +
 gpt-4o-mini-transcribe (approximate timestamps).
+
+### #67 UI (P6-4) — mockups 6 Nov, owner decisions one at a time
+Spec `mockups/p67-cloud.md`, sheets `mockups/p67-cloud-{a-cloud-form,b-workers-row,c-new-transcription,d-job,e-models}.html`,
+prototype `changes/67-cloud.js`, captures `review-out/p67-cloud/` (read-only; cloud rows, keys, prices, costs and the
+failed/queued states are [sample]).
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 67b1 | Workers row: ☁ cloud badge, host · model, key hint, status, ~$/hour; no Default radio, Dashboard, VRAM, idle, download; Test·Edit·Remove; privacy line + `Default for new transcriptions` switch; fallback legend "· never a cloud service". | M | **yes** (6 Nov) | |
+| 67a1 | Add worker chooser: third card `Use a cloud service` (Groq · OpenAI, pay per use, "Audio leaves this machine"). | S | **yes** (6 Nov) | |
+| 67a2 | Cloud form: Service [Groq│OpenAI] · API key · Model cards with chips (line timestamps / approximate ±30 s / ~$ per hour / deprecated) · Name · privacy note · How this works · Test · Back / Add Groq. No URL field. | M | **yes** (6 Nov, "approved for all") | |
+| 67a3 | OpenAI: `Use my saved OpenAI key` (copied server-side, never shown); gpt-4o-mini / gpt-4o / whisper-1 (deprecated · ends 26 Feb 2027). | S | **yes** (6 Nov) | |
+| 67a4 | Test results: key works (free, no audio) / key rejected (401) + where to fix / can't reach / not tested yet; save allowed untested. | S | **yes** (6 Nov) | |
+| 67b2 | Switch on → "New transcriptions: Groq (cloud) · Live, dictation, Home Assistant, MCP and the API: This Mac". One cloud row at a time. | S | **yes** (6 Nov) | |
+| 67b3 | Status words: ready / untested / rate limited until 14:05 / key rejected / no key; switch disabled without a working key. | S | **yes** (6 Nov) | |
+| 67c1 | Worker select grouped Local / Cloud (native optgroups); rejected/no-key rows disabled with the reason. | S | **yes** (6 Nov) | |
+| 67c2 | Cloud picked: Model shown read-only, privacy note + ~$/hour, Live hint "Live stays on This Mac — only the final transcript goes to Groq", summary line. | S | **yes** (6 Nov) | |
+| 67c3 | Cloud is the job default: `Default · Groq (cloud)` + note with Change → Workers. | S | **yes** (6 Nov) | |
+| 67d1 | Job header: "on Groq · whisper-large-v3-turbo" + chips `☁ Cloud · Groq` · `≈ $0.05 · estimate` (same on the transcript hub). | S | **yes** (6 Nov) | |
+| 67d2 | gpt-4o jobs: amber chip `timestamps approximate (±30 s)`. | S | **yes** (6 Nov) | |
+| 67d3 | Failed on the cloud: bold sentence per error code + "Nothing was transcribed and nothing was billed…"; Retry · Run on This Mac · Open Workers; never switches by itself. | S | **yes** (6 Nov) | |
+| 67d4 | Rate limited: "Waiting · Groq rate limit", resumes ~14:05, parts kept, Run on This Mac · Cancel, "≈ $0.02 so far". | S | **yes** (6 Nov) | |
+| 67e | System → Models: **A** — cloud left out + one line pointing at Workers (B, a Cloud group, not chosen). | S | **yes, A** (6 Nov) | recommendation taken |
+
+**Owner, 6 Nov: "approved for all"** (after 67b1 and 67a1 one by one). The designer's open questions take the
+recommendations: 67e = **A**; prices shown **per hour of audio**; 67d3 **keeps the `Open Workers` link** on key and
+credit errors; the default name is the **service only** (`Groq`, `OpenAI`), with the model shown under it. The owner
+can change any of these when testing.
