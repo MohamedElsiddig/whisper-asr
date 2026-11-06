@@ -3013,6 +3013,20 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
+**For LAPTOP-B — progress pages, owner 6 Nov:**
+- **The before/after table is now the main progress page.** Use the `before-after-table` skill, which the owner has
+  installed globally on the laptop.
+  - Source: `docs/whisper-asr-before-after.md`.
+  - After every stage you land, update its rows: status, the "After (now)" cell, the eyebrow date and the summary
+    paragraph.
+  - Rebuild with `python3 -I ~/.claude/skills/before-after-table/scripts/build_before_after.py --md
+    docs/whisper-asr-before-after.md --html docs/whisper-asr-before-after.html`, then commit and push both files.
+  - Republish to https://claude.ai/artifact/QQHoo5ASMQdKKPC17HzDy3 if your account can reach it. Otherwise the Mac
+    republishes after it pulls; never create a new URL.
+  - Statuses: only the legend's seven. Mark "Done & tested" only when the owner's test is recorded.
+- **The checklist is now only the record of the owner's original requests.** Update `docs/whisper-asr-checklist.md`
+  only when a requested item changes status (a phase lands, the owner tests) or the plan order changes.
+  - Its artifact is https://claude.ai/artifact/JSieEJy3U8Fj3k7MorzKfb (CLAUDE.md now points there).
 **LOCK (Mac, 6 Nov): P6 Cloud transcription (Groq + OpenAI).** Owner, 6 Nov: *"do P6 first"*. P6 moves from LAPTOP-B
 to the Mac and goes ahead of P8.1 → P4 → P9 → P5 on the Mac. Shape: a separate module (`app/src/whisper_app/cloud_stt.py`)
 that plugs into the existing `openai_compatible` worker kind and the provider key store. Changes to shared files are

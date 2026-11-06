@@ -897,3 +897,13 @@ Recommended order: 66b → 66c → 66a → 66f. Answer 66d and 66e first, becaus
 **#66 build questions — owner, 2 Nov (all recommendations):** Q1 = **MCP only**: with "Allow MCP" off, `/api/v1/chat`'s `integrations[]` loses the caller's `ephemeral_mcp` servers and LM Studio's `mcp/…` plugins; other plugins pass. Q2 = **leave embeddings alone**: "Always use this model" applies to chat only; embedding requests keep the caller's model. Q3 = **free speech first**: a caller-issued `/api/v1/models/load` (Manage models on) runs the same GPU handover as chat (backend only, stage S4b).
 
 **Show hidden lines on every transcript — owner, 2 Nov:** "Skip the design and go for implementation for this one." Extends change 27b (today only on calls whose mic had no speech) to every finished transcript: a quiet `Hidden lines: N (show)` / `(hide)` control in the transcript toolbar when the job has hidden lines; shown lines are mixed back in by time, dimmed and tagged with why they were hidden (filler, echo, …); off by default and per job. No mockup (owner waived it for this item only).
+
+## #67 — P6 Cloud transcription (Groq + OpenAI): plan decisions — **owner, 6 Nov: "go with all recommended"**
+Plan: `docs/CLOUD-PLAN.md`. Mockups (67a–e, the §6 list) still need the owner's yes/no before any web build.
+1A new worker kind `cloud` + `provider` (a worker is a row in the list: no new container) · 2A a cloud worker can only be
+"default for new transcriptions" (upload/record/link); This Mac stays the system default for Live, dictation, HA, MCP,
+`/v1` · 3A own key per cloud worker + optional one-click "use my saved OpenAI key" copied server-side · 4A on failure
+the job fails clearly with Retry + Run on This Mac (no silent fallback) · 5A no Live on cloud in P6 · 6A no translate on
+cloud in P6 · 7A Compare of a cloud job runs on This Mac · 8A one real ≤ 30 s non-meeting clip per provider at the end ·
+9A models: Groq whisper-large-v3-turbo + whisper-large-v3; OpenAI whisper-1 (deprecated chip) + gpt-4o-transcribe +
+gpt-4o-mini-transcribe (approximate timestamps).
