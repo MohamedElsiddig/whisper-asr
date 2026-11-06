@@ -1,3 +1,5 @@
+> **Archived 6 Nov 2026.** This checklist is no longer updated. Progress, the phase plan and all 89 requests now live in the tracker: `docs/whisper-asr-before-after.md` (https://claude.ai/artifact/QQHoo5ASMQdKKPC17HzDy3).
+
 # Whisper ASR: owner's requests checklist
 
 Sources: the owner's requests in the build session of 21 Oct 2026, in order, and the design decisions in `design/whisper-ui/decisions.md`. Where a later request changed an earlier one, the later one wins: the default language moved from Arabic to Auto, and document generation moved from "Claude API" to any provider.

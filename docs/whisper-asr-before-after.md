@@ -1,33 +1,66 @@
-# Whisper ASR before and after
+# Whisper ASR tracker
 <!-- eyebrow: For the owner · status 6 Nov 2026 -->
 
-Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. P1–P3.8, P7, P8, P10 and P11 on the laptop are done. Most of them you have tested. Today the Mac is building **P6 cloud transcription** (Groq + OpenAI) and **Parakeet on the Mac**. The laptop has the **#66 proxy screen** in QA and is investigating **BUG-11**. **BUG-13** (Linux documents folder) is next on the laptop. After that the order is P8.1 → live screen updates → P4 → P9 → P5.
+Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
-References: P1…P12 = phases in the checklist · S1, S2 … = stages inside a phase · #NN = design decisions in `design/whisper-ui/decisions.md` · BUG-NN = bug entries in `docs/HANDOFF.md` · "tested" = you tested it and the result is recorded in the checklist or HANDOFF.
+References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = design decisions in `design/whisper-ui/decisions.md` · BUG-NN = bug entries in `docs/HANDOFF.md` · R1–R4 / A1–A85 = your requests (original / added during the build) · "tested" = you tested it and the result is recorded.
+
+## Now
+
+- **Just finished:** you approved all 15 P6 cloud screens (#67, 6 Nov). P6 cloud module and the cloud worker type are built and passed QA after fixes. Parakeet on the Mac: the engine is built and passed QA, and an app recognition fix is in progress. This tracker is set up.
+- **Waiting for your test:** #50 remote worker setup.
+- **Being built:** the P6 cloud screens, P6 job routing (review fixes) and the Parakeet app fix on the Mac. On the laptop: the #66 proxy screen (in QA) and the BUG-11 investigation.
+- **Next:** P6 backend + screens QA and review, then you test cloud transcription (with one ≤ 30 s real call per provider, your OK). BUG-13 is next on the laptop. After that: P8.1 → live screen updates → P4 → P9 → P5.
 
 ## Status legend
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 40 |
-| Done (live) | Live and checked by QA, no owner test recorded | 34 |
-| Built – awaiting test | Built and deployed, your test still owed | 1 |
-| In progress | Being built, designed or investigated now | 6 |
+| Done & tested | Live, and your test is recorded | 38 |
+| Done (live) | Live and checked by QA, no owner test recorded | 38 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 1 |
+| In progress | Being built, designed or investigated now | 7 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 11 |
 | Dropped | Dropped or parked by your decision | 9 |
-| **Total** |  | **101** |
+| **Total** |  | **104** |
+
+## Phase plan
+
+✅ tested · 🟡 built, awaiting test (live, but no owner test recorded) · 🔵 in progress · ⬜ planned · ✖ dropped
+
+| Phase | What it delivers | Dates | Phase status |
+|---|---|---|---|
+| P1 Mac console | Transcription on the Mac GPU, web console, history, exports, retention, `/v1` API, MCP, document setup | 21 Oct; you tested 21 Oct | ✅ |
+| P1.5 Workers and model detection | Choose the machine, laptop Whisper as a worker, model-missing banner, Auto detect-first, key-based model lists | QA passed 21 Oct | 🟡 |
+| P1.6 Calls and polish | Mic + call audio (You / Others), documents panel, actions on top, Upload another, visible buttons, watchdog, filler filter, git repo | QA passed 22 Oct | 🟡 |
+| P3 Real documents | Your own provider key generates both documents | You tested 21 Oct (OpenCode Go) | ✅ |
+| P3.4 Safe recording | Recording survives page switches, partial audio saved, crash recovery, no fake "Thank you" on calls | QA passed 22 Oct | 🟡 |
+| P3.5 Live transcription | Live text while recording, latency switch, Mark moments | QA passed 22 Oct | 🟡 |
+| P3.7 More accurate model | Large-v3 + Turbo per worker and per job, Compare, This machine card, mic picker | QA passed 22 Oct (Compare tested in P7, 23 Oct) | 🟡 |
+| P3.8 Vocabulary, search, clean-up | Vocabulary, quiet speech, search by words and meaning, link import, Clean up, line editing | Built 23–24 Oct | 🟡 |
+| P4 Speakers | Speaker labels, voice fingerprints, echo removal | After P8.1 | ⬜ |
+| P5 Meet and Teams | Meeting import with real names, calendars, "Record this call?", action items | After P9 | ⬜ |
+| P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); moved ahead of P8.1 (you, 6 Nov) | 🔵 |
+| P7 Laptop and merge | Laptop app + CUDA worker from this repo, Turbo/Large-v3, VRAM, password, stats-only dashboard | 23 Oct; you tested 23 Oct | ✅ |
+| P8 Dictation anywhere | Whisper Dictate on the Mac and Linux: hotkey, hold-to-talk, translate, clean-up | Mac you tested 1 Nov; Linux you tested 2 Nov | ✅ |
+| P8.1 Dictation extras | Dictation history, tone per app, edit by voice, assistant key, streaming | After P6 | ⬜ |
+| P9 Notes & Collaboration | Notes workspace, AI Summary, ask your note, follow-up email, Share, consent notice | After P4 | ⬜ |
+| P10 Home Assistant | Wyoming speech-to-text and text-to-speech, LM Studio proxy, GPU hand-over | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
+| P11 Parakeet (laptop) | Parakeet v2 for English on the laptop, in jobs and Home Assistant | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
+| P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker | Started 6 Nov | 🔵 |
+| P12 Desktop app | Console in its own native window on the Mac and Linux | Parked 30 Oct | ⬜ |
 
 ## 1. Transcription & jobs
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Local transcription app | Run by hand with the record-transcripting skill, no app | Web console on the Mac GPU (MLX), about 35–45× realtime, history, queue | P1, request 1 | Done & tested |
+| Local transcription app | Run by hand with the record-transcripting skill, no app | Web console on the Mac GPU (MLX), about 35–45× realtime, history, queue | P1, R1 | Done & tested |
 | Default language | Arabic | Auto | #2 | Done & tested |
 | Auto language detection | Whisper could translate an English-named opening | Detects first, then fixes the language for every chunk | #2a | Done & tested |
 | Wrong language on a recorded Arabic call | A Sudanese Arabic call came out as Indonesian | Auto picks Arabic or English by voting across windows and both lanes; when unsure it uses your default; **Re-run as Arabic / English** on a finished job | BUG-10 | Done & tested |
 | Upload size | — | Up to 5 GB, so whole meetings and videos work | owner 21 Oct | Done & tested |
-| Call recording | Mic only | Mic + call audio on two channels, labelled You / Others | P1.6, #14, #14a | Done (live) |
+| Call recording | Mic only | Mic + call audio on two channels, labelled You / Others; a muted track shows a flat meter | P1.6, #14, #14a, #19b | Done (live) |
 | Safe recording | Switching pages lost the recording | Recording keeps going and a bar shows on every page; partial audio is saved; crash recovery; confirm before closing the tab | P3.4, #22, #22a | Done (live) |
 | Fake filler lines | "Thank you." and subtitle credits appeared in transcripts | Filler filter, English fillers on calls, 20-second rule; `Hidden lines: N (show)` on every transcript brings them back | #20, #21, change 27b | Done (live) |
 | Live transcription | Text only after Stop | Optional live text a few seconds behind; Faster / Balanced / Accurate; ⚑ Mark moments | P3.5, #23, #23a | Done (live) |
@@ -37,7 +70,7 @@ References: P1…P12 = phases in the checklist · S1, S2 … = stages inside a p
 | Transcribe from a link | — | Paste a YouTube or audio link, preview, then queue (with safety checks) | P3.8 S4 | Done (live) |
 | Quiet or whispered speech | — | Boost: auto / off / always, shown on the job | P3.8 S2 | Done (live) |
 | Parakeet v2 on the laptop | English ran on Whisper | English → Parakeet (Home Assistant commands about 0.3 s on the processor); other languages → Large-v3, chunk by chunk | P11 S1a–S5 | Done & tested |
-| Parakeet on the Mac | Parakeet on the laptop only | MLX Parakeet engine in the Mac worker (`make setup-parakeet`), engine being built | P11 S1b | In progress |
+| Parakeet on the Mac | Parakeet on the laptop only | MLX Parakeet engine in the Mac worker (`make setup-parakeet`); engine built and passed QA; app recognition fix in progress | P11 S1b | In progress |
 | Full card no longer fails a job | Same call failed 3× with "not enough GPU memory" | Frees idle models, then waits and retries for up to about 5 min | BUG-11 (bug batch, 1 Nov) | Done (live) |
 
 ## 2. Transcript editing, vocabulary, search, clean-up
@@ -56,8 +89,8 @@ References: P1…P12 = phases in the checklist · S1, S2 … = stages inside a p
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Requirements document + English translation | Made outside the app by the skill | Generated from any transcript, as HTML + PDF | P1, P3 | Done & tested |
-| Document provider | Claude API only | Claude, OpenAI, OpenCode Zen / Go or custom; keys added in the UI; searchable model picker that loads only when opened | #10, #10a, #19c | Done & tested |
+| Requirements document + English translation | Made outside the app by the skill | Generated from any transcript, as HTML + PDF; any dialect; machine name per document; long translations in parts; prompts editable in the UI | P1, P3, #10b | Done & tested |
+| Document provider | Claude API only | Claude, OpenAI, OpenCode Zen / Go (with its session header) or custom; keys added in the UI; searchable model picker that loads only when opened | #10, #10a, #19c | Done & tested |
 | Meeting type | One document type | Picks a software spec or general meeting notes; documents always in English | #10c, #10d | Done & tested |
 | Documents panel | — | One card per document with Open and PDF; .txt / .srt / .json downloads (separate name for the timestamped .txt) | #13, #6, #19a | Done (live) |
 | Retention | — | Audio 7 days by default; transcripts and documents Never by default; confirm before deleting | #9b | Done (live) |
@@ -68,13 +101,13 @@ References: P1…P12 = phases in the checklist · S1, S2 … = stages inside a p
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Choose the machine | One Mac worker | Workers list; pick the default and override per job; a missing model shows a banner with a download | P1.5, #11 | Done & tested |
+| Choose the machine | One Mac worker | Workers list; pick the default and override per job; a missing model shows a banner with a download | P1.5, #11 | Done (live) |
 | Watchdog | — | The worker restarts by itself | owner 21 Oct | Done (live) |
 | This machine card | — | Detects the OS, chip, memory and LM Studio; sets up and starts the worker from the app | #29 | Done (live) |
 | Laptop CUDA worker | A separate homelab project | Built from this repo; Turbo + Large-v3; real VRAM; same screens as the Mac | P7 | Done & tested |
 | App on the laptop | Mac only | Same app on the laptop and the LAN | P7 | Done & tested |
 | Laptop worker dashboard | Full dashboard | Statistics only, worker token required, live speed chart | #53 | Done (live) |
-| Remote worker setup | Add a worker by hand | One command plus a pairing code; wizard with live progress | #50 | Built – awaiting test |
+| Remote worker setup | Add a worker by hand | One command plus a pairing code; wizard with live progress | #50 | Built – awaiting owner test |
 | GPU sharing | Nothing was freed (the list was empty) | Any idle model may be unloaded, except the ones you protect (a compact dropdown with checkboxes); the card explains itself | BUG-11 batch, #63 | Done & tested |
 | Unload when idle | One idle unload | Its own timer for Whisper, the text model and the voice model; countdown on the Worker card; Unload or Remove from disk on demand | MI, #64n–p, #48 | Done & tested |
 | Unload when idle, Mac worker | Whisper only | The Mac MLX worker follows the same per-model timers | MI Mac half (owner-tested 2 Nov) | Done & tested |
@@ -85,7 +118,7 @@ References: P1…P12 = phases in the checklist · S1, S2 … = stages inside a p
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Text model source | — | LM Studio, Ollama, built-in or cloud, with a test | #37 | Done (live) |
+| Text model source | — | LM Studio, Ollama, built-in or cloud, with a test; used for clean-up and translate | #37 | Done (live) |
 | Built-in model list | Qwen2.5 rows | Worker-computed list: Qwen3.5 2B suggested, 4B/9B, Qwen3.8 distills | #47, #47h | Done (live) |
 | Custom Hugging Face models | — | Add a GGUF by repo id or URL: pinned and verified, with Remove | #49 | Done (live) |
 | LM Studio during clean-up | — | Frees Whisper, loads only if needed, unloads what it loaded | #54 | Done (live) |
@@ -121,7 +154,8 @@ References: P1…P12 = phases in the checklist · S1, S2 … = stages inside a p
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Buttons and switches | Faint and hard to see | Visible buttons, contrast at least 3:1, clear switches and tabs | #12, #17, #19 | Done & tested |
+| Design approval before building | — | Every screen change shown current vs new (2× images for your 2560×1440 screen) and approved in decisions.md before it was built | R2, R4 | Done (live) |
+| Buttons and switches | Faint and hard to see | Visible buttons, contrast at least 3:1, clear switches and tabs | #12, #17, #19 | Done (live) |
 | Job page layout | Actions at the bottom; "New" button | Actions on top and sticky; Upload another; View · Transcript · Documents | #15, #16, #18 | Done (live) |
 | System page | One long page | Six tabs; always opens on This machine; every page opens at the top | #32, #51, 29 Oct | Done & tested |
 | One page per recording | Separate pages | Tabs: Transcript · Compare · Clean up · Summary; one Transcribe button | #52 | Done & tested |
@@ -132,23 +166,121 @@ References: P1…P12 = phases in the checklist · S1, S2 … = stages inside a p
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Cloud module (Groq + OpenAI) | Local only | Separate module for Groq and OpenAI; keys never logged; module built, in QA and review | P6, #67 1A/3A/9A | In progress |
-| Cloud worker type + job routing | — | Cloud worker type; only "default for new transcriptions"; never used by Live, dictation, Home Assistant, MCP or /v1; clear failure with Run on This Mac | P6, #67 2A/4A–7A | In progress |
-| Cloud screens | — | Mockups being made (workers, New transcription, "Audio leaves this machine" notice, cost); nothing approved yet | P6, #67 (67a–e) | In progress |
+| Cloud module (Groq + OpenAI) | Local only | Separate module for Groq and OpenAI; keys never logged; built, QA passed after fixes, not live yet | P6, #67 1A/3A/9A | In progress |
+| Cloud worker type | — | Groq / OpenAI as a worker type, never the system default; built, QA passed after fixes, not live yet | P6, #67 1A/2A | In progress |
+| Cloud job routing | — | Only "default for new transcriptions"; never used by Live, dictation, Home Assistant, MCP or /v1; clear failure with Run on This Mac; review fixes in progress | P6, #67 2A/4A–7A | In progress |
+| Cloud screens | — | All 15 approved (6 Nov): cloud row in Workers, Add worker → cloud service, grouped worker picker with the privacy note, job cost and failure states; being built | P6, #67 (67a1–67e, 67e = A) | In progress |
 
 ## 10. Security & setup
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Host stays clean | — | Everything in Docker except the small Mac GPU worker | request 3 | Done & tested |
+| Host stays clean | — | Everything in Docker except the small Mac GPU worker | R3 | Done & tested |
 | Localhost only | — | Binds to 127.0.0.1 by default; LAN only when you choose (the 23 Oct LAN incident is fixed) | owner 21 Oct, 23 Oct | Done (live) |
 | Access password | — | Optional password for LAN use; `make reset-password` if you lose it | P7 | Done (live) |
 | HTTPS for phones | Mic blocked over plain LAN HTTP | Optional self-signed HTTPS (`make tls`) | README | Done (live) |
 | Worker token | — | Token required on the worker and its dashboard | #50 S0, #53 | Done (live) |
 | `make up` setup choice | — | App + local worker, or app only | #27 | Done (live) |
-| API for other tools | — | OpenAI/Groq-compatible `/v1` (used by Hermes) and MCP for Claude and LM Studio | P1 | Done & tested |
+| API for other tools | — | OpenAI/Groq-compatible `/v1` (used by Hermes) and MCP for Claude and LM Studio; Claude Desktop can write the documents through MCP with no API key | P1 | Done & tested |
 | Node security patch | Unpatched Node image | Pinned to the patched 22.23.4 | owner 21 Oct | Done (live) |
-| Public repo | — | Sanitized copy only; scanned before every push; tests use fakes, never your keys | owner 21 + 27 Oct | Done (live) |
+| Git repo, tests and public copy | — | Project in git; public copy sanitized and scanned before every push; tests use fakes, never your keys | owner 21 + 27 Oct | Done (live) |
+| Handoff note | — | `docs/HANDOFF.md` lets another session (Mac or laptop) continue | owner 21 Oct | Done (live) |
+
+## Requirements coverage
+
+Score: 66 done · 1 partly · 22 not yet (89 requests)
+
+| Ref | What was asked | Covered by | Coverage |
+|---|---|---|---|
+| R1 | An app using my local Whisper model (the record-transcripting one) | 1 › Local transcription app | ✅ |
+| R2 | Architect it, then show design mockups before building | 8 › Design approval before building | ✅ |
+| R3 | Build everything in Docker; keep the OS clean | 10 › Host stays clean | ✅ |
+| R4 | HD images | 8 › Design approval before building | ✅ |
+| A1 | Localhost only | 10 › Localhost only | ✅ |
+| A2 | Audio retention from the UI, default 1 week | 3 › Retention | ✅ |
+| A3 | Retention for transcripts and documents, with Never and a confirm | 3 › Retention | ✅ |
+| A4 | No GPU or memory used when nothing is transcribing | 4 › Unload when idle | ✅ |
+| A5 | Max upload 5 GB | 1 › Upload size | ✅ |
+| A6 | Requirements document + English translation from a transcript | 3 › Requirements document + English translation | ✅ |
+| A7 | Provider Claude, OpenAI, OpenCode Zen / Go or custom, keys in the UI | 3 › Document provider | ✅ |
+| A8 | Searchable model picker listing the models my key can use | 3 › Document provider | ✅ |
+| A9 | Document A detects a software vs a general meeting | 3 › Meeting type | ✅ |
+| A10 | Transcripts in any language, documents always in English | 3 › Meeting type | ✅ |
+| A11 | Generic dialect wording, machine name, long translations in parts, editable prompt | 3 › Requirements document + English translation | ✅ |
+| A12 | MCP server for Claude and LM Studio | 10 › API for other tools | ✅ |
+| A13 | Claude Desktop writes the documents through MCP, no API key | 10 › API for other tools | ✅ |
+| A14 | Groq-compatible, so Hermes can use it for speech-to-text | 10 › API for other tools | ✅ |
+| A15 | Timestamps / Full text switch | 2 › Timestamps / Full text | ✅ |
+| A16 | More noticeable switches and tabs everywhere | 8 › Buttons and switches | ✅ |
+| A17 | Default language Auto | 1 › Default language | ✅ |
+| A18 | Auto detects the language first | 1 › Auto language detection | ✅ |
+| A19 | Pick which machine the model runs on | 4 › Choose the machine | ✅ |
+| A20 | Detect a missing model and suggest a download | 4 › Choose the machine | ✅ |
+| A21 | Record my mic and the other people in a call | 1 › Call recording | ✅ |
+| A22 | Show who spoke: You vs Others | 1 › Call recording | ✅ |
+| A23 | Clearer documents panel: one card per document | 3 › Documents panel | ✅ |
+| A24 | Transcript actions at the top, always reachable | 8 › Job page layout | ✅ |
+| A25 | "New" becomes "Upload another" | 8 › Job page layout | ✅ |
+| A26 | Buttons clearly visible everywhere | 8 › Buttons and switches | ✅ |
+| A27 | Clearer header and toolbar | 8 › Job page layout | ✅ |
+| A28 | Restart the worker if a job stalls (watchdog) | 4 › Watchdog | ✅ |
+| A29 | Remove Whisper's fake filler lines | 1 › Fake filler lines | ✅ |
+| A30 | Put the project in a git repository | 10 › Git repo, tests and public copy | ✅ |
+| A31 | Patch Node.js for the 21 Oct security release | 10 › Node security patch | ✅ |
+| A32 | Don't use my provider credit in tests | 10 › Git repo, tests and public copy | ✅ |
+| A33 | Button outlines at 3:1 contrast | 8 › Buttons and switches | ✅ |
+| A34 | Separate file name for the timestamped .txt | 3 › Documents panel | ✅ |
+| A35 | A muted call track shows a flat meter | 1 › Call recording | ✅ |
+| A36 | System page doesn't call OpenCode until I open a picker | 3 › Document provider | ✅ |
+| A37 | Use the same app on my RTX 4070 laptop | 4 › App on the laptop | ✅ |
+| A38 | Recording must not stop when I switch pages | 1 › Safe recording | ✅ |
+| A39 | Remove fake "Thank you." lines on my side of calls | 1 › Fake filler lines | ✅ |
+| A40 | Show the hidden (filtered) lines when I want | 1 › Fake filler lines | ✅ |
+| A41 | Live transcript while recording, on/off | 1 › Live transcription | ✅ |
+| A42 | Mark important moments during a meeting | 1 › Live transcription | ✅ |
+| A43 | Transcribe with Groq or OpenAI instead of the Mac | not yet: P6 (in progress, 9 › Cloud transcription) | ⬜ |
+| A44 | Warn when my mic is too quiet; pick the microphone | 1 › Mic picker and quiet-mic warning | ✅ |
+| A45 | Detect this machine and set it up as a worker | 4 › This machine card | ✅ |
+| A46 | Use Whisper large-v3 (Live stays on Turbo) | 1 › Model choice | ✅ |
+| A47 | Detect how many people spoke (diarization) | not yet: P4 | ⬜ |
+| A48 | Connect Google Meet: import with names and attendance | not yet: P5 | ⬜ |
+| A49 | Connect Microsoft Teams: import with names and attendance | not yet: P5 | ⬜ |
+| A50 | Name the real speakers from the meeting's own transcript | not yet: P5 | ⬜ |
+| A51 | Documents list attendees, title, date, action-item owners | not yet: P5 | ⬜ |
+| A52 | A handoff note so another session can continue | 10 › Handoff note | ✅ |
+| A53 | Voice assistant key | not yet: P8.1 | ⬜ |
+| A54 | Edit selected text by voice | not yet: P8.1 | ⬜ |
+| A55 | Clean up in the right tone for each app | not yet: P8.1 | ⬜ |
+| A56 | Streaming dictation | not yet: P8.1 | ⬜ |
+| A57 | Dictation history | not yet: P8.1 | ⬜ |
+| A58 | Clean up never pastes a dictionary list; says when no text model | 6 › Dictation clean-up | ✅ |
+| A59 | Echo detection on calls without headphones | not yet: P4 | ⬜ |
+| A60 | "This is me" and several people around one mic | not yet: P4 | ⬜ |
+| A61 | Resume recording into the same transcript after a break | not yet: P9 | ⬜ |
+| A62 | Connectors: Slack, Linear/GitHub issues, after my approval | not yet: P9 | ⬜ |
+| A63 | API keys per client, revocable one by one | not yet: small item | ⬜ |
+| A64 | A "thinking" level per task | not yet: small item | ⬜ |
+| A65 | Provider keys checked as I type | not yet: small item | ⬜ |
+| A66 | Personal vocabulary, learning from my corrections | 2 › Personal vocabulary | ✅ |
+| A67 | Boost quiet or whispered speech | 1 › Quiet or whispered speech | ✅ |
+| A68 | Dictate into any app with a hotkey (Whisper Dictate) | 6 › Mac dictation app; 6 › Linux dictation app | ✅ |
+| A69 | Same dictation on the Linux laptop (Wayland) | 6 › Typing on KDE Wayland | ✅ |
+| A70 | One dictation key with auto language; a second key translates | 6 › Translate key | ✅ |
+| A71 | Polish (Clean up) for dictation | 6 › Dictation clean-up | ✅ |
+| A72 | Search all transcripts, by words or meaning | 2 › Search all transcripts | ✅ |
+| A73 | Transcribe from a YouTube or audio link | 1 › Transcribe from a link | ✅ |
+| A74 | Auto-correct with my local model, keeping the original | 2 › Clean up transcript | ✅ |
+| A75 | Choose the clean-up / translate model: LM Studio, Ollama, built-in, cloud | 5 › Text model source | ✅ |
+| A76 | Laptop: Restart/Stop instead of "Set up"; warn when open on the network | not yet: small follow-up | ⬜ |
+| A77 | Remember people's voices; a rename sticks | not yet: P4 | ⬜ |
+| A78 | Calendar link + calendars for title and attendees | not yet: P5 | ⬜ |
+| A79 | Offer "Record this call?" when a call starts, with a consent notice | not yet: P5 | ⬜ |
+| A80 | OpenCode Go works from this app | 3 › Document provider | ✅ |
+| A81 | Simpler layout (#52) | 8 › One page per recording | ✅ |
+| A82 | System page opens on This machine; pages jump to the top | 8 › System page | ✅ |
+| A83 | Mac dictation (first working version) | 6 › Mac dictation app | ✅ |
+| A84 | Home Assistant voice through Wyoming | 7 › Home Assistant speech-to-text | ✅ |
+| A85 | Parakeet v2 for fast English on both machines | 1 › Parakeet v2 on the laptop (done); 1 › Parakeet on the Mac (in progress) | 🟡 |
 
 ## Not yet / planned
 
@@ -158,8 +290,8 @@ References: P1…P12 = phases in the checklist · S1, S2 … = stages inside a p
 | Tone per app, edit by voice, assistant key, streaming | — | Formal for email, casual for chat; "make it formal" rewrites the selection; spoken commands; text appears while you speak | P8.1 | Planned |
 | Live screen updates | Some pages needed a refresh (e.g. a new voice) | The console updates everywhere without a refresh | owner 1 Nov | Planned |
 | Speakers | — | Count and name speakers, remember voices, echo removal, "this is me" | P4 | Planned |
-| Notes & Collaboration | — | Notes workspace, AI Summary tab, ask your note, follow-up email draft, Share link, consent notice | P9 | Planned |
-| Meet and Teams | — | Import meetings with real names; calendars; "Record this call?"; action items with owners | P5 | Planned |
+| Notes & Collaboration | — | Notes workspace, AI Summary tab, ask your note, follow-up email draft, Share link, consent notice, resume a recording, connectors (Slack, Linear/GitHub) after approval | P9 | Planned |
+| Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?"; documents with attendees and action-item owners | P5 | Planned |
 | Small items | — | Revocable API keys per client, "thinking" level per task, keys checked as you type | OpenWhispr sweep | Planned |
 | Laptop Restart/Stop button | Shows "Set up" when the worker already runs | Restart / Stop, plus a warning when the app is open on the network | small follow-up | Planned |
 | Repeatable Home Assistant test script | Tested by hand | One script that checks speed, Arabic and English, and refusals | L11 (parked) | Planned |
@@ -171,10 +303,23 @@ References: P1…P12 = phases in the checklist · S1, S2 … = stages inside a p
 |---|---|---|---|---|
 | LFM3-Audio voices (Arabic and English) | Speak AR on LFM3; optional Speak EN on LFM3 | Removed as not good enough; Supertonic 3 for Arabic, Paradee stays for English | owner 31 Oct–1 Nov, Supertonic S5 | Dropped |
 | LFM3-Audio for speech-to-text and as a voice assistant | Planned engine | Parked: Arabic recognition failed, and it invented tool calls | L1c, 30 Oct | Dropped |
-| P11 stage 6 comparison report | Planned | Dropped by you; P11 closed | 1 Nov | Dropped |
+| P11 stage 6 comparison report | Planned | Dropped by you; P11 closed on the laptop | 1 Nov | Dropped |
 | Language check before Parakeet in Home Assistant | Turbo checked first (0.92 s) | English listener runs Parakeet directly | owner 1 Nov | Dropped |
 | CPU-only worker | Considered | Not planned | #28 | Dropped |
 | OmniVoice / Chatterbox Arabic voices | Shortlisted | OmniVoice parked (too costly); Chatterbox lost the blind test | ARABIC-TTS-EVAL | Dropped |
 | Qwen2.5 built-in models | Legacy rows | Removed from the list | #47h | Dropped |
 | Status-line summary in place of the dashboard cards on the phone | Proposed | Rejected; the cards stay | #52f-f2 | Dropped |
 | "Run it on the CPU" switch for Parakeet | Proposed | Read-only line instead | P11 Q3 A | Dropped |
+
+## Open items
+
+**For you (the owner):**
+1. P6: test cloud transcription when the screens are built; OK the one ≤ 30 s real call per provider (a few cents) after adding your keys.
+2. Were any of the "Done (live)" features already tested by you? Each one you confirm moves to Done & tested.
+3. BUG-11: the laptop will send a fix proposal for your yes before building.
+4. #66: test the proxy screen once the laptop's QA passes.
+
+**Waiting on others:**
+1. LAPTOP-B: #66 proxy screen QA.
+2. LAPTOP-B: BUG-11 investigation and fix proposal.
+3. LAPTOP-B: BUG-13 (Linux documents folder).

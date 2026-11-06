@@ -3050,6 +3050,11 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
      create a new link.
   5. Give the owner the new counts in one line.
 - **One writer at a time:** post a `LOCK tracker — <machine>` line here while editing the .md, and pull first.
+- **To do once, LAPTOP-B:**
+  - Republish YOUR checklist link https://claude.ai/artifact/JSieEJy3U8Fj3k7MorzKfb as a short "This checklist has moved" note
+    linking to the tracker. The Mac can't open that link (it belongs to the laptop's account). The Mac has already
+    done this for the old Mac link EeNzitbrWB83ky9Sjmzf78.
+  - If your account can't open the tracker link either, just push the .md/.html and the Mac republishes it.
 **LOCK (Mac, 6 Nov): P6 Cloud transcription (Groq + OpenAI).** Owner, 6 Nov: *"do P6 first"*. P6 moves from LAPTOP-B
 to the Mac and goes ahead of P8.1 → P4 → P9 → P5 on the Mac. Shape: a separate module (`app/src/whisper_app/cloud_stt.py`)
 that plugs into the existing `openai_compatible` worker kind and the provider key store. Changes to shared files are
