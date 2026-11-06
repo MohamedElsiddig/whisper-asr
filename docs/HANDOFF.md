@@ -3051,6 +3051,9 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   5. Give the owner the new counts in one line.
 - **One writer at a time:** post a `LOCK tracker — <machine>` line here while editing the .md, and pull first.
 - **To do once, LAPTOP-B:**
+  - **Update your `before-after-table` skill** (owner, 6 Nov: the skill now describes this tracker method). The repo
+    has the new copy in `.claude/skills/before-after-table/`. Run
+    `cp -R .claude/skills/before-after-table ~/.claude/skills/`, then restart Claude Code.
   - Republish YOUR checklist link https://claude.ai/artifact/JSieEJy3U8Fj3k7MorzKfb as a short "This checklist has moved" note
     linking to the tracker. The Mac can't open that link (it belongs to the laptop's account). The Mac has already
     done this for the old Mac link EeNzitbrWB83ky9Sjmzf78.

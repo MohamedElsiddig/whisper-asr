@@ -1,0 +1,115 @@
+<title>{{TITLE}}</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Mono:wght@500&display=swap">
+<style>
+/* Layout: a status ledger. Summary chips double as filters; one table per area; status pills carry the meaning. */
+:root{
+  --bg:#f6f7f9; --surface:#ffffff; --fg:#17202b; --muted:#5a6573; --line:#dde2e8; --accent:#1f5fbf; --head:#eef1f5;
+  --s1:#1d7a46; --s1-bg:#e3f4ea; --s2:#0f6f78; --s2-bg:#def2f3; --s3:#9a5b00; --s3-bg:#fdf0d8;
+  --s4:#2551b0; --s4-bg:#e2eafb; --s5:#6b3fb0; --s5-bg:#eee6fa; --s6:#4d5866; --s6-bg:#e9edf1;
+  --s7:#a33a3a; --s7-bg:#f8e3e3;
+  --f-body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif; --f-label:"IBM Plex Sans Condensed","Arial Narrow",system-ui,sans-serif; --f-num:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#11161d; --surface:#18202a; --fg:#e5eaf0; --muted:#9aa6b4; --line:#2a3542; --accent:#7fb0ff; --head:#1e2834;
+  --s1:#7dd8a0; --s1-bg:#173527; --s2:#73d3db; --s2-bg:#12343a; --s3:#f3c06b; --s3-bg:#3a2c12; --s4:#9db8ff; --s4-bg:#1b2a4d;
+  --s5:#c6a6ff; --s5-bg:#2c2047; --s6:#b4bfcc; --s6-bg:#262f3a; --s7:#f0a0a0; --s7-bg:#3d1f22; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#11161d; --surface:#18202a; --fg:#e5eaf0; --muted:#9aa6b4; --line:#2a3542; --accent:#7fb0ff; --head:#1e2834;
+  --s1:#7dd8a0; --s1-bg:#173527; --s2:#73d3db; --s2-bg:#12343a; --s3:#f3c06b; --s3-bg:#3a2c12; --s4:#9db8ff; --s4-bg:#1b2a4d;
+  --s5:#c6a6ff; --s5-bg:#2c2047; --s6:#b4bfcc; --s6-bg:#262f3a; --s7:#f0a0a0; --s7-bg:#3d1f22; color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--f-body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:32px 64px}
+.wrap{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+header{display:flex;flex-direction:column;gap:10px}
+.eyebrow{font:600 12px/1 var(--f-label);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+h1{font:600 clamp(26px,4vw,34px)/1.15 var(--f-body);margin:0;text-wrap:balance}
+header p{margin:0;max-width:75ch;color:var(--muted)}
+header p strong{color:var(--fg)}
+.bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);padding-block:10px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--bg)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--fg);font:500 13px/1.2 var(--f-body);cursor:pointer}
+.chip:hover{border-color:var(--muted)}
+.chip[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.chip:focus-visible,.toc a:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.cn{font:500 13px/1 var(--f-num);font-variant-numeric:tabular-nums}
+.dot{width:10px;height:10px;border-radius:50%}
+.total{font:500 13px/1.2 var(--f-body);color:var(--muted);margin-left:auto}
+.tools{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+#q{flex:1 1 220px;min-width:0;max-width:360px;min-height:36px;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--fg);font:14px var(--f-body)}
+.toc{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px}
+.toc a{color:var(--accent);text-decoration:none}
+.toc a:hover{text-decoration:underline}
+#clear{border:0;background:none;color:var(--accent);font:500 13px var(--f-body);cursor:pointer;padding:4px}
+h2{font:600 19px/1.3 var(--f-body);margin:20px 0 0;scroll-margin-top:150px;text-wrap:balance}
+p{margin:0;max-width:80ch}
+.tw{overflow-x:auto;background:var(--surface);border:1px solid var(--line);border-radius:8px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+thead th{background:var(--head);font:600 12px/1.3 var(--f-label);letter-spacing:.05em;text-transform:uppercase;color:var(--muted);text-align:left;padding:10px 12px}
+td,tbody th{padding:10px 12px;border-top:1px solid var(--line);vertical-align:top;text-align:left}
+tbody th{font-weight:600}
+.c0{width:16%} .cs{width:13%} .cm{color:var(--muted)} .cr{font-size:13px;color:var(--muted)}
+.pill{display:inline-block;padding:3px 8px;border-radius:999px;font:600 12px/1.3 var(--f-label);letter-spacing:.02em;white-space:nowrap}
+.s1{background:var(--s1-bg);color:var(--s1)} .dot.s1{background:var(--s1)}
+.s2{background:var(--s2-bg);color:var(--s2)} .dot.s2{background:var(--s2)}
+.s3{background:var(--s3-bg);color:var(--s3)} .dot.s3{background:var(--s3)}
+.s4{background:var(--s4-bg);color:var(--s4)} .dot.s4{background:var(--s4)}
+.s5{background:var(--s5-bg);color:var(--s5)} .dot.s5{background:var(--s5)}
+.s6{background:var(--s6-bg);color:var(--s6)} .dot.s6{background:var(--s6)}
+.s7{background:var(--s7-bg);color:var(--s7)} .dot.s7{background:var(--s7)}
+code{font:13px var(--f-num)}
+ol{margin:0;padding-left:22px;max-width:80ch;display:flex;flex-direction:column;gap:6px}
+.refs{font-size:13px;color:var(--muted)} .refs summary{cursor:pointer;color:var(--accent)} .refs p{margin-top:6px}
+.empty{color:var(--muted);font-style:italic}
+@media (max-width:760px){
+  table,thead,tbody,tr,td,tbody th{display:block;width:auto}
+  thead{display:none}
+  tr{border-top:1px solid var(--line);padding:10px 12px;display:flex;flex-direction:column;gap:4px}
+  tbody tr:first-child{border-top:0}
+  td,tbody th{border:0;padding:0}
+  td[data-l]::before{content:attr(data-l) ": ";font:600 11px var(--f-label);text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+  .cs{order:-1}
+}
+</style>
+<div class="wrap">
+<header>
+  <span class="eyebrow">{{EYEBROW}}</span>
+  <h1>{{TITLE}}</h1>
+  {{INTRO}}
+</header>
+<div class="bar" role="region" aria-label="Filters">
+  <div class="chips">{{CHIPS}}<span class="total"><span class="cn" id="shown">{{TOTAL}}</span> of {{TOTAL}} rows shown</span></div>
+  <div class="tools"><input id="q" type="search" placeholder="Search rows" aria-label="Search rows"><button type="button" id="clear" hidden>Clear filters</button><nav class="toc" aria-label="Areas">{{TOC}}</nav></div>
+</div>
+<main>{{BODY}}</main>
+</div>
+<script>
+(function(){
+  var chips=[].slice.call(document.querySelectorAll('.chip')), q=document.getElementById('q'), clear=document.getElementById('clear');
+  var on=new Set();
+  function apply(){
+    var term=q.value.trim().toLowerCase(), n=0;
+    document.querySelectorAll('tbody tr').forEach(function(tr){
+      var ok=(!on.size||on.has(tr.dataset.s))&&(!term||tr.textContent.toLowerCase().indexOf(term)>-1);
+      tr.hidden=!ok; if(ok&&tr.dataset.s!=='other')n++;
+    });
+    document.querySelectorAll('.tw').forEach(function(w){
+      var any=w.querySelector('tbody tr:not([hidden])'); w.hidden=!any;
+      var h=w.previousElementSibling; while(h&&h.tagName!=='H2')h=h.previousElementSibling;
+    });
+    document.querySelectorAll('main h2').forEach(function(h){
+      var el=h.nextElementSibling, vis=false;
+      while(el&&el.tagName!=='H2'){ if(el.classList.contains('tw')&&!el.hidden)vis=true; if(!el.classList.contains('tw'))vis=vis||(!on.size&&!term); el=el.nextElementSibling;}
+      h.hidden=!vis;
+      el=h.nextElementSibling; while(el&&el.tagName!=='H2'){ if(!el.classList.contains('tw'))el.hidden=!vis; el=el.nextElementSibling;}
+    });
+    document.getElementById('shown').textContent=n;
+    clear.hidden=!(on.size||term);
+  }
+  chips.forEach(function(c){c.addEventListener('click',function(){var f=c.dataset.f; if(on.has(f))on.delete(f); else on.add(f); c.setAttribute('aria-pressed',on.has(f)); apply();});});
+  q.addEventListener('input',apply);
+  clear.addEventListener('click',function(){on.clear();chips.forEach(function(c){c.setAttribute('aria-pressed','false')});q.value='';apply();});
+})();
+</script>
