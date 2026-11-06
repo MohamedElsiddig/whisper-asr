@@ -7,7 +7,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 ## Now
 
-- **Just finished:** you approved all 15 P6 cloud screens (#67, 6 Nov). P6 cloud module and the cloud worker type are built and passed QA after fixes. Parakeet on the Mac: the engine is built and passed QA, and an app recognition fix is in progress. This tracker is set up.
+- **Just finished:** you confirmed P1.5, P1.6, P3.4, P3.5, P3.7 and P3.8 as tested (6 Nov). you approved all 15 P6 cloud screens (#67, 6 Nov). P6 cloud module and the cloud worker type are built and passed QA after fixes. Parakeet on the Mac: the engine is built and passed QA, and an app recognition fix is in progress. This tracker is set up.
 - **Waiting for your test:** #50 remote worker setup.
 - **Being built:** the P6 cloud screens, P6 job routing (review fixes) and the Parakeet app fix on the Mac. On the laptop: the #66 proxy screen (in QA) and the BUG-11 investigation.
 - **Next:** P6 backend + screens QA and review, then you test cloud transcription (with one ≤ 30 s real call per provider, your OK). BUG-13 is next on the laptop. After that: P8.1 → live screen updates → P4 → P9 → P5.
@@ -16,8 +16,8 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 38 |
-| Done (live) | Live and checked by QA, no owner test recorded | 38 |
+| Done & tested | Live, and your test is recorded | 56 |
+| Done (live) | Live and checked by QA, no owner test recorded | 20 |
 | Built – awaiting owner test | Built and deployed, your test still owed | 1 |
 | In progress | Being built, designed or investigated now | 7 |
 | Designed – not built | Mockup approved, no code yet | 0 |
@@ -32,13 +32,13 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Phase | What it delivers | Dates | Phase status |
 |---|---|---|---|
 | P1 Mac console | Transcription on the Mac GPU, web console, history, exports, retention, `/v1` API, MCP, document setup | 21 Oct; you tested 21 Oct | ✅ |
-| P1.5 Workers and model detection | Choose the machine, laptop Whisper as a worker, model-missing banner, Auto detect-first, key-based model lists | QA passed 21 Oct | 🟡 |
-| P1.6 Calls and polish | Mic + call audio (You / Others), documents panel, actions on top, Upload another, visible buttons, watchdog, filler filter, git repo | QA passed 22 Oct | 🟡 |
+| P1.5 Workers and model detection | Choose the machine, laptop Whisper as a worker, model-missing banner, Auto detect-first, key-based model lists | QA passed 21 Oct; you tested (confirmed 6 Nov) | ✅ |
+| P1.6 Calls and polish | Mic + call audio (You / Others), documents panel, actions on top, Upload another, visible buttons, watchdog, filler filter, git repo | QA passed 22 Oct; you tested (confirmed 6 Nov) | ✅ |
 | P3 Real documents | Your own provider key generates both documents | You tested 21 Oct (OpenCode Go) | ✅ |
-| P3.4 Safe recording | Recording survives page switches, partial audio saved, crash recovery, no fake "Thank you" on calls | QA passed 22 Oct | 🟡 |
-| P3.5 Live transcription | Live text while recording, latency switch, Mark moments | QA passed 22 Oct | 🟡 |
-| P3.7 More accurate model | Large-v3 + Turbo per worker and per job, Compare, This machine card, mic picker | QA passed 22 Oct (Compare tested in P7, 23 Oct) | 🟡 |
-| P3.8 Vocabulary, search, clean-up | Vocabulary, quiet speech, search by words and meaning, link import, Clean up, line editing | Built 23–24 Oct | 🟡 |
+| P3.4 Safe recording | Recording survives page switches, partial audio saved, crash recovery, no fake "Thank you" on calls | QA passed 22 Oct; you tested (confirmed 6 Nov) | ✅ |
+| P3.5 Live transcription | Live text while recording, latency switch, Mark moments | QA passed 22 Oct; you tested (confirmed 6 Nov) | ✅ |
+| P3.7 More accurate model | Large-v3 + Turbo per worker and per job, Compare, This machine card, mic picker | QA passed 22 Oct (Compare tested in P7, 23 Oct); you tested (confirmed 6 Nov) | ✅ |
+| P3.8 Vocabulary, search, clean-up | Vocabulary, quiet speech, search by words and meaning, link import, Clean up, line editing | Built 23–24 Oct; you tested (confirmed 6 Nov) | ✅ |
 | P4 Speakers | Speaker labels, voice fingerprints, echo removal | After P8.1 | ⬜ |
 | P5 Meet and Teams | Meeting import with real names, calendars, "Record this call?", action items | After P9 | ⬜ |
 | P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); moved ahead of P8.1 (you, 6 Nov) | 🔵 |
@@ -60,15 +60,15 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Auto language detection | Whisper could translate an English-named opening | Detects first, then fixes the language for every chunk | #2a | Done & tested |
 | Wrong language on a recorded Arabic call | A Sudanese Arabic call came out as Indonesian | Auto picks Arabic or English by voting across windows and both lanes; when unsure it uses your default; **Re-run as Arabic / English** on a finished job | BUG-10 | Done & tested |
 | Upload size | — | Up to 5 GB, so whole meetings and videos work | owner 21 Oct | Done & tested |
-| Call recording | Mic only | Mic + call audio on two channels, labelled You / Others; a muted track shows a flat meter | P1.6, #14, #14a, #19b | Done (live) |
-| Safe recording | Switching pages lost the recording | Recording keeps going and a bar shows on every page; partial audio is saved; crash recovery; confirm before closing the tab | P3.4, #22, #22a | Done (live) |
+| Call recording | Mic only | Mic + call audio on two channels, labelled You / Others; a muted track shows a flat meter | P1.6, #14, #14a, #19b | Done & tested |
+| Safe recording | Switching pages lost the recording | Recording keeps going and a bar shows on every page; partial audio is saved; crash recovery; confirm before closing the tab | P3.4, #22, #22a | Done & tested |
 | Fake filler lines | "Thank you." and subtitle credits appeared in transcripts | Filler filter, English fillers on calls, 20-second rule; `Hidden lines: N (show)` on every transcript brings them back | #20, #21, change 27b | Done (live) |
-| Live transcription | Text only after Stop | Optional live text a few seconds behind; Faster / Balanced / Accurate; ⚑ Mark moments | P3.5, #23, #23a | Done (live) |
-| Model choice | Turbo only | Large-v3 is the default for final transcripts; Turbo for Live; choose per job | P3.7, #24, #26 | Done (live) |
+| Live transcription | Text only after Stop | Optional live text a few seconds behind; Faster / Balanced / Accurate; ⚑ Mark moments | P3.5, #23, #23a | Done & tested |
+| Model choice | Turbo only | Large-v3 is the default for final transcripts; Turbo for Live; choose per job | P3.7, #24, #26 | Done & tested |
 | Compare models | — | Compare a job on Turbo vs Large-v3 and keep the transcript you want | #26, P7 | Done & tested |
-| Mic picker and quiet-mic warning | Quiet-mic problem on the 22 Oct call | Mic picker, quiet-mic warning, "No speech detected on your mic" | #30 | Done (live) |
-| Transcribe from a link | — | Paste a YouTube or audio link, preview, then queue (with safety checks) | P3.8 S4 | Done (live) |
-| Quiet or whispered speech | — | Boost: auto / off / always, shown on the job | P3.8 S2 | Done (live) |
+| Mic picker and quiet-mic warning | Quiet-mic problem on the 22 Oct call | Mic picker, quiet-mic warning, "No speech detected on your mic" | #30 | Done & tested |
+| Transcribe from a link | — | Paste a YouTube or audio link, preview, then queue (with safety checks) | P3.8 S4 | Done & tested |
+| Quiet or whispered speech | — | Boost: auto / off / always, shown on the job | P3.8 S2 | Done & tested |
 | Parakeet v2 on the laptop | English ran on Whisper | English → Parakeet (Home Assistant commands about 0.3 s on the processor); other languages → Large-v3, chunk by chunk | P11 S1a–S5 | Done & tested |
 | Parakeet on the Mac | Parakeet on the laptop only | MLX Parakeet engine in the Mac worker (`make setup-parakeet`); engine built and passed QA; app recognition fix in progress | P11 S1b | In progress |
 | Full card no longer fails a job | Same call failed 3× with "not enough GPU memory" | Frees idle models, then waits and retries for up to about 5 min | BUG-11 (bug batch, 1 Nov) | Done (live) |
@@ -78,11 +78,11 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
 | Timestamps / Full text | Timed lines only | Toggle on the transcript card | #1a | Done & tested |
-| Personal vocabulary | — | Saved names and terms used on every job and in Live; import / export; its own System → Dictionary tab | P3.8 S1, #33, #51 | Done (live) |
-| Edit lines, learn from fixes | — | Pencil on any line; your fixes suggest new terms, never added automatically | P3.8 S6, #39, #40 | Done (live) |
-| Search all transcripts | — | By words, or by meaning (switch is off by default); jump to the moment | P3.8 S3/S7, #35, #41 | Done (live) |
+| Personal vocabulary | — | Saved names and terms used on every job and in Live; import / export; its own System → Dictionary tab | P3.8 S1, #33, #51 | Done & tested |
+| Edit lines, learn from fixes | — | Pencil on any line; your fixes suggest new terms, never added automatically | P3.8 S6, #39, #40 | Done & tested |
+| Search all transcripts | — | By words, or by meaning (switch is off by default); jump to the moment | P3.8 S3/S7, #35, #41 | Done & tested |
 | Search inside History | Separate Search page | One search field inside History | #52b | Done & tested |
-| Clean up transcript | — | Local text model fixes names, terms and punctuation; you can switch between Original and Cleaned | P3.8 S5, #38 | Done (live) |
+| Clean up transcript | — | Local text model fixes names, terms and punctuation; you can switch between Original and Cleaned | P3.8 S5, #38 | Done & tested |
 | Cleaned vs original | One view at a time | Side by side, with each run's model and log, and Show changes | #46 | Done (live) |
 
 ## 3. Documents & exports
@@ -92,7 +92,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Requirements document + English translation | Made outside the app by the skill | Generated from any transcript, as HTML + PDF; any dialect; machine name per document; long translations in parts; prompts editable in the UI | P1, P3, #10b | Done & tested |
 | Document provider | Claude API only | Claude, OpenAI, OpenCode Zen / Go (with its session header) or custom; keys added in the UI; searchable model picker that loads only when opened | #10, #10a, #19c | Done & tested |
 | Meeting type | One document type | Picks a software spec or general meeting notes; documents always in English | #10c, #10d | Done & tested |
-| Documents panel | — | One card per document with Open and PDF; .txt / .srt / .json downloads (separate name for the timestamped .txt) | #13, #6, #19a | Done (live) |
+| Documents panel | — | One card per document with Open and PDF; .txt / .srt / .json downloads (separate name for the timestamped .txt) | #13, #6, #19a | Done & tested |
 | Retention | — | Audio 7 days by default; transcripts and documents Never by default; confirm before deleting | #9b | Done (live) |
 | Documents folder on the Mac | — | Every document is copied to `~/Downloads/whisper-asr/<recording>/`; retention never deletes there | owner 21 Oct | Done (live) |
 | Documents folder on Linux | Silently not saved on the laptop | Same folder, owned by the logged-in user (never root); a failed copy is shown to you | BUG-13 (2 Nov) | Planned |
@@ -101,9 +101,9 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Choose the machine | One Mac worker | Workers list; pick the default and override per job; a missing model shows a banner with a download | P1.5, #11 | Done (live) |
-| Watchdog | — | The worker restarts by itself | owner 21 Oct | Done (live) |
-| This machine card | — | Detects the OS, chip, memory and LM Studio; sets up and starts the worker from the app | #29 | Done (live) |
+| Choose the machine | One Mac worker | Workers list; pick the default and override per job; a missing model shows a banner with a download | P1.5, #11 | Done & tested |
+| Watchdog | — | The worker restarts by itself | owner 21 Oct | Done & tested |
+| This machine card | — | Detects the OS, chip, memory and LM Studio; sets up and starts the worker from the app | #29 | Done & tested |
 | Laptop CUDA worker | A separate homelab project | Built from this repo; Turbo + Large-v3; real VRAM; same screens as the Mac | P7 | Done & tested |
 | App on the laptop | Mac only | Same app on the laptop and the LAN | P7 | Done & tested |
 | Laptop worker dashboard | Full dashboard | Statistics only, worker token required, live speed chart | #53 | Done (live) |
@@ -118,7 +118,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Text model source | — | LM Studio, Ollama, built-in or cloud, with a test; used for clean-up and translate | #37 | Done (live) |
+| Text model source | — | LM Studio, Ollama, built-in or cloud, with a test; used for clean-up and translate | #37 | Done & tested |
 | Built-in model list | Qwen2.5 rows | Worker-computed list: Qwen3.5 2B suggested, 4B/9B, Qwen3.8 distills | #47, #47h | Done (live) |
 | Custom Hugging Face models | — | Add a GGUF by repo id or URL: pinned and verified, with Remove | #49 | Done (live) |
 | LM Studio during clean-up | — | Frees Whisper, loads only if needed, unloads what it loaded | #54 | Done (live) |
@@ -155,8 +155,8 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
 | Design approval before building | — | Every screen change shown current vs new (2× images for your 2560×1440 screen) and approved in decisions.md before it was built | R2, R4 | Done (live) |
-| Buttons and switches | Faint and hard to see | Visible buttons, contrast at least 3:1, clear switches and tabs | #12, #17, #19 | Done (live) |
-| Job page layout | Actions at the bottom; "New" button | Actions on top and sticky; Upload another; View · Transcript · Documents | #15, #16, #18 | Done (live) |
+| Buttons and switches | Faint and hard to see | Visible buttons, contrast at least 3:1, clear switches and tabs | #12, #17, #19 | Done & tested |
+| Job page layout | Actions at the bottom; "New" button | Actions on top and sticky; Upload another; View · Transcript · Documents | #15, #16, #18 | Done & tested |
 | System page | One long page | Six tabs; always opens on This machine; every page opens at the top | #32, #51, 29 Oct | Done & tested |
 | One page per recording | Separate pages | Tabs: Transcript · Compare · Clean up · Summary; one Transcribe button | #52 | Done & tested |
 | Phone and tablet layout | History table wider than the phone screen; clipped cards on tablets | Two-line rows, 44 px targets, tab bar that fits, "No speech" state; proper 768–1180 px tablet layout | #52f, 28 Oct, 2 Nov fixes | Done (live) |
@@ -315,7 +315,7 @@ Score: 66 done · 1 partly · 22 not yet (89 requests)
 
 **For you (the owner):**
 1. P6: test cloud transcription when the screens are built; OK the one ≤ 30 s real call per provider (a few cents) after adding your keys.
-2. Were any of the "Done (live)" features already tested by you? Each one you confirm moves to Done & tested.
+2. Were any of the remaining "Done (live)" features already tested by you? (P1.5, P1.6 and P3.4–P3.8 confirmed tested 6 Nov.)
 3. BUG-11: the laptop will send a fix proposal for your yes before building.
 4. #66: test the proxy screen once the laptop's QA passes.
 
