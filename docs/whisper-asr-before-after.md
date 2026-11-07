@@ -7,8 +7,8 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 ## Now
 
-- **Just finished:** #66 the LM Studio proxy serves as LM Studio — backend and screen built, QA-passed (real LM Studio checked), committed and live on the laptop (7 Nov). Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
-- **Waiting for your test:** the #66 proxy screen (System → Connections → LM Studio proxy); cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); Parakeet English on the Mac; #50 remote worker setup.
+- **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
+- **Waiting for your test:** cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); Parakeet English on the Mac; #50 remote worker setup.
 - **Being built:** nothing on the Mac. On the laptop: the plan for the Arabic dialect Whisper model and a fixed language per Home Assistant listener (your 7 Nov request); the BUG-11 investigation.
 - **Next:** your test of P6 + Mac Parakeet, then one ≤ 30 s real call per provider with your keys. BUG-13 on the laptop. Then P8.1 (Linux first) → live screen updates → P4 → P9 → P5.
 
@@ -16,9 +16,9 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 56 |
+| Done & tested | Live, and your test is recorded | 57 |
 | Done (live) | Live and checked by QA, no owner test recorded | 20 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 7 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 6 |
 | In progress | Being built, designed or investigated now | 1 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 11 |
@@ -148,7 +148,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | LM Studio conversation proxy | — | Proxy on :10320 hands the GPU between speech and chat | P10 MP, #64 | Done & tested |
 | "Model is unloaded." error | Home Assistant's follow-up call failed | Chat model kept 5 s after an answer, plus one retry | BUG-8 | Done & tested |
 | One GPU for the whole voice loop | LM Studio's model was never freed for a transcription | Speech, chat and voice models free the card for each other | DR-3, BUG-7 | Done & tested |
-| Proxy serves as LM Studio | OpenAI-style chat only | LM Studio's own chat, embeddings, stored responses (read + stop; delete blocked) and every read; MCP stripped unless allowed; downloads only with Manage models; the screen lists every route and names each request | #66 (66a–66f, Q1–Q3) | Built – awaiting owner test |
+| Proxy serves as LM Studio | OpenAI-style chat only | LM Studio's own chat, embeddings, stored responses (read + stop; delete blocked) and every read; MCP stripped unless allowed; downloads only with Manage models; the screen lists every route and names each request | #66 (66a–66f, Q1–Q3); you tested 7 Nov | Done & tested |
 
 ## 8. Console UI & settings
 
@@ -317,7 +317,6 @@ Score: 68 done · 0 partly · 21 not yet (89 requests)
 1. P6 + Mac Parakeet: test them (cloud worker, one job, Run on This Mac; an English job on Parakeet). Then add your Groq/OpenAI keys and OK one ≤ 30 s real call per provider (a few cents).
 2. Were any of the remaining "Done (live)" features already tested by you? (P1.5, P1.6 and P3.4–P3.8 confirmed tested 6 Nov.)
 3. BUG-11: the laptop will send a fix proposal for your yes before building.
-4. #66: test the proxy screen (System → Connections → LM Studio proxy: open "Show every route", toggle Manage models, check Recent requests).
 5. Arabic dialect model + fixed language per listener: answer the plan's questions when the laptop sends them.
 
 **Waiting on others:**
