@@ -30,6 +30,7 @@ import { clockOf, errInfo, fmtMs, isIpOrCidr } from "../lib/wyoming";
 import {
   createdText,
   haUrl,
+  liveRouteStatus,
   maskedKey,
   otherAppsUrl,
   patchError,
@@ -126,7 +127,7 @@ function Status({ st, table }: { st: ProxyRouteRow["status"]; table?: boolean })
  * #66b: the `Serves` row — what is forwarded, what needs Manage models, what never passes — and the closed
  * disclosure with every route, grouped as the backend sends them (`routes.table`; the card never hardcodes the surface).
  */
-function Serves({ table, uid }: { table: ProxyRouteRow[] | undefined; uid: string }) {
+function Serves({ table, uid, allowLoad }: { table: ProxyRouteRow[] | undefined; uid: string; allowLoad: boolean }) {
   const groups = routeGroups(table);
   if (!groups) {
     // An older backend (no `routes.table`): the surface it really has, in its own words.
@@ -176,7 +177,7 @@ function Serves({ table, uid }: { table: ProxyRouteRow[] | undefined; uid: strin
                     <tr key={`${r.key ?? r.what}-${i}`} role="row">
                       <td className="w" role="cell">{r.what}</td>
                       <td className="r" role="cell"><span className="m">{r.method}</span><code>{r.path}</code></td>
-                      <td className="s" role="cell"><Status st={r.status} table /></td>
+                      <td className="s" role="cell"><Status st={liveRouteStatus(r.status, allowLoad)} table /></td>
                     </tr>
                   ))}
                 </tbody>
@@ -826,7 +827,7 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
         </dd>
         <dt>GPU</dt>
         <dd><span>Takes turns with the listeners (Smart): loads the model as soon as a transcript is ready, never unloads mid-answer.</span></dd>
-        <Serves table={st.routes?.table} uid={uid} />
+        <Serves table={st.routes?.table} uid={uid} allowLoad={st.allow_load} />
         <dt><label htmlFor={`${uid}-load`}>Manage models</label></dt>
         <dd className="lmp-sw">
           <span className="sw2">

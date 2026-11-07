@@ -13,6 +13,7 @@ import { LmProxyCard } from "../components/LmProxy";
 import {
   createdText,
   haUrl,
+  liveRouteStatus,
   maskedKey,
   otherAppsUrl,
   patchError,
@@ -494,6 +495,43 @@ describe("#66 card: the proxy serves as LM Studio", () => {
     expect(screen.getByText("The caller's key is never sent to LM Studio and the query string is dropped.")).toBeInTheDocument();
   });
 
+  it("bug 7 Nov: the Load / Unload / Download rows follow Manage models (Needs switch ↔ Forwarded)", async () => {
+    let saved = withTable({ allow_load: false });
+    mockApi({
+      "GET /api/lm-proxy": () => json(saved),
+      "PATCH /api/lm-proxy": (b) => json((saved = withTable({ ...saved, ...b }))),
+    });
+    render(<LmProxyCard />);
+    fireEvent.click(await screen.findByText("Show every route (19)"));
+    const rt = screen.getByRole("table", { name: "What the proxy forwards to LM Studio" });
+    const managed = () =>
+      ["Load a model", "Unload a model", "Download a model"].map((w) => within(rt).getByText(w).closest("tr")!.querySelector("td.s")!.textContent);
+    expect(managed()).toEqual(["Needs switch", "Needs switch", "Needs switch"]);
+
+    const load = screen.getByRole("checkbox", { name: "Manage models" });
+    fireEvent.click(load);
+    await waitFor(() => expect(writes().at(-1)?.body).toEqual({ allow_load: true }));
+    await waitFor(() => expect(load).toBeChecked());
+    expect(managed()).toEqual(["Forwarded", "Forwarded", "Forwarded"]);
+    expect(within(rt).getByText("Load a model").closest("tr")!.querySelector(".lmp-st")).toHaveClass("fw");
+    expect(within(rt).queryByText("Needs switch")).toBeNull();
+    // "Never" rows never follow the switch; the summary line describes the switch, not its state (spec: States)
+    expect(within(within(rt).getByText("Delete a stored response").closest("tr")!).getByText("Never")).toBeInTheDocument();
+    expect(card().querySelectorAll(".lmp-ln")[1].querySelector(".lmp-st")!.textContent).toBe("With Manage models");
+
+    await waitFor(() => expect(load).toBeEnabled());
+    fireEvent.click(load);
+    await waitFor(() => expect(writes().at(-1)?.body).toEqual({ allow_load: false }));
+    await waitFor(() => expect(managed()).toEqual(["Needs switch", "Needs switch", "Needs switch"]));
+  });
+
+  it("bug 7 Nov: liveRouteStatus maps only `switch`, and only while allow_load is on", () => {
+    expect(liveRouteStatus("switch", true)).toBe("forwarded");
+    expect(liveRouteStatus("switch", false)).toBe("switch");
+    expect(liveRouteStatus("never", true)).toBe("never");
+    expect(liveRouteStatus("forwarded", false)).toBe("forwarded");
+  });
+
   it("66b: the disclosure is closed at first, reached by Tab, and opens and closes on its own", async () => {
     // A native <details>/<summary>: the browser opens it on Enter and Space. jsdom doesn't simulate those keys on a
     // summary, so this pins Tab reach + activation; tools/p66-built.cjs presses the real keys in Chromium.
@@ -610,5 +648,43 @@ describe("#66 at 390 px: nothing scrolls the page sideways", () => {
   it("the disclosure is a 44 px target on a phone and 32 px on a desktop", () => {
     expect(phone).toMatch(/\.ha \.lmp-det>summary\{[^}]*min-height:32px/);
     expect(phone).toMatch(/\.ha \.lmp-det>summary\{min-height:44px\}/);
+  });
+});
+
+describe("bug 7 Nov: the switches take a click or tap anywhere on the visible track (iPad Safari)", () => {
+  // WebKit lays out an absolutely positioned checkbox like a replaced element: with `inset: 0` alone it stayed at its
+  // own 12x12 size in the top-left corner of the 44x30 `.sw2`, so `elementFromPoint` at the track's centre was the
+  // span and a click there did nothing (tools/lmp-switch-click.cjs measured it in Playwright WebKit). jsdom has no
+  // layout, so the rule and the markup it relies on are pinned here; the script clicks the real switch.
+  const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+  const rule = (sel: string) => {
+    const m = css.match(new RegExp(`(?:^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`));
+    return m ? m[1] : "";
+  };
+
+  it("the hidden input fills the whole hit area by an explicit size, not by inset alone", () => {
+    const input = rule(".sw2 input");
+    expect(input).toMatch(/position: absolute/);
+    expect(input).toMatch(/inset: 0/);
+    expect(input).toMatch(/width: 100%/);
+    expect(input).toMatch(/height: 100%/);
+    expect(input).toMatch(/(?:^|[ ;])appearance: none/);
+    expect(input).toMatch(/opacity: 0/);
+    expect(rule(".sw2")).toMatch(/position: relative/);
+    // the drawn track never takes the click itself
+    expect(rule(".sw2 i")).toMatch(/pointer-events: none/);
+  });
+
+  it("every switch on the card is the input first, then the drawn track, inside one .sw2", async () => {
+    mockApi({ "GET /api/lm-proxy": () => json(withTable({})) });
+    const { container } = render(<LmProxyCard />);
+    await screen.findByRole("checkbox", { name: "Manage models" });
+    const boxes = [...container.querySelectorAll<HTMLInputElement>("#ha-proxy input[type=checkbox]")];
+    expect(boxes.map((b) => b.getAttribute("aria-label") ?? b.labels?.[0]?.textContent)).toEqual(["LM Studio proxy on", "Manage models", "MCP servers"]);
+    for (const b of boxes) {
+      expect(b.parentElement).toHaveClass("sw2");
+      expect(b.nextElementSibling?.tagName).toBe("I");
+      expect(b.parentElement!.children).toHaveLength(2);
+    }
   });
 });

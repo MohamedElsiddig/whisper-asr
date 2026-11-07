@@ -147,6 +147,14 @@ export const ROUTE_STATUS: Record<ProxyRouteRow["status"], { cls: "fw" | "mg" | 
   never: { cls: "nv", line: "Never", table: "Never" },
 };
 
+/**
+ * Bug (7 Nov): the table's status of one route *now*. The backend's `switch` says the route depends on Manage models;
+ * the row follows the saved switch (`allow_load`): Forwarded while it is on, Needs switch while it is off.
+ */
+export function liveRouteStatus(status: ProxyRouteRow["status"], allowLoad: boolean): ProxyRouteRow["status"] {
+  return status === "switch" && allowLoad ? "forwarded" : status;
+}
+
 /** #66b: the small line next to each group's name (a group the card doesn't know has none). */
 const GROUP_HINTS: Record<string, string> = {
   "Chat and text": "they load a model, so they take turns with the listeners on the GPU",
