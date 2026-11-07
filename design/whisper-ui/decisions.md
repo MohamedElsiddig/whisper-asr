@@ -935,3 +935,30 @@ failed/queued states are [sample]).
 recommendations: 67e = **A**; prices shown **per hour of audio**; 67d3 **keeps the `Open Workers` link** on key and
 credit errors; the default name is the **service only** (`Groq`, `OpenAI`), with the model shown under it. The owner
 can change any of these when testing.
+
+## #68 — Arabic dialect Whisper model + a fixed language per listener — owner decisions 7 Nov
+Owner, 7 Nov: *"I want this for Arabic"* (`oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2`, Apache-2.0, Turbo fine-tune on 13 dialects incl. Sudanese, ≤30 s clips, no timestamps) and *"whisper large in Arabic should be expecting Arabic only"*. Architect plan (read-only): the fixed language per STT listener is already built (the listener's en/ar always wins over Home Assistant's hint); remaining work hardens it (no `auto` on STT listeners, an Arabic-only backstop on the worker, the hint logged). Owner answers:
+- **Where used:** Home Assistant first, then compare — Assist AR gets it now; console jobs / Live / dictation only after the owner compares it with Large-v3 on real recordings (Compare models).
+- **Existing Assist AR (10302): switch it automatically** to the new model (owner chose this over the recommended manual switch).
+- **Original 3.2 GB fp32 download: delete** after a successful CTranslate2 float16 conversion.
+- **S1 test download: yes** — QA downloads it into a scratch volume, converts in Docker, compares with Large-v3 and Turbo on short Arabic clips from ~/Downloads (incl. the Sudanese call); owner says go/no-go before S2.
+- Still open: stored `auto` listener (recommend map to its model's language and log; expected none); Dictionary prompt on/off for this model (after S1). Mockup #68 (Models row states, listener engine card) needed before S5.
+- **S1 spike result (QA, 7 Nov): GO by the owner.** On 8 × 30 s clips from a real Sudanese/Levantine recording the dialect model kept dialect words and produced full text on every clip; Large-v3 dropped words or normalised to MSA, Turbo looped. ~2.4 GB VRAM (Turbo-sized), ~1.1–1.3 s per 30 s clip, model.bin 1.62 GB (sha256 4aca0f89…efd08). Conversion needs a `dtype`→`torch_dtype` shim (ctranslate2 4.8.2 vs transformers 4.52.4) and a tokenizer_config patch (5.x `extra_special_tokens` list, `backend`), plus preprocessor_config.json written from processor_config.json (128 mels).
+- **Dictionary prompt for this model: off** (owner, 7 Nov). Large-v3 / Turbo keep using the vocabulary as today.
+
+### #68 UI — mockups 7 Nov — **owner approved all, 7 Nov**
+Spec `mockups/p68-arabic-dialect.md`, prototype `changes/68-arabic-dialect.js`, captures `review-out/p68-arabic-dialect/`
+(`tools/run.sh p68-review.cjs`; read-only on :8010, listener addresses, Last requests, download figures and errors are [sample]).
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 68a1 | System → Models: a row `whisper-large-v3-turbo-ar` · Turbo · Arabic dialects · `Arabic only` chip, 1.6 GB, "spoken dialects · ~25× realtime" + "3.2 GB download · 1.6 GB on disk", About line (13 dialects incl. Sudanese · no word list · Apache-2.0), Download; after Large-v3; not in Final/Live radios + one note "Home Assistant's Arabic listeners only for now". | S | **yes** (7 Nov) | |
+| 68a2 | Row states: downloading "1 of 2"; **converting "2 of 2" (processor, about a minute, striped bar, Cancel keeps the download)**; ready + `Assist AR` tag + Remove from disk; in VRAM + Unload; download failed + Retry download; conversion failed + **Retry conversion** (download kept); checksum mismatch (deleted, nothing installed) + Retry download. | M | **yes** (7 Nov) | |
+| 68b1 | Listener form: 4th engine card `Whisper Turbo · Arabic dialects [Arabic only]` "spoken dialects incl. Sudanese · GPU · no word list"; Large-v3 reworded "most accurate · any language · GPU"; Dictionary box disabled with the reason (stored value untouched). | S | **yes** (7 Nov) | |
+| 68b2 | English listener: the card disabled "Arabic only: set the language to Arabic" (mirror of Parakeet). | S | **yes** (7 Nov) | |
+| 68b3 | Assist AR switched automatically (**A chosen**) — **A** one-time blue note "Assist AR now uses … To go back, Edit → Whisper Large-v3" · Got it (recommended) / B quiet "switched from Large-v3 on 7 Nov" line. | S | **yes** (7 Nov) | |
+| 68b4 | Model not downloaded (**A chosen**) — **A** switched now, Large-v3 answers until it's downloaded, amber strip + Download (recommended) / B stays on Large-v3, switches by itself after the download. | S | **yes** (7 Nov) | |
+| 68b5 | Form, card picked but not downloaded: amber card text, "Nothing downloads by itself. You can save now…" + Download in Models; savable. | S | **yes** (7 Nov) | |
+| 68c | (optional) Last requests: "Home Assistant asked for English · answered in Arabic" under Answered, only when the hint differs; neutral. | S | **yes** (7 Nov) | |
+
+**Owner, 7 Nov — the rest, all recommendations:** nothing downloads by itself (Download only on a click); picking Arabic on a new listener selects Turbo · Arabic dialects; Cancel during converting keeps the 3.2 GB download (a retry only converts); the 68c hint line shows only when Home Assistant's language differs; the Dictionary box is shown disabled with its reason (no word list on this model). 68b4 = A supersedes the earlier "switch once the model is present" build: Assist AR switches now and Large-v3 answers (tagged `fallback · not downloaded`) until the download finishes.

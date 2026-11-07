@@ -23,6 +23,21 @@
 > **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
+## Mac task (7 Nov) — Arabic dialect Whisper Turbo (#68) is CUDA-only; nothing to change in `worker.py`
+
+- The model `oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2` (app key `turbo-ar`, worker id `large-v3-turbo-ar`) is served
+  by the **CUDA worker only** (S2 in `worker/cuda`: it downloads, verifies and converts the checkpoint itself). **`worker/worker.py`
+  is unchanged and stays unchanged**; the Mac never lists the row, so `models.supports()` is false for every native worker.
+- The app hides `turbo-ar` on native workers (no row, no download, no listener choice) and a listener that points at a worker
+  without it answers `engine_unavailable`; it never runs another model. **Mac listeners keep Large-v3**: the one-time
+  Assist AR switch only runs when a probe lists the model as present on the worker that listener uses.
+- Behaviour you will meet in the shared code: speech-to-text listeners have no `auto` any more (a stored one is rewritten to
+  its model's language at start-up), `models.check_model(..., listener=True)` is the only door to `turbo-ar` for now, the
+  Dictionary prompt is never sent to it, and `recent[]` carries `language_hint` / `language_mismatch`. The new preset
+  `assist_ar` defaults to `turbo-ar`: on a Mac, edit it to Large-v3 after creating it (web S5 should hide it there).
+- Contract: `docs/API-CONTRACT.md` "Arabic-dialect Whisper Turbo and fixed listener languages (#68)". Status: S2 (worker) and S3
+  (app) are built and tested, **not committed or deployed**; web (S5) and the owner's comparison come next.
+
 ## Laptop results
 
 ### L13 — built-in text model on a llama-server child, worker image 7.25 → 5.49 GB — COMMITTED (LAPTOP-B, 2 Nov)
@@ -226,7 +241,7 @@ leftovers (L11, L13, banner, GTK css).
   idle rule; never mid-answer) — in the bug batch, **no mockup** (owner skipped it; frontend builds it directly, owner checks it live) · Q6 A (keep 5 s grace + one automatic retry on "Model is unloaded.") · Q7 A (QA may
   load qwen3.8-4b in the owner's LM Studio for the BUG-11 repro, then unload it).
 
-### BUG-13 — Linux: documents are not saved to `~/Downloads/whisper-asr` (owner, 2 Nov) — OPEN, for LAPTOP-B
+### BUG-13 — Linux: documents are not saved to `~/Downloads/whisper-asr` (owner, 2 Nov) — CODE DONE 7 Nov (uncommitted, not deployed; see "BUG-13 fix" below)
 On the Mac every generated document lands in `~/Downloads/whisper-asr/<recording>_<id>/` (e.g. `Conversation-…-EN.html`
 + `.pdf`, `…-System-Requirements.html` + `.pdf`). **The owner wants the laptop to do the same.** The code is the same on
 both machines: `docker-compose.yml` mounts `${HOME}/Downloads/whisper-asr:/output` (`OUTPUT_DIR`, `HOST_OUTPUT_DIR`),
@@ -252,6 +267,15 @@ Then fix:
 Then: QA with one real document, which must appear in `~/Downloads/whisper-asr/<folder>/` on the laptop; code-reviewer;
 redeploy; the owner checks.
 
+**BUG-13 fix (7 Nov, backend-dev, uncommitted):** on this laptop the folder was already user-owned (uid 1000 = app uid), no
+`could not copy` in the log, so the root-owned-folder case could not be reproduced here; fix is preventive + visible.
+`scripts/output-owner.sh` (`init`: folder as the user, `APP_UID`/`APP_GID` into `.env` on Linux only, never overwritten, Mac
+untouched; `fix [DIR]`: one-time `chown -R` in a Docker container over that folder only, `make fix-output-owner`);
+`app/Dockerfile` ARG `APP_UID`/`APP_GID` (compose build args, default 1000); `docs_gen/service.py` adds `copy_error` to a
+file whose copy failed; Documents panel shows "Not saved to your Downloads folder. Reason: …". Tests: app/tests/test_documents.py,
+scripts/test_output_owner.sh (in `make helper-test`), web/src/test/docs.test.tsx. Owner: run `make fix-output-owner` once
+only if the folder holds root-owned files, then rebuild the app (`make up`) so the image picks up APP_UID.
+
 ### BUG-12 — Linux console offers "This Mac (same machine)" (owner screenshot, 31 Oct) — **FIXED 1 Nov (bug batch)**
 GPU sharing → "Share memory with" lists **"This Mac (same machine)"** on the Linux laptop. The app always creates the
 builtin native worker named "This Mac" (`workers.BUILTIN_NAME`), even on Linux, where it is offline (`device: null`);
@@ -274,6 +298,9 @@ as "ask/fall back to the user's usual language" (`ar` here); remember the per-us
 detected language + "Re-run as Arabic" on the job page so no re-upload is needed.
 
 ### BUG-11 — the same call failed 3× first: "not enough GPU memory … need 3844 MB, 3689 MB free" (31 Oct) — OPEN
+
+**LAPTOP-B findings, 7 Nov (architect, read-only on the live laptop):** no untracked `llama-server` now (host and worker `/proc`; worker is PID 1 with no tini, so a container restart kills every child). The in-container `nvidia-smi` free figure equals the host's — the desktop's memory IS counted (today ~49 MiB; ~298 MiB driver-reserved); the app already plans on `health(fresh=True)` with a 600 MB margin, so the 155 MB miss was ~4.2 GB held by an untracked text child, not a stale figure. Leak paths still open: **L1** `LlamaServer._kill_group` drops a child still alive 5 s after SIGKILL; **L2** `TextRuntime.unload` clears `_model` before `stop()` and swallows its error; **L3** nothing reclaims an untracked text child (`orphan_pids` matches only the TTS port 10480, the text child is on 10481; the next text load then fails on the busy port); the shutdown hook stops only the TTS child. Wyoming commands and Live don't retry after a 507.
+**Owner, 7 Nov — fix approved (all recommendations):** (1) text-child orphan sweep — `TextRuntime.orphan_pids/kill_orphans` on the text port, `/health` `text_model.orphans`, SIGKILL before a load that needs room and on `/text/unload`, close L1/L2, shutdown hook stops the text child; (2) no planning change — tests pin `fresh=True` + the margin, `/health` adds `vram_foreign_mb` and `vram_reserved_mb`; (3) a 507 retry-once with `short_by` for jobs, Wyoming commands and Live (never a protected model; capped under the utterance timeout). Build order: (1) textruntime/llamaserver now; (1) server.py wiring + (2) after the #68 commit; (3) last (gpu_share/runner/utterance/live overlap #68).
 Three attempts at 09:52–09:54Z failed with that error before the 4th ran; 155 MB short. GPU sharing should have freed
 a resident model (or Whisper turbo / an LM Studio model on `may_unload`) instead of failing. Check the event log for that
 window, `prepare_speech`'s margin, and what held the card (likely an LM Studio model or the TTS child). MI S2 already
@@ -3013,6 +3040,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
+**Tracker link from the laptop (LAPTOP-B, 7 Nov):** the laptop account can't open the Mac's link QQHoo5ASMQdKKPC17HzDy3, so at the owner's request the same `docs/whisper-asr-before-after.html` is also published from the laptop at https://claude.ai/artifact/KjCBbZDK5Njyo5wEFK9B7w. LAPTOP-B republishes this one after every tracker change; the Mac keeps republishing its own. Both are built from the same .md, so they match after each pull.
 **For LAPTOP-B — ONE tracker page replaces the checklist (owner, 6 Nov, later; supersedes the earlier split):**
 - **There is now a single tracker for the owner:** `docs/whisper-asr-before-after.md` → `.html`, published at the ONE fixed
   link https://claude.ai/artifact/QQHoo5ASMQdKKPC17HzDy3. Use the `before-after-table` skill, which is installed globally on
