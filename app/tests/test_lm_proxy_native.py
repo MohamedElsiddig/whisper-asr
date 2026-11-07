@@ -321,7 +321,8 @@ async def test_download_is_refused_with_the_switch_off_and_forwarded_with_it_on(
         r = await c.post("/api/v1/models/download", headers=AUTH, json=body)
     assert r.status_code == 200 and r.json()["job_id"] == "job_1" and studio.requests[0]["body"] == body
     assert worker.health_calls == 0 and worker.unloads == [] and studio.log == []     # disk only: no handover
-    assert [e["route"] for e in proxy.recent()] == ["download", "blocked"]    # newest first; the refusal is `load_disabled`
+    assert [e["route"] for e in proxy.recent()] == ["download", "download"]   # the refusal keeps the route key
+    assert proxy.recent()[1]["outcome"] == "load_disabled" and proxy.recent()[1]["status"] == 404
 
 
 def test_route_table_shape():
@@ -337,6 +338,8 @@ def test_route_table_shape():
     assert keys <= {rt.key for rt in ROUTES} | {"native_read", "response_delete"}
     assert {rt.key for rt in ROUTES} - keys <= {"model", "v0_models", "v0_model", "v1_models", "download_status"}
     assert {r["key"] for r in rows if r["status"] == "switch"} == {"load", "unload", "download"}
+    assert next(r for r in rows if r["key"] == "native_read")["path"] == \
+        "/api/v0/… · /api/v1/… (models, download progress, and reads LM Studio adds later)"
     assert {r["what"] for r in rows if r["status"] == "never"} == {
         "Delete a stored response", "Any delete", "LM Studio settings and any other change"}
 
@@ -566,3 +569,16 @@ async def test_a_trailing_slash_on_a_native_read_is_still_a_read():
         r = await c.get("/api/v1/models/", headers=AUTH)
     assert r.status_code == 200 and fake.requests[0]["path"] == "/api/v1/models/"
     assert proxy.recent()[0]["route"] == "native_read"
+
+
+async def test_a_refused_load_unload_and_download_are_named_in_the_ring_with_load_disabled():
+    fake = FakeLmStudio()
+    proxy, _ = make_proxy(fake)
+    async with asgi_client(proxy) as c:
+        for path in ("load", "unload", "download"):
+            assert (await c.post(f"/api/v1/models/{path}", headers=AUTH, json={})).status_code == 404
+        await c.post("/api/v1/settings", headers=AUTH, json={})               # another refusal stays `blocked`
+    ring = proxy.recent()
+    assert [e["route"] for e in ring] == ["blocked", "download", "unload", "load"]
+    assert [e["outcome"] for e in ring] == ["blocked", "load_disabled", "load_disabled", "load_disabled"]
+    assert proxy.counters["blocked"] == 4 and fake.requests == []

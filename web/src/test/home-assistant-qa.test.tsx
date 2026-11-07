@@ -397,7 +397,7 @@ describe("QA · proxy card (#64, built)", () => {
   it("the whole card only reads GET /api/lm-proxy for the proxy and writes nothing on its own", async () => {
     mockApi({ "GET /api/wyoming": () => json(overview()), "GET /api/tts/models": noVoices });
     render(<HomeAssistantCard />);
-    expect(await screen.findByText("Conversation proxy (LM Studio)")).toBeInTheDocument();
+    expect(await screen.findByText("LM Studio proxy")).toBeInTheDocument();
     await waitFor(() => expect(calls.some((c) => c.url === "/api/lm-proxy")).toBe(true));
     expect(calls.filter((c) => /lm-proxy/.test(c.url)).every((c) => c.method === "GET" && c.url === "/api/lm-proxy")).toBe(true);
     expect(writes()).toEqual([]);

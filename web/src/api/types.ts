@@ -1652,6 +1652,15 @@ export interface ProxyRecent {
   bytes_out: number;
   mcp_removed: number;
 }
+/** #66b: one row of `routes.table`, in display order. `key` is the Recent requests route key (null for a row that is no route). */
+export interface ProxyRouteRow {
+  group: string;
+  key: string | null;
+  what: string;
+  method: string;
+  path: string;
+  status: "forwarded" | "switch" | "never";
+}
 export interface ProxyState {
   enabled: boolean;
   state: "off" | "listening" | "error";
@@ -1668,7 +1677,8 @@ export interface ProxyState {
   allow: string[];
   allow_any: boolean;
   key: { set: boolean; hint: string | null; created_at: string | null };
-  routes: { always: string[]; switch_load: string[]; blocked: string[] };
+  /** #66b: `table` is the grouped route list for the card (19 rows); an older backend has no `table`. */
+  routes: { always: string[]; switch_load: string[]; blocked: string[]; table?: ProxyRouteRow[] };
   limits: { max_concurrent: number; max_body_mb: number; first_byte_sec: number; idle_sec: number; max_sec: number; write_stall_sec: number; body_sec: number };
   counters: { requests: number; denied: number; unauthorized: number; blocked: number; busy: number; mcp_removed: number; upstream_errors: number };
   warnings: ProxyWarning[];

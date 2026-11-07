@@ -1,9 +1,9 @@
 /**
- * #56n / #56n3 / #64a–h (approved 2026-10-29/30): pure helpers for the LM Studio conversation proxy card
+ * #56n / #56n3 / #64a–h (approved 2026-10-29/30) + #66 (approved 2026-10-31): pure helpers for the LM Studio proxy card
  * (System → Connections). Every sentence the card shows for a backend state lives here so it can be unit-tested.
  * Contract: docs/API-CONTRACT.md "LM Studio conversation proxy".
  */
-import type { ProxyReason, ProxyRecent, ProxyState, ProxyTest } from "../api/types";
+import type { ProxyReason, ProxyRecent, ProxyRouteRow, ProxyState, ProxyTest } from "../api/types";
 
 /** The card's header pill. */
 export function proxyPill(s: Pick<ProxyState, "enabled" | "state" | "port">): { tone: "ok" | "bad" | "neutral"; text: string } {
@@ -77,6 +77,17 @@ const ROUTE_WORDS: Record<string, string> = {
   load: "Load model",
   unload: "Unload model",
   blocked: "Not passed through",
+  // #66f: the routes the proxy serves as LM Studio
+  native_chat: "LM Studio chat",
+  v0_chat: "Chat (v0)",
+  v0_completions: "Completions (v0)",
+  embeddings: "Embeddings",
+  v0_embeddings: "Embeddings (v0)",
+  response_get: "Read response",
+  response_cancel: "Stop response",
+  response_delete: "Delete response",
+  download: "Download model",
+  native_read: "Model info",
 };
 export const routeLabel = (route: string) => ROUTE_WORDS[route] ?? "Other";
 
@@ -91,7 +102,7 @@ export function proxyOutcome(r: Pick<ProxyRecent, "outcome" | "stream" | "status
     case "blocked":
       return { ok: false, text: "Refused · not passed through" };
     case "load_disabled":
-      return { ok: false, text: "Refused · Load and unload is off" };
+      return { ok: false, text: "Refused · Manage models is off" }; // #66f: load, unload or download (ring route = the real key, outcome `load_disabled`)
     case "method_not_allowed":
       return { ok: false, text: "Refused · wrong method" };
     case "busy":
@@ -128,6 +139,41 @@ export function proxyOutcome(r: Pick<ProxyRecent, "outcome" | "stream" | "status
   }
 }
 const fmtLimit = (sec: number) => (sec % 60 === 0 ? `${sec / 60} min` : `${sec} s`);
+
+/** #66b: a route-table status, in words (the table's column is narrow, so the switch reads "Needs switch"). */
+export const ROUTE_STATUS: Record<ProxyRouteRow["status"], { cls: "fw" | "mg" | "nv"; line: string; table: string }> = {
+  forwarded: { cls: "fw", line: "Forwarded", table: "Forwarded" },
+  switch: { cls: "mg", line: "With Manage models", table: "Needs switch" },
+  never: { cls: "nv", line: "Never", table: "Never" },
+};
+
+/** #66b: the small line next to each group's name (a group the card doesn't know has none). */
+const GROUP_HINTS: Record<string, string> = {
+  "Chat and text": "they load a model, so they take turns with the listeners on the GPU",
+  "Stored responses": "answers LM Studio keeps",
+  "Looking things up": "reads change nothing",
+  "Managing models": "only while Manage models is on",
+};
+
+/**
+ * #66b: `routes.table` grouped for the disclosure, in the backend's order (a group is opened by its first row, so
+ * the card never reorders the surface). Rows with an unknown status are dropped; null when there is no table (an
+ * older backend — the card then shows the old "Passed through" lines).
+ */
+export function routeGroups(table: ProxyRouteRow[] | null | undefined): { name: string; hint: string | null; rows: ProxyRouteRow[] }[] | null {
+  if (!Array.isArray(table) || !table.length) return null;
+  const out: { name: string; hint: string | null; rows: ProxyRouteRow[] }[] = [];
+  for (const r of table) {
+    if (!r || !Object.hasOwn(ROUTE_STATUS, r.status)) continue; // own keys only: "toString" is no status
+    let g = out.find((x) => x.name === r.group);
+    if (!g) out.push((g = { name: r.group, hint: GROUP_HINTS[r.group] ?? null, rows: [] }));
+    g.rows.push(r);
+  }
+  return out.length ? out : null;
+}
+
+/** #66f: the address for other LM Studio / OpenAI clients — the Home Assistant URL without its `/v1`. */
+export const otherAppsUrl = (url: string | null) => (url ? url.replace(/\/v1\/?$/, "") : null);
 
 /** 56n3 / 64g: the token line next to LM Studio. */
 export function tokenText(u: ProxyState["upstream"], lastAuth: ProxyTest["auth"] | undefined): string {

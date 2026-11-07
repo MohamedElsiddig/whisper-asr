@@ -67,8 +67,9 @@ def test_delete_of_a_stored_response_is_named_in_the_ring():
 
 def test_load_unload_and_download_follow_the_switch():
     for path in ("/api/v1/models/load", "/api/v1/models/unload", "/api/v1/models/download"):
-        assert classify("POST", path) == Blocked(404, "load_disabled")
-        assert classify("GET", path) == Blocked(404, "load_disabled")
+        key = path.rsplit("/", 1)[1]                      # the ring names the refused route: load | unload | download
+        assert classify("POST", path) == Blocked(404, "load_disabled", key=key)
+        assert classify("GET", path) == Blocked(404, "load_disabled", key=key)
         assert classify("POST", path, allow_load=True).kind == "load"
         assert classify("GET", path, allow_load=True) == Blocked(405, "method_not_allowed", "POST")
 

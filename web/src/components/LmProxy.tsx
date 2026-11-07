@@ -1,6 +1,9 @@
 /**
- * #56n + #56n3 + #64a–h (approved 2026-10-29/30): System → Connections → **Conversation proxy (LM Studio)**.
- * Home Assistant's Local LLMs talk to LM Studio through this app (`:10320`), so speech and chat take turns on the GPU.
+ * #56n + #56n3 + #64a–h (approved 2026-10-29/30) + #66 (approved 2026-10-31): System → Connections → **LM Studio proxy**.
+ * Home Assistant's Local LLMs and other LM Studio / OpenAI clients talk to LM Studio through this app (`:10320`), so
+ * speech and chat take turns on the GPU. #66: the proxy serves as LM Studio — the `Serves` row (66b) is three plain
+ * lines plus the grouped route list from `GET /api/lm-proxy` `routes.table` (an older backend without it gets the old
+ * "Passed through" lines), the switch is "Manage models" (66c), and the footer has an "Other apps" address (66f).
  *
  *   64a the port is fixed (no Edit)            64e Recent requests (no text kept)
  *   64b a not-listening strip per reason       64f refused callers as counts
@@ -20,7 +23,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { ProxyState, ProxyTest } from "../api/types";
+import type { ProxyRouteRow, ProxyState, ProxyTest } from "../api/types";
 import { CopyButton } from "./ExportBar";
 import { I } from "./WyomingForm";
 import { clockOf, errInfo, fmtMs, isIpOrCidr } from "../lib/wyoming";
@@ -28,13 +31,16 @@ import {
   createdText,
   haUrl,
   maskedKey,
+  otherAppsUrl,
   patchError,
   proxyLocalOnly,
   proxyOutcome,
   proxyPill,
   reasonStrip,
   refusedCounts,
+  routeGroups,
   routeLabel,
+  ROUTE_STATUS,
   shortKey,
   testLine,
   tokenText,
@@ -101,6 +107,88 @@ function AnyConfirm({ id, busy, onCancel, onYes }: { id: string; busy?: boolean;
 }
 
 const later = (f: () => void) => setTimeout(f, 0);
+
+/** #66b: the "needs the switch" icon (a small toggle), next to the tick and the cross. */
+const SWITCH_ICON = (
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+    <rect x="1.5" y="4.5" width="13" height="7" rx="3.5" />
+    <circle cx="11" cy="8" r="2" fill="currentColor" />
+  </svg>
+);
+const statusIcon = (st: ProxyRouteRow["status"]) => (st === "forwarded" ? I.tick : st === "switch" ? SWITCH_ICON : I.x);
+/** #66b: a status is always an icon and a word, never colour alone. */
+function Status({ st, table }: { st: ProxyRouteRow["status"]; table?: boolean }) {
+  const w = ROUTE_STATUS[st];
+  return <span className={`lmp-st ${w.cls}`}>{statusIcon(st)}{table ? w.table : w.line}</span>;
+}
+
+/**
+ * #66b: the `Serves` row — what is forwarded, what needs Manage models, what never passes — and the closed
+ * disclosure with every route, grouped as the backend sends them (`routes.table`; the card never hardcodes the surface).
+ */
+function Serves({ table, uid }: { table: ProxyRouteRow[] | undefined; uid: string }) {
+  const groups = routeGroups(table);
+  if (!groups) {
+    // An older backend (no `routes.table`): the surface it really has, in its own words.
+    return (
+      <>
+        <dt>Passed through</dt>
+        <dd className="block">
+          <span>OpenAI 'Conversations' (<code>/v1/chat/completions</code>) · OpenAI 'Responses' (<code>/v1/responses</code>) · Anthropic 'Messages' (<code>/v1/messages</code>)</span>
+          <span className="lmp-also">Plus the model list (<code>/v1/models</code>), <code>/v1/completions</code> and LM Studio's read-only model info.</span>
+          <div className="sub" style={{ marginTop: 3 }}>Download, delete and settings are never passed through, and neither is LM Studio's own chat (<code>/api/v1/chat</code>).</div>
+        </dd>
+      </>
+    );
+  }
+  const n = groups.reduce((a, g) => a + g.rows.length, 0);
+  return (
+    <>
+      <dt className="lmp-top">Serves</dt>
+      <dd className="block lmp-serves">
+        <div className="lmp-ln">
+          <Status st="forwarded" />
+          <span>Everything LM Studio answers — OpenAI-compatible (<code>/v1/…</code>), Anthropic Messages and LM Studio's own API (<code>/api/v1/chat</code>, <code>/api/v0/…</code>), including any read.</span>
+        </div>
+        <div className="lmp-ln">
+          <Status st="switch" />
+          <span>Loading, unloading and downloading models — only while <b>Manage models</b> is on.</span>
+        </div>
+        <div className="lmp-ln">
+          <Status st="never" />
+          <span>Deleting anything, stored responses too, and changing LM Studio's settings.</span>
+        </div>
+        <details className="lmp-det">
+          <summary>{I.chev}Show every route ({n})</summary>
+          <div className="lmp-tw">
+            {/* S3: explicit roles, because the phone layout restyles rows as grids (display:block drops native table semantics) */}
+            <table className="lmp-rt" role="table" aria-describedby={`${uid}-rtf`}>
+              <caption className="sr">What the proxy forwards to LM Studio</caption>
+              <thead role="rowgroup">
+                <tr role="row"><th scope="col" role="columnheader">What</th><th scope="col" role="columnheader">Route</th><th scope="col" role="columnheader">Passed to LM Studio</th></tr>
+              </thead>
+              {groups.map((g) => (
+                <tbody key={g.name} role="rowgroup">
+                  <tr className="g" role="row">
+                    <th colSpan={3} scope="rowgroup" role="rowheader">{g.name}{g.hint && <small>{g.hint}</small>}</th>
+                  </tr>
+                  {g.rows.map((r, i) => (
+                    <tr key={`${r.key ?? r.what}-${i}`} role="row">
+                      <td className="w" role="cell">{r.what}</td>
+                      <td className="r" role="cell"><span className="m">{r.method}</span><code>{r.path}</code></td>
+                      <td className="s" role="cell"><Status st={r.status} table /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              ))}
+            </table>
+            <div className="lmp-rtf" id={`${uid}-rtf`}>The caller's key is never sent to LM Studio and the query string is dropped.</div>
+          </div>
+        </details>
+      </dd>
+    </>
+  );
+}
 
 export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onNetwork, networkWhy = null, noUrlText }: Props) {
   const uid = useId();
@@ -376,8 +464,8 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
     const pill = s ? (s.enabled && busy("toggle") ? { tone: "neutral" as const, text: "Starting…" } : proxyPill(s)) : null;
     return (
       <div className="ch">
-        <h2 id={`${uid}-h`}>Conversation proxy (LM Studio)</h2>
-        <span className="note left">for Home Assistant's Local LLMs</span>
+        <h2 id={`${uid}-h`}>LM Studio proxy</h2>
+        <span className="note left">serves as LM Studio for Home Assistant and other apps</span>
         <span className="end">
           {pill && (
             <span className={`pill ${pill.tone}`}>
@@ -395,7 +483,7 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
               type="checkbox"
               checked={!!s?.enabled}
               disabled={!s || busy("toggle")}
-              aria-label="Conversation proxy on"
+              aria-label="LM Studio proxy on"
               onChange={(e) => void toggle(e.target.checked)}
             />
             <i />
@@ -410,7 +498,7 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
       <section className="card ha" id="ha-proxy" aria-labelledby={`${uid}-h`}>
         {head(null)}
         {loadErr?.missing ? (
-          <div className="hint" role="status">Not available in this app version. Update the app (make up) to use the conversation proxy.</div>
+          <div className="hint" role="status">Not available in this app version. Update the app (make up) to use the LM Studio proxy.</div>
         ) : loadErr ? (
           <div className="ha-why red ha-x" role="alert" style={{ marginBottom: 13 }}>
             {I.stop}
@@ -419,7 +507,7 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
             <button type="button" className="btn sm" onClick={() => void load()}>Retry</button>
           </div>
         ) : (
-          <div className="hint" aria-busy="true">Loading the conversation proxy…</div>
+          <div className="hint" aria-busy="true">Loading the LM Studio proxy…</div>
         )}
       </section>
     );
@@ -443,6 +531,8 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
   const port = st.port;
   const localOnly = proxyLocalOnly(st);
   const url = haUrl(st, hostForHa);
+  // S2: only when it differs from the Home Assistant URL (a url_hint without /v1 would print the same address twice)
+  const otherUrl = (() => { const o = otherAppsUrl(url); return o && o !== url ? o : null; })();
   const lmHost = st.upstream.base_url;
   const fixed = st.model_mode === "fixed" || fixedLocal;
   const haAddr = haAddrs.find((a) => !a.includes("/") && !st.allow.includes(a)) ?? null;
@@ -736,20 +826,15 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
         </dd>
         <dt>GPU</dt>
         <dd><span>Takes turns with the listeners (Smart): loads the model as soon as a transcript is ready, never unloads mid-answer.</span></dd>
-        <dt>Passed through</dt>
-        <dd className="block">
-          <span>OpenAI 'Conversations' (<code>/v1/chat/completions</code>) · OpenAI 'Responses' (<code>/v1/responses</code>) · Anthropic 'Messages' (<code>/v1/messages</code>)</span>
-          <span className="lmp-also">Plus the model list (<code>/v1/models</code>), <code>/v1/completions</code> and LM Studio's read-only model info.</span>
-          <div className="sub" style={{ marginTop: 3 }}>Download, delete and settings are never passed through, and neither is LM Studio's own chat (<code>/api/v1/chat</code>).</div>
-        </dd>
-        <dt><label htmlFor={`${uid}-load`}>Load and unload</label></dt>
+        <Serves table={st.routes?.table} uid={uid} />
+        <dt><label htmlFor={`${uid}-load`}>Manage models</label></dt>
         <dd className="lmp-sw">
           <span className="sw2">
             <input id={`${uid}-load`} type="checkbox" checked={st.allow_load} disabled={busy("load")} aria-describedby={`${uid}-loadh`} onChange={(e) => { const v = e.target.checked; setSt((s) => (s ? { ...s, allow_load: v } : s)); void patch("load", { allow_load: v }); }} />
             <i />
           </span>
-          <span><b>Let Home Assistant load and unload models</b></span>
-          <span className="sub" id={`${uid}-loadh`}>When on, the GPU sharing is told, and nothing is unloaded mid-answer.</span>
+          <span><b>Let callers load, unload and download models</b></span>
+          <span className="sub" id={`${uid}-loadh`}>Off: these are refused. A download uses disk space on LM Studio's machine. Nothing is unloaded mid-answer.</span>
         </dd>
         <dt><label htmlFor={`${uid}-mcp`}>MCP servers</label></dt>
         <dd className="lmp-sw">
@@ -766,7 +851,15 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
           <div className="subh">In Home Assistant → Local LLMs → LM Studio service</div>
           <span className="lmp-be">In Home Assistant choose: <b>OpenAI Compatible 'Conversations' API</b></span>
           {url ? (
-            <span className="ha-cp"><span className="lab">URL</span><code>{url}</code><CopyButton text={url} label="Copy" icon={false} ariaLabel="Copy URL" /></span>
+            <>
+              <span className="ha-cp"><span className="lab">URL</span><code>{url}</code><CopyButton text={url} label="Copy" icon={false} ariaLabel="Copy URL" /></span>
+              {otherUrl && (
+                <>
+                  <span className="ha-cp"><span className="lab">Other apps</span><code>{otherUrl}</code><CopyButton text={otherUrl} label="Copy" icon={false} ariaLabel="Copy the LM Studio address" /></span>
+                  <span className="lmp-oth">Point any LM Studio or OpenAI client here (OpenAI clients add /v1). Same API key.</span>
+                </>
+              )}
+            </>
           ) : (
             <span className="lmp-nourl">{noUrlText ?? "Turn on Network access first — until then only this machine can use the proxy."}</span>
           )}

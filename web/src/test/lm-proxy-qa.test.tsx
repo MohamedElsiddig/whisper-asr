@@ -92,7 +92,7 @@ describe("contract: first key on enable, old app, load errors", () => {
       },
     });
     render(<LmProxyCard />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "LM Studio proxy on" }));
     expect(await screen.findByText(KEY)).toBeInTheDocument();
     // the follow-up GET fills created_at; nothing renders "[object Object]" or the raw key in the masked slot
     await waitFor(() => expect(gets().length).toBeGreaterThanOrEqual(2));
@@ -107,7 +107,7 @@ describe("contract: first key on enable, old app, load errors", () => {
       "PATCH /api/lm-proxy": () => ((s = state()), json(s)),
     });
     render(<LmProxyCard />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "LM Studio proxy on" }));
     expect(await screen.findByText("lmp_••••3f9a")).toBeInTheDocument();
     expect(screen.queryByText(/Shown once/)).toBeNull();
   });
@@ -116,7 +116,7 @@ describe("contract: first key on enable, old app, load errors", () => {
     mockApi({});
     render(<LmProxyCard />);
     expect(await screen.findByText(/Not available in this app version/)).toBeInTheDocument();
-    expect(screen.getByRole("checkbox", { name: "Conversation proxy on" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "LM Studio proxy on" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(writes()).toEqual([]);
   });
@@ -189,7 +189,7 @@ describe("the key is never persisted or leaked", () => {
       "POST /api/lm-proxy/key": () => json({ key: KEY2, key_hint: "7b2c4".slice(-4), created_at: "2026-10-30T15:00:00" }),
     });
     const { unmount } = render(<LmProxyCard />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "LM Studio proxy on" }));
     expect(await screen.findByText(KEY)).toBeInTheDocument();
     // rotate → the new key replaces the old one in the DOM
     fireEvent.click(screen.getByRole("button", { name: "Rotate key" }));
@@ -209,9 +209,9 @@ describe("the key is never persisted or leaked", () => {
     for (const sp of spies) for (const args of sp.mock.calls) expect(JSON.stringify(args)).not.toContain("lmp_");
 
     // switching off drops the shown-once key from the card
-    fireEvent.click(screen.getByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "LM Studio proxy on" }));
     await waitFor(() => expect(document.body.textContent).not.toContain(KEY2));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "LM Studio proxy on" }));
     expect(await screen.findByText("lmp_••••3f9a")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(KEY2);
     unmount();
@@ -228,7 +228,7 @@ describe("the key is never persisted or leaked", () => {
       "PATCH /api/lm-proxy": () => ((s = state()), json({ ...s, key: KEY })),
     });
     render(<LmProxyCard />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "LM Studio proxy on" }));
     await screen.findByText(KEY);
     const [btnKeyRow, btnHaBlock] = screen.getAllByRole("button", { name: "Copy API key" });
     await act(async () => { fireEvent.click(btnHaBlock); });
@@ -300,11 +300,11 @@ describe("polling", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     slow = deferred<Response>();
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); }); // poll starts, hangs
-    const sw = screen.getByRole("checkbox", { name: "Conversation proxy on" });
+    const sw = screen.getByRole("checkbox", { name: "LM Studio proxy on" });
     await act(async () => { fireEvent.click(sw); await vi.advanceTimersByTimeAsync(0); });
     expect(sw).not.toBeChecked();
     await act(async () => { slow!.resolve(json(state())); await vi.advanceTimersByTimeAsync(0); }); // stale "enabled"
-    expect(screen.getByRole("checkbox", { name: "Conversation proxy on" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "LM Studio proxy on" })).not.toBeChecked();
   });
 });
 
@@ -315,16 +315,16 @@ describe("toggle races", () => {
     render(<LmProxyCard />);
     // The switch is rendered (disabled) while the first read is pending: wait for the loaded, enabled one, or a click
     // under a busy full suite lands before the state does and sends nothing (the old flake).
-    const sw = await screen.findByRole("checkbox", { name: "Conversation proxy on" });
+    const sw = await screen.findByRole("checkbox", { name: "LM Studio proxy on" });
     await waitFor(() => expect(sw).toBeEnabled());
     expect(sw).not.toBeChecked();
     fireEvent.click(sw);
-    const sw2 = screen.getByRole("checkbox", { name: "Conversation proxy on" });
+    const sw2 = screen.getByRole("checkbox", { name: "LM Studio proxy on" });
     expect(sw2).toBeDisabled(); // jsdom still dispatches clicks to a disabled input; a browser does not (checked in Playwright)
     expect(writes()).toEqual([{ method: "PATCH", url: "/api/lm-proxy", body: { enabled: true } }]);
     await act(async () => { d.resolve(json(state())); });
-    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Conversation proxy on" })).toBeEnabled());
-    expect(screen.getByRole("checkbox", { name: "Conversation proxy on" })).toBeChecked();
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "LM Studio proxy on" })).toBeEnabled());
+    expect(screen.getByRole("checkbox", { name: "LM Studio proxy on" })).toBeChecked();
   });
 
   it("a failed switch-on (500) reverts to the server's state and says why", async () => {
@@ -333,9 +333,9 @@ describe("toggle races", () => {
       "PATCH /api/lm-proxy": () => json({ error: "database is locked", detail: "database is locked" }, 500),
     });
     render(<LmProxyCard />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "LM Studio proxy on" }));
     expect(await screen.findByText("database is locked")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Conversation proxy on" })).not.toBeChecked());
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "LM Studio proxy on" })).not.toBeChecked());
   });
 
   // QA B6 (fixed): only the newest write's answer is applied; a dropped one is reconciled by one read.
@@ -352,12 +352,12 @@ describe("toggle races", () => {
     });
     render(<LmProxyCard />);
     fireEvent.click(await screen.findByRole("checkbox", { name: "MCP servers" }));
-    const sw = screen.getByRole("checkbox", { name: "Conversation proxy on" });
+    const sw = screen.getByRole("checkbox", { name: "LM Studio proxy on" });
     expect(sw).toBeEnabled(); // the master switch is not locked by another write
     fireEvent.click(sw);
-    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Conversation proxy on" })).not.toBeChecked());
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "LM Studio proxy on" })).not.toBeChecked());
     await act(async () => { mcp.resolve(json(state({ allow_mcp: true }))); });
-    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Conversation proxy on" })).not.toBeChecked());
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "LM Studio proxy on" })).not.toBeChecked());
   });
 });
 

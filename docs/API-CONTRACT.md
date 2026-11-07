@@ -3050,8 +3050,9 @@ on a table route is still 405 + `Allow`, an unlisted write still 404.)
 
 `GET /api/lm-proxy` → `routes.table` lists the surface for the card (below). New ring route keys (`recent[].route`):
 `native_chat`, `v0_chat`, `v0_completions`, `embeddings`, `v0_embeddings`, `response_get`, `response_cancel`,
-`response_delete`, `download`, `native_read` (plus the existing ones); a `load_disabled` refusal is ring route
-`blocked`, outcome `load_disabled`.
+`response_delete`, `download`, `native_read` (plus the existing ones); a refused load, unload or download (Manage
+models off) is ring route `load` / `unload` / `download` with outcome `load_disabled` (status 404); every other
+refusal stays route `blocked`.
 
 **`/api/v1/chat` and the MCP switch (owner Q1: MCP only):** with `allow_mcp` off, `integrations[]` loses its
 **`ephemeral_mcp`** servers (an object whose `type` starts with `mcp`/`ephemeral_mcp`) and every **`mcp/…` plugin**

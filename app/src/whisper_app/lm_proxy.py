@@ -230,8 +230,9 @@ def classify(method: str, path: str, *, allow_load: bool = False) -> Route | Blo
         if method == "GET" and _NATIVE_READ_RE.match(path) and ".." not in path and "//" not in path:
             return NATIVE_READ
         return Blocked(404, "blocked")
-    if any(r.kind == "load" for r in hits) and not allow_load:
-        return Blocked(404, "load_disabled")
+    loads = [r for r in hits if r.kind == "load"]
+    if loads and not allow_load:
+        return Blocked(404, "load_disabled", key=loads[0].key)     # the ring names the route (load|unload|download)
     for r in hits:
         if r.method == method:
             return r
@@ -266,7 +267,7 @@ def route_table() -> list[dict]:
             "never"),
         row("Looking things up", "models", "Model list", "GET", "/v1/models · /v1/models/{id}", "forwarded"),
         row("Looking things up", "native_read", "Anything LM Studio lets you look at", "GET",
-            "/api/v0/… · /api/v1/…", "forwarded"),
+            "/api/v0/… · /api/v1/… (models, download progress, and reads LM Studio adds later)", "forwarded"),
         row("Managing models", "load", "Load a model", "POST", lbl("load"), "switch"),
         row("Managing models", "unload", "Unload a model", "POST", lbl("unload"), "switch"),
         row("Managing models", "download", "Download a model", "POST", lbl("download"), "switch"),

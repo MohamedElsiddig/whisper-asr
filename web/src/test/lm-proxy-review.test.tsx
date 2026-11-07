@@ -78,7 +78,7 @@ function deferred<T>() {
   const p = new Promise<T>((r) => (resolve = r));
   return { p, resolve };
 }
-const sw = () => screen.getByRole("checkbox", { name: "Conversation proxy on" });
+const sw = () => screen.getByRole("checkbox", { name: "LM Studio proxy on" });
 
 beforeEach(() => {
   act(() => setStateForTests({ workers: [] }));
@@ -105,7 +105,7 @@ describe("W1 · the shown-once key", () => {
   it("'Done — I've copied it' masks the key and puts focus on Rotate key", async () => {
     firstOn();
     render(<LmProxyCard />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "LM Studio proxy on" }));
     expect(await screen.findByText(KEY)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Done — I've copied it" }));
     expect(document.body.textContent).not.toContain(KEY);
@@ -117,7 +117,7 @@ describe("W1 · the shown-once key", () => {
   it("leaving the Connections tab (active → false) drops the key; coming back shows it masked", async () => {
     firstOn();
     const { rerender } = render(<LmProxyCard active />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "LM Studio proxy on" }));
     expect(await screen.findByText(KEY)).toBeInTheDocument();
     rerender(<LmProxyCard active={false} />);
     expect(document.body.textContent).not.toContain(KEY);
@@ -129,7 +129,7 @@ describe("W1 · the shown-once key", () => {
   it("a switch-off that fails keeps the key on screen (it is only dropped once the PATCH succeeds)", async () => {
     firstOn();
     render(<LmProxyCard />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "LM Studio proxy on" }));
     expect(await screen.findByText(KEY)).toBeInTheDocument();
     fireEvent.click(sw());
     expect(await screen.findByText("database is locked")).toBeInTheDocument();
@@ -151,20 +151,20 @@ describe("W2 · overlapping writes", () => {
     const mcpBox = await screen.findByRole("checkbox", { name: "MCP servers" });
     fireEvent.click(mcpBox);
     expect(screen.getByRole("checkbox", { name: "MCP servers" })).toBeDisabled();
-    const loadBox = screen.getByRole("checkbox", { name: "Load and unload" });
+    const loadBox = screen.getByRole("checkbox", { name: "Manage models" });
     expect(loadBox).toBeEnabled();
     expect(sw()).toBeEnabled();
     fireEvent.click(loadBox);
-    expect(screen.getByRole("checkbox", { name: "Load and unload" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Manage models" })).toBeDisabled();
     // the newer write (Load) answers first, with both changes
     s = state({ allow_mcp: true, allow_load: true });
     await act(async () => { ld.resolve(json(s)); });
-    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Load and unload" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Manage models" })).toBeEnabled());
     const before = gets().length;
     // the older write (MCP) answers late with the state from before Load was saved: dropped, then one read reconciles
     await act(async () => { mcp.resolve(json(state({ allow_mcp: true, allow_load: false }))); });
     await waitFor(() => expect(gets().length).toBe(before + 1));
-    expect(screen.getByRole("checkbox", { name: "Load and unload" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Manage models" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "MCP servers" })).toBeChecked();
   });
 
@@ -353,7 +353,7 @@ describe("B0 · the proxy's three switches take a click on their track", () => {
     mockApi({ "GET /api/lm-proxy": () => json(state()) });
     render(<LmProxyCard />);
     await screen.findByText("Listening · :10320");
-    for (const name of ["Conversation proxy on", "Load and unload", "MCP servers"]) {
+    for (const name of ["LM Studio proxy on", "Manage models", "MCP servers"]) {
       const input = screen.getByRole("checkbox", { name });
       expect(input.parentElement).toHaveClass("sw2");
       expect(input.nextElementSibling?.tagName).toBe("I");
@@ -398,7 +398,7 @@ describe("suggestions", () => {
     const d = deferred<Response>();
     mockApi({ "GET /api/lm-proxy": () => json(state({ enabled: false, state: "off" })), "PATCH /api/lm-proxy": () => d.p });
     render(<LmProxyCard />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "LM Studio proxy on" }));
     const pill = screen.getByText("Starting…");
     expect(pill).toHaveClass("neutral");
     expect(screen.queryByText("Not listening")).toBeNull();

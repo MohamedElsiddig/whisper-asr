@@ -1,20 +1,25 @@
 /**
- * #56n / #56n3 / #64a–h — the LM Studio conversation proxy card (System → Connections) and lib/lmproxy.
+ * #56n / #56n3 / #64a–h + #66 — the LM Studio proxy card (System → Connections) and lib/lmproxy.
  * Every request is a fake: no backend, no LM Studio, no provider, no paid call. [sample] data only
  * (laptop 192.168.1.50, Home Assistant 192.168.1.60, an unknown device 192.168.1.77).
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProxyRecent, ProxyState, ProxyTest } from "../api/types";
+import type { ProxyRecent, ProxyRouteRow, ProxyState, ProxyTest } from "../api/types";
 import { LmProxyCard } from "../components/LmProxy";
 import {
   createdText,
   haUrl,
   maskedKey,
+  otherAppsUrl,
   patchError,
   proxyOutcome,
   proxyPill,
   reasonStrip,
+  routeGroups,
   routeLabel,
   shortKey,
   testLine,
@@ -72,7 +77,7 @@ function mockApi(routes: Record<string, Handler>) {
   );
 }
 const writes = () => calls.filter((c) => c.method !== "GET");
-const card = () => screen.getByRole("region", { name: "Conversation proxy (LM Studio)" });
+const card = () => screen.getByRole("region", { name: "LM Studio proxy" });
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -110,7 +115,7 @@ describe("lib/lmproxy", () => {
     expect(words("ok", { stream: false }).text).toBe("Answered");
     expect(words("cancelled").text).toBe("Stopped by Home Assistant");
     expect(words("blocked").text).toBe("Refused · not passed through");
-    expect(words("load_disabled").text).toBe("Refused · Load and unload is off");
+    expect(words("load_disabled").text).toBe("Refused · Manage models is off");
     expect(words("method_not_allowed").text).toBe("Refused · wrong method");
     expect(words("busy").text).toBe("Busy · 4 answers already running");
     expect(words("upstream_error", { status: 500 }).text).toBe("LM Studio answered 500");
@@ -142,7 +147,7 @@ describe("lib/lmproxy", () => {
   });
 });
 
-describe("Conversation proxy card", () => {
+describe("LM Studio proxy card", () => {
   it("off: one switch and the hint; switching on makes the key, shows it once (lmp_), then only masked", async () => {
     let s = state({ enabled: false, state: "off", key: { set: false, hint: null, created_at: null } });
     mockApi({
@@ -155,7 +160,7 @@ describe("Conversation proxy card", () => {
     const { unmount } = render(<LmProxyCard />);
     expect(await screen.findByText(/Off: Home Assistant calls LM Studio directly/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
-    fireEvent.click(screen.getByRole("checkbox", { name: "Conversation proxy on" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "LM Studio proxy on" }));
     expect(await screen.findByText(KEY)).toBeInTheDocument();
     expect(writes()).toEqual([{ method: "PATCH", url: "/api/lm-proxy", body: { enabled: true } }]);
     expect(screen.getByText(/Shown once — copy it into Home Assistant now/)).toBeInTheDocument();
@@ -301,7 +306,7 @@ describe("Conversation proxy card", () => {
     expect(within(table).getByText("MCP tool removed")).toBeInTheDocument();
     expect(within(table).getByText("Model list")).toBeInTheDocument();
     expect(within(table).getByText("Busy · 4 answers already running")).toBeInTheDocument();
-    expect(within(table).getByText("Refused · Load and unload is off")).toBeInTheDocument();
+    expect(within(table).getByText("Refused · Manage models is off")).toBeInTheDocument();
     expect(within(table).getByText("always use")).toBeInTheDocument();
     expect(within(table).getAllByText("310 ms").length).toBeGreaterThan(0);
     expect(screen.getByText("Last 20, memory only. What was said is never kept or logged.")).toBeInTheDocument();
@@ -338,7 +343,7 @@ describe("Conversation proxy card", () => {
   it("the switches PATCH one field each; MCP and Load stay off by default", async () => {
     mockApi({ "GET /api/lm-proxy": () => json(state()), "PATCH /api/lm-proxy": (b) => json(state(b)) });
     render(<LmProxyCard />);
-    const load = await screen.findByRole("checkbox", { name: "Load and unload" });
+    const load = await screen.findByRole("checkbox", { name: "Manage models" });
     const mcp = screen.getByRole("checkbox", { name: "MCP servers" });
     expect(load).not.toBeChecked();
     expect(mcp).not.toBeChecked();
@@ -380,5 +385,230 @@ describe("Conversation proxy card", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// #66b: GET /api/lm-proxy `routes.table` as the backend sends it (approved choices 66d = A, 66e = A): 9 / 3 / 2 / 3 / 2.
+const T = (group: string, key: string | null, what: string, method: string, path: string, status: ProxyRouteRow["status"]): ProxyRouteRow => ({ group, key, what, method, path, status });
+const C = "Chat and text";
+const TABLE: ProxyRouteRow[] = [
+  T(C, "chat", "Conversations", "POST", "/v1/chat/completions", "forwarded"),
+  T(C, "completions", "Completions", "POST", "/v1/completions", "forwarded"),
+  T(C, "responses", "Responses", "POST", "/v1/responses", "forwarded"),
+  T(C, "messages", "Messages (Anthropic)", "POST", "/v1/messages", "forwarded"),
+  T(C, "native_chat", "LM Studio chat", "POST", "/api/v1/chat", "forwarded"),
+  T(C, "v0_chat", "Chat, older API (v0)", "POST", "/api/v0/chat/completions", "forwarded"),
+  T(C, "v0_completions", "Completions, older API (v0)", "POST", "/api/v0/completions", "forwarded"),
+  T(C, "embeddings", "Embeddings", "POST", "/v1/embeddings", "forwarded"),
+  T(C, "v0_embeddings", "Embeddings, older API (v0)", "POST", "/api/v0/embeddings", "forwarded"),
+  T("Stored responses", "response_get", "Read a stored response", "GET", "/v1/responses/{id}", "forwarded"),
+  T("Stored responses", "response_cancel", "Stop a running response", "POST", "/v1/responses/{id}/cancel", "forwarded"),
+  T("Stored responses", "response_delete", "Delete a stored response", "DELETE", "/v1/responses/{id}", "never"),
+  T("Looking things up", "models", "Model list", "GET", "/v1/models · /v1/models/{id}", "forwarded"),
+  T("Looking things up", "native_read", "Anything LM Studio lets you look at", "GET", "/api/v0/… · /api/v1/…", "forwarded"),
+  T("Managing models", "load", "Load a model", "POST", "/api/v1/models/load", "switch"),
+  T("Managing models", "unload", "Unload a model", "POST", "/api/v1/models/unload", "switch"),
+  T("Managing models", "download", "Download a model", "POST", "/api/v1/models/download", "switch"),
+  T("Never", null, "Any delete", "DELETE", "every route", "never"),
+  T("Never", null, "LM Studio settings and any other change", "OTHER", "any write not listed above", "never"),
+];
+const withTable = (o: Partial<ProxyState> = {}, table: ProxyRouteRow[] = TABLE) => state({ routes: { always: [], switch_load: [], blocked: [], table }, ...o });
+const NEW_KEYS: [string, string][] = [
+  ["native_chat", "LM Studio chat"], ["v0_chat", "Chat (v0)"], ["v0_completions", "Completions (v0)"], ["embeddings", "Embeddings"],
+  ["v0_embeddings", "Embeddings (v0)"], ["response_get", "Read response"], ["response_cancel", "Stop response"],
+  ["response_delete", "Delete response"], ["download", "Download model"], ["native_read", "Model info"],
+];
+
+describe("#66 lib: the proxy serves as LM Studio", () => {
+  it("66f: every new route key has its name (none falls back to Other)", () => {
+    for (const [k, w] of NEW_KEYS) expect(routeLabel(k)).toBe(w);
+    expect(routeLabel("no_such_route")).toBe("Other");
+  });
+
+  it("66b: routeGroups keeps the backend's groups and order, and is null for an older backend", () => {
+    const g = routeGroups(TABLE)!;
+    expect(g.map((x) => [x.name, x.rows.length])).toEqual([["Chat and text", 9], ["Stored responses", 3], ["Looking things up", 2], ["Managing models", 3], ["Never", 2]]);
+    expect(g[0].hint).toMatch(/take turns with the listeners on the GPU/);
+    expect(g.at(-1)!.hint).toBeNull();
+    expect(routeGroups(undefined)).toBeNull();
+    expect(routeGroups([])).toBeNull();
+    // a status the card doesn't know is dropped, never drawn as "Forwarded"
+    expect(routeGroups([T("X", "x", "Odd", "GET", "/x", "maybe" as ProxyRouteRow["status"])])).toBeNull();
+    // an inherited key is no status either (review S1)
+    expect(routeGroups([T("X", "x", "Odd", "GET", "/x", "toString" as ProxyRouteRow["status"])])).toBeNull();
+    expect(routeGroups([T("X", "x", "Odd", "GET", "/x", "toString" as ProxyRouteRow["status"]), TABLE[0]])!.flatMap((g) => g.rows)).toEqual([TABLE[0]]);
+  });
+
+  it("66f: the Other apps address is the Home Assistant URL without /v1", () => {
+    expect(otherAppsUrl("http://192.168.1.50:10320/v1")).toBe("http://192.168.1.50:10320");
+    expect(otherAppsUrl("http://192.168.1.50:10320/v1/")).toBe("http://192.168.1.50:10320");
+    expect(otherAppsUrl(null)).toBeNull();
+  });
+});
+
+describe("#66 card: the proxy serves as LM Studio", () => {
+  it("66a + 66c: header, note, switch names and the Manage models copy", async () => {
+    mockApi({ "GET /api/lm-proxy": () => json(withTable()) });
+    render(<LmProxyCard />);
+    expect(await screen.findByRole("heading", { name: "LM Studio proxy" })).toBeInTheDocument();
+    expect(screen.getByText("serves as LM Studio for Home Assistant and other apps")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "LM Studio proxy on" })).toBeChecked();
+    const load = screen.getByRole("checkbox", { name: "Manage models" });
+    expect(load).toHaveAccessibleDescription("Off: these are refused. A download uses disk space on LM Studio's machine. Nothing is unloaded mid-answer.");
+    expect(card()).toHaveTextContent("Let callers load, unload and download models");
+    expect(card()).not.toHaveTextContent(/Conversation proxy|Load and unload/);
+  });
+
+  it("66b: the Serves row says forwarded / with Manage models / never, as icon + word", async () => {
+    mockApi({ "GET /api/lm-proxy": () => json(withTable()) });
+    const { container } = render(<LmProxyCard />);
+    await screen.findByText("Serves");
+    expect(screen.queryByText("Passed through")).toBeNull();
+    const lines = [...container.querySelectorAll(".lmp-ln")];
+    expect(lines.map((l) => l.querySelector(".lmp-st")!.textContent)).toEqual(["Forwarded", "With Manage models", "Never"]);
+    for (const l of lines) expect(l.querySelector(".lmp-st svg")).not.toBeNull();
+    expect(lines[0]).toHaveTextContent("Everything LM Studio answers — OpenAI-compatible (/v1/…), Anthropic Messages and LM Studio's own API (/api/v1/chat, /api/v0/…), including any read.");
+    expect(lines[1]).toHaveTextContent("Loading, unloading and downloading models — only while Manage models is on.");
+    expect(lines[2]).toHaveTextContent("Deleting anything, stored responses too, and changing LM Studio's settings.");
+    // the review-only "new" marker is never built, and no element uses the global `.sw` toggle class
+    expect(container.querySelector("#ha-proxy .new, #ha-proxy .sw")).toBeNull();
+  });
+
+  it("66b: the route table comes from routes.table (count, groups, rows, status words)", async () => {
+    const table = [...TABLE.slice(0, 17), T("Managing models", "sample", "[sample] A route only the API knows", "POST", "/api/v1/sample", "switch"), ...TABLE.slice(17)];
+    mockApi({ "GET /api/lm-proxy": () => json(withTable({}, table)) });
+    render(<LmProxyCard />);
+    const summary = await screen.findByText("Show every route (20)");
+    fireEvent.click(summary);
+    const rt = screen.getByRole("table", { name: "What the proxy forwards to LM Studio" });
+    expect(within(rt).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["What", "Route", "Passed to LM Studio"]);
+    const groups = within(rt).getAllByRole("rowheader").map((h) => h.firstChild!.textContent);
+    expect(groups).toEqual(["Chat and text", "Stored responses", "Looking things up", "Managing models", "Never"]);
+    const row = within(rt).getByText("[sample] A route only the API knows").closest("tr")!;
+    expect(row).toHaveTextContent("POST/api/v1/sample");
+    expect(within(row).getByText("Needs switch")).toBeInTheDocument();
+    const del = within(rt).getByText("Delete a stored response").closest("tr")!;
+    expect(within(del).getByText("Never")).toBeInTheDocument();
+    expect(within(rt).getAllByText("Forwarded")).toHaveLength(13);
+    expect(within(rt).getByText("/api/v1/chat")).toBeInTheDocument();
+    expect(screen.getByText("The caller's key is never sent to LM Studio and the query string is dropped.")).toBeInTheDocument();
+  });
+
+  it("66b: the disclosure is closed at first, reached by Tab, and opens and closes on its own", async () => {
+    // A native <details>/<summary>: the browser opens it on Enter and Space. jsdom doesn't simulate those keys on a
+    // summary, so this pins Tab reach + activation; tools/p66-built.cjs presses the real keys in Chromium.
+    const user = userEvent.setup();
+    mockApi({ "GET /api/lm-proxy": () => json(withTable()) });
+    render(<LmProxyCard />);
+    const summary = (await screen.findByText("Show every route (19)")).closest("summary")!;
+    const det = summary.closest("details")!;
+    expect(det.open).toBe(false);
+    expect(summary.parentElement).toBe(det);
+    expect(det.querySelector("summary")).toBe(summary); // the first summary is the one the browser activates
+    // Tab from an earlier control (the Allowed row's Edit) lands on the summary: no tabindex of its own
+    expect(summary.hasAttribute("tabindex")).toBe(false);
+    screen.getByRole("button", { name: "Edit" }).focus();
+    let hops = 0;
+    while (document.activeElement !== summary && hops++ < 20) await user.tab();
+    expect(summary).toHaveFocus();
+    await user.click(summary);
+    expect(det.open).toBe(true);
+    expect(screen.getByRole("table", { name: "What the proxy forwards to LM Studio" })).toBeVisible();
+    await user.click(summary);
+    expect(det.open).toBe(false);
+    expect(summary).toHaveFocus();
+  });
+
+  it("an older backend without routes.table keeps the old three Passed-through lines", async () => {
+    mockApi({ "GET /api/lm-proxy": () => json(state()) });
+    render(<LmProxyCard />);
+    expect(await screen.findByText("Passed through")).toBeInTheDocument();
+    expect(screen.queryByText("Serves")).toBeNull();
+    expect(screen.queryByText(/Show every route/)).toBeNull();
+    expect(card()).toHaveTextContent("Plus the model list (/v1/models), /v1/completions and LM Studio's read-only model info.");
+    expect(card()).toHaveTextContent("Download, delete and settings are never passed through, and neither is LM Studio's own chat (/api/v1/chat).");
+  });
+
+  it("66f: the Other apps row has the address without /v1, its own Copy and the hint", async () => {
+    mockApi({ "GET /api/lm-proxy": () => json(withTable()) });
+    render(<LmProxyCard />);
+    const copy = await screen.findByRole("button", { name: "Copy the LM Studio address" });
+    const row = copy.closest(".ha-cp")!;
+    expect(within(row as HTMLElement).getByText("Other apps")).toBeInTheDocument();
+    expect(row.querySelector("code")!.textContent).toBe("http://192.168.1.50:10320");
+    expect(row.querySelector("code")!.textContent).not.toMatch(/\/v1/);
+    expect(screen.getByRole("button", { name: "Copy URL" }).closest(".ha-cp")!.querySelector("code")!.textContent).toBe("http://192.168.1.50:10320/v1");
+    expect(screen.getByText("Point any LM Studio or OpenAI client here (OpenAI clients add /v1). Same API key.")).toBeInTheDocument();
+  });
+
+  it("66f: no Other apps row when it would repeat the Home Assistant URL (a url_hint without /v1)", async () => {
+    mockApi({ "GET /api/lm-proxy": () => json(withTable({ url_hint: "http://192.168.1.50:10320" })) });
+    render(<LmProxyCard />);
+    expect(await screen.findByRole("button", { name: "Copy URL" })).toBeInTheDocument();
+    expect(screen.queryByText("Other apps")).toBeNull();
+    expect(screen.queryByText(/Point any LM Studio or OpenAI client here/)).toBeNull();
+  });
+
+  it("66b / S3: the route table keeps explicit table roles for the phone layout", async () => {
+    mockApi({ "GET /api/lm-proxy": () => json(withTable()) });
+    render(<LmProxyCard />);
+    fireEvent.click(await screen.findByText("Show every route (19)"));
+    const rt = screen.getByRole("table", { name: "What the proxy forwards to LM Studio" });
+    expect(rt).toHaveAttribute("role", "table");
+    expect(rt.querySelectorAll('[role="rowgroup"]')).toHaveLength(6); // thead + 5 groups
+    expect(rt.querySelectorAll('tr:not([role="row"]), td:not([role="cell"])')).toHaveLength(0);
+    expect(within(rt).getAllByRole("columnheader")).toHaveLength(3);
+    expect(within(rt).getAllByRole("rowheader")).toHaveLength(5);
+    expect(within(rt).getAllByRole("cell")).toHaveLength(19 * 3);
+  });
+
+  it("66f: no Other apps row while only this machine can reach the proxy", async () => {
+    mockApi({ "GET /api/lm-proxy": () => json(withTable({ bind: "127.0.0.1" })) });
+    render(<LmProxyCard />);
+    expect(await screen.findByText(/Turn on Network access first/)).toBeInTheDocument();
+    expect(screen.queryByText("Other apps")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy the LM Studio address" })).toBeNull();
+  });
+
+  it("66f: Recent requests name every new route, and a refused download reads Manage models is off", async () => {
+    const recent = [
+      ...NEW_KEYS.map(([route], i) => rq({ route, at: `2026-11-02T09:${String(10 + i).padStart(2, "0")}:00` })),
+      // the ring records a refused load / unload / download under its real route key (load / unload / download), outcome `load_disabled`
+      rq({ route: "blocked", method: "POST", outcome: "load_disabled", status: 404, model: null, stream: false, first_byte_ms: null, duration_ms: 1 }),
+      rq({ route: "response_delete", method: "DELETE", outcome: "blocked", status: 404, model: null, stream: false, first_byte_ms: null, duration_ms: 1 }),
+    ];
+    mockApi({ "GET /api/lm-proxy": () => json(withTable({ recent })) });
+    const { container } = render(<LmProxyCard />);
+    await screen.findByText("Recent requests");
+    const cells = [...container.querySelectorAll(".lmp-rq tbody td:nth-child(3)")].map((td) => td.textContent);
+    expect(cells).toEqual([...NEW_KEYS.map(([, w]) => w), "Not passed through", "Delete response"]);
+    expect(cells).not.toContain("Other");
+    const refused = [...container.querySelectorAll(".lmp-rq tbody tr")].at(-2)!;
+    expect(refused.querySelector(".tres")!.textContent).toBe("Refused · Manage models is off");
+    expect([...container.querySelectorAll(".lmp-rq tbody tr")].at(-1)!.querySelector(".tres")!.textContent).toBe("Refused · not passed through");
+  });
+});
+
+describe("#66 at 390 px: nothing scrolls the page sideways", () => {
+  // jsdom has no layout; the rules that keep the table inside 390 px are pinned here, and the captures measure
+  // scrollWidth == 390 in a real browser (tools/p66-built.cjs).
+  const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+  const phone = css.slice(css.indexOf("/* #66 (approved 2026-10-31)"), css.indexOf("/* #65a/65c (approved 2026-10-30)"));
+
+  it("the status column folds under the line, the table stacks and route paths wrap", () => {
+    expect(phone).toMatch(/@container syscard \(max-width: 760px\)\{/);
+    expect(phone).toMatch(/\.ha \.lmp-ln\{grid-template-columns:minmax\(0,1fr\);gap:1px\}/);
+    expect(phone).toMatch(/\.ha \.lmp-rt,\.ha \.lmp-rt tbody\{display:block;width:100%\}/);
+    // S3: the column headers stay in the accessibility tree (visually hidden, never display:none)
+    expect(phone).toMatch(/\.ha \.lmp-rt thead\{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect\(0 0 0 0\)/);
+    expect(phone).not.toMatch(/lmp-rt thead\{display:none\}/);
+    expect(phone).toMatch(/\.ha \.lmp-rt tr:not\(\.g\)\{display:grid;grid-template-columns:minmax\(0,1fr\) max-content/);
+    expect(phone).toMatch(/\.ha \.lmp-rt code\{[^}]*overflow-wrap:anywhere/);
+    expect(phone).toMatch(/\.ha \.lmp-tw\{[^}]*overflow:hidden/);
+  });
+
+  it("the disclosure is a 44 px target on a phone and 32 px on a desktop", () => {
+    expect(phone).toMatch(/\.ha \.lmp-det>summary\{[^}]*min-height:32px/);
+    expect(phone).toMatch(/\.ha \.lmp-det>summary\{min-height:44px\}/);
   });
 });

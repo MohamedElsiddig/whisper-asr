@@ -3688,6 +3688,52 @@ table.dt td.muted { color: var(--muted); }
   .ha .lmp-pfoot table.dt.lmp-rq td.lmp-res{flex-basis:100%}
 }
 
+/* #66 (approved 2026-10-31): the proxy serves as LM Studio. Ported from changes/66-proxy-serves-lmstudio.js (p66- → lmp-);
+   the review-only violet "new" marker is not built, and nothing here is named `sw` (the global toggle). */
+.ha .lmp-pkv>dt.lmp-top{align-items:flex-start}
+.ha .lmp-pkv dd.lmp-serves{display:flex;flex-direction:column;gap:7px;align-items:stretch}
+.ha .lmp-ln{display:grid;grid-template-columns:150px minmax(0,1fr);gap:10px;align-items:baseline;line-height:1.45;color:var(--text-2)}
+.ha .lmp-ln b{color:var(--text);font-weight:600}
+.ha .lmp-st{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;white-space:nowrap}
+.ha .lmp-st svg{width:13px;height:13px;flex:none;position:relative;top:2px;align-self:flex-start}
+.ha .lmp-st.fw{color:var(--green-ink)}
+.ha .lmp-st.mg{color:var(--amber)}
+.ha .lmp-st.nv{color:var(--red)}
+.ha .lmp-pkv dd.block .lmp-ln code,.ha .lmp-rt code{font:11.5px var(--mono);color:var(--text-2);font-feature-settings:normal;overflow-wrap:anywhere}
+.ha .lmp-det{margin-top:2px}
+.ha .lmp-det>summary{display:inline-flex;align-items:center;gap:6px;min-height:32px;cursor:pointer;color:var(--primary);font-weight:600;font-size:12.5px;list-style:none;border-radius:var(--r-ctl);padding:0 2px}
+.ha .lmp-det>summary::-webkit-details-marker{display:none}
+.ha .lmp-det>summary svg{width:12px;height:12px;flex:none;transform:rotate(-90deg);transition:transform .15s}
+.ha .lmp-det[open]>summary svg{transform:none}
+.ha .lmp-det>summary:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+@media (prefers-reduced-motion: reduce){ .ha .lmp-det>summary svg{transition:none} }
+.ha .lmp-tw{position:relative;margin-top:6px;border:1px solid var(--border);border-radius:var(--r-ctl);overflow:hidden;background:var(--surface)}
+.ha .lmp-rt{width:100%;border-collapse:collapse;font-size:12px}
+.ha .lmp-rt th,.ha .lmp-rt td{padding:6px 10px;text-align:left;border-bottom:1px solid var(--row);vertical-align:top}
+.ha .lmp-rt thead th{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--faint);background:var(--inset)}
+.ha .lmp-rt tr.g th{background:var(--inset);color:var(--text);font-size:11.5px;font-weight:600;text-transform:none;letter-spacing:0}
+.ha .lmp-rt tr.g th small{font-size:inherit;font-weight:400;color:var(--muted);margin-left:6px}
+.ha .lmp-rt tbody:last-of-type tr:last-child td{border-bottom:0}
+.ha .lmp-rt td.w{width:28%;color:var(--text)}
+.ha .lmp-rt td.s{width:150px;white-space:nowrap}
+.ha .lmp-rt .m{display:inline-block;min-width:44px;margin-right:6px;font:600 10.5px var(--mono);color:var(--muted)}
+.ha .lmp-rtf{padding:8px 10px;font-size:11.5px;color:var(--muted);background:var(--inset);border-top:1px solid var(--row)}
+.ha .lmp-oth{display:block;margin-top:2px;font-size:12px;color:var(--muted)}
+@container syscard (max-width: 760px){
+  .ha .lmp-ln{grid-template-columns:minmax(0,1fr);gap:1px}
+  .ha .lmp-rt,.ha .lmp-rt tbody{display:block;width:100%}
+  .ha .lmp-rt thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap} /* S3: hidden, still read */
+  .ha .lmp-rt tr:not(.g){display:grid;grid-template-columns:minmax(0,1fr) max-content;column-gap:10px;border-bottom:1px solid var(--row);padding:6px 10px}
+  .ha .lmp-rt tbody:last-of-type tr:last-child{border-bottom:0}
+  .ha .lmp-rt tr:not(.g) td{border:0;padding:0;width:auto}
+  .ha .lmp-rt td.w{display:block;grid-column:1;font-weight:600}
+  .ha .lmp-rt td.s{grid-column:2;grid-row:1;display:block;width:max-content}
+  .ha .lmp-rt td.r{display:block;grid-column:1 / -1;padding-top:2px}
+  .ha .lmp-rt tr.g{display:block}
+  .ha .lmp-rt tr.g th{display:block;padding:6px 10px;border-bottom:1px solid var(--row)}
+  .ha .lmp-det>summary{min-height:44px}
+}
+
 /* #65a/65c (approved 2026-10-30): the English text-to-speech engine cards above the status line. */
 .ha .ha-eng .ha-d.amb{color:var(--amber);font-weight:600}
 .ha .tts-hint{display:block;margin-top:6px;font-size:12px;color:var(--muted)}

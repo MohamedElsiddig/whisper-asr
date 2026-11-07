@@ -158,14 +158,14 @@ async function pair(b, out, left, right, { title, note, ll, rl, w, theme, stack 
 
 async function act(p, what) {
   const card = p.locator("#ha-proxy");
-  if (what === "switch") { await card.getByRole("checkbox", { name: "Conversation proxy on" }).evaluate((el) => el.click()); await p.waitForSelector("#ha-proxy .lmp-key"); }
+  if (what === "switch") { await card.getByRole("checkbox", { name: "LM Studio proxy on" }).evaluate((el) => el.click()); await p.waitForSelector("#ha-proxy .lmp-key"); }
   if (what === "rotate") { await card.getByRole("button", { name: "Rotate key" }).click(); }
   if (what === "test") { await card.getByRole("button", { name: "Test", exact: true }).click(); await p.waitForSelector("#ha-proxy .wtest.lmp-t"); }
   if (what === "keydone") { await act(p, "switch"); await card.getByRole("button", { name: "Done — I've copied it" }).click(); }
   if (what === "anyconfirm") { await card.getByRole("button", { name: "Allow any address…" }).click(); }
   if (what === "limit") { await card.getByRole("button", { name: "Limit to Home Assistant" }).click(); }
   if (what === "editany") { await card.getByRole("button", { name: "Edit", exact: true }).click(); await card.getByRole("checkbox", { name: "Allow any address on my network" }).evaluate((el) => el.click()); }
-  if (what === "starting") { await card.getByRole("checkbox", { name: "Conversation proxy on" }).evaluate((el) => el.click()); await p.waitForSelector("#ha-proxy .pill.neutral"); }
+  if (what === "starting") { await card.getByRole("checkbox", { name: "LM Studio proxy on" }).evaluate((el) => el.click()); await p.waitForSelector("#ha-proxy .pill.neutral"); }
   if (what === "fixed") { await card.getByRole("radio", { name: "Always use:" }).evaluate((el) => el.click()); await p.waitForSelector("#ha-proxy .lmp-ferr"); }
   await wait(p, 400);
 }
