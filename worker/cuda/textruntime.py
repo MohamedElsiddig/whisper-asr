@@ -431,8 +431,10 @@ class TextRuntime:
         server = staged[1] if staged and staged[0] == (model_id, self.n_ctx) else self._make_server(model_id)
         with self._meta:
             self._starting = server
+        started = False
         try:
             server.ensure_running()
+            started = True
         except llamaserver.ChildFailed as exc:
             lines = informative_lines(server.startup_lines())
             detail = " | ".join(lines) or server.state().get("reason") or str(exc)
@@ -442,8 +444,9 @@ class TextRuntime:
             # `...{tail}`: `load()` records only 300 characters, and the cause is at the end
             raise RuntimeError(message) from exc
         finally:
-            with self._meta:
-                self._starting = None
+            if not started:                        # success: `load()` swaps it for `_model` in one `_meta` block
+                with self._meta:
+                    self._starting = None
         log.info("text model %s loaded from %s in %.1fs (pid %s)", model_id, path, time.time() - t0, server.pid())
         return server
 
@@ -486,6 +489,7 @@ class TextRuntime:
             raise
         with self._meta:
             self._model, self._model_id, self._error = model, model_id, None
+            self._starting = None                  # tracked now: never a window where it is neither (W1)
             self._stamp()
             self._note_resident()
         return model

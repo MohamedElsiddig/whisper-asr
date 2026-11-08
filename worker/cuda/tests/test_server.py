@@ -1427,7 +1427,46 @@ class Bug11ReviewTest(unittest.TestCase):
         self.assertEqual(block["orphans"], [])                            # still starting: not an orphan
         self.assertIsNone(block["loaded"])
         self.assertEqual(block["pid"], proc.pid)
-        self.assertIsNone(rt._starting)                                   # cleared in the finally
+        self.assertIsNotNone(rt._starting)                                # `load()` clears it with `_model`
+
+    def test_the_new_child_is_never_an_orphan_between_start_and_tracking(self):
+        import textruntime
+        rt = textruntime.TextRuntime(self.gpu, generator=lambda m, msgs, n: "ok")
+        child = SimpleNamespace(pid=lambda: 555, startup_lines=lambda: [], state=lambda: {},
+                                ensure_running=lambda: None)
+        rt._make_server = lambda mid: child
+        mid = server.textmodels.default_id()
+        seen = []
+        real_installed = server.textmodels.installed
+        # _load returns, load() has not set _model yet: the window the review found
+        original_load = rt._load
+
+        def spying_load(model_id):
+            out = original_load(model_id)
+            seen.append((rt._starting is not None, rt._model, rt.child_pid()))
+            return out
+
+        rt._loader = spying_load
+        with patch.object(server.textmodels, "installed", lambda m: True):
+            rt.load(mid)
+        self.assertEqual(seen, [(True, None, 555)])      # still tracked as starting, with its pid, in the window
+        self.assertIsNone(rt._starting)                  # then swapped for `_model` in one step
+        self.assertEqual(rt.child_pid(), 555)
+        del real_installed
+
+    def test_a_failed_start_clears_starting(self):
+        import textruntime
+        from llamaserver import ChildFailed
+
+        def boom():
+            raise ChildFailed("no")
+
+        rt = textruntime.TextRuntime(self.gpu, generator=lambda m, msgs, n: "ok")
+        rt._make_server = lambda mid: SimpleNamespace(pid=lambda: 1, startup_lines=lambda: [],
+                                                      state=lambda: {}, ensure_running=boom)
+        with patch.object(server.textmodels, "installed", lambda m: True), self.assertRaises(RuntimeError):
+            rt.load(server.textmodels.default_id())
+        self.assertIsNone(rt._starting)
 
     def test_w1_health_loaded_stays_the_tracked_id(self):
         self.orphans = [777]
