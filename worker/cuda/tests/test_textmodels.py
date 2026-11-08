@@ -597,7 +597,9 @@ class HealthBlockTest(unittest.TestCase):
             # #49: the custom-model caps and budget (additive)
             "custom",
             # 2026-10-26: the swap's other direction (a transcription dropped the text model)
-            "evicted_for_transcription", "evicted_for_transcription_at"})
+            "evicted_for_transcription", "evicted_for_transcription_at",
+            # BUG-11: untracked text children and the supervised child's pid
+            "orphans", "pid"})
         self.assertEqual(system["text_model"], block)
         # the custom block is a cap/budget block, not a list of models (those are in `models` below)
         self.assertEqual(set(block["custom"]), {"supported", "used_mb", "total_mb", "models", "max_models",

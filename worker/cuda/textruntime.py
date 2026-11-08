@@ -15,11 +15,13 @@ routes (`POST /text/generate`, `/text/unload`, `/text/download*`) are registered
 why `WIRED` is True: it is flipped exactly when those routes exist, so nothing offers Built-in before it
 can answer.
 """
+import contextlib
 import http.client
 import json
 import logging
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -286,6 +288,8 @@ class TextRuntime:
         # so a per-model setting only has to set it — there is no second copy of the numbers.
         self.n_ctx = int(n_ctx or configured_n_ctx())
         self._meta = threading.Lock()
+        self._orphans: list[int] = []             # cached /proc scan (see orphan_pids)
+        self._orphans_at = 0.0
         self._model = None
         self._model_id: str | None = None
         self._used: float | None = None
@@ -487,20 +491,82 @@ class TextRuntime:
         return callable(running) and not running()
 
     def unload(self, reason: str = "requested") -> bool:
-        """Stop the child and hand its VRAM back. Caller must hold `self.gpu` (or nothing, when idle)."""
+        """Stop the child and hand its VRAM back. Caller must hold `self.gpu` (or nothing, when idle).
+
+        The child stays tracked until `stop()` succeeds (L2, BUG-11): `_model` is cleared only afterwards, and a
+        failing or ineffective stop raises, so the caller knows the card is still held and a retry (or the
+        orphan sweep) still finds it."""
         with self._meta:
             if self._model is None:
                 return False
             model, model_id = self._model, self._model_id
-            self._model = self._model_id = self._used = self._used_wall = None
         stop = getattr(model, "stop", None)
         if callable(stop):
-            try:
-                stop(reason)               # SIGTERM -> grace -> SIGKILL; the process owned the VRAM
-            except Exception:  # noqa: BLE001 - releasing VRAM must never raise out of a request
-                log.warning("stopping the text llama-server failed", exc_info=True)
+            stop(reason)                   # SIGTERM -> grace -> SIGKILL; the process owned the VRAM
+            pid = getattr(model, "pid", None)
+            if callable(pid) and pid() is not None:
+                raise RuntimeError(f"the text llama-server (pid {pid()}) survived stop")
+        with self._meta:
+            if self._model is model:
+                self._model = self._model_id = self._used = self._used_wall = None
         log.info("text model %s unloaded (%s)", model_id, reason)
         return True
+
+    # ---------------------------------------------------------------- orphans
+    def child_pid(self) -> int | None:
+        """The pid of the child this runtime supervises, while alive (liveness, not readiness)."""
+        with self._meta:
+            model = self._model
+        pid = getattr(model, "pid", None)
+        return pid() if callable(pid) else None
+
+    def _is_text_child(self, argv: list[bytes], name: str) -> bool:
+        """A `llama-server` launched with **the text port**; the TTS child (10480) shares the binary name."""
+        args = [p.decode("utf-8", "replace") for p in argv if p]
+        if not any(os.path.basename(a) == name for a in args):
+            return False
+        port = str(self.port)
+        for i, a in enumerate(args):
+            if a == "--port" and i + 1 < len(args) and args[i + 1] == port:
+                return True
+            if a == f"--port={port}":
+                return True
+        return False
+
+    def orphan_pids(self, max_age: float = 3.0) -> list[int]:
+        """`llama-server` processes on the text port that this runtime is **not** tracking (BUG-11, L3).
+
+        `/proc` is scanned (cached, `/health` polls it); the tracked pid is excluded."""
+        now = time.monotonic()
+        if max_age > 0 and now - self._orphans_at < max_age:
+            return list(self._orphans)
+        tracked = self.child_pid()
+        name = os.path.basename(self.binary)
+        found: list[int] = []
+        with contextlib.suppress(OSError):
+            for entry in os.listdir("/proc"):
+                if not entry.isdigit() or int(entry) == tracked:
+                    continue
+                try:
+                    with open(f"/proc/{entry}/cmdline", "rb") as fh:
+                        argv = fh.read(4096).split(b"\0")
+                except OSError:
+                    continue
+                if self._is_text_child(argv, name):
+                    found.append(int(entry))
+        self._orphans, self._orphans_at = sorted(found), now
+        return list(self._orphans)
+
+    def kill_orphans(self, reason: str) -> list[int]:
+        """SIGKILL every untracked text child. Callers hold `gpu`, so no load is starting one right now."""
+        pids = self.orphan_pids(max_age=0)
+        for pid in pids:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        if pids:
+            log.warning("text: killed %d untracked llama-server process(es) %s (%s)", len(pids), pids, reason)
+        self._orphans, self._orphans_at = [], time.monotonic()
+        return pids
 
     # ---------------------------------------------------------------- generation
     def _generate(self, model, messages, max_tokens: int) -> str:
@@ -593,7 +659,11 @@ class TextRuntime:
                 idle_s = self._clock() - self._used
                 if idle_s < minutes * 60:
                     return False
-            return self.unload(f"idle {idle_s / 60:.1f} min")
+            try:
+                return self.unload(f"idle {idle_s / 60:.1f} min")
+            except RuntimeError as exc:                # the child survived its stop: still held, retry next tick
+                log.error("idle unload of the text model failed: %s; the card is still held", exc)
+                return False
         finally:
             self.gpu.release()
 

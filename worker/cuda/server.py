@@ -546,6 +546,26 @@ async def require_worker_token(request: Request, call_next):
     return await call_next(request)
 
 
+def _unload_text(reason: str) -> bool:
+    """Unload the text model for an eviction, then sweep any untracked text child (BUG-11, L2/L3).
+
+    `TextRuntime.unload` raises when the child survived its stop: the card is still held, so this logs it and
+    returns False ("nothing was freed") and the caller's own pre-flight answers the honest 507. A real
+    unload with an orphan behind it still frees the card, because the sweep runs either way. Caller holds
+    `_model_lock`."""
+    try:
+        done = TEXT_RUNTIME.unload(reason)
+    except RuntimeError as exc:
+        log.error("text model could not be unloaded (%s): %s; the card is still held", reason, exc)
+        done = False
+    try:
+        killed = TEXT_RUNTIME.kill_orphans(reason)
+    except Exception:  # noqa: BLE001 - the sweep must never fail an eviction
+        log.warning("text orphan sweep failed (%s)", reason, exc_info=True)
+        killed = []
+    return done or bool(killed)
+
+
 def _evict_text_for_transcription() -> bool:
     """Drop the built-in clean-up model so Whisper can have the card. Caller holds `_model_lock`.
 
@@ -559,14 +579,14 @@ def _evict_text_for_transcription() -> bool:
     """
     stats = TEXT_RUNTIME.stats()
     model_id = stats.get("model")
-    if not model_id:
+    if not model_id and not TEXT_RUNTIME.orphan_pids(max_age=0):
         return False
-    if not TEXT_RUNTIME.unload("transcription needs the GPU (Whisper)"):
+    if not _unload_text("transcription needs the GPU (Whisper)"):
         return False
     TEXT_RUNTIME.evicted_for_transcription = True
     TEXT_RUNTIME.evicted_for_transcription_at = _now()
     TEXT_RUNTIME.evictions_for_transcription += 1
-    log.info("text model %s evicted (a transcription needs the GPU)", model_id)
+    log.info("text model %s evicted (a transcription needs the GPU)", model_id or "(untracked child)")
     return True
 
 
@@ -671,9 +691,11 @@ def _evict_text_for_tts() -> bool:
     model was evicted *for a transcription* when speech asked for the room.
     """
     model_id = TEXT_RUNTIME.stats().get("model")
-    if not model_id or not TEXT_RUNTIME.unload("TTS needs the GPU"):
+    if not model_id and not TEXT_RUNTIME.orphan_pids(max_age=0):
         return False
-    log.info("text model %s evicted (the TTS model needs the GPU)", model_id)
+    if not _unload_text("TTS needs the GPU"):
+        return False
+    log.info("text model %s evicted (the TTS model needs the GPU)", model_id or "(untracked child)")
     return True
 
 
@@ -1393,6 +1415,39 @@ def _sys_block(fresh: bool = False) -> tuple[dict, float | None]:
     return data, _sys_cache["at"]
 
 
+_ours_cache = {"at": 0.0, "mb": None}
+
+
+def _ours_vram_mb(fresh: bool = False) -> int | None:
+    """MB the compute apps visible to this container hold (`nvidia-smi --query-compute-apps`), or None.
+
+    The host's other processes (the desktop) are invisible in a container, so `vram_used_mb` minus this is the
+    memory that was never ours (BUG-11). Cached 3 s like the GPU block; never raises."""
+    if not fresh and time.time() - _ours_cache["at"] <= 3:
+        return _ours_cache["mb"]
+    exe = shutil.which("nvidia-smi") or "/usr/bin/nvidia-smi"
+    mb = None
+    try:
+        out = subprocess.run([exe, "--query-compute-apps=used_memory", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=4, check=True).stdout
+        mb = sum(int(float(line)) for line in out.splitlines() if line.strip() not in ("", "[N/A]"))
+    except Exception:  # noqa: BLE001 - no driver / odd output: the split is just unknown
+        mb = None
+    _ours_cache["at"], _ours_cache["mb"] = time.time(), mb
+    return mb
+
+
+def _vram_split(gpu: dict, fresh: bool = False) -> dict:
+    """Additive `/health` figures: `vram_foreign_mb` (used minus our compute apps: the desktop, other
+    containers) and `vram_reserved_mb` (total - used - free: driver/firmware reserve). Null when unknown."""
+    used, total, free = gpu.get("vram_used_mb"), gpu.get("vram_total_mb"), gpu.get("vram_free_mb")
+    if used is None or total is None or free is None:
+        return {"vram_foreign_mb": None, "vram_reserved_mb": None}
+    ours = _ours_vram_mb(fresh)
+    return {"vram_foreign_mb": None if ours is None else max(0, int(used) - ours),
+            "vram_reserved_mb": max(0, int(total) - int(used) - int(free))}
+
+
 def _sys(fresh: bool = False) -> dict:
     """The GPU block; see `_sys_block` (this is the block-only form the existing callers use)."""
     return _sys_block(fresh=fresh)[0]
@@ -1501,6 +1556,7 @@ def _text_model(fitting_for: str | None = None) -> dict:
     stats = TEXT_RUNTIME.stats()
     n_ctx = TEXT_RUNTIME.n_ctx
     p = textmodels.policy(total, worst_mb, mem_kind="vram", n_ctx=n_ctx)
+    orphans = TEXT_RUNTIME.orphan_pids()          # untracked text children still holding the card (BUG-11)
     download = TEXT_DOWNLOAD.snapshot()          # status/bytes/total/error, live bytes while running
     free_mb = info.get("vram_free_mb")
     # What a bigger context could actually use on this card, for the console's Context row (#47g): the free
@@ -1559,7 +1615,11 @@ def _text_model(fitting_for: str | None = None) -> dict:
         "custom": textcustom.custom_block(),
         "models_root": str(textmodels.root()),
         "download": download,
-        "loaded": stats["model"],
+        # truthful about the card: an untracked child still holds it, so `loaded` stays truthy (the default
+        # row's id) while `orphans` lists it; the next unload/eviction/load SIGKILLs it
+        "loaded": stats["model"] or (textmodels.default_id() if orphans else None),
+        "pid": TEXT_RUNTIME.child_pid(),
+        "orphans": orphans,
         "evicted_whisper": stats["evicted_whisper"],
         # the swap's other direction (2026-10-26): the last transcription dropped this model, and when
         "evicted_for_transcription": stats["evicted_for_transcription"],
@@ -1906,6 +1966,7 @@ def health(fresh: int = 0):
         "models_root": models.MODELS_ROOT,
         "download": DOWNLOAD.snapshot(),
         "vram_free_mb": gpu.get("vram_free_mb"),
+        **_vram_split(gpu, fresh=bool(fresh)),
         # additive (2026-10-30): when `vram_free_mb` was sampled, so a caller can tell a cached figure from a
         # fresh one; null whenever the figure itself is unknown.
         "vram_sampled_at": gpu_at if gpu.get("vram_free_mb") is not None else None,
@@ -2281,13 +2342,22 @@ def _text_generate(system: str, user: str, max_tokens: int, model_id: str,
         TEXT_RUNTIME.evicted_whisper = False      # /health describes the last request that reached the GPU
         stats = TEXT_RUNTIME.stats()
         if stats["model"] and stats["model"] != model_id:
-            TEXT_RUNTIME.unload(f"switching to {model_id}")       # never two GGUFs resident
+            try:
+                TEXT_RUNTIME.unload(f"switching to {model_id}")   # never two GGUFs resident
+            except RuntimeError as exc:
+                # The old child survived its stop: the card is still held, so a second GGUF cannot fit.
+                log.error("text model switch to %s: %s", model_id, exc)
+                raise VRAMInsufficient(need, modelcache.free_vram_mb(), _text_holders(),
+                                       detail=str(exc)[:300]) from exc
         if release and CACHE.stats()["loaded_models"]:
             evicted = CACHE.unload(None, "text model (#44 unload_whisper)")
             # Set as soon as Whisper is really gone, so even a 507 after this still tells the truth in
             # /health: the next transcription pays a reload whether or not the clean-up succeeded.
             TEXT_RUNTIME.evicted_whisper = evicted
         if not TEXT_RUNTIME.loaded:
+            # An untracked text child would hold the card (and the text port, so the load fails): kill it
+            # first, under the lock, so nothing is starting one right now (BUG-11, L3).
+            TEXT_RUNTIME.kill_orphans("before load")
             # A load on a tight card must not go blind: a ggml allocation failure is `abort()`, not an
             # exception, so the worker would die instead of answering 507. Only a `room` card falls back
             # to the last readable figure.
@@ -2574,7 +2644,14 @@ def text_unload():
     try:
         before = modelcache.free_vram_mb()
         was_loaded = TEXT_RUNTIME.loaded
-        TEXT_RUNTIME.unload("requested (POST /text/unload)")
+        try:
+            TEXT_RUNTIME.unload("requested (POST /text/unload)")
+        except RuntimeError as exc:
+            log.error("POST /text/unload: %s", exc)
+            return JSONResponse({"error": f"the text model could not be stopped: {exc}", "loaded": True,
+                                 "still_held": True}, status_code=500)
+        finally:
+            TEXT_RUNTIME.kill_orphans("requested (POST /text/unload)")
         after = modelcache.free_vram_mb()
         freed = (after - before) if (was_loaded and before is not None and after is not None) else 0
     finally:
@@ -3280,6 +3357,14 @@ def _shutdown() -> None:
         TTS_RUNTIME.shutdown()
     except Exception:  # noqa: BLE001 - shutting down must finish
         log.warning("could not stop the TTS child", exc_info=True)
+    try:
+        TEXT_RUNTIME.unload("shutdown")
+    except Exception:  # noqa: BLE001 - shutting down must finish
+        log.warning("could not stop the text child", exc_info=True)
+    try:
+        TEXT_RUNTIME.kill_orphans("shutdown")
+    except Exception:  # noqa: BLE001
+        log.warning("could not sweep text children", exc_info=True)
 
 
 # ---------------------------------------------------------------- access log

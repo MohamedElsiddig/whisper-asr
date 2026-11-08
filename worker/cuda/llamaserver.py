@@ -246,6 +246,10 @@ class LlamaServer:
         if self._proc is not None and self._proc.poll() is None:
             self._kill_group(self._proc)          # alive but not ready: never run two children
             self._reap()
+            if self._proc is not None and self._proc.poll() is None:
+                reason = f"{self.name} (pid {self._proc.pid}) would not die; not starting a second child"
+                self._record_failure(reason)
+                raise ChildFailed(reason)
         if self._proc is not None:
             # It was running and is gone: a crash. Counted, reaped, then restarted (with backoff).
             rc = self._proc.returncode
@@ -392,8 +396,11 @@ class LlamaServer:
             log.warning("%s exited with code %s", self.name, rc)
             return True
 
-    def _kill_group(self, proc: subprocess.Popen) -> None:
-        """SIGTERM the whole group, wait `stop_grace_s`, then SIGKILL it."""
+    def _kill_group(self, proc: subprocess.Popen) -> bool:
+        """SIGTERM the whole group, wait `stop_grace_s`, then SIGKILL it. True when the child is gone.
+
+        False means it was still alive `stop_grace_s` after SIGKILL: callers must keep the Popen (`_reap` does)
+        so a later stop/settle retries the kill instead of leaking a card-holding process (L1, BUG-11)."""
         try:
             pgid = os.getpgid(proc.pid)
         except ProcessLookupError:
@@ -416,15 +423,21 @@ class LlamaServer:
         try:
             proc.wait(timeout=self.stop_grace_s)
         except subprocess.TimeoutExpired:
-            log.error("%s (pid %d) could not be reaped", self.name, proc.pid)
+            log.error("%s (pid %d) survived SIGKILL; still tracked, will be retried", self.name, proc.pid)
+            return False
+        return True
 
     def _reap(self) -> None:
-        proc, self._proc = self._proc, None
+        """Forget the child once it is dead. A child still alive stays in `_proc` (L1): dropping the reference
+        would leave an untracked process holding the card."""
+        proc = self._proc
         if proc is not None:
             try:
                 proc.wait(timeout=1)
             except subprocess.TimeoutExpired:
-                pass
+                log.error("%s (pid %d) is still alive; keeping it tracked", self.name, proc.pid)
+                return
+            self._proc = None
         drain, self._drain = self._drain, None
         if drain is not None:
             drain.join(2)
@@ -456,7 +469,7 @@ class LlamaServer:
                         alive = True
                         self._kill_group(proc)
                     self._reap()
-                if self.state()["state"] != "failed":
+                if self.state()["state"] != "failed" and self._proc is None:
                     self._set_state("stopped", None)
                 self._backoff_paid = False
         finally:

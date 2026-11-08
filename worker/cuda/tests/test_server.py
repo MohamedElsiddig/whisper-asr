@@ -1213,5 +1213,153 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(warned.call_count, 0)
 
 
+class Bug11TextChildTest(unittest.TestCase):
+    """BUG-11 step 2: the server wiring around `TextRuntime` orphans, the raising unload and the VRAM split."""
+
+    def setUp(self):
+        import textruntime
+        self.gpu = threading.Lock()
+        self.runtime = textruntime.TextRuntime(self.gpu, loader=lambda mid: SimpleNamespace(fake=mid),
+                                               generator=lambda m, msgs, n: "ok")
+        self.orphans = []
+        self.kills = []
+        self.survivor = False
+
+        def kill(reason):
+            self.kills.append(reason)
+            gone, self.orphans = list(self.orphans), []
+            return gone
+
+        self.runtime.orphan_pids = lambda max_age=3.0: list(self.orphans)
+        self.runtime.kill_orphans = kill
+        for p in (patch.object(server, "TEXT_RUNTIME", self.runtime), patch.object(server, "_model_lock", self.gpu)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def resident(self, survives=False):
+        model = SimpleNamespace(fake="m", stop=lambda reason: None, pid=(lambda: 4242) if survives else (lambda: None))
+        self.runtime._model, self.runtime._model_id = model, server.textmodels.default_id()
+        return model
+
+    def test_health_text_model_reports_orphans_and_pid(self):
+        self.orphans = [777]
+        with patch.object(server, "_sys", lambda fresh=False: {"vram_total_mb": 8188, "vram_free_mb": 5000,
+                                                               "vram_used_mb": 3000, "gpu": "x"}), \
+                patch.object(server, "_whisper_sizes", lambda: (1500, 2900, 3800)):
+            block = server._text_model()
+        self.assertEqual(block["orphans"], [777])
+        self.assertTrue(block["loaded"])                  # truthful: an untracked child holds the card
+        self.assertIsNone(block["pid"])
+        self.orphans = []
+        with patch.object(server, "_sys", lambda fresh=False: {"vram_total_mb": 8188, "vram_free_mb": 5000,
+                                                               "vram_used_mb": 3000, "gpu": "x"}), \
+                patch.object(server, "_whisper_sizes", lambda: (1500, 2900, 3800)):
+            block = server._text_model()
+        self.assertEqual(block["orphans"], [])
+        self.assertIsNone(block["loaded"])
+
+    def test_orphans_are_killed_before_a_load(self):
+        self.orphans = [777]
+        with patch.object(server, "_sys", lambda fresh=False: {"vram_total_mb": 24576, "vram_free_mb": 20000,
+                                                               "vram_used_mb": 100, "gpu": "x"}), \
+                patch.object(server, "_whisper_sizes", lambda: (1542, 2944, 3844)), \
+                patch.object(server.modelcache, "free_vram_mb", lambda: 20000), \
+                patch.object(server, "CACHE", SimpleNamespace(stats=lambda: {"loaded_models": []})), \
+                patch.object(server.textmodels, "installed", lambda mid: True):
+            server._text_generate("s", "u", 16, server.textmodels.default_id(), None)
+        self.assertEqual(self.kills, ["before load"])
+
+    def test_eviction_sweeps_orphans_after_the_unload(self):
+        self.resident()
+        self.orphans = [888]
+        self.assertTrue(server._evict_text_for_transcription())
+        self.assertEqual(self.kills, ["transcription needs the GPU (Whisper)"])
+        self.assertFalse(self.runtime.loaded)
+
+    def test_eviction_frees_an_orphan_with_no_tracked_model(self):
+        self.orphans = [888]
+        self.assertTrue(server._evict_text_for_transcription())
+        self.assertEqual(len(self.kills), 1)
+
+    def test_a_failed_stop_is_logged_and_the_card_counts_as_held(self):
+        self.resident(survives=True)
+        with self.assertLogs(server.log, "ERROR"):
+            self.assertFalse(server._evict_text_for_transcription())
+        self.assertTrue(self.runtime.loaded)              # still tracked: the next stop/sweep retries it
+        with self.assertLogs(server.log, "ERROR"):
+            self.assertFalse(server._evict_text_for_tts())
+
+    def test_text_unload_maps_a_failed_stop_to_500(self):
+        self.resident(survives=True)
+        with patch.object(server.modelcache, "free_vram_mb", lambda: 1000):
+            res = server.text_unload()
+        self.assertEqual(res.status_code, 500)
+        body = json.loads(res.body)
+        self.assertTrue(body["still_held"])
+        self.assertEqual(self.kills, ["requested (POST /text/unload)"])   # the sweep still ran
+
+    def test_text_unload_sweeps_orphans(self):
+        self.resident()
+        self.orphans = [5]
+        with patch.object(server.modelcache, "free_vram_mb", lambda: 1000):
+            res = server.text_unload()
+        self.assertEqual(res["loaded"], False)
+        self.assertEqual(self.kills, ["requested (POST /text/unload)"])
+
+    def test_idle_timer_survives_a_failed_stop(self):
+        self.resident(survives=True)
+        self.runtime.idle_unload_min = 1
+        self.runtime._used = self.runtime._clock() - 600
+        with self.assertLogs("asr-api.textruntime", "ERROR"):
+            self.assertFalse(self.runtime.maybe_idle_unload())
+        self.assertTrue(self.runtime.loaded)
+
+    def test_a_model_switch_with_a_surviving_child_is_a_507_not_a_500(self):
+        self.resident(survives=True)
+        with patch.object(server, "_sys", lambda fresh=False: {"vram_total_mb": 24576, "vram_free_mb": 20000,
+                                                               "vram_used_mb": 100, "gpu": "x"}), \
+                patch.object(server, "_whisper_sizes", lambda: (1542, 2944, 3844)), \
+                patch.object(server.modelcache, "free_vram_mb", lambda: 500), \
+                patch.object(server, "CACHE", SimpleNamespace(stats=lambda: {"loaded_models": []}, holders=lambda: [])):
+            with self.assertRaises(server.VRAMInsufficient):
+                server._text_generate("s", "u", 16, "text-qwen3.5-9b-q4", None)
+
+    def test_shutdown_stops_the_text_child_and_sweeps(self):
+        stopped = []
+        model = self.resident()
+        model.stop = lambda reason: stopped.append(reason)
+        with patch.object(server.TTS_RUNTIME, "shutdown", lambda: None):
+            server._shutdown()
+        self.assertEqual(stopped, ["shutdown"])
+        self.assertEqual(self.kills, ["shutdown"])
+
+    def test_shutdown_survives_a_failing_text_stop(self):
+        self.resident(survives=True)
+        with patch.object(server.TTS_RUNTIME, "shutdown", lambda: None), self.assertLogs(server.log, "WARNING"):
+            server._shutdown()
+        self.assertEqual(self.kills, ["shutdown"])
+
+    def test_health_publishes_foreign_and_reserved_vram(self):
+        gpu = {"gpu": "x", "vram_used_mb": 1000, "vram_total_mb": 8188, "vram_free_mb": 6888,
+               "util_pct": 0, "temp_c": 1}
+        with patch.object(server, "_ours_vram_mb", lambda fresh=False: 700):
+            split = server._vram_split(gpu)
+        self.assertEqual(split, {"vram_foreign_mb": 300, "vram_reserved_mb": 300})
+
+    def test_vram_split_is_null_when_unknown(self):
+        none = {"vram_foreign_mb": None, "vram_reserved_mb": None}
+        self.assertEqual(server._vram_split({"vram_used_mb": None, "vram_total_mb": None,
+                                             "vram_free_mb": None}), none)
+        gpu = {"vram_used_mb": 1000, "vram_total_mb": 8188, "vram_free_mb": 7000}
+        with patch.object(server, "_ours_vram_mb", lambda fresh=False: None):
+            self.assertEqual(server._vram_split(gpu)["vram_foreign_mb"], None)
+
+    def test_ours_vram_sums_compute_apps(self):
+        server._ours_cache["at"] = 0.0
+        done = SimpleNamespace(stdout="1200\n300\n")
+        with patch.object(server.subprocess, "run", lambda *a, **k: done):
+            self.assertEqual(server._ours_vram_mb(fresh=True), 1500)
+
+
 if __name__ == "__main__":
     unittest.main()

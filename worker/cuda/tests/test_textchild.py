@@ -119,6 +119,30 @@ class LifecycleTest(ChildCase):
         self.assertFalse(rt.loaded)
         self.assertFalse(rt.unload("again"))                            # nothing left to stop
 
+    def test_a_failed_stop_keeps_the_child_tracked_and_raises(self):
+        """L2 (BUG-11): `_model` is cleared only after `stop()` worked, and its error is not swallowed."""
+        rt = self.runtime()
+        server = rt.load(MODEL)
+        real_stop = server.stop
+        server.stop = lambda reason="": (_ for _ in ()).throw(RuntimeError("stop failed"))
+        with self.assertRaises(RuntimeError):
+            rt.unload("test")
+        self.assertTrue(rt.loaded)                                   # still tracked, retryable
+        self.assertEqual(rt.child_pid(), server.pid())
+        server.stop = real_stop
+        self.assertTrue(rt.unload("retry"))
+        self.assertFalse(rt.loaded)
+
+    def test_a_stop_that_leaves_the_child_alive_raises(self):
+        rt = self.runtime()
+        server = rt.load(MODEL)
+        real_stop = server.stop
+        server.stop = lambda reason="": True                          # claims success, kills nothing
+        with self.assertRaises(RuntimeError):
+            rt.unload("test")
+        self.assertTrue(rt.loaded)
+        server.stop = real_stop
+
     def test_switching_models_stops_the_first_child_before_the_second(self):
         rt = self.runtime()
         first = rt.load(MODEL).pid()
