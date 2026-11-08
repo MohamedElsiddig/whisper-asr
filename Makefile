@@ -23,7 +23,7 @@ APP_TLS_PORT := 8443
 endif
 
 .NOTPARALLEL:
-.PHONY: fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test
+.PHONY: fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test verify-live redeploy-app
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
 	@mkdir -p run/helper/requests
@@ -74,6 +74,12 @@ tls: init  ## generate a self-signed HTTPS cert (run/tls/) and start the HTTPS p
 	@docker compose ps --status running --services | grep -qx app || \
 	  echo "https: note: the app container is not running — use \`make up-tls\` (or \`make up\`)"
 	@echo "https: proxy up on port $(APP_TLS_PORT) (plain HTTP on $(APP_HOST_PORT) is unchanged)"
+
+verify-live:  ## read-only: the running app matches the active compose config (ports, image, user, Wyoming, proxy)
+	@sh scripts/verify-live.sh
+
+redeploy-app:  ## the only supported app redeploy: build HEAD in a clean worktree, plain `up`, then verify-live
+	@sh scripts/redeploy-app.sh
 
 # Stage MT: build + (re)start only the Paradee companion. Never touches the app container.
 tts-up:  ## build + start the text-to-speech companion (tts-paradee); make up runs it too, non-fatal
@@ -176,6 +182,7 @@ helper-test:  ## host helper + installers (+ the macOS helper launcher) tests
 	  sh scripts/test_install_helper_service.sh && sh scripts/test_helper_launchagent_e2e.sh && \
 	  bash dictate/mac/helper-launcher/test_launcher.sh && bash dictate/mac/helper-launcher/test_launcher_rehearsal.sh; \
 	else sh worker/test_host_helper.sh && sh scripts/test_helper_launchagent_e2e.sh; fi
+	@sh scripts/test_verify_live.sh   # make verify-live / redeploy-app guards, stubbed docker + curl
 	@sh scripts/test_output_owner.sh   # BUG-13: output folder ownership (init + repair), scratch folders only
 
 # Remote worker agent script (Linux shell): in the Linux test container on the Mac (BSD tools differ), natively on Linux.

@@ -23,6 +23,19 @@
 > **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
+## Deploy guard (8 Nov): `make redeploy-app` + `make verify-live`
+
+- **Incident (7-8 Nov):** the app was redeployed with `docker compose -f <scratch copy> up -d --no-build app`. That bypassed
+  `.env`'s `COMPOSE_FILE` (Wyoming overlay), so ports 10200-10302 and the LM Studio proxy 10320 were unpublished for ~12 h
+  while `/api/health` stayed green.
+- **Rule:** redeploy only with `make redeploy-app` (`scripts/redeploy-app.sh`: builds HEAD in a clean `git worktree` so
+  uncommitted work never ships, refuses if a compose file differs from HEAD, plain `docker compose up -d --no-build app`,
+  waits healthy, runs verify-live, prunes). Never `-f`.
+- `make verify-live` (`scripts/verify-live.sh`, read-only, safe any time) prints a PASS/FAIL table: healthy + `/api/health`,
+  every port of `docker compose config` published on the container, `/api/wyoming` `published: true`, LM proxy port, image ==
+  tag, `APP_UID:APP_GID`, volume-init exit 0. A deploy is not "done" until it passes. Tests: `scripts/test_verify_live.sh`
+  (in `make helper-test`).
+
 ## Mac task (7 Nov) — Arabic dialect Whisper Turbo (#68) is CUDA-only; nothing to change in `worker.py`
 
 - The model `oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2` (app key `turbo-ar`, worker id `large-v3-turbo-ar`) is served
