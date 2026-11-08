@@ -3061,6 +3061,8 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
+**Docker Hub (LAPTOP-B, 8 Nov):** `mohamedelsiddig/whisper-asr-cuda-worker:latest` re-pushed with #68 (ct2convert.py, Arabic dialect model) and BUG-11 (40fe67d): digest sha256:32348a899bdd…ebbedaac, 5.49 GB, worker suite passes in the image (the one compose-file test is expected to fail inside an image). Base `whisper-asr:cuda` rebuilt from `Dockerfile.base`. Rule (owner, 8 Nov): push `:latest` whenever worker code lands.
+**BUG-11 live (LAPTOP-B, 8 Nov):** worker `771f8d5761cb` + app `1bbd262fc5b1` on 40fe67d; `/health` text_model.orphans [], vram_foreign_mb 49, vram_reserved_mb 298; `make verify-live` PASS.
 **Tracker link from the laptop (LAPTOP-B, 7 Nov):** the laptop account can't open the Mac's link QQHoo5ASMQdKKPC17HzDy3, so at the owner's request the same `docs/whisper-asr-before-after.html` is also published from the laptop at https://claude.ai/artifact/KjCBbZDK5Njyo5wEFK9B7w. LAPTOP-B republishes this one after every tracker change; the Mac keeps republishing its own. Both are built from the same .md, so they match after each pull.
 **For LAPTOP-B — ONE tracker page replaces the checklist (owner, 6 Nov, later; supersedes the earlier split):**
 - **There is now a single tracker for the owner:** `docs/whisper-asr-before-after.md` → `.html`, published at the ONE fixed

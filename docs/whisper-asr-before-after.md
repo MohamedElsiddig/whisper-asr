@@ -9,7 +9,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 - **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
 - **Waiting for your test:** cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); Parakeet English on the Mac; #50 remote worker setup.
-- **Being built:** nothing on the Mac. On the laptop: the plan for the Arabic dialect Whisper model and a fixed language per Home Assistant listener (your 7 Nov request); the BUG-11 investigation.
+- **Being built:** nothing on the Mac. On the laptop: live screen updates (#69) and the far-field boost for Home Assistant (#70).
 - **Next:** your test of P6 + Mac Parakeet, then one ≤ 30 s real call per provider with your keys. BUG-13 on the laptop. Then P8.1 (Linux first) → live screen updates → P4 → P9 → P5.
 
 ## Status legend
@@ -17,9 +17,9 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Status | Meaning | Rows |
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 59 |
-| Done (live) | Live and checked by QA, no owner test recorded | 20 |
+| Done (live) | Live and checked by QA, no owner test recorded | 21 |
 | Built – awaiting owner test | Built and deployed, your test still owed | 6 |
-| In progress | Being built, designed or investigated now | 1 |
+| In progress | Being built, designed or investigated now | 0 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 10 |
 | Dropped | Dropped or parked by your decision | 9 |
@@ -112,7 +112,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Unload when idle | One idle unload | Its own timer for Whisper, the text model and the voice model; countdown on the Worker card; Unload or Remove from disk on demand | MI, #64n–p, #48 | Done & tested |
 | Unload when idle, Mac worker | Whisper only | The Mac MLX worker follows the same per-model timers | MI Mac half (owner-tested 2 Nov) | Done & tested |
 | "This Mac" on Linux | Linux offered "This Mac (same machine)" | Hidden on Linux; Linux says "This machine" | BUG-12 | Done & tested |
-| VRAM kept by llama-server | A text-model process could keep its GPU memory after an unload | Laptop is measuring which process holds it; fix proposal next | BUG-11 (open part) | In progress |
+| VRAM kept by llama-server | A text-model process could keep its GPU memory after an unload | A stray text-model process is found, shown in the worker's health and stopped before a load needs the room; Home Assistant commands, jobs and Live free one idle model and retry once when short of GPU memory (never a protected one) | BUG-11 (fix approved 7 Nov; live 8 Nov) | Done (live) |
 
 ## 5. Text & voice models
 
@@ -318,9 +318,7 @@ Score: 69 done · 0 partly · 21 not yet (90 requests)
 **For you (the owner):**
 1. P6 + Mac Parakeet: test them (cloud worker, one job, Run on This Mac; an English job on Parakeet). Then add your Groq/OpenAI keys and OK one ≤ 30 s real call per provider (a few cents).
 2. Were any of the remaining "Done (live)" features already tested by you? (P1.5, P1.6 and P3.4–P3.8 confirmed tested 6 Nov.)
-3. BUG-11: the laptop will send a fix proposal for your yes before building.
 5. Arabic dialect model + fixed language per listener: answer the plan's questions when the laptop sends them.
 
 **Waiting on others:**
 1. LAPTOP-B: plan for the Arabic dialect model and per-listener language.
-2. LAPTOP-B: BUG-11 investigation and fix proposal.
