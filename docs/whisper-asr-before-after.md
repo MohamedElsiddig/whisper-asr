@@ -1,5 +1,5 @@
 # Whisper ASR tracker
-<!-- eyebrow: For the owner · status 7 Nov 2026 -->
+<!-- eyebrow: For the owner · status 8 Nov 2026 -->
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
@@ -18,10 +18,10 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 57 |
 | Done (live) | Live and checked by QA, no owner test recorded | 20 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 6 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 7 |
 | In progress | Being built, designed or investigated now | 1 |
 | Designed – not built | Mockup approved, no code yet | 0 |
-| Planned | In the plan, nothing built | 11 |
+| Planned | In the plan, nothing built | 10 |
 | Dropped | Dropped or parked by your decision | 9 |
 | **Total** |  | **104** |
 
@@ -95,7 +95,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Documents panel | — | One card per document with Open and PDF; .txt / .srt / .json downloads (separate name for the timestamped .txt) | #13, #6, #19a | Done & tested |
 | Retention | — | Audio 7 days by default; transcripts and documents Never by default; confirm before deleting | #9b | Done (live) |
 | Documents folder on the Mac | — | Every document is copied to `~/Downloads/whisper-asr/<recording>/`; retention never deletes there | owner 21 Oct | Done (live) |
-| Documents folder on Linux | Silently not saved on the laptop | Same folder, owned by the logged-in user (never root); a failed copy is shown to you | BUG-13 (2 Nov) | Planned |
+| Documents folder on Linux | Silently not saved on the laptop | Same folder, owned by the logged-in user (never root); a failed copy is shown in the Documents panel with the reason; `make fix-output-owner` repairs a root-owned folder | BUG-13 (2 Nov; live 8 Nov) | Built – awaiting owner test |
 
 ## 4. Workers & machines
 
@@ -143,7 +143,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Home Assistant speech-to-text | — | Wyoming listeners: Assist EN (Parakeet) and Assist AR (Whisper); Connections tab with listeners, network access and setup help | P10, #56 | Done & tested |
+| Home Assistant speech-to-text | — | Wyoming listeners: Assist EN and Assist AR on Whisper Large-v3 (you moved Assist EN off Parakeet); each listener has a fixed language; Connections tab with listeners, network access and setup help | P10, #56 | Done & tested |
 | Home Assistant text-to-speech | — | Speak EN (Paradee) and Speak AR (Supertonic) | P10, #60, #65 | Done & tested |
 | LM Studio conversation proxy | — | Proxy on :10320 hands the GPU between speech and chat | P10 MP, #64 | Done & tested |
 | "Model is unloaded." error | Home Assistant's follow-up call failed | Chat model kept 5 s after an answer, plus one retry | BUG-8 | Done & tested |
@@ -322,4 +322,3 @@ Score: 68 done · 0 partly · 21 not yet (89 requests)
 **Waiting on others:**
 1. LAPTOP-B: plan for the Arabic dialect model and per-listener language.
 2. LAPTOP-B: BUG-11 investigation and fix proposal.
-3. LAPTOP-B: BUG-13 (Linux documents folder).
