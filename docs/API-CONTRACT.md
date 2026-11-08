@@ -1333,6 +1333,33 @@ whose model list has the row (listed, downloaded or not); native Mac workers nev
 - **`recent[]`** entries gain **`language_hint`** (Home Assistant's `transcribe` language reduced to its base code, `en`, `ar`, `fr`...;
   null when none or not 2-3 letters) and **`language_mismatch`** (true when a hint came and differs from the listener's fixed
   language). The listener's language always wins. The `wyoming done` log line gains `language=`, `language_hint=`, `hint_mismatch`.
+- **Far-field enhancement (#70)** - on by default for every speech-to-text listener, no per-listener setting. After the audio is
+  decoded to 16 kHz mono and **once** per utterance (before Parakeet, its fallback, Large-v3 or turbo-ar) the app removes DC
+  and hum (high-pass 60-100 Hz), measures the speech on 50 ms frames and raises it with one uniform gain to about -23 dBFS (cap
+  +24 dB, peak held under -1 dBFS). The engine hears the enhanced audio; the filler / prompt-echo rules use the **raw** level; **History
+  stores the raw audio**. The near-silent guard (speech under -56.5 dBFS, under 0.25 s of speech, or SNR under 6 dB) applies no
+  gain; noise-only audio is answered `silent` without a worker call, and a quiet command that the old -44 dBFS 1-s gate would
+  drop now reaches the worker. A noisy room is never refused. An optional spectral noise gate (STFT 512/256, -10 dB floor, only
+  when the SNR is 3-25 dB) is off by default.
+  - **Switch**: env `WYOMING_ENHANCE=1|0` (default 1) and `WYOMING_DENOISE=1|0` (default 0) seed the behaviour; the hidden runtime
+    settings `wyoming_enhance` / `wyoming_denoise` (`PUT /api/settings`, boolean, `422` on null) win when set and apply to the next
+    utterance without a restart. They are not seeded and `GET /api/settings` returns them only once one was stored. With
+    enhancement off the listeners behave exactly as before (including the -44 dBFS gate).
+  - **Whisper's no-speech check** (Whisper answers only; Parakeet is unchanged): the app passes the worker's per-segment `no_speech_prob`
+    and `avg_logprob` through (additive; a worker that does not send them changes nothing). On a clip boosted by 6 dB or more, segments with
+    `no_speech_prob` above NSP and `avg_logprob` below ALP (thresholds in `utterance.py`) are dropped, the classic hallucination on TV, music and room
+    noise; nothing left = an empty, `silent` answer and `level.dropped: "no_speech"`. The `wyoming done` line gains ` dropped=no_speech`.
+  - **`recent[]`** entries gain **`level`**: `{in_dbfs, peak_dbfs, noise_dbfs, snr_db, gain_db, denoise_db, reason, limited, ms}`, numbers
+    only (`null` where nothing was measured, e.g. `snr_db` when the pauses are digital silence). `in_dbfs` is the speech level of
+    the raw audio, `gain_db` what was added, `denoise_db` how much the background dropped (0 = gate not run), `reason`
+    `boost` | `ok` (loud enough, or a flat level above the old gate: untouched) | `too_quiet` (speech under -56.5 dBFS) | `short` (under
+    0.25 s of speech) | `low_snr` (under 6 dB over the background) | `not_speech` (the speech frames do not look like speech: under 100 ms of contiguous speech, under 20% of their energy in 300-8000 Hz (a knock, a
+    thump), or a flat spectrum (flatness 0.40 or more: a hiss burst, a click train, a slam)) | `steady` (a flat tone or hiss with no speech-like level
+    movement, under the old gate) | `off` (switch off) | `error` (the step failed; the raw audio ran). Every reason except `boost`/`ok` applied no gain; the engine
+    still answers `silent` without a worker call unless a raw 1-s window reaches the old -44 dBFS gate. `in_dbfs` is the level before any denoise,
+    `dropped` `"no_speech"` when Whisper's own check removed segments of a clip the step boosted by 6 dB or more (see below; otherwise null), `limited` true when the peak ceiling, not the target, held the gain, `ms` the enhancement time in milliseconds (one decimal;
+    null when off). `GET /api/wyoming` and `GET /api/wyoming/listeners/{id}` return it in `recent[].level`. The `wyoming done` log line gains
+    `in_dbfs= peak_dbfs= snr_db= gain_db= denoise_db= enh_ms= enh=<reason>` (`enh=off` or `enh=error` alone when off or failed). Never audio or text.
 - `info` for a `turbo-ar` listener: model name "Whisper Turbo · Arabic dialects", languages `["ar"]`.
 
 ### Worker side: `PARAKEET_PROVIDER=auto` (CUDA worker S1c, built 2026-11-01)

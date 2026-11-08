@@ -1403,6 +1403,24 @@ export interface WyRecentStt {
   language_hint?: string | null;
   /** #68: a hint came and differs from the listener's fixed language. */
   language_mismatch?: boolean;
+  /** #70: how loud the audio arrived and what the far-field boost did; numbers or null. */
+  level?: WyLevel | null;
+}
+
+/** #70: per-request audio level on a speech-to-text Recent entry. */
+export interface WyLevel {
+  in_dbfs?: number | null;
+  peak_dbfs?: number | null;
+  noise_dbfs?: number | null;
+  snr_db?: number | null;
+  gain_db?: number | null;
+  denoise_db?: number | null;
+  reason?: "boost" | "ok" | "too_quiet" | "short" | "low_snr" | "steady" | "not_speech" | "off" | "error" | string | null;
+  /** Enhancement time in ms. */
+  ms?: number | null;
+  /** "no_speech" when Whisper's own no-speech check removed the boosted audio's segments. */
+  dropped?: "no_speech" | string | null;
+  limited?: boolean | null;
 }
 
 export interface WyRecentTts {

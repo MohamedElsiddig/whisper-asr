@@ -99,6 +99,8 @@ class Services:
         self.tmp = settings.sub("tmp")
         settings.sub("docs")
         self._seed_settings()
+        self._farfield: dict | None = None      # #70: the cached switch (see farfield_options)
+        self.farfield_options()                 # primed here, off the event loop
         self.store = JobStore(self.db, settings.default_speed_x)
         # P3.8 S3: the word index (segments_fts). Created before the runner/variants, whose hooks write to it.
         self.search = SearchIndex(self.db, self.store)
@@ -243,7 +245,7 @@ class Services:
                                                ("tts", "supertonic"): lambda _cfg: self.supertonic},
                                       net=wy_net, limits=wy_limits, on_result=self.store_utterance_job,
                                       platform=lambda: self.host.host_file().get("platform"),
-                                      turbo_ar_possible=self._turbo_ar_possible)
+                                      turbo_ar_possible=self._turbo_ar_possible, enhance_fn=self.farfield_options)
         # #68: when a probe lists the dialect Turbo (downloaded or not), the Arabic Large-v3 listeners switch to it, once.
         def _models_listed(wid, listed):
             default = self.workers.default()
@@ -510,8 +512,22 @@ class Services:
             else:
                 log.info("access password seeded from APP_PASSWORD")
 
+    def farfield_options(self) -> dict:
+        """#70: {enhance, denoise} for the STT listeners, read per utterance from a cache, so the event loop never
+        waits on SQLite. A stored `wyoming_enhance` / `wyoming_denoise` (PUT /api/settings, hidden) wins over the
+        env default; update_settings() drops the cache, so a change applies to the next utterance."""
+        if self._farfield is None:
+            def flag(key: str, default: bool) -> bool:
+                v = self.db.get_setting(key, default)
+                return v if isinstance(v, bool) else default
+            self._farfield = {"enhance": flag("wyoming_enhance", bool(self.settings.wyoming_enhance)),
+                              "denoise": flag("wyoming_denoise", bool(self.settings.wyoming_denoise))}
+        return dict(self._farfield)
+
     def runtime_settings(self) -> dict:
         out = {k: self.db.get_setting(k) for k in retention.WINDOWS}
+        # #70: hidden switches, shown only once somebody stored one (no seed: unset follows the env default)
+        out.update({k: self.db.get_setting(k) for k in ("wyoming_enhance", "wyoming_denoise") if self.db.has_setting(k)})
         out.update(model_idle_unload_min=self.db.get_setting("model_idle_unload_min", 5),
                    default_language=self.db.get_setting("default_language", "auto"),
                    filler_filter=bool(self.db.get_setting("filler_filter", True)),
@@ -644,6 +660,9 @@ class Services:
             log.info("access password cleared")
         for k, v in changes.items():
             self.db.set_setting(k, v)
+        if "wyoming_enhance" in changes or "wyoming_denoise" in changes:
+            self._farfield = None
+            self.farfield_options()          # refilled now, so the listeners never read SQLite on the event loop
         if "model_idle_unload_min" in changes:
             await self.health.sync_idle_setting()
         if any(k in changes for k in retention.WINDOWS):

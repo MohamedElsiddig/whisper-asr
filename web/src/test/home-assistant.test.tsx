@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setStateForTests } from "../api/store";
-import type { VoiceModelRow, WyListener, WyNetwork, WyOverview } from "../api/types";
+import type { VoiceModelRow, WyListener, WyNetwork, WyOverview, WyRecentStt } from "../api/types";
 import { HomeAssistantCard } from "../components/HomeAssistant";
 import { CHANGE_DEBOUNCE_MS } from "../api/changes";
 import { emitChange } from "./changeFeed";
@@ -1201,5 +1201,64 @@ describe("#69 review W1: Home Assistant", () => {
     await act(async () => { release(); });
     expect(await screen.findByRole("button", { name: "Edit Assist AR" })).toBeInTheDocument();
     expect(gets()).toBe(n + 1);
+  });
+});
+
+describe("#70 S2 audio level tag on speech-to-text Recent rows", () => {
+  const base = { at: "2026-11-08T10:02:11Z", peer: "192.168.1.60", audio_sec: 2.1, language: "en", engine: "whisper", model: "turbo", worker: null, fallback_from: null, latency_ms: 380, outcome: "ok", chars: 5, heard: "hello", gpu: null };
+  const lv = (o: Record<string, unknown>) => ({ in_dbfs: -41, peak_dbfs: -18, noise_dbfs: -55, snr_db: 14, gain_db: 14, denoise_db: 0, reason: "boost", limited: false, ...o });
+  async function rowFor(level: WyRecentStt["level"]) {
+    mockApi({
+      "GET /api/wyoming": () => json(overview({ listeners: [listener({ recent: [{ ...base, level }] })] })),
+      "GET /api/tts/models": () => json({ models: [], sample: { en: "", ar: "" } }),
+    });
+    render(<HomeAssistantCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Details for Assist EN" }));
+    await screen.findByText("“hello”");
+    return document.querySelector(".ha-lv") as HTMLElement | null;
+  }
+  it("quiet input with boost shows the gain and a full-number tooltip (announced once)", async () => {
+    const t = await rowFor(lv({}));
+    expect(t).not.toBeNull();
+    expect(t!.textContent).toContain("quiet input · +14 dB");
+    expect(t!.title).toBe("in −41 dBFS · peak −18 · SNR 14 dB · +14 dB");
+    expect(t!.querySelector(".ha-sr")).toBeNull();                 // the tooltip is the one place the numbers live
+  });
+  it("a boost on input above −35 dBFS reads level ok", async () => {
+    const t = await rowFor(lv({ in_dbfs: -30, gain_db: 4 }));
+    expect(t!.firstChild!.textContent).toBe("level ok");
+  });
+  it("reason ok reads level ok", async () => {
+    const t = await rowFor(lv({ in_dbfs: -22, gain_db: 0, reason: "ok" }));
+    expect(t!.firstChild!.textContent).toBe("level ok");
+  });
+  it("too quiet", async () => {
+    const t = await rowFor(lv({ in_dbfs: -62, reason: "too_quiet", gain_db: null }));
+    expect(t!.firstChild!.textContent).toBe("too quiet to hear");
+  });
+  it.each([
+    ["low_snr", "noisy room"], ["short", "too short"], ["steady", "no speech heard"], ["not_speech", "no speech heard"],
+  ])("reason %s reads %s", async (reason, text) => {
+    const t = await rowFor(lv({ in_dbfs: -62, reason, gain_db: 0 }));
+    expect(t!.firstChild!.textContent).toBe(text);
+  });
+  it("too quiet is only for a low level", async () => {
+    expect((await rowFor(lv({ reason: "too_quiet", gain_db: 0 })))!.textContent).toBe("too quiet to hear");
+  });
+  it("a boosted clip whose text Whisper's no-speech check removed reads no speech heard", async () => {
+    const t = await rowFor(lv({ dropped: "no_speech" }));
+    expect(t!.firstChild!.textContent).toBe("no speech heard");
+  });
+  it("no tag when the step failed", async () => {
+    expect(await rowFor(lv({ reason: "error" }))).toBeNull();
+  });
+  it("appends noise reduced when denoise_db > 0", async () => {
+    const t = await rowFor(lv({ denoise_db: 6.4 }));
+    expect(t!.firstChild!.textContent).toBe("quiet input · +14 dB · noise reduced");
+  });
+  it("no tag for reason off or no level", async () => {
+    expect(await rowFor(lv({ reason: "off" }))).toBeNull();
+    cleanup();
+    expect(await rowFor(undefined)).toBeNull();
   });
 });

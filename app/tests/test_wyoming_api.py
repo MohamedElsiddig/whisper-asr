@@ -265,6 +265,24 @@ async def test_request_through_the_app_lands_in_recent_with_heard(wy):
     assert jobs(wy) == []                                     # keep_in_history is off by default
 
 
+async def test_recent_level_is_returned_by_the_overview_and_the_listener_route(wy):
+    """#70: the `level` numbers reach the console through the real API (a key whitelist once dropped them)."""
+    from test_farfield import speech_like
+    lid = (await add(wy))["id"]
+    quiet = (speech_like(2.0, -50.0, -75.0) * 32767).astype("<i2").tobytes()
+    assert text_of(await ask(FROM, quiet)) == "turn on the kitchen light"
+    one = (await wy.client.get(f"/api/wyoming/listeners/{lid}")).json()["recent"][0]["level"]
+    ov = (await wy.client.get("/api/wyoming")).json()["listeners"][0]["recent"][0]["level"]
+    for lv in (one, ov):
+        assert set(lv) == {"in_dbfs", "peak_dbfs", "noise_dbfs", "snr_db", "gain_db", "denoise_db", "reason",
+                           "limited", "ms", "dropped"}
+        assert lv["reason"] == "boost" and lv["gain_db"] > 15 and lv["in_dbfs"] < -45 and lv["ms"] >= 0
+    await wy.client.put("/api/settings", json={"wyoming_enhance": False})
+    await ask(FROM, quiet)
+    off = (await wy.client.get(f"/api/wyoming/listeners/{lid}")).json()["recent"][0]["level"]
+    assert off["reason"] == "off" and off["ms"] is None
+
+
 # ---------------------------------------------------------------- History
 async def test_keep_in_history_creates_a_finished_job(wy, monkeypatch):
     await wy.client.put("/api/textmodel", json={"cleanup_auto": True})

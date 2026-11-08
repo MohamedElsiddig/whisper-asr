@@ -305,3 +305,78 @@ async def test_info_advertises_parakeet_v2_english_with_attribution():
         assert "NVIDIA" in m.attribution.name and "parakeet" in m.attribution.url
     finally:
         await srv.stop()
+
+
+# ---------------------------------------------------------------- #70 far-field enhancement
+from test_farfield import speech_like  # noqa: E402
+from whisper_app import farfield  # noqa: E402
+
+
+def _s16(x) -> bytes:
+    return (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
+
+
+QUIET = speech_like(2.0, -50.0, -75.0)         # under the old -44 dBFS gate in every 1-s window
+
+
+async def _listener(make_harness, **kw):
+    h, stt, w, whisper = await rig(make_harness, gone=True)               # Parakeet answers 404: the fallback runs
+    cfg = ListenerConfig(id="l1", name="Assist EN", port=0, engine="parakeet", model="parakeet-v2",
+                         fallback_model="turbo", language="en", worker_id=w["id"])
+    srv = ListenerServer(cfg, ParakeetEngine(whisper), host="127.0.0.1", **kw)
+    await srv.start()
+    return srv, stt
+
+
+async def test_enhancement_runs_once_even_when_the_fallback_answers(make_harness, monkeypatch):
+    calls = []
+    real = farfield.enhance
+    monkeypatch.setattr(farfield, "enhance", lambda *a, **k: (calls.append(1), real(*a, **k))[1])
+    srv, stt = await _listener(make_harness)
+    try:
+        assert text_of(await one_request(srv.port, _s16(QUIET))) == "whisper words"
+    finally:
+        await srv.stop()
+    assert seq(stt) == [PK, "large-v3-turbo"]                              # Parakeet tried, the fallback answered
+    assert len(calls) == 1                                                 # one pass, not one per engine
+    e = srv.recent.list()[0]
+    assert e["fallback_reason"] == "unavailable" and e["level"]["reason"] == "boost"
+
+
+async def test_a_quiet_command_reaches_parakeet_only_when_enhancement_is_on(make_harness):
+    srv, stt = await _listener(make_harness)
+    try:
+        assert text_of(await one_request(srv.port, _s16(QUIET))) == "whisper words"
+    finally:
+        await srv.stop()
+    assert stt.seq                                                         # a worker call happened
+    srv, stt = await _listener(make_harness, enhance_fn=lambda: {"enhance": False})
+    try:
+        assert text_of(await one_request(srv.port, _s16(QUIET))) == ""
+        assert srv.recent.list()[0]["level"]["reason"] == "off"
+    finally:
+        await srv.stop()
+    assert not stt.seq                                                     # today's gate: silent, no worker call
+
+
+async def test_noise_alone_is_silent_without_a_worker_call_on_parakeet(make_harness):
+    srv, stt = await _listener(make_harness)
+    try:
+        hiss = (np.random.default_rng(2).standard_normal(2 * SR) * 0.0025).astype(np.float32)
+        assert text_of(await one_request(srv.port, _s16(hiss))) == ""
+    finally:
+        await srv.stop()
+    assert not stt.seq
+
+
+async def test_parakeet_engine_uses_the_speech_verdict_and_keeps_it_for_the_fallback(make_harness):
+    h, stt, w, whisper = await rig(make_harness, gone=True)
+    r = await ParakeetEngine(whisper).transcribe(
+        EngineRequest(pcm=PCM * 0.0, language="en", model="parakeet-v2", worker_id=w["id"], fallback_model="turbo",
+                      speech=True, raw_rms=np.zeros(1, dtype=np.float32)))
+    assert r.text and seq(stt) == [PK, "large-v3-turbo"]                   # the verdict says speech: it was sent
+    stt.seq.clear()
+    r = await ParakeetEngine(whisper).transcribe(
+        EngineRequest(pcm=PCM, language="en", model="parakeet-v2", worker_id=w["id"], fallback_model="turbo",
+                      speech=False))
+    assert r.silent and not stt.seq                                        # the verdict says no speech: not sent

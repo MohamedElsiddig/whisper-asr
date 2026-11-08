@@ -40,9 +40,9 @@ from typing import Awaitable, Callable
 
 import numpy as np
 
-from . import __version__
+from . import __version__, farfield
 from .models import DISPLAY, PARAKEET, TURBO_AR
-from .utterance import MAX_UTTERANCE_SEC, AudioFormat, Engine, EngineError, EngineRequest, EngineResult, to_mono16k
+from .utterance import MAX_UTTERANCE_SEC, rms_seconds, AudioFormat, Engine, EngineError, EngineRequest, EngineResult, to_mono16k
 from .wyoming import (MAX_HEADER_BYTES, FrameError, error_data, info_data, info_languages, pong_data, read_event,
                       transcript_data, write_event)
 
@@ -423,8 +423,9 @@ class SttListenerServer(BaseListenerServer):
     kind = "stt"
 
     def __init__(self, cfg: ListenerConfig, engine: Engine, *, on_result: OnResult | None = None,
-                 max_stream_sec: float = MAX_STREAM_SEC, **kw):
+                 max_stream_sec: float = MAX_STREAM_SEC, enhance_fn: Callable[[], dict] | None = None, **kw):
         super().__init__(cfg, engine, **kw)
+        self.enhance_fn = enhance_fn         # #70: -> {enhance, denoise}; None = on, denoise off (the defaults)
         self.on_result = on_result
         self.max_stream_sec = max_stream_sec
 
@@ -470,18 +471,21 @@ class SttListenerServer(BaseListenerServer):
         # #68: the listener's language always wins; Home Assistant's own hint is only recorded, with a mismatch flag
         mismatch = bool(req.hint_code) and self.cfg.language in ("en", "ar") and req.hint_code != self.cfg.language
         audio_sec = len(req.audio) / fmt.bytes_per_sec
-        result, pcm, code = None, None, None
+        result, pcm, code, level = None, None, None, None
         try:
-            pcm = await to_mono16k(bytes(req.audio), fmt)
-            result = await self.engine.transcribe(EngineRequest(pcm=pcm, language=language, model=self.cfg.model,
+            pcm = await to_mono16k(bytes(req.audio), fmt)        # RAW: what History keeps
+            heard, extra, level = await self._enhance(pcm)
+            result = await self.engine.transcribe(EngineRequest(pcm=heard, language=language, model=self.cfg.model,
                                                                 worker_id=self.cfg.worker_id,
                                                                 vocabulary=self.cfg.vocabulary,
-                                                                fallback_model=self.cfg.fallback_model))
+                                                                fallback_model=self.cfg.fallback_model, **extra))
         except EngineError as e:
             code = e.code
         except Exception as e:                              # noqa: BLE001 - logged by type only
             log.error("wyoming listener=%s engine failed (%s)", self.cfg.id, type(e).__name__)
             code = "error"
+        if result is not None and result.dropped and level is not None:
+            level["dropped"] = result.dropped                # #70: Whisper's no-speech check removed segments
         if result is not None:
             outcome = "silent" if result.silent else "ok"
         else:
@@ -490,15 +494,16 @@ class SttListenerServer(BaseListenerServer):
         text = result.text if result is not None else None
         worker = result.worker_name if result is not None else None
         log.info("wyoming done listener=%s peer=%s audio_sec=%.2f latency_ms=%d engine=%s model=%s worker=%s "
-                 "outcome=%s chars=%d language=%s language_hint=%s%s%s", self.cfg.id, peer, audio_sec, latency_ms,
+                 "outcome=%s chars=%d language=%s language_hint=%s%s%s%s", self.cfg.id, peer, audio_sec, latency_ms,
                  result.engine if result is not None else self.cfg.engine,
                  (result.model if result is not None else None) or self.cfg.model, worker, outcome,
                  len(text or ""), language, req.hint_code, " hint_mismatch" if mismatch else "",
-                 f" fallback={result.fallback_reason}" if result is not None and result.fallback_reason else "")
+                 f" fallback={result.fallback_reason}" if result is not None and result.fallback_reason else "",
+                 _level_log(level))
         self.recent.add(self._entry(peer, allowed=True, outcome=outcome, at=at, audio_sec=audio_sec,
                                     language=(result.language if result is not None else None) or language,
                                     result=result, latency_ms=latency_ms, text=text, hint=req.hint_code,
-                                    mismatch=mismatch))
+                                    mismatch=mismatch, level=level))
         if result is not None:
             await self._send(writer, "transcript", transcript_data(result.text, result.language or language))
         else:
@@ -510,9 +515,26 @@ class SttListenerServer(BaseListenerServer):
             except Exception as e:                          # noqa: BLE001 - the transcript is already delivered
                 log.error("wyoming listener=%s history hook failed (%s)", self.cfg.id, type(e).__name__)
 
+    async def _enhance(self, pcm: np.ndarray) -> tuple[np.ndarray, dict, dict]:
+        """#70: (audio for the engine, extra EngineRequest fields, `level`). Runs once, before any engine (also its
+        fallback). Off or failed -> the raw audio and no extra fields, so the engine behaves exactly as before."""
+        try:
+            opts = self.enhance_fn() if self.enhance_fn is not None else {"enhance": True, "denoise": False}
+            if not opts.get("enhance", True):
+                return pcm, {}, {**farfield.level_of(farfield.off_record()), "dropped": None}
+            t0 = time.perf_counter()
+            out, rec = await asyncio.to_thread(farfield.enhance, pcm, farfield.options(opts.get("denoise", False)))
+            rec["ms"] = round((time.perf_counter() - t0) * 1000, 1)     # the whole step, thread hop included
+            return (out, {"raw_rms": rms_seconds(pcm), "speech": rec["speech"], "boost_db": float(rec["gain_db"] or 0.0)},
+                    {**farfield.level_of(rec), "dropped": None})
+        except Exception as e:                              # noqa: BLE001 - never fails the request; by type only
+            log.error("wyoming listener=%s enhance failed (%s)", self.cfg.id, type(e).__name__)
+            return pcm, {}, {**farfield.level_of(farfield.off_record("error")), "dropped": None}
+
     def _entry(self, peer, *, allowed: bool, outcome: str, at: datetime | None = None, audio_sec: float = 0.0,
                language: str | None = None, result: EngineResult | None = None, latency_ms: int | None = None,
-               text: str | None = None, hint: str | None = None, mismatch: bool = False) -> dict:
+               text: str | None = None, hint: str | None = None, mismatch: bool = False,
+               level: dict | None = None) -> dict:
         return {"at": (at or datetime.now(timezone.utc)).isoformat(timespec="milliseconds"), "peer": peer,
                 "allowed": allowed, "audio_sec": round(audio_sec, 3), "language": language,
                 "engine": result.engine if result is not None else (self.cfg.engine if allowed else None),
@@ -531,7 +553,9 @@ class SttListenerServer(BaseListenerServer):
                 "chars": len(text or ""), "heard": text, "gpu": None,
                 # #68: what Home Assistant's `transcribe` asked for (en / ar / null) and whether the listener's
                 # fixed language overrode it
-                "language_hint": hint, "language_mismatch": mismatch}
+                "language_hint": hint, "language_mismatch": mismatch,
+                # #70: how loud the audio arrived and what the far-field step did (numbers only; null when not run)
+                "level": level}
 
     def _info(self) -> dict:
         model = self.cfg.model
@@ -543,6 +567,17 @@ class SttListenerServer(BaseListenerServer):
                          model_description=MODEL_DESCRIPTION.get(model, model),
                          languages=info_languages(self.cfg.language if self.cfg.language in LANGUAGES else "auto"),
                          version=self.version)
+
+
+def _level_log(level: dict | None) -> str:
+    """The numbers of `level` for the `wyoming done` line (never audio or text)."""
+    if not level:
+        return ""
+    if level.get("reason") in ("off", "error"):
+        return f" enh={level['reason']}"
+    return (f" in_dbfs={level['in_dbfs']} peak_dbfs={level['peak_dbfs']} snr_db={level['snr_db']} "
+            f"gain_db={level['gain_db']} denoise_db={level['denoise_db']} enh_ms={level['ms']} enh={level['reason']}"
+            + (f" dropped={level['dropped']}" if level.get("dropped") else ""))
 
 
 def _peername(writer: asyncio.StreamWriter) -> str | None:

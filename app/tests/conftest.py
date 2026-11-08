@@ -17,7 +17,7 @@ ENV_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "OPENAI_M
             "API_KEY", "APP_PASSWORD", "AUTH_PBKDF2_ITERATIONS", "AUTH_TRUST_LOOPBACK", "AUTH_MAX_FAILURES",
             "APP_BIND",
             # P10 MW2: deploy/compose.wyoming.yml hands these to the container; tests set their own
-            "WYOMING_BIND", "WYOMING_PORTS", "WYOMING_PUBLISHED", "WYOMING_LISTEN_HOST", "WYOMING_MAX_LISTENERS",
+            "WYOMING_ENHANCE", "WYOMING_DENOISE", "WYOMING_BIND", "WYOMING_PORTS", "WYOMING_PUBLISHED", "WYOMING_LISTEN_HOST", "WYOMING_MAX_LISTENERS",
             "WYOMING_MAX_CONN", "WYOMING_MAX_CONN_TOTAL", "WYOMING_IDLE_SEC", "WYOMING_MAX_CONN_SEC", "APP_HOST_PORT",
             # stage MT: text-to-speech (never the live companion or the real tts-models volume)
             "TTS_PARADEE_URL", "TTS_MODELS_DIR", "TTS_MAX_CHARS", "TTS_ENGINE_TIMEOUT_SEC",

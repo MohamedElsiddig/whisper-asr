@@ -3794,9 +3794,13 @@ table.dt td.muted { color: var(--muted); }
 .ha .ha-form .ha-i:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
 @media (hover: hover) { .ha .ha-form .ha-i:hover { text-decoration: underline; } }
 .ha .ha-meta small .ha-fb { margin-left: 6px; }
+/* #70: neutral audio-level tag on STT Recent rows (ha-fb shape, neutral colours) */
+.ha .ha-fb.ha-lv { background: var(--inset); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-2); font-weight: 500; white-space: nowrap; max-width: 100%; position: relative; }
+.ha .ha-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 @container syscard (max-width: 760px) {
   /* the Parakeet sub-line ("gpu-laptop · → Turbo if Parakeet is slow or unavailable") wraps under the engine on a phone */
   .ha tr.ha-main td.ha-meta[data-l="Engine"] small { display: block; margin: 2px 0 0 78px; white-space: normal; }
+  .ha .ha-fb.ha-lv { white-space: normal; height: auto; min-height: 17px; padding-top: 1px; padding-bottom: 1px; line-height: 1.3; }
 }
 
 /* ===================== JOB PAGE PHONE PASS (2 Nov 2026) =====================

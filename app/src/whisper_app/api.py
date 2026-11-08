@@ -120,6 +120,9 @@ class SettingsPatch(BaseModel):
     # P6: the worker new uploads, recordings and link imports use when none is picked (null = the local default).
     # Live, dictation, Home Assistant, MCP and /v1 never read it.
     job_default_worker: str | None = Field(None, max_length=100)
+    # #70: hidden far-field switches for Home Assistant speech-to-text (no UI, no seed: unset = the env default).
+    wyoming_enhance: StrictBool | None = None
+    wyoming_denoise: StrictBool | None = None
     # Write-only: never returned by the API. Typed `Any` on purpose so a bad value is rejected by
     # _password_error() (below) instead of Pydantic echoing the secret in the 422 `detail`.
     access_password: Any = None
@@ -481,7 +484,7 @@ def build_router() -> APIRouter:
                   "live_latency", "final_model", "live_model", "parakeet_fallback_model", "vocabulary_on", "vocabulary_budget_chars",
                   "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db",
                   "import_enabled", "import_max_minutes", "import_max_mb",
-                  "search_semantic", "search_embed_model"):
+                  "search_semantic", "search_embed_model", "wyoming_enhance", "wyoming_denoise"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
         if changes.get("job_default_worker"):

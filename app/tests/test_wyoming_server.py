@@ -576,7 +576,7 @@ async def test_ring_keeps_the_newest_20_with_text(listen):
     assert set(items[0]) == {"at", "peer", "allowed", "audio_sec", "language", "engine", "model", "worker",
                              "fallback_from", "latency_ms", "outcome", "chars", "heard", "gpu", "model_requested",
                              "fallback_reason", "language_probability", "language_hint",
-                                 "language_mismatch"}
+                                 "language_mismatch", "level"}
     ring = RecentRing(maxlen=2)
     for i in range(3):
         ring.add({"n": i})
@@ -990,3 +990,140 @@ def test_listener_config_from_row_reads_type_and_voice():
                                    "voice": "af_heart", "allow": '["192.168.1.60"]', "enabled": 0})
     assert (cfg.type, cfg.voice, cfg.enabled, cfg.allow) == ("tts", "af_heart", False, ["192.168.1.60"])
     assert ListenerConfig.from_row({"id": "y", "name": "n", "port": 1}).type == "stt"
+
+
+# ---------------------------------------------------------------- #70 far-field enhancement
+from test_farfield import amp, dbfs, speech_like  # noqa: E402
+from whisper_app import farfield  # noqa: E402
+
+LEVEL_KEYS = {"in_dbfs", "peak_dbfs", "noise_dbfs", "snr_db", "gain_db", "denoise_db", "reason", "limited", "ms", "dropped"}
+
+
+def s16(x: np.ndarray) -> bytes:
+    return (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
+
+
+QUIET = speech_like(2.0, -50.0, -75.0)            # a far command: every 1-s window is under the old -44 dBFS gate
+
+
+async def test_enhanced_audio_reaches_the_engine_once_and_raw_rms_rides_along(listen, monkeypatch):
+    calls = []
+    real = farfield.enhance
+    monkeypatch.setattr(farfield, "enhance", lambda *a, **k: (calls.append(1), real(*a, **k))[1])
+    eng = FakeEngine()
+    srv = await listen(eng)
+    await one_request(srv.port, s16(QUIET))
+    assert len(calls) == 1 and len(eng.calls) == 1
+    req = eng.calls[0]
+    assert dbfs(req.pcm[np.abs(req.pcm) > 0.01]) > -35                 # boosted: the engine hears it louder
+    assert req.speech is True and req.raw_rms is not None and float(req.raw_rms.max()) < 0.006   # raw level kept
+    lv = srv.recent.list()[0]["level"]
+    assert set(lv) == LEVEL_KEYS and lv["reason"] == "boost" and lv["gain_db"] > 15 and lv["in_dbfs"] < -45
+
+
+async def test_a_quiet_command_reaches_the_worker_but_noise_alone_does_not(wh, listen):
+    wh.worker.segments = [{"start": 0.0, "end": 1.0, "text": "turn on the light"}]
+    srv = await listen(whisper(wh))
+    assert text_of(await one_request(srv.port, s16(QUIET))) == "turn on the light"
+    assert len(wh.worker.calls) == 1
+    hiss = (np.random.default_rng(1).standard_normal(2 * SR) * amp(-52)).astype(np.float32)
+    assert text_of(await one_request(srv.port, s16(hiss))) == ""
+    assert text_of(await one_request(srv.port, silence(2.0))) == ""
+    assert len(wh.worker.calls) == 1                                     # still no worker call for noise only
+    assert srv.recent.list()[0]["outcome"] == "silent" and srv.recent.list()[0]["level"]["reason"] == "too_quiet"
+
+
+async def test_filler_rules_keep_using_the_raw_level(wh, listen):
+    """A subtitle credit over quiet audio is dropped because the RAW 1-s level is under the filler floor, even though
+    the engine's copy was boosted well above it."""
+    srv = await listen(whisper(wh))
+    wh.worker.segments = [{"start": 0.0, "end": 2.0, "text": "ترجمة نانسي قنقر"}]
+    assert text_of(await one_request(srv.port, s16(speech_like(2.0, -42.0, -70.0)))) == ""
+    assert len(wh.worker.calls) == 1 and srv.recent.list()[0]["level"]["reason"] == "boost"
+
+
+async def test_switch_off_reproduces_todays_behaviour(wh, listen, caplog):
+    caplog.set_level(logging.INFO)
+    wh.worker.segments = list(SAY)
+    srv = await listen(whisper(wh), enhance_fn=lambda: {"enhance": False, "denoise": False})
+    assert text_of(await one_request(srv.port, s16(QUIET))) == ""        # the -44 dBFS gate drops it again
+    assert wh.worker.calls == []
+    e = srv.recent.list()[0]
+    assert e["outcome"] == "silent" and e["level"]["reason"] == "off" and e["level"]["gain_db"] == 0.0
+    assert text_of(await one_request(srv.port, tone(1.0))) == "turn on the kitchen light"
+    eng = FakeEngine()
+    off = await listen(eng, enhance_fn=lambda: {"enhance": False})
+    await one_request(off.port, s16(QUIET))
+    assert eng.calls[0].speech is None and eng.calls[0].raw_rms is None
+    assert np.allclose(eng.calls[0].pcm, np.frombuffer(s16(QUIET), "<i2") / 32768.0)   # the raw samples
+    done = [r.getMessage() for r in caplog.records if r.getMessage().startswith("wyoming done")]
+    assert done and all(" enh=off" in m and "in_dbfs" not in m for m in done)
+
+
+async def test_recent_and_log_carry_numbers_and_no_text(wh, listen, caplog):
+    caplog.set_level(logging.DEBUG)
+    phrase = "zq-far-field-phrase-4417"
+    wh.worker.segments = [{"start": 0.0, "end": 1.0, "text": phrase}]
+    srv = await listen(whisper(wh))
+    assert text_of(await one_request(srv.port, s16(QUIET))) == phrase
+    lv = srv.recent.list()[0]["level"]
+    assert all(isinstance(v, (int, float, str, bool, type(None))) for v in lv.values())
+    done = [r.getMessage() for r in caplog.records if r.getMessage().startswith("wyoming done")][0]
+    for k in ("in_dbfs=", "peak_dbfs=", "snr_db=", "gain_db=", "denoise_db=", "enh_ms=", "enh=boost"):
+        assert k in done
+    assert f"gain_db={lv['gain_db']}" in done and f"enh_ms={lv['ms']}" in done and 0 <= lv["ms"] < 1000 and phrase not in caplog.text
+
+
+async def test_history_gets_the_raw_pcm(listen):
+    seen = []
+
+    async def hook(cfg, rec):
+        seen.append(rec.pcm)
+
+    srv = await listen(FakeEngine(), on_result=hook)
+    raw = s16(QUIET)
+    await one_request(srv.port, raw)
+    assert len(seen) == 1 and np.allclose(seen[0], np.frombuffer(raw, "<i2") / 32768.0, atol=1e-6)
+
+
+async def test_a_failing_enhancement_falls_back_to_the_raw_audio(listen, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    def boom(*a, **k):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(farfield, "enhance", boom)
+    eng = FakeEngine()
+    srv = await listen(eng)
+    assert text_of(await one_request(srv.port, tone(1.0))) == "hello there 1"
+    assert eng.calls[0].speech is None and srv.recent.list()[0]["level"]["reason"] == "error"
+    assert "secret detail" not in caplog.text and " enh=error" in caplog.text
+
+
+async def test_the_runtime_switch_flips_without_a_restart(make_harness, listen):
+    h = await make_harness()
+    h.worker.segments = list(SAY)
+    assert h.svc.farfield_options() == {"enhance": True, "denoise": False}            # the env default
+    assert "wyoming_enhance" not in (await h.client.get("/api/settings")).json()
+    srv = await listen(whisper(h), enhance_fn=h.svc.farfield_options)
+    assert text_of(await one_request(srv.port, s16(QUIET))) == "turn on the kitchen light"
+    r = await h.client.put("/api/settings", json={"wyoming_enhance": False})
+    assert r.status_code == 200 and r.json()["wyoming_enhance"] is False
+    assert text_of(await one_request(srv.port, s16(QUIET))) == ""
+    await h.client.put("/api/settings", json={"wyoming_enhance": True, "wyoming_denoise": True})
+    assert h.svc.farfield_options() == {"enhance": True, "denoise": True}
+    assert text_of(await one_request(srv.port, s16(QUIET))) == "turn on the kitchen light"
+    assert (await h.client.put("/api/settings", json={"wyoming_enhance": None})).status_code == 422
+    for bad in ("yes", 1, "true"):                                                    # StrictBool: only JSON booleans
+        assert (await h.client.put("/api/settings", json={"wyoming_denoise": bad})).status_code == 422
+    # the switch is read from a cache: no SQLite call on the event loop per utterance
+    def no_db(*a, **k):
+        raise AssertionError("db read per utterance")
+    h.svc.db.get_setting = no_db
+    assert h.svc.farfield_options() == {"enhance": True, "denoise": True}
+
+
+async def test_env_default_switches_the_whole_thing_off(make_harness, settings):
+    h = await make_harness(settings_override=settings.model_copy(update={"wyoming_enhance": False}))
+    assert h.svc.farfield_options() == {"enhance": False, "denoise": False}
+    await h.client.put("/api/settings", json={"wyoming_enhance": True})                # the stored value wins
+    assert h.svc.farfield_options()["enhance"] is True

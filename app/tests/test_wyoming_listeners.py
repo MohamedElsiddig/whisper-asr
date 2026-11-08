@@ -637,7 +637,7 @@ async def test_ring_and_counters_survive_a_restart(manager_for, db):
     assert set(pub["recent"][0]) == {"at", "peer", "audio_sec", "language", "engine", "model", "worker",
                                      "fallback_from", "latency_ms", "outcome", "chars", "heard", "gpu",
                                      "model_requested", "fallback_reason", "language_probability",
-                                     "language_hint", "language_mismatch"}
+                                     "language_hint", "language_mismatch", "level"}
     # delete forgets them
     st.delete(a["id"])
     await m.remove(a["id"])

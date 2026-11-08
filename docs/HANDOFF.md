@@ -51,6 +51,9 @@
 - Contract: `docs/API-CONTRACT.md` "Arabic-dialect Whisper Turbo and fixed listener languages (#68)". Status: S2 (worker) and S3
   (app) are built and tested, **not committed or deployed**; web (S5) and the owner's comparison come next.
 
+## #70 far-field boost — guard retuned after QA (8 Nov, uncommitted)
+`app/src/whisper_app/farfield.py`: "looks like speech" = at least 20% of the speech frames' energy in 300-8000 Hz (not 300-3400: TTS and reverberant commands measured 0.27-0.39 there), spectral flatness under 0.40, and 100 ms of contiguous speech frames. QA corpus: TTS/real speech band 0.31-0.97, flatness 0.01-0.36; knock 0.08-0.09, slam 0.22-0.26 (flatness 0.45-0.55), clicks/hiss/fan flatness 0.52-1.0. A refused loud clip still reaches the worker through the old -44 dBFS gate (off/on parity). **Known and accepted:** loud music or TV makes Whisper hallucinate ("آه.") with enhancement off and on alike; a bass-heavy TV at -50 dBFS (band 0.35) now looks like speech and is boosted, and a bark is boosted but answered silent by the worker. Regression clips: `app/tests/data/farfield/`.
+
 ## Laptop results
 
 ### L13 — built-in text model on a llama-server child, worker image 7.25 → 5.49 GB — COMMITTED (LAPTOP-B, 2 Nov)

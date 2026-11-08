@@ -81,7 +81,9 @@ RECENT_KEYS = ("at", "peer", "audio_sec", "language", "engine", "model", "worker
                # P11 S3: `model` answered; what was asked, why the fallback answered, the language check's score
                "model_requested", "fallback_reason", "language_probability",
                # #68: what Home Assistant asked for, and whether it differs from the listener's fixed language
-               "language_hint", "language_mismatch")
+               "language_hint", "language_mismatch",
+               # #70: how loud the audio arrived and what the far-field step did (numbers only)
+               "level")
 # a text-to-speech request: never the text (requested_voice / error only when they apply)
 TTS_RECENT_KEYS = ("at", "peer", "chars", "voice", "voice_source", "requested_voice", "parts", "audio_sec", "gen_ms",
                    "first_audio_ms", "engine", "outcome", "error")
@@ -655,13 +657,15 @@ class WyomingManager:
                  limits: Limits, on_result: OnResult | None = None,
                  platform: Callable[[], str | None] | str | None = None,
                  gateway_fn: Callable[[], str | None] = default_gateway, server_cls=ListenerServer,
-                 tts_server_cls=TtsListenerServer, turbo_ar_possible: Callable[[], bool] | None = None):
+                 tts_server_cls=TtsListenerServer, turbo_ar_possible: Callable[[], bool] | None = None,
+                 enhance_fn: Callable[[], dict] | None = None):
         self.store, self.engines, self.net, self.limits = store, engines, net, limits
         self.on_result = on_result
         self._platform = platform
         self.gateway_fn = gateway_fn
         self.server_cls = server_cls
         self.tts_server_cls = tts_server_cls
+        self.enhance_fn = enhance_fn          # #70: -> {enhance, denoise}, read per utterance by the STT servers
         # #68: can the default worker ever run the dialect Turbo? (False for a native Mac or a cloud worker: the
         # `assist_ar` preset then falls back to large-v3.) Default: yes.
         self.turbo_ar_possible = turbo_ar_possible or (lambda: True)
@@ -769,6 +773,8 @@ class WyomingManager:
         if row["type"] == "tts":
             srv = self.tts_server_cls(cfg, factory(cfg), **kw)
         else:
+            if self.enhance_fn is not None:
+                kw["enhance_fn"] = self.enhance_fn
             srv = self.server_cls(cfg, factory(cfg), on_result=self.on_result, **kw)
         await srv.start()
         if srv.state == "listening":

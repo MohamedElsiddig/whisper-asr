@@ -28,6 +28,13 @@ def native_detect_probs(det: dict) -> dict:
     return det
 
 
+def _scores(seg: dict) -> dict:
+    """#70: Whisper's own per-segment confidence (`no_speech_prob`, `avg_logprob`), passed through when the worker
+    sends numbers; nothing is added for a worker that does not (the filter that reads them then does nothing)."""
+    return {k: float(seg[k]) for k in ("no_speech_prob", "avg_logprob")
+            if isinstance(seg.get(k), (int, float)) and not isinstance(seg.get(k), bool)}
+
+
 class WorkerError(Exception):
     """The worker answered, but the request failed (job should fail)."""
 
@@ -1214,7 +1221,7 @@ class OpenAICompatWorker:
         segs = body.get("segments")
         if isinstance(segs, list) and segs:
             segments = [{"start": float(s.get("start", 0)), "end": float(s.get("end", s.get("start", 0))),
-                         "text": str(s.get("text", "")).strip()} for s in segs if isinstance(s, dict)]
+                         "text": str(s.get("text", "")).strip(), **_scores(s)} for s in segs if isinstance(s, dict)]
         else:
             text = str(body.get("text", "")).strip()   # json / text only: one segment for the whole chunk
             segments = [{"start": 0.0, "end": round(audio_sec, 3), "text": text}] if text else []

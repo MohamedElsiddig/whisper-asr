@@ -30,7 +30,7 @@ import numpy as np
 
 from .audio import SAMPLE_RATE
 from .channels import span_silent
-from .fillers import apply_filters
+from .fillers import apply_filters, is_filler_text, normalise
 from .ids import ulid
 from .models import (PARAKEET, PROMPTABLE, TURBO_AR, TURBO_AR_FALLBACK, WORKER_IDS, check_fallback, models_capable, supports,
                      worker_id_for)
@@ -100,6 +100,11 @@ class EngineRequest:
     worker_id: str | None = None     # None = the default worker
     vocabulary: bool = True
     fallback_model: str | None = None   # Parakeet listeners: "turbo" | "large-v3" (None = Turbo)
+    # #70 far-field: `pcm` may be the enhanced audio. `raw_rms` = the RAW audio's 1-s RMS (the filler rules stay
+    # calibrated on it); `speech` = farfield's verdict, which replaces the -44 dBFS pre-gate (None = the old gate).
+    raw_rms: np.ndarray | None = None
+    speech: bool | None = None
+    boost_db: float = 0.0            # the gain farfield applied: a boosted clip gets Whisper's no-speech check
 
 
 @dataclass
@@ -119,6 +124,7 @@ class EngineResult:
     fallback_reason: str | None = None   # "not_english" | "timeout" | "unavailable" when the fallback answered
     language_probability: float | None = None
     p_en: float | None = None            # the worker's P(en) for a language-free pass
+    dropped: str | None = None           # #70: "no_speech" when Whisper's own no-speech check removed segments
 
 
 class Engine(Protocol):
@@ -158,6 +164,56 @@ async def to_mono16k(raw: bytes, fmt: AudioFormat) -> np.ndarray:
     return np.frombuffer(out, dtype="<f4").copy()
 
 
+# #70: Whisper's own no-speech check on audio the far-field step boosted by at least this much. The boost can lift a
+# TV or a piece of music into Whisper's hearing, where it answers a stock phrase ("Thank you.", "شكرا", "موسيقى").
+# A segment is dropped when the model's own no_speech_prob is
+#   - above HALLUC_NO_SPEECH_HARD: it is sure there is no speech, whatever it printed; or
+#   - above HALLUC_NO_SPEECH (Whisper's default threshold) AND the text is one of those stock phrases.
+# Thresholds from the QA corpus (664 speech clips in every condition, 245 boosted segments; 30 boosted TV/music
+# segments): speech reaches no_speech_prob 0.75 (only at -35 dB attenuation + 24 dB gain, 0.66 for far-field
+# clips) and never a stock phrase; every TV/music segment is above 0.66 and is a stock phrase. avg_logprob is not
+# used (and an answer that is only an interjection or a stretched letter is dropped whatever its score: turbo-ar
+# answers "آه." / "آآآآ" to TV with scores under the bar): Arabic hallucinations sit at -0.5..-0.7 while real speech reaches -0.94, so it cannot separate them.
+HALLUC_MIN_BOOST_DB = 6.0
+HALLUC_NO_SPEECH = 0.6
+HALLUC_NO_SPEECH_HARD = 0.8
+HALLUC_PHRASES = {"شكرا", "شكرا لكم", "موسيقى", "الموسيقى", "music", "thanks", "thank you", "bye"}
+
+
+_LATIN_INTERJECTION = re.compile(r"(?:a+h+|o+h+|h+m+|m+|u+h+|u+m+|e+h+|h+a+h*)")      # ah / ahh / oh / hmm / mmm / uh / um / ha
+_ARABIC_INTERJECTION = re.compile(r"[اهء]+")          # آه / اه / ههه / اااا (after normalise(): alef variants are one letter)
+
+
+def is_interjection(text: str) -> bool:
+    """True when the answer is only a sigh or a stretched letter: "آه." / "آآآآآآ." / "hmm" / "mmm" / "aaaa".
+    A real command is never only that (an interjection next to real words, "اه شغل النور", is not matched)."""
+    t = normalise(text)
+    tokens = t.split()
+    if not tokens:
+        return False
+    return all(_ARABIC_INTERJECTION.fullmatch(w) or _LATIN_INTERJECTION.fullmatch(w) or re.fullmatch(r"(.)\1{2,}", w)
+               for w in tokens)
+
+
+def hallucinated(seg: dict) -> bool:
+    text = str(seg.get("text", ""))
+    if is_interjection(text):
+        return True                        # on a boosted clip, whatever the score (turbo-ar scores these low)
+    nsp = seg.get("no_speech_prob")
+    if not isinstance(nsp, (int, float)):
+        return False                       # a worker that sends no scores: nothing to judge by
+    if nsp > HALLUC_NO_SPEECH_HARD:
+        return True
+    return nsp > HALLUC_NO_SPEECH and (normalise(text) in HALLUC_PHRASES or is_filler_text(text))
+
+
+def _silent(req: EngineRequest, rms: np.ndarray | None, dur: float, pcm: np.ndarray | None = None) -> bool:
+    """The pre-gate: farfield's verdict when the request carries one (#70), else the 1-s -44 dBFS rule."""
+    if req.speech is not None:
+        return not req.speech
+    return span_silent(rms if rms is not None else rms_seconds(pcm), 0.0, dur)
+
+
 def rms_seconds(a: np.ndarray) -> np.ndarray:
     """1-s RMS windows (the last partial second included), as live._rms_seconds."""
     n = -(-len(a) // SAMPLE_RATE)
@@ -186,8 +242,8 @@ class WhisperEngine:
         t0 = time.monotonic()
         pcm = np.asarray(req.pcm, dtype=np.float32)[:MAX_UTTERANCE_SEC * SAMPLE_RATE]
         dur = len(pcm) / SAMPLE_RATE
-        rms = rms_seconds(pcm)
-        if dur < MIN_UTTERANCE_SEC or span_silent(rms, 0.0, dur):
+        rms = req.raw_rms[:max(1, int(np.ceil(dur)))] if req.raw_rms is not None else rms_seconds(pcm)
+        if dur < MIN_UTTERANCE_SEC or _silent(req, rms, dur):
             return EngineResult(text="", language=req.language, model=req.model, audio_sec=round(dur, 3),
                                 latency_ms=self._ms(t0), silent=True)
         path = os.path.join(self.tmp_dir, f"wy-{ulid()}.f32")
@@ -215,7 +271,12 @@ class WhisperEngine:
             raise EngineError("timeout") from e
         finally:
             self._cleanup(write, path)
-        text = self._text(list(out.get("segments") or []), dur, rms, tidy=req.model == PARAKEET)
+        raw_segs, dropped = list(out.get("segments") or []), None
+        if req.boost_db >= HALLUC_MIN_BOOST_DB and run.model != PARAKEET:
+            kept = [x for x in raw_segs if not hallucinated(x)]
+            dropped = "no_speech" if len(kept) < len(raw_segs) else None
+            raw_segs = kept
+        text = self._text(raw_segs, dur, rms, tidy=req.model == PARAKEET)
         echo = bool(text) and is_prompt_echo(text, prompt)
         if echo:
             text = ""
@@ -227,8 +288,9 @@ class WhisperEngine:
             p_en = prob                                  # a worker that sends only the top language's probability
         return EngineResult(text=text, language=language, model=run.model, worker_id=row["id"],
                             worker_name=row["name"], fallback_from=fallback_from, audio_sec=round(dur, 3),
-                            latency_ms=self._ms(t0), silent=echo,
+                            latency_ms=self._ms(t0), silent=echo or (dropped is not None and not text),
                             model_requested=req.model if fallback_reason else None, fallback_reason=fallback_reason,
+                            dropped=dropped,
                             language_probability=float(prob) if isinstance(prob, (int, float))
                             and not isinstance(prob, bool) else None,
                             p_en=float(p_en) if isinstance(p_en, (int, float)) and not isinstance(p_en, bool)
@@ -445,7 +507,8 @@ class ParakeetEngine:
         fb = check_fallback(req.fallback_model, "turbo")
         pk = replace(req, model=PARAKEET, language="en", vocabulary=False)
         pcm = np.asarray(req.pcm, dtype=np.float32)[:MAX_UTTERANCE_SEC * SAMPLE_RATE]
-        if len(pcm) / SAMPLE_RATE < MIN_UTTERANCE_SEC or span_silent(rms_seconds(pcm), 0.0, len(pcm) / SAMPLE_RATE):
+        dur = len(pcm) / SAMPLE_RATE
+        if dur < MIN_UTTERANCE_SEC or _silent(req, None, dur, pcm):
             return self._done(await self.whisper.transcribe(pk, timeout_sec=self.budget_sec), t0, None)   # no probe
         if await self._fallback_missing(req.worker_id, fb):
             return self._done(await self.whisper.transcribe(pk, timeout_sec=self._left(t0)), t0, None)

@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     wyoming_idle_sec: float = 30
     wyoming_max_conn_sec: float = 300         # a connection's lifetime
     app_host_port: int = 9000                 # the app's host port (reserved for listeners)
+    # #70: far-field enhancement of every STT listener's audio (on by default; a stored runtime setting
+    # `wyoming_enhance` / `wyoming_denoise` wins and needs no restart). WYOMING_DENOISE is the optional noise gate.
+    wyoming_enhance: bool = True
+    wyoming_denoise: bool = False
     wyoming_published: str = ""               # "1" = set by deploy/compose.wyoming.yml (the range is published)
 
     # Stage MT: text-to-speech. The Paradee companion (compose service tts-paradee, no published port) and the

@@ -807,6 +807,7 @@ function Details({ l, host, lan }: { l: WyListener; host: string | null; lan: bo
                         {o.tag && <span className="ha-fb">{o.tag}</span>}
                         {/* #68c: neutral, only when Home Assistant's language hint differs from the listener's */}
                         {ask && <span className="p68-ask">{ask}</span>}
+                        <LevelTag level={r.level} />
                       </td>
                       <td className="ha-txt">{r.heard ? `“${r.heard}”` : <span style={{ color: "var(--faint)" }}>–</span>}</td>
                     </tr>
@@ -824,5 +825,48 @@ function Details({ l, host, lan }: { l: WyListener; host: string | null; lan: bo
         <div className="hint">{requestsHint(l)}</div>
       </div>
     </div>
+  );
+}
+
+const dbNum = (v: number | null | undefined) => (v == null ? null : Math.round(v));
+const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `\u2212${-n}` : "0");
+const minus = (n: number) => (n < 0 ? `\u2212${-n}` : `${n}`);
+
+/** #70: the short label for a Recent row's audio level, null for no tag. */
+export function levelLabel(lv: WyRecentStt["level"]): string | null {
+  if (!lv || !lv.reason || lv.reason === "off") return null;
+  let t: string;
+  if (lv.dropped === "no_speech") return "no speech heard";      // Whisper itself judged the boosted audio not to be speech
+  if (lv.reason === "too_quiet") t = "too quiet to hear";
+  else if (lv.reason === "low_snr") t = "noisy room";
+  else if (lv.reason === "short") t = "too short";
+  else if (lv.reason === "steady" || lv.reason === "not_speech") t = "no speech heard";
+  else if (lv.reason === "boost" && lv.in_dbfs != null && lv.in_dbfs < -35) t = `quiet input \u00b7 ${signed(dbNum(lv.gain_db) ?? 0)} dB`;
+  else if (lv.reason === "boost" || lv.reason === "ok") t = "level ok";
+  else return null;
+  if ((lv.denoise_db ?? 0) > 0) t += " \u00b7 noise reduced";
+  return t;
+}
+
+/** #70: the full numbers, e.g. "in −41 dBFS · peak −18 · SNR 14 dB · +14 dB". */
+export function levelDetail(lv: WyRecentStt["level"]): string {
+  if (!lv) return "";
+  const parts: string[] = [];
+  const i = dbNum(lv.in_dbfs), p = dbNum(lv.peak_dbfs), s = dbNum(lv.snr_db), g = dbNum(lv.gain_db), d = dbNum(lv.denoise_db);
+  if (i != null) parts.push(`in ${minus(i)} dBFS`);
+  if (p != null) parts.push(`peak ${minus(p)}`);
+  if (s != null) parts.push(`SNR ${s} dB`);
+  if (g != null) parts.push(`${signed(g)} dB`);
+  if (d != null && d > 0) parts.push(`noise \u2212${d} dB`);
+  if (lv.limited) parts.push("limited");
+  return parts.join(" \u00b7 ");
+}
+
+function LevelTag({ level }: { level: WyRecentStt["level"] }) {
+  const label = levelLabel(level);
+  if (!label) return null;
+  const detail = levelDetail(level);
+  return (
+    <span className="ha-fb ha-lv" title={detail || undefined}>{label}</span>
   );
 }
