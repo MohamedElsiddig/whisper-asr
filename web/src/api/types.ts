@@ -8,7 +8,9 @@ export interface DocFile {
   format: "html" | "pdf";
   name: string;
   url: string;
+  /** "" when the copy to the host folder failed (BUG-13); then `copy_error` says why. */
   host_path: string;
+  copy_error?: string;
   /** Change 13: the document's own title (from its title comment). */
   title?: string | null;
 }

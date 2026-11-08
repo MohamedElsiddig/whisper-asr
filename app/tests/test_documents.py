@@ -207,6 +207,60 @@ async def test_generate_with_claude_end_to_end(make_harness, wav, tmp_path):
     assert len(systems) == 2
 
 
+async def test_failed_copy_to_output_dir_is_reported_in_the_job(make_harness, wav, monkeypatch):
+    """BUG-13: a root-owned ~/Downloads/whisper-asr made the copy fail silently (host_path ""). The job now carries
+    the reason, so the Documents panel can show it; the documents themselves still open in the console."""
+    import shutil
+    fake = FakeAnthropic(good_response)
+    h = await make_harness(provider_clients=ProviderClients(anthropic_factory=fake.factory))
+    await add_provider(h, kind="anthropic", api_key="sk-ant-test-a1b2")
+    job = await done_job(h, wav)
+
+    def denied(src, dst, *a, **kw):
+        raise PermissionError(13, "Permission denied", dst)
+    monkeypatch.setattr(shutil, "copyfile", denied)
+    await h.client.post(f"/api/jobs/{job['id']}/documents")
+    d = (await wait_docs(h, job["id"]))["documents"]
+    assert d["status"] == "done" and len(d["files"]) == 4
+    for f in d["files"]:
+        assert f["host_path"] == ""
+        assert "not allowed to write" in f["copy_error"] and "make fix-output-owner" in f["copy_error"]
+        assert (await h.client.get(f["url"])).status_code == 200      # still served from /data
+        assert "Permission denied" not in f["copy_error"] and "/" not in f["copy_error"].replace("`make", "")
+
+
+async def test_pdf_is_made_when_home_is_not_writable(tmp_path, monkeypatch):
+    """BUG-13: a pulled image run as the host uid has no passwd entry and HOME=/ (unwritable); chromium's crash
+    handler then fails ("--database is required") and no PDF is made. html_to_pdf gives chromium its own HOME."""
+    from whisper_app.docs_gen.render import html_to_pdf
+    for var in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(var, "/proc/no-such-home")
+    html = tmp_path / "d.html"
+    html.write_text("<!DOCTYPE html><html><body><h1>Hello</h1></body></html>")
+    pdf = tmp_path / "d.pdf"
+    await html_to_pdf("/usr/bin/chromium", str(html), str(pdf))
+    assert pdf.read_bytes().startswith(b"%PDF")
+
+
+def test_copy_error_text_reasons():
+    import errno
+    from whisper_app.docs_gen.service import copy_error_text
+    assert "disk is full" in copy_error_text(OSError(errno.ENOSPC, "No space"))
+    assert "read-only" in copy_error_text(OSError(errno.EROFS, "ro"))
+    assert copy_error_text(OSError(errno.EIO, "I/O error")) == "OSError: I/O error"
+    assert copy_error_text(OSError("odd /private/path")) == "OSError"      # never str(e): it can hold a path
+
+
+async def test_successful_copy_has_no_copy_error(make_harness, wav):
+    fake = FakeAnthropic(good_response)
+    h = await make_harness(provider_clients=ProviderClients(anthropic_factory=fake.factory))
+    await add_provider(h, kind="anthropic", api_key="sk-ant-test-a1b2")
+    job = await done_job(h, wav)
+    await h.client.post(f"/api/jobs/{job['id']}/documents")
+    d = (await wait_docs(h, job["id"]))["documents"]
+    assert all(f["host_path"] and "copy_error" not in f for f in d["files"])
+
+
 @pytest.mark.parametrize("response, expect", [
     (lambda kw: message("", "refusal", NS(category="cyber", explanation="not allowed")), "declined to write this document (cyber, not allowed)"),
     (lambda kw: message("<p>half", "max_tokens"), "cut off (max_tokens)"),

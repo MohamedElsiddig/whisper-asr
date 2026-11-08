@@ -1087,6 +1087,9 @@ table.dt td.muted { color: var(--muted); }
 .docs.v2 .dsaved { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12.5px; min-width: 0; }
 .docs.v2 .dsaved code { font: 12px var(--mono); font-feature-settings: normal; color: var(--text-2); background: var(--inset); padding: 3px 8px; border-radius: var(--r-chip); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .docs.v2 .dsaved .btn { flex: none; }
+.docs.v2 .dwarn { align-items: flex-start; }
+.docs.v2 .dwarn .sdot { margin-top: 5px; flex: none; }
+.docs.v2 .dwarn .dmsg { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 700px) {
   .docs.v2 { margin: 0 14px 14px; padding: 12px; }
   .docs.v2 .dhead { flex-direction: column; align-items: flex-start; gap: 8px; }
@@ -1097,6 +1100,7 @@ table.dt td.muted { color: var(--muted); }
   .docs.v2 .dact .btn { flex: 1; height: 40px; }
   .docs.v2 .dsaved { flex-wrap: wrap; }
   .docs.v2 .dsaved code { max-width: 100%; }
+  .docs.v2 .dwarn { flex-wrap: nowrap; }   /* keep the red dot beside the title at 390 px */
 }
 
 /* ===================== CHANGE 15: transcript actions on top, sticky (approved) ===================== */

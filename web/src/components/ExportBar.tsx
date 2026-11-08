@@ -304,9 +304,22 @@ export function DocumentsPanel({ job, localError }: { job: JobDetail; localError
     );
   const folder = folderOf(d.files);
   const groups = groupDocs(d.files);
+  const failed = d.files.filter((f) => !f.host_path);
+  const reason = failed[0]?.copy_error ?? "the copy failed (see the app log)";
+  // BUG-13: when only some files were copied, say which ones were not.
+  const which = failed.length && failed.length < d.files.length ? ` (${failed.map((f) => f.name).join(", ")})` : "";
   const filesBlock = (
     <>
       {groups.length > 0 && <div className="dgrid">{groups.map((g) => <DocCard key={g.kind} g={g} docType={d.doc_type} />)}</div>}
+      {failed.length > 0 && (
+        <div className="dsaved dwarn" role="alert">
+          <span className="sdot bad" aria-hidden="true" />
+          <div className="dmsg">
+            <b>Not saved to your Downloads folder{which}.</b>
+            <span className="muted">Reason: {reason}. The documents can still be opened here.</span>
+          </div>
+        </div>
+      )}
       {folder && (
         <div className="dsaved">
           <span className="muted">Saved to</span>

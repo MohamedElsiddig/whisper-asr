@@ -169,10 +169,14 @@ async def html_to_pdf(chromium: str, html_path: str, pdf_path: str, timeout: flo
     profile = tempfile.mkdtemp(prefix="chromium-")
     args = [chromium, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
             "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-background-networking",
-            "--disable-javascript", f"--user-data-dir={profile}", "--no-pdf-header-footer",
+            "--disable-javascript", "--disable-crash-reporter", f"--user-data-dir={profile}", "--no-pdf-header-footer",
             f"--print-to-pdf={pdf_path}", "file://" + html_path]
+    # BUG-13: the app may run as a uid with no passwd entry and no writable HOME (a published image run as the host
+    # user); chromium's crash handler and config dirs then fail and no PDF is made. Give it the scratch profile.
+    env = {**os.environ, "HOME": profile, "XDG_CONFIG_HOME": profile, "XDG_CACHE_HOME": profile,
+           "XDG_DATA_HOME": profile}
     try:
-        proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.DEVNULL,
+        proc = await asyncio.create_subprocess_exec(*args, env=env, stdin=asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
             _, err = await asyncio.wait_for(proc.communicate(), timeout)

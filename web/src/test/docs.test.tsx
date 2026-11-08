@@ -38,6 +38,23 @@ describe("documents panel (change 13)", () => {
     expect(screen.getByText("English translation").closest(".dcard")).toHaveClass("tr");
     expect(screen.getByText("~/Downloads/whisper-asr/AUDIO_X/")).toBeInTheDocument();
   });
+  it("BUG-13: a failed copy to the Downloads folder is shown with its reason, and the cards still open", () => {
+    const files = real.map((f) => ({ ...f, host_path: "", copy_error: "the app is not allowed to write there (run `make fix-output-owner` on the computer)" }));
+    render(<DocumentsPanel job={job({ files })} localError={null} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Not saved to your Downloads folder\.Reason: the app is not allowed to write there.*make fix-output-owner.*The documents can still be opened here\./);
+    expect(screen.queryByText("Saved to")).toBeNull();
+    expect(screen.getAllByRole("link", { name: /Open / })).toHaveLength(2);
+  });
+  it("BUG-13: when only some files were copied, the alert names the ones that were not", () => {
+    const files = real.map((f, i) => (i === 3 ? { ...f, host_path: "", copy_error: "the disk is full" } : f));
+    render(<DocumentsPanel job={job({ files })} localError={null} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Not saved to your Downloads folder \(Meeting-Recording.*\.pdf\)\.Reason: the disk is full\./);
+    expect(screen.getByText("~/Downloads/whisper-asr/AUDIO_X/")).toBeInTheDocument();
+  });
+  it("BUG-13: an older job with an empty host_path and no stored reason still gets a message", () => {
+    render(<DocumentsPanel job={job({ files: real.map((f) => ({ ...f, host_path: "" })) })} localError={null} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Reason: the copy failed \(see the app log\)\./);
+  });
   it("Regenerate (toolbar) posts with the default provider", async () => {
     const p: Provider = { id: "p1", kind: "opencode_go", label: "OpenCode Go", base_url: null, model: "m", has_key: true, key_hint: null, is_default: true, enabled: true, last_test: null };
     act(() => setStateForTests({ providers: [p] }));

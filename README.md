@@ -81,6 +81,10 @@ To skip the question, run `make up MODE=app-only` (or `MODE=full`). Running `mak
 
 The app binds to **127.0.0.1 only** by default. Provider keys are stored in the app's Docker volume and are never shown again in full. `.env` is git-ignored.
 
+### Generated documents folder (Linux ownership)
+
+Documents are copied to `~/Downloads/whisper-asr/`. On Linux that folder and everything in it must be owned by you, never root. `make init` creates it as you and writes `APP_UID` / `APP_GID` (from `id -u` / `id -g`) to `.env`; the app container then runs as that uid (compose `user:`), and a one-shot `volume-init` step makes the app's own data volumes writable for it (a no-op at uid 1000, which is also what the Mac uses). If the folder already holds root-owned files (Docker created it before `make init`), repair it once with `make fix-output-owner` (a throwaway container over that one folder; `DIR=… YES=1` for another folder under your home). A document that could not be copied is flagged in the job's Documents panel with the reason; it still opens in the console. If you change `APP_UID` after the first run, rebuild (`make up`) so the image's user matches. Rootless Docker and user-namespace remapping (`userns-remap`) shift ids: the folder then shows other numbers in `ls -ln`, and `make fix-output-owner` cannot fix that. With rootless Docker your own user is uid 0 inside containers, so set `APP_UID=0` and `APP_GID=0` in `.env` (instead of the values `make init` writes); with `userns-remap`, ask your Docker admin which container uid maps to you. Neither setup is tested here.
+
 ### On your local network (optional access password)
 
 To use the console from a phone or another computer, set `APP_BIND=0.0.0.0` in `.env` and run `make up` again. That exposes the app to the whole LAN, so **set an access password first** (Settings, or `PUT /api/settings`). Without one, the UI is open to anyone on the network. To record with the phone's **microphone** you also need HTTPS — see "Record from your phone or another machine" below.

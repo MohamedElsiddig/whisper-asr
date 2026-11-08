@@ -23,7 +23,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg chromium fonts-noto-core fonts-noto-ui-core tzdata ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin app
+# BUG-13: the app writes ~/Downloads/whisper-asr (bind-mounted at /output), which on Linux must belong to the logged-in
+# user, never root. `make init` writes APP_UID / APP_GID (= `id -u` / `id -g`) into .env on Linux and compose passes them
+# here, so the app user IS the host user. Mac (Docker Desktop hides ownership) keeps the default 1000.
+ARG APP_UID=1000
+ARG APP_GID=1000
+# Runs as the host user at runtime too (compose `user:`), so a pulled APP_IMAGE works. An id that already exists in the
+# image (gid 100 `users`, uid 65534 `nobody`) is reused, never an error: the numeric ids are what matter.
+RUN { getent group "$APP_GID" >/dev/null || groupadd --gid "$APP_GID" app; } \
+ && useradd --non-unique --uid "$APP_UID" --gid "$APP_GID" --create-home --shell /usr/sbin/nologin app
 WORKDIR /app
 COPY app/requirements.txt app/requirements-test.txt ./
 RUN pip install -r requirements.txt -r requirements-test.txt
@@ -36,8 +44,8 @@ ARG SKIP_EMBED_MODEL=0
 ENV FASTEMBED_CACHE_PATH=/models/fastembed
 RUN if [ "$SKIP_EMBED_MODEL" != 1 ]; then \
       python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2', cache_dir='/models/fastembed')" \
-      && chown -R app:app /models; \
-    else mkdir -p /models/fastembed && chown -R app:app /models; fi
+      && chown -R "$APP_UID:$APP_GID" /models; \
+    else mkdir -p /models/fastembed && chown -R "$APP_UID:$APP_GID" /models; fi
 # After the download: the cache is complete, so Hugging Face access is refused from here on (a missing or half
 # written model fails loudly at load instead of quietly pulling ~240 MB while the owner is searching).
 ENV HF_HUB_OFFLINE=1
@@ -50,7 +58,7 @@ COPY worker/agent ./agent
 COPY deploy/compose.wyoming.yml ./deploy/compose.wyoming.yml
 COPY --from=web /web/dist ./static
 # Stage MT: /tts-models = the voice-model volume (owned by the app user, so a fresh named volume is writable)
-RUN mkdir -p /data /output /tts-models && chown app:app /data /output /tts-models
+RUN mkdir -p /data /output /tts-models && chown "$APP_UID:$APP_GID" /data /output /tts-models
 USER app
 # 9000 the app; 10310-10319 the default Wyoming range (published only by deploy/compose.wyoming.yml)
 EXPOSE 9000 10310-10319

@@ -7,10 +7,16 @@ x-app: &app
     dockerfile: app/Dockerfile
     args:
       SKIP_WEB: ${SKIP_WEB:-0}
+      # BUG-13: run as the host user on Linux (`make init` writes these to .env); the Mac keeps 1000.
+      APP_UID: ${APP_UID:-1000}
+      APP_GID: ${APP_GID:-1000}
   # Published app image (#50 S3): `APP_IMAGE` names the image to run, so a published tag can be pulled with
   # `docker compose pull app` instead of built here. Unset = today's local build (`whisper-asr-app:latest`).
   image: ${APP_IMAGE:-whisper-asr-app:latest}
   env_file: .env
+  # BUG-13: run as the host user on Linux (`make init` writes APP_UID/APP_GID to .env; the Mac keeps 1000), so
+  # ~/Downloads/whisper-asr stays owned by you and a pulled APP_IMAGE behaves like a local build.
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
   environment:
     HOST_HOME: ${HOME}
     ALLOWED_DIRS: ${HOME}/Downloads,${HOME}/Desktop,${HOME}/Documents
@@ -41,8 +47,38 @@ x-app: &app
     tts-paradee:
       condition: service_started
       required: false
+    # BUG-13: makes /data and /tts-models writable for that uid first (a no-op when they already are).
+    volume-init:
+      condition: service_completed_successfully
 
 services:
+  # BUG-13: one-shot, as root with only the ownership capabilities, over the two named volumes only (never a host
+  # folder). It changes a volume's owner only when some entry in it is not already APP_UID:APP_GID, so uid 1000 (the
+  # laptop, the Mac) is a no-op. It fails with a message if it cannot. Never chmod 777.
+  volume-init:
+    image: ${APP_IMAGE:-whisper-asr-app:latest}
+    user: "0:0"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        for d in /data /tts-models; do
+          # any entry (not only the top folder) with another owner: an interrupted chown -R is finished next start
+          [ -z "$$(find "$$d" \( ! -user "$$U" -o ! -group "$$G" \) -print -quit)" ] && continue
+          chown -R "$$U:$$G" $$d || { echo "volume-init: cannot make $$d writable for $$U:$$G" >&2; exit 1; }
+        done
+    environment:
+      U: ${APP_UID:-1000}
+      G: ${APP_GID:-1000}
+    volumes:
+      - whisper-data:/data
+      - tts-models:/tts-models
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: none
+    restart: "no"
+
   app:
     <<: *app
     # Stable name for the Claude Desktop stdio config: docker exec -i whisper-asr-app-1 ...

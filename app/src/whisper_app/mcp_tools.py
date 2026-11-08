@@ -153,7 +153,7 @@ class LocalBackend(Backend):
         if d["status"] != "done":
             raise ToolError(f"document generation failed: {d['error']}")
         return {"status": d["status"], "provider": d["provider_label"], "model": d["model"],
-                "files": [{k: f[k] for k in ("kind", "format", "name", "host_path")} for f in d["files"]]}
+                "files": [{k: f[k] for k in ("kind", "format", "name", "host_path", "copy_error") if k in f} for f in d["files"]]}
 
     async def _health(self, *, ctx) -> dict:
         await self.svc.health.refresh()
@@ -180,7 +180,7 @@ class LocalBackend(Backend):
     async def _save_document(self, *, job_id: str, kind: str, html: str, title: str | None, ctx) -> dict:
         self._row(job_id)
         files = await self.svc.docs.save_from_client(job_id, kind, html, title)
-        return {"files": [{k: f[k] for k in ("format", "name", "host_path")} for f in files]}
+        return {"files": [{k: f[k] for k in ("format", "name", "host_path", "copy_error") if k in f} for f in files]}
 
 
 class ProxyBackend(Backend):

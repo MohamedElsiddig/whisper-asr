@@ -5,6 +5,7 @@ Same pipeline for in-app providers and MCP clients:
   -> copy both to OUTPUT_DIR/<folder>/ (host ~/Downloads/whisper-asr/<folder>/) -> Job.documents.files
 """
 import asyncio
+import errno
 import json
 import logging
 import os
@@ -63,6 +64,18 @@ def _trim_part(body: str, *, first: bool, last: bool) -> str:
     if not last:
         body = _FOOT.sub("", body)
     return body.strip()
+
+
+def copy_error_text(e: OSError) -> str:
+    """Plain reason a document could not be copied to the output folder (BUG-13). No paths, nothing private."""
+    if isinstance(e, PermissionError):
+        return ("the app is not allowed to write there (the folder is probably owned by root; "
+                "run `make fix-output-owner` on the computer)")
+    if getattr(e, "errno", None) == errno.ENOSPC:
+        return "the disk is full"
+    if getattr(e, "errno", None) == errno.EROFS:
+        return "the folder is read-only"
+    return f"{type(e).__name__}: {e.strerror}" if e.strerror else type(e).__name__
 
 
 class DocsConflict(Exception):
@@ -278,6 +291,7 @@ class DocumentService:
     def _publish_file(self, r, kind: str, fmt: str, name: str, path: str) -> dict:
         folder = self.folder(r)
         host_path = os.path.join(self.host_output_dir, folder, name)
+        copy_error = ""
         try:
             dst = os.path.join(self.output_dir, folder)
             os.makedirs(dst, exist_ok=True)
@@ -285,8 +299,12 @@ class DocumentService:
         except OSError as e:
             log.warning("could not copy %s to OUTPUT_DIR (%s): %s", name, self.output_dir, e)
             host_path = ""
-        return {"kind": kind, "format": fmt, "name": name, "url": f"/api/jobs/{r['id']}/documents/{name}",
-                "host_path": host_path}
+            copy_error = copy_error_text(e)
+        f = {"kind": kind, "format": fmt, "name": name, "url": f"/api/jobs/{r['id']}/documents/{name}",
+             "host_path": host_path}
+        if copy_error:
+            f["copy_error"] = copy_error      # BUG-13: shown in the Documents panel, not only logged
+        return f
 
     async def save_from_client(self, job_id: str, kind: str, html_in: str, title: str | None) -> list[dict]:
         """MCP save_document: the client (e.g. Claude Desktop) wrote the HTML itself."""

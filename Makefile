@@ -23,11 +23,12 @@ APP_TLS_PORT := 8443
 endif
 
 .NOTPARALLEL:
-.PHONY: helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test
+.PHONY: fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
-	@mkdir -p run/helper/requests "$(HOME)/Downloads/whisper-asr"
+	@mkdir -p run/helper/requests
 	@[ -f .env ] || { cp .env.example .env; chmod 600 .env; echo "created .env"; }
+	@sh scripts/output-owner.sh init
 	@if ! grep -qE '^WORKER_TOKEN=.{16,}' .env; then \
 	  tok=$$(openssl rand -hex 24); \
 	  if grep -q '^WORKER_TOKEN=' .env; then \
@@ -59,6 +60,9 @@ up: init  ## build + start the app and the native worker; MODE=app-only = no loc
 	  elif open "$(HOME)/Applications/Whisper Dictate.app"; then echo "dictation: Whisper Dictate opened"; \
 	  else echo "dictation: could not open Whisper Dictate (ignored)" >&2; fi; fi
 	@$(MAKE) --no-print-directory status
+
+fix-output-owner:  ## Linux, one time: chown ~/Downloads/whisper-asr (or DIR=... [YES=1]) to you, in Docker; BUG-13
+	@sh scripts/output-owner.sh fix $(if $(YES),--yes) "$(DIR)"
 
 # HTTPS is optional and does not touch the HTTP service: same app container, one nginx in front.
 # Needed for the microphone from a phone or another machine (getUserMedia needs a secure context).
@@ -172,6 +176,7 @@ helper-test:  ## host helper + installers (+ the macOS helper launcher) tests
 	  sh scripts/test_install_helper_service.sh && sh scripts/test_helper_launchagent_e2e.sh && \
 	  bash dictate/mac/helper-launcher/test_launcher.sh && bash dictate/mac/helper-launcher/test_launcher_rehearsal.sh; \
 	else sh worker/test_host_helper.sh && sh scripts/test_helper_launchagent_e2e.sh; fi
+	@sh scripts/test_output_owner.sh   # BUG-13: output folder ownership (init + repair), scratch folders only
 
 # Remote worker agent script (Linux shell): in the Linux test container on the Mac (BSD tools differ), natively on Linux.
 agent-test:  ## remote worker agent script tests (#50, stubbed docker/curl/nvidia-smi)
