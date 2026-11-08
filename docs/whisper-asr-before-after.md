@@ -16,9 +16,9 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 57 |
+| Done & tested | Live, and your test is recorded | 58 |
 | Done (live) | Live and checked by QA, no owner test recorded | 20 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 7 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 6 |
 | In progress | Being built, designed or investigated now | 1 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 10 |
@@ -95,7 +95,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Documents panel | — | One card per document with Open and PDF; .txt / .srt / .json downloads (separate name for the timestamped .txt) | #13, #6, #19a | Done & tested |
 | Retention | — | Audio 7 days by default; transcripts and documents Never by default; confirm before deleting | #9b | Done (live) |
 | Documents folder on the Mac | — | Every document is copied to `~/Downloads/whisper-asr/<recording>/`; retention never deletes there | owner 21 Oct | Done (live) |
-| Documents folder on Linux | Silently not saved on the laptop | Same folder, owned by the logged-in user (never root); a failed copy is shown in the Documents panel with the reason; `make fix-output-owner` repairs a root-owned folder | BUG-13 (2 Nov; live 8 Nov) | Built – awaiting owner test |
+| Documents folder on Linux | Silently not saved on the laptop | Same folder, owned by the logged-in user (never root); a failed copy is shown in the Documents panel with the reason; `make fix-output-owner` repairs a root-owned folder | BUG-13 (2 Nov; live 8 Nov; you tested 8 Nov) | Done & tested |
 
 ## 4. Workers & machines
 
