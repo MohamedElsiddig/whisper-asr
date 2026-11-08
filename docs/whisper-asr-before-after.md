@@ -8,7 +8,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 ## Now
 
 - **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
-- **Waiting for your test:** live screen updates (open the console in two tabs or on the iPad and the laptop, change something in one); cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); Parakeet English on the Mac; #50 remote worker setup.
+- **Waiting for your test:** cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); Parakeet English on the Mac; #50 remote worker setup.
 - **Being built:** nothing on the Mac. On the laptop: the far-field boost for Home Assistant (#70).
 - **Next:** your test of P6 + Mac Parakeet, then one ≤ 30 s real call per provider with your keys. BUG-13 on the laptop. Then P8.1 (Linux first) → live screen updates → P4 → P9 → P5.
 
@@ -16,9 +16,9 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 59 |
+| Done & tested | Live, and your test is recorded | 60 |
 | Done (live) | Live and checked by QA, no owner test recorded | 21 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 7 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 6 |
 | In progress | Being built, designed or investigated now | 0 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 9 |
@@ -162,7 +162,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | One page per recording | Separate pages | Tabs: Transcript · Compare · Clean up · Summary; one Transcribe button | #52 | Done & tested |
 | Phone and tablet layout | History table wider than the phone screen; clipped cards on tablets | Two-line rows, 44 px targets, tab bar that fits, "No speech" state; proper 768–1180 px tablet layout | #52f, 28 Oct, 2 Nov fixes | Done (live) |
 | History ⋯ menu on the phone | Retry buttons drew over the menu | Menu sits above every row | phone menu fix, 1 Nov | Done & tested |
-| Live screen updates | Some pages needed a refresh (e.g. a new voice); a change on another device never showed | Every screen updates by itself within about a second (GPU worker changes within 2 s); a form you're editing keeps your edits with a "Changed elsewhere · Reload" note; a Live / Reconnecting / Offline / Signed out chip in the top bar | owner 1 Nov, #69 (69a, 69b) | Built – awaiting owner test |
+| Live screen updates | Some pages needed a refresh (e.g. a new voice); a change on another device never showed | Every screen updates by itself within about a second (GPU worker changes within 2 s); a form you're editing keeps your edits with a "Changed elsewhere · Reload" note; a Live / Reconnecting / Offline / Signed out chip in the top bar | owner 1 Nov, #69 (69a, 69b); you tested live listener changes 8 Nov | Done & tested |
 
 ## 9. Cloud transcription (P6)
 
