@@ -342,3 +342,178 @@ async def test_auto_is_restricted_to_ar_en_for_console_jobs_only(h, wav, source,
         job = await h.svc.ingest_path(str(wav), language="auto", prompt="", source="api", vocabulary=False)
     done = await h.wait_status(job["id"])
     assert done["status"] == "done" and done["language"] == expect
+
+
+# ---------------------------------------------------------------- BUG-11 step 3: a 507 frees what GPU sharing allows
+# The worker said no with its own numbers (need 3844 MB, 3689 MB free = 155 short). `prepare_speech(short_by=...)`
+# decides from those, with no swap credit, and always frees at least one idle eligible LM Studio instance.
+import asyncio  # noqa: E402
+import logging  # noqa: E402
+
+import httpx  # noqa: E402
+import numpy as np  # noqa: E402
+
+from test_gpu_share import LM_URL, build  # noqa: E402
+from test_gpu_share_speech import (CHAT, FREE_WITH_CHAT, LARGE, NEED_LARGE, TURBO, ChatAwareWorker,  # noqa: E402
+                                   CudaWorker, lm_with_chat, prepare)
+from whisper_app.utterance import EngineError, EngineRequest  # noqa: E402
+
+SHORT = (NEED_LARGE, NEED_LARGE - 155)            # what the worker's 507 carries: need 3844, free 3689
+
+
+class FreshWorker(CudaWorker):
+    """A CUDA worker that records how `/health` was asked."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.fresh_args: list[bool] = []
+
+    async def health(self, fresh: bool = False):
+        self.fresh_args.append(fresh)
+        return await super().health()
+
+
+async def test_prepare_speech_reads_a_fresh_health(tmp_path):
+    share, tm, worker, lm, st = build(tmp_path, worker=FreshWorker(free=(6000,)), lm=lm_with_chat())
+    st.data["gpu_share_may_unload"] = [CHAT]
+    await prepare(share)
+    assert worker.fresh_args and all(worker.fresh_args)
+
+
+@pytest.mark.parametrize("free,frees", [(NEED_LARGE + 599, True), (NEED_LARGE + 600, False)])
+async def test_the_600_mb_margin_is_pinned(tmp_path, free, frees):
+    """Planning keeps the 600 MB margin: free + 0 - 600 must reach the need, so one MB short frees the chat model."""
+    assert gs.MARGIN_DEFAULT_MB == 600
+    share, tm, worker, lm, st = build(tmp_path, worker=CudaWorker(free=(free, 9000)), lm=lm_with_chat())
+    st.data["gpu_share_may_unload"] = [CHAT]
+    await prepare(share)
+    assert bool(lm.unloads()) is frees
+
+
+async def test_a_507_frees_a_model_even_when_health_says_it_fits(tmp_path):
+    """The worker's number wins: health reads 9000 MB free (nothing to do) but the worker was short."""
+    share, tm, worker, lm, st = build(tmp_path, worker=CudaWorker(free=(9000,)), lm=lm_with_chat())
+    st.data["gpu_share_may_unload"] = [CHAT]
+    assert await prepare(share) is None and lm.unloads() == []
+    ev = await prepare(share, short_by=SHORT)
+    assert lm.unloads() == ["chat-1"] and ev["outcome"] == "freed"
+
+
+async def test_short_by_gives_no_swap_credit(tmp_path):
+    """Turbo resident would normally be credited as room the worker makes; after a 507 it already did."""
+    share, tm, worker, lm, st = build(tmp_path, worker=CudaWorker(free=(SHORT[1],), loaded=(TURBO,)),
+                                      lm=lm_with_chat())
+    st.data["gpu_share_may_unload"] = [CHAT]
+    assert await prepare(share) is None and lm.unloads() == []
+    await prepare(share, short_by=SHORT)
+    assert lm.unloads() == ["chat-1"]
+
+
+async def test_short_by_never_frees_a_protected_model(tmp_path):
+    share, tm, worker, lm, st = build(tmp_path, worker=CudaWorker(free=(9000,)), lm=lm_with_chat())
+    st.data["gpu_share_may_unload"] = ["*"]
+    share.update({"protected": [CHAT]})
+    await prepare(share, short_by=SHORT)
+    assert lm.unloads() == []
+
+
+async def test_short_by_is_capped_under_the_utterance_deadline(tmp_path, monkeypatch, caplog):
+    from whisper_app.utterance import ENGINE_TIMEOUT_SEC
+    assert gs.SHORT_RETRY_MAX_SEC < ENGINE_TIMEOUT_SEC
+    share, tm, worker, lm, st = build(tmp_path, worker=CudaWorker(free=(9000,)), lm=lm_with_chat())
+
+    async def slow(**kw):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(gs, "SHORT_RETRY_MAX_SEC", 0.05)
+    monkeypatch.setattr(share, "_prepare_speech", slow)
+    assert await prepare(share, short_by=SHORT) is None
+
+
+class StaleHealthWorker(ChatAwareWorker):
+    """Health claims plenty of room (so no up-front decision), but the worker's load is refused with its own 507
+    while the chat model is resident."""
+
+    async def _health(self):
+        h = await super()._health()
+        h["vram_free_mb"] = 9000
+        return h
+
+    async def transcribe(self, *a, **kw):
+        self.transcribes += 1
+        if self._chat_resident():
+            raise WorkerVramInsufficient("507", NEED_LARGE, SHORT[1], [{"name": CHAT, "mb": 3134}])
+        return await super(ChatAwareWorker, self).transcribe(*a, **kw)
+
+
+async def test_a_job_507_frees_the_chat_model_then_runs_200(make_harness, wav):
+    lm = lm_with_chat()
+    worker = StaleHealthWorker(lm)
+    h = await make_harness(worker=worker, text_transport=httpx.MockTransport(lm.handler))
+    h.svc.db.set_setting("gpu_share_may_unload", [CHAT])
+    with open(wav, "rb") as f:
+        r = await h.client.post("/v1/audio/transcriptions", files={"file": ("take.wav", f, "audio/wav")},
+                                data={"model": "large-v3"})
+    assert r.status_code == 200, r.text
+    assert lm.unloads() == ["chat-1"]
+
+
+async def test_a_job_chunk_retry_passes_the_507_numbers(h, wav):
+    seen = []
+
+    async def spy(**kw):
+        seen.append(kw.get("short_by"))
+
+    h.svc.gpu_share.prepare_speech = spy
+    h.worker.transcribe_507 = 1
+    done = await h.wait_status((await h.upload(wav, language="ar"))["id"])
+    assert done["status"] == "done" and (3844, 3689) in seen
+
+
+def _wy_req():
+    a = (0.1 * np.sin(2 * np.pi * 440 * np.arange(16000) / 16000)).astype(np.float32)
+    return EngineRequest(pcm=a, language="en", model="turbo", worker_id=None, vocabulary=False)
+
+
+async def test_a_wyoming_command_retries_once_after_a_507(make_harness):
+    h = await make_harness()
+    h.worker.transcribe_507 = 1
+    seen = []
+    real = h.svc.gpu_share.prepare_speech
+
+    async def spy(**kw):
+        seen.append(kw.get("short_by"))
+        return await real(**kw)
+
+    h.svc.gpu_share.prepare_speech = spy
+    res = await h.svc.whisper_engine.transcribe(_wy_req())
+    assert res.worker_id and (3844, 3689) in seen
+    assert len(h.worker.calls) == 1                      # the 507 raised before the fake recorded a call
+
+
+async def test_a_wyoming_command_gives_up_after_the_second_507(make_harness):
+    h = await make_harness()
+    h.worker.transcribe_507 = 2
+    with pytest.raises(EngineError) as e:
+        await h.svc.whisper_engine.transcribe(_wy_req())
+    assert e.value.code == "no_vram"
+
+
+async def test_live_retries_the_first_window_once_after_a_507(make_harness):
+    from test_live import LiveFake, new_session, pcm, send
+    h = await make_harness(worker=LiveFake())
+    seen = []
+
+    async def spy(**kw):
+        seen.append(kw.get("short_by"))
+
+    h.svc.gpu_share.prepare_speech = spy
+    sid = await new_session(h)
+    h.worker.transcribe_507 = 1
+    r = await send(h, sid, 0, pcm(0, 4))
+    assert r.status_code == 200, r.text
+    assert (3844, 3689) in seen
+    h.worker.transcribe_507 = 1                          # the session's one retry is spent: a later 507 surfaces
+    r = await send(h, sid, 4000, pcm(4000, 4))
+    assert r.status_code == 502
+    assert seen.count((3844, 3689)) == 1

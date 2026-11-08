@@ -226,6 +226,7 @@ class LiveSession:
     lanes: dict[str, ChannelState] = field(default_factory=dict)
     # P3.8 S2 quiet boost: the settings snapshot for the session, and what it did (locked once measured)
     boost: dict = field(default_factory=dict)        # boost.options() at creation
+    vram_retried: bool = False                       # BUG-11: the one 507 retry of this session is spent
     quiet: dict | None = None                        # the headline record (the lane boosted most)
     gain_db: float = 0.0
 
@@ -582,6 +583,26 @@ class LiveManager:
     def _write(path: str, a: np.ndarray) -> None:
         a.astype("<f4").tofile(path)
 
+    async def _with_room(self, s: LiveSession, row, model: str, dur: float, call):
+        """`await call()`; on the session's first 507 free what GPU sharing allows and call once more (BUG-11).
+
+        Once per session: a second 507 (or any later one) propagates as before. The make-room is capped at
+        `SHORT_RETRY_MAX_SEC` inside `prepare_speech`, so a window is never held for a clean-up's load."""
+        try:
+            return await call()
+        except WorkerVramInsufficient as first:
+            if s.vram_retried or self.gpu_share is None or is_cloud(row):
+                raise
+            s.vram_retried = True
+            log.warning("live %s: short of GPU memory (need %s MB, %s MB free) — freeing and retrying once",
+                        s.id, first.need_mb, first.free_mb)
+            try:
+                await self.gpu_share.prepare_speech(worker_id=row["id"], model_id=model, task="live", audio_s=dur,
+                                                    short_by=(first.need_mb, first.free_mb))
+            except Exception:                                # noqa: BLE001 - a decision never fails the window
+                log.warning("live %s: the decision after a 507 failed", s.id, exc_info=True)
+            return await call()
+
     async def _transcribe_window(self, s: LiveSession, lane: ChannelState, channel: str, t0: float,
                                  pcm: np.ndarray) -> list[dict]:
         dur = len(pcm) / SAMPLE_RATE
@@ -617,8 +638,9 @@ class LiveManager:
             raw = []
             for a, b in spans:
                 sa, sb = int(a * SAMPLE_RATE), int(b * SAMPLE_RATE)
-                part = await client.transcribe(path, language or None, prompt, (sb - sa) / SAMPLE_RATE,
-                                               start_byte=sa * 4, length=(sb - sa) * 4, model=model)
+                part = await self._with_room(s, row, model, (sb - sa) / SAMPLE_RATE, lambda: client.transcribe(
+                    path, language or None, prompt, (sb - sa) / SAMPLE_RATE,
+                    start_byte=sa * 4, length=(sb - sa) * 4, model=model))
                 span = b - a
                 raw += [{**sg, "start": min(float(sg["start"]), span) + a, "end": min(float(sg["end"]), span) + a}
                         for sg in part.get("segments") or []]

@@ -44,7 +44,7 @@ import re
 import socket
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import urlparse
 
 from .ids import now_iso
@@ -72,6 +72,7 @@ PROXY_LOAD_TTL_SEC = 3600                   # a proxy load nobody released stops
 EVENTS_MAX = 50
 FOOTPRINTS_MAX = 20
 POLL_SEC, POLL_MAX_SEC = 0.5, 5.0
+SHORT_RETRY_MAX_SEC = 8.0                   # BUG-11: a 507's make-room (lock + unloads + wait) stays well under the 20 s utterance deadline
 SPEECH_LOCK_TIMEOUT_SEC = 2.0               # a speech decision never waits on a clean-up's load (LOAD_TIMEOUT 180 s)
 LEARN_MIN_LOAD_SEC = 3.0                    # nvidia-smi is cached 3 s in the worker: a faster load reads stale
 LEARN_MIN_SHARE = 0.7                       # a learned footprint is never below 70 % of the estimate          # after an unload: re-read free VRAM until the need fits (CUDA frees async)
@@ -1265,8 +1266,15 @@ class GpuShare:
     # ------------------------------------------------------------ the decision for a speech task (BUG-7)
     async def prepare_speech(self, *, worker_id: str | None, model_id: str | None, task: str = "transcription",
                              audio_s: float | None = None, policy: str | None = None,
-                             allow: list[str] | None = None) -> dict | None:
+                             allow: list[str] | None = None,
+                             short_by: tuple[int | None, int | None] | None = None) -> dict | None:
         """BUG-7: make room for a speech model **before** the worker loads it.
+
+        `short_by=(need_mb, free_mb)` (BUG-11) is the worker's own 507: it already refused, so there is no swap
+        credit (it made that room and still failed), the need and free figures are the worker's (the smaller free
+        figure of the 507 and a fresh `/health` wins), and at least one idle eligible LM Studio instance is
+        freed — never a protected or answering one. Used by the retry-once of a job chunk, a Wyoming command and
+        Live's first window.
 
         A transcription whose speech model does not fit on the card has nothing left to free on the worker's side
         (it unloads its own Whisper and still answers 507) while an LM Studio model — the chat model Home Assistant
@@ -1291,13 +1299,20 @@ class GpuShare:
         Assistant's next request, while a model HA loaded explicitly stays unloaded until HA loads it again.
         """
         try:
-            return await self._prepare_speech(worker_id=worker_id, model_id=model_id, task=task, audio_s=audio_s,
-                                              policy=policy, allow=allow)
+            coro = self._prepare_speech(worker_id=worker_id, model_id=model_id, task=task, audio_s=audio_s,
+                                        policy=policy, allow=allow, short_by=short_by)
+            if short_by is None:
+                return await coro
+            return await asyncio.wait_for(coro, SHORT_RETRY_MAX_SEC)
+        except TimeoutError:
+            log.warning("gpu share: making room after a 507 took more than %.0f s — retrying as is", SHORT_RETRY_MAX_SEC)
+            return None
         except Exception:                    # a GPU-sharing decision is an improvement, never a reason to fail a job
             log.warning("gpu share: could not make room for the speech model %s", model_id, exc_info=True)
             return None
 
-    async def _prepare_speech(self, *, worker_id, model_id, task, audio_s, policy, allow) -> dict | None:
+    async def _prepare_speech(self, *, worker_id, model_id, task, audio_s, policy, allow,
+                              short_by=None) -> dict | None:
         pol = self.policy(policy)
         if pol == "off" or self.worker_setting() == "none":
             return None
@@ -1319,12 +1334,12 @@ class GpuShare:
             return None
         try:
             return await self._decide_speech(domain, model_id=model_id, task=task, audio_s=audio_s,
-                                             allowance=allowance, pol=pol)
+                                             allowance=allowance, pol=pol, short_by=short_by)
         finally:
             lock.release()
 
     async def _decide_speech(self, domain: Domain, *, model_id, task, audio_s, allowance, pol,
-                             need: Need | None = None) -> dict | None:
+                             need: Need | None = None, short_by=None) -> dict | None:
         """The decision itself, under the domain lock (review W1: bounded by the caller, never held across a load).
 
         `need` overrides the computed one, for a model the worker loads itself that its `models` list does not
@@ -1333,10 +1348,20 @@ class GpuShare:
         health = await self._health(domain)
         if need is None:
             need = speech_need(health, model_id, audio_s)
+        if need is None and short_by is not None and model_id and _num(short_by[0]) is not None:
+            need = Need("speech", model_id, int(short_by[0]))     # the worker's own 507 is the size
         if need is None:
             return None                      # the worker publishes no size for this id: nothing is decided
         margin = self.margin_mb()
         snap = await self.snapshot(domain, read_lm=False, health=health)
+        short_need, short_free = (short_by or (None, None))
+        if short_by is not None:
+            # BUG-11: the worker said no. Its own figures decide (need as it computed it, free as it saw it, or a
+            # fresh read when lower); it was already resident-free, so "resident" cannot be true here.
+            need = replace(need, resident=False,
+                           mb=need.mb if _num(short_need) is None else max(need.mb or 0, int(short_need)))
+            if _num(short_free) is not None:
+                snap.free_mb = int(short_free) if snap.free_mb is None else min(snap.free_mb, int(short_free))
         if need.resident:
             return None                      # already loaded: nothing to make room for
         # The worker releases its own resident Whisper when it loads another model (BUG-7's evidence: it unloaded
@@ -1345,15 +1370,22 @@ class GpuShare:
         # child the worker now unloads Whisper too (2026-10-30), so all of its weights count.
         swap = sum(whisper_weights_mb(w.mb, snap.kind) for w in snap.whisper
                    if need.kind != "speech" or w.id != need.model)
-        if need.kind == "speech" and snap.tts is not None and not snap.tts.speaking:
+        if short_by is not None:
+            swap = 0                         # the worker already swapped its own models out and still came up short
+        elif need.kind == "speech" and snap.tts is not None and not snap.tts.speaking:
             # MI (#64o): the worker stops its idle voice model itself before Whisper loads (`_acquire_whisper`),
             # so that room is counted too — an LM Studio model is not evicted for room the worker makes anyway
             # W7: its **declared** size reads ~230 MB above what the child really holds (3,300 vs 3,070 measured),
             # so a margin comes off — an LM Studio model is not skipped for room that is not there
             swap += max(0, (snap.tts.mb or 0) - TTS_SWAP_MARGIN_MB)
-        if snap.free_mb is not None and snap.free_mb + swap - margin >= need.mb:
+        if short_by is None and snap.free_mb is not None and snap.free_mb + swap - margin >= need.mb:
             return None                      # it fits: no LM Studio call at all
+        free_override = snap.free_mb if short_by is not None else None
         snap = await self.snapshot(domain, read_lm=True, health=health)
+        if free_override is not None:
+            snap.free_mb = free_override
+        if short_by is not None and snap.free_mb is None:
+            return None
         if snap.lm_error is not None:
             if domain.key not in self._lm_failed:
                 self._lm_failed.add(domain.key)
@@ -1368,7 +1400,9 @@ class GpuShare:
                        claims=self.claims_for(domain.key), now=t0, margin_mb=margin,
                        min_resident_sec=self.min_resident_sec(), worker_frees_mb=swap)
         actions = await self._execute(domain, decided.actions)
-        free_after = await self._wait_for_room(domain, snap, need, actions, margin, worker_frees_mb=swap)
+        # a refused call waits for the worker's own figure, not for the margin (the margin picks what to free)
+        free_after = await self._wait_for_room(domain, snap, need, actions, 0 if short_by is not None else margin,
+                                               worker_frees_mb=swap)
         event = self._event(task, domain, pol, need, snap, decided, actions, free_after)
         event["sec"] = round(self.clock() - t0, 2)
         self._record(event)

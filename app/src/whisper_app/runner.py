@@ -1211,7 +1211,8 @@ class JobRunner:
             if model and self.gpu_share is not None and not is_cloud(wrow):
                 try:
                     await self.gpu_share.prepare_speech(worker_id=wrow["id"], model_id=model,
-                                                        task="transcription", audio_s=audio_s)
+                                                        task="transcription", audio_s=audio_s,
+                                                        short_by=(first.need_mb, first.free_mb))
                 except Exception:                            # noqa: BLE001 - a decision is never a reason to fail
                     log.warning("gpu share: the decision after a 507 failed", exc_info=True)
             return await call()

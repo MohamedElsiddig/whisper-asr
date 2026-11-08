@@ -568,6 +568,16 @@ names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_r
     `/health` also carries `tts: {supported, installed, loaded, state, vram_mb, pid, orphans}` (additive 2026-10-30):
     `pid` is the supervised `llama-server` child, `orphans` any `llama-server` on the card this worker is **not**
     tracking, and `loaded` is true for either — the live failure was `loaded: false` while a 3,070 MiB child was resident.
+    **BUG-11 (additive, 8 Nov):** `/health` also carries `vram_foreign_mb` (used memory minus the compute apps this
+    container can see: the desktop, other containers; `null` when unknown) and `vram_reserved_mb` (total - used - free:
+    driver/firmware reserve; `null` when unknown), and `text_model` gains `pid` (the supervised text `llama-server`)
+    and `orphans` (pids of any text `llama-server` on the text port that the worker is not tracking; `text_model.loaded`
+    stays truthy while one holds the card). Orphans are SIGKILLed before a text load, after every unload/eviction and on
+    shutdown. `POST /text/unload` answers **500** `{error, loaded: true, still_held: true}` when the child survived its
+    stop (it stays tracked and is retried); the idle timer, evictions and a model switch treat that as "the card is still
+    held" (a switch answers 507). App side: when a worker answers 507, `prepare_speech(short_by=(need_mb, free_mb))`
+    plans from the worker's own figures with no swap credit and frees at least one idle eligible LM Studio instance
+    (never a protected one), capped at 8 s; the job chunk, the Wyoming command and Live's first 507 each retry once.
     #48 adds four keys to each row — `disk_mb`, `can_remove`, `remove_blocked_reason`, `remove_reason` — and the app
     forwards them unchanged in both payloads (`/api/workers` → `models[]` and `/api/health` → `worker.models[]`); a
     worker that does not send them leaves the rows exactly as before. See the section below.

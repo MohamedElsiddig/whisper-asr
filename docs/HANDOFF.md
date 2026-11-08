@@ -314,6 +314,14 @@ detected language + "Re-run as Arabic" on the job page so no re-upload is needed
 
 **LAPTOP-B findings, 7 Nov (architect, read-only on the live laptop):** no untracked `llama-server` now (host and worker `/proc`; worker is PID 1 with no tini, so a container restart kills every child). The in-container `nvidia-smi` free figure equals the host's — the desktop's memory IS counted (today ~49 MiB; ~298 MiB driver-reserved); the app already plans on `health(fresh=True)` with a 600 MB margin, so the 155 MB miss was ~4.2 GB held by an untracked text child, not a stale figure. Leak paths still open: **L1** `LlamaServer._kill_group` drops a child still alive 5 s after SIGKILL; **L2** `TextRuntime.unload` clears `_model` before `stop()` and swallows its error; **L3** nothing reclaims an untracked text child (`orphan_pids` matches only the TTS port 10480, the text child is on 10481; the next text load then fails on the busy port); the shutdown hook stops only the TTS child. Wyoming commands and Live don't retry after a 507.
 **Owner, 7 Nov — fix approved (all recommendations):** (1) text-child orphan sweep — `TextRuntime.orphan_pids/kill_orphans` on the text port, `/health` `text_model.orphans`, SIGKILL before a load that needs room and on `/text/unload`, close L1/L2, shutdown hook stops the text child; (2) no planning change — tests pin `fresh=True` + the margin, `/health` adds `vram_foreign_mb` and `vram_reserved_mb`; (3) a 507 retry-once with `short_by` for jobs, Wyoming commands and Live (never a protected model; capped under the utterance timeout). Build order: (1) textruntime/llamaserver now; (1) server.py wiring + (2) after the #68 commit; (3) last (gpu_share/runner/utterance/live overlap #68).
+**BUG-11 built (branch `bug11`, worktree, 8 Nov; not merged, not deployed).** Step 1 (textruntime/llamaserver: text-port orphan
+sweep, L1 survivor stays tracked, `TextRuntime.unload` raises on a failed stop), step 2 (`worker/cuda/server.py`: `/health`
+`text_model.orphans`/`pid`, `vram_foreign_mb`/`vram_reserved_mb`, kill before a load and after every unload, `/text/unload`
+500 on a surviving child, idle timer/evictions/model switch catch the raise, shutdown stops the text child) and step 3 (app:
+`prepare_speech(short_by=(need, free))`, retry-once in `runner._guarded`, `utterance._call`, Live's first 507, make-room capped
+at 8 s). Tests: worker 763 OK, app suite in a SKIP_WEB image. Deploy needs the worker **recreated** (`--force-recreate`, bind
+mounts) together with the app rebuild; the worker and app halves are independent (an old app ignores the new keys).
+
 Three attempts at 09:52–09:54Z failed with that error before the 4th ran; 155 MB short. GPU sharing should have freed
 a resident model (or Whisper turbo / an LM Studio model on `may_unload`) instead of failing. Check the event log for that
 window, `prepare_speech`'s margin, and what held the card (likely an LM Studio model or the TTS child). MI S2 already

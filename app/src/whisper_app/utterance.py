@@ -333,7 +333,8 @@ class WhisperEngine:
             terms, budget = self.vocabulary.terms(), self.vocabulary.budget()
         return build_prompt("", terms, req.language, budget)[0]
 
-    async def _make_room(self, row, req: EngineRequest, dur: float) -> None:
+    async def _make_room(self, row, req: EngineRequest, dur: float,
+                         short_by: tuple[int | None, int | None] | None = None) -> None:
         """BUG-7: the speech-side GPU decision the job and Live paths make, before this worker loads the model.
 
         Best effort, never a reason to fail the utterance: `prepare_speech` is bounded (`SPEECH_LOCK_TIMEOUT_SEC`,
@@ -344,7 +345,7 @@ class WhisperEngine:
             return
         try:
             await self.gpu_share.prepare_speech(worker_id=row["id"], model_id=worker_id_for(row, req.model),
-                                                task="wyoming", audio_s=dur)
+                                                task="wyoming", audio_s=dur, short_by=short_by)
         except Exception:
             log.warning("wyoming: the speech-side decision failed — transcribing anyway", exc_info=True)
 
@@ -353,8 +354,17 @@ class WhisperEngine:
         if req.model in (PARAKEET, TURBO_AR) and not supports(row, req.model):    # never silently run another model
             raise EngineError("engine_unavailable")
         client = self.pool.client(row)
+        model = worker_id_for(row, req.model)
         try:
-            out = await client.transcribe(path, req.language, prompt, dur, model=worker_id_for(row, req.model))
+            try:
+                out = await client.transcribe(path, req.language, prompt, dur, model=model)
+            except WorkerVramInsufficient as first:
+                # BUG-11: a 507 is retried once after freeing what GPU sharing allows (the make-room is capped
+                # well under the utterance deadline, which still bounds the whole call)
+                log.warning("wyoming: %s is short of GPU memory (need %s MB, %s MB free) — freeing and retrying once",
+                            row["name"], first.need_mb, first.free_mb)
+                await self._make_room(row, req, dur, short_by=(first.need_mb, first.free_mb))
+                out = await client.transcribe(path, req.language, prompt, dur, model=model)
         except WorkerTimeout as e:
             raise EngineError("timeout") from e
         except WorkerVramInsufficient as e:
