@@ -8,8 +8,8 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 ## Now
 
 - **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
-- **Waiting for your test:** cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); Parakeet English on the Mac; #50 remote worker setup.
-- **Being built:** nothing on the Mac. On the laptop: the far-field boost for Home Assistant (#70).
+- **Waiting for your test:** the far-field boost (speak to the voice device from across the room; Recent requests shows the level); cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); Parakeet English on the Mac; #50 remote worker setup.
+- **Being built:** nothing. Next is P8.1 when you say go.
 - **Next:** your test of P6 + Mac Parakeet, then one ≤ 30 s real call per provider with your keys. BUG-13 on the laptop. Then P8.1 (Linux first) → live screen updates → P4 → P9 → P5.
 
 ## Status legend
@@ -18,12 +18,12 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 60 |
 | Done (live) | Live and checked by QA, no owner test recorded | 21 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 6 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 7 |
 | In progress | Being built, designed or investigated now | 0 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 9 |
 | Dropped | Dropped or parked by your decision | 9 |
-| **Total** |  | **105** |
+| **Total** |  | **106** |
 
 ## Phase plan
 
@@ -150,6 +150,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | One GPU for the whole voice loop | LM Studio's model was never freed for a transcription | Speech, chat and voice models free the card for each other | DR-3, BUG-7 | Done & tested |
 | Proxy serves as LM Studio | OpenAI-style chat only | LM Studio's own chat, embeddings, stored responses (read + stop; delete blocked) and every read; MCP stripped unless allowed; downloads only with Manage models; the screen lists every route and names each request | #66 (66a–66f, Q1–Q3); you tested 7 Nov | Done & tested |
 | Arabic dialect model for Assist AR | Assist AR on Whisper Large-v3 (dialect words dropped or turned into standard Arabic) | Whisper Turbo · Arabic dialects (13 dialects incl. Sudanese): one Download on the Models card (3.2 GB, converted to 1.6 GB, original deleted); Assist AR switched automatically with a one-time note, Large-v3 answers until it's downloaded; Arabic only, no word list; each listener has a fixed language | #68 (owner 7 Nov; you tested 8 Nov) | Done & tested |
+| Hearing you from across the room | Quiet far-away commands were thrown away as silence (about 30% in testing) | Every Home Assistant command is cleaned and boosted before transcription; noise, knocks and TV are not turned into words; each request shows its level ("quiet input · +N dB", "level ok"…) | #70 (owner 8 Nov) | Built – awaiting owner test |
 
 ## 8. Console UI & settings
 
