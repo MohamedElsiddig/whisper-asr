@@ -144,7 +144,7 @@ RUN missing="$(ldd /opt/llama/llama-server 2>&1 | grep -E 'not found' | grep -v 
 
 WORKDIR /work
 COPY models.py modelcache.py downloader.py parakeet.py textmodels.py textruntime.py textdownloader.py textcustom.py /work/
-COPY idletimers.py /work/
+COPY idletimers.py ct2convert.py /work/
 COPY llamaserver.py ttsmodels.py ttsruntime.py /work/
 COPY server.py /work/server.py
 COPY static /work/static

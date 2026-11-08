@@ -43,7 +43,7 @@
   is unchanged and stays unchanged**; the Mac never lists the row, so `models.supports()` is false for every native worker.
 - The app hides `turbo-ar` on native workers (no row, no download, no listener choice) and a listener that points at a worker
   without it answers `engine_unavailable`; it never runs another model. **Mac listeners keep Large-v3**: the one-time
-  Assist AR switch only runs when a probe lists the model as present on the worker that listener uses.
+  Assist AR switch only runs when a probe lists the model on the worker that listener uses (a Mac never lists it).
 - Behaviour you will meet in the shared code: speech-to-text listeners have no `auto` any more (a stored one is rewritten to
   its model's language at start-up), `models.check_model(..., listener=True)` is the only door to `turbo-ar` for now, the
   Dictionary prompt is never sent to it, and `recent[]` carries `language_hint` / `language_mismatch`. The new preset

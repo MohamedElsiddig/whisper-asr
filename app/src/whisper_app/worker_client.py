@@ -174,7 +174,10 @@ MODEL_REMOVE_FIELDS = ("disk_mb", "can_remove", "remove_blocked_reason", "remove
 # GS-2: what a model needs resident and how long its last load took (GPU sharing's numbers), verbatim
 MODEL_GPU_FIELDS = ("need_mb", "need_mb_estimated", "last_load_ms",
                     # P11: the Parakeet row's engine/provider and its audio-dependent figures (additive, verbatim)
-                    "engine", "provider", "need_mb_long", "long_audio_s", "cpu_max_audio_s")
+                    "engine", "provider", "need_mb_long", "long_audio_s", "cpu_max_audio_s",
+                    # #68: the dialect Turbo's row — its languages, licence, `promptable` (false: no word list),
+                    # `converted` (made on the worker) and `convertible` (a verified download waits to be converted)
+                    "languages", "licence", "promptable", "converted", "convertible")
 
 
 # MI (#64n–p): the per-kind idle timers. `IDLE_KEYS` maps the app's kind to the worker's `POST /config` key.
@@ -358,6 +361,9 @@ class WorkerClient:
 
     async def cancel_download(self) -> dict:
         return await self._request("POST", "/download/cancel", content=b"")
+
+    async def convert(self, model_id: str) -> dict:
+        raise WorkerError("converting a download is only available on our GPU worker")
 
     async def shutdown(self) -> dict:
         """Watchdog: the worker exits at once; worker/supervisor.sh starts a fresh one."""
@@ -847,6 +853,13 @@ class OpenAICompatWorker:
     async def cancel_download(self) -> dict:
         r = await self._send("POST", self._origin() + "/download/cancel", content=b"", auth=False,
                              timeout=httpx.Timeout(15.0))
+        return self._download_result(r)
+
+    async def convert(self, model_id: str) -> dict:
+        """#68 "Retry conversion": convert a kept, verified download again (`POST /download/convert`). 409 `no_source`
+        when nothing is kept (the worker's own words pass through)."""
+        r = await self._send("POST", self._origin() + "/download/convert", json={"model_id": model_id},
+                             auth=False, timeout=httpx.Timeout(15.0))
         return self._download_result(r)
 
     @staticmethod

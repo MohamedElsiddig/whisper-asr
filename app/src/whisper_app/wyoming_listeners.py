@@ -38,7 +38,7 @@ from typing import Callable
 
 from .db import Database
 from .ids import now_iso, ulid
-from .models import FALLBACK_MODELS, PARAKEET, ModelInvalid, check_model
+from .models import DISPLAY, FALLBACK_MODELS, PARAKEET, TURBO_AR, WORKER_IDS, ModelInvalid, check_model
 from .tts import SAMPLE, audio_sec, language_default, split_parts, voices_for, wav_bytes
 from .tts_paradee import MODEL_ID as PARADEE_MODEL, VOICES as PARADEE_VOICES
 from .tts_supertonic import MODEL_ID as SUPERTONIC_MODEL, VOICES as SUPERTONIC_VOICES
@@ -53,7 +53,8 @@ log = logging.getLogger("whisper_app.wyoming")
 
 TYPES = ("stt", "tts")
 ENGINES = {"stt": ("whisper", "parakeet"), "tts": ("paradee", "supertonic")}
-LANGUAGES = {"stt": ("en", "ar", "auto"), "tts": ("en", "ar")}
+# #68: a speech-to-text listener always has a fixed language (no `auto`): Home Assistant's own hint is only logged.
+LANGUAGES = {"stt": ("en", "ar"), "tts": ("en", "ar")}
 # engines narrower than their type; the first is a new listener's language. Supertonic S3: Arabic is Supertonic's;
 # S5: LFM3 is retired from the app, English is Paradee's.
 ENGINE_LANGUAGES = {"paradee": ("en",), "supertonic": ("ar",), "parakeet": ("en",)}
@@ -78,7 +79,9 @@ FIELDS = ("type", "name", "enabled", "port", "language", "engine", "model", "wor
 RECENT_KEYS = ("at", "peer", "audio_sec", "language", "engine", "model", "worker", "fallback_from", "latency_ms",
                "outcome", "chars", "heard", "gpu",
                # P11 S3: `model` answered; what was asked, why the fallback answered, the language check's score
-               "model_requested", "fallback_reason", "language_probability")
+               "model_requested", "fallback_reason", "language_probability",
+               # #68: what Home Assistant asked for, and whether it differs from the listener's fixed language
+               "language_hint", "language_mismatch")
 # a text-to-speech request: never the text (requested_voice / error only when they apply)
 TTS_RECENT_KEYS = ("at", "peer", "chars", "voice", "voice_source", "requested_voice", "parts", "audio_sec", "gen_ms",
                    "first_audio_ms", "engine", "outcome", "error")
@@ -98,14 +101,16 @@ PRESETS = (
     # saved from the old preset (Whisper Turbo) is never migrated.
     {"key": "assist_en", "type": "stt", "name": "Assist EN", "port": 10310, "language": "en", "engine": "parakeet",
      "model": PARAKEET, "fallback_model": "turbo", "voice": None},
+    # #68: new Arabic listeners start on the dialect Turbo (the CUDA worker only; a Mac keeps Large-v3 by editing it).
     {"key": "assist_ar", "type": "stt", "name": "Assist AR", "port": 10312, "language": "ar", "engine": "whisper",
-     "model": "large-v3", "voice": None},
+     "model": TURBO_AR, "voice": None},
     {"key": "speak_en", "type": "tts", "name": "Speak EN", "port": 10314, "language": "en", "engine": "paradee",
      "model": PARADEE_MODEL, "voice": "af_heart"},
     {"key": "speak_ar", "type": "tts", "name": "Speak AR", "port": 10316, "language": "ar",
      "engine": "supertonic", "model": SUPERTONIC_MODEL, "voice": "ar_female"},
 )
 PRESET_PENDING = "console_update_pending"
+AR_SWITCH_KEY = "wyoming_ar_switch"
 
 
 def _preset_gate(key: str) -> str | None:
@@ -273,9 +278,83 @@ class ListenerStore:
         self.db, self.net, self.max_listeners = db, net, max_listeners
         self.worker_exists = worker_exists or (lambda _wid: False)
         self.worker_is_cloud = worker_is_cloud or (lambda _wid: False)     # P6: Home Assistant is always local
+        self._ar_done: set = set(self._ar_state().get("workers") or {})     # workers whose #68 switch already ran
+        self._migrate_stt_auto()
         self._migrate_lfm3_language()
         self._migrate_lfm3_arabic_to_supertonic()
         self._migrate_lfm3_english_to_paradee()
+
+    def _migrate_stt_auto(self) -> int:
+        """#68, one-time and idempotent: a speech-to-text listener no longer has `auto`. A stored one takes its model's
+        language: Arabic for the dialect Turbo and for Large-v3 (the Arabic model), English for the rest. Logged once."""
+        n = self.db.execute(
+            "UPDATE wyoming_listeners SET language=CASE WHEN model IN (?, 'large-v3') THEN 'ar' ELSE 'en' END"
+            " WHERE type='stt' AND language='auto'", (TURBO_AR,)).rowcount
+        if n:
+            log.info("wyoming: %d speech-to-text listener(s) stored as auto set to their model's language", n)
+        return n
+
+    def _ar_state(self) -> dict:
+        value = self.db.get_setting(AR_SWITCH_KEY)
+        return value if isinstance(value, dict) else {}
+
+    def switch_arabic_to_turbo_ar(self, worker_id: str | None, default_worker_id: str | None,
+                                  now: str | None = None) -> list[str]:
+        """#68 (owner: switch Assist AR automatically, 68b4 A: now, even before the download), called when a probe lists
+        the dialect Turbo on `worker_id` (present or not: until it is downloaded Large-v3 answers). Arabic Whisper
+        listeners on Large-v3 that this worker serves (their pin, else `default_worker_id`) move to `turbo-ar`.
+
+        One-time **per worker**: the first time a worker lists the model its switch runs and its id goes into
+        `wyoming_ar_switch.workers` ({worker_id: [ids that moved]}), so it never runs again for that worker and a listener
+        the owner puts back on Large-v3 stays there, also when other workers are probed later. A worker with no such
+        listener when it first lists the model records an empty entry (a Large-v3 Arabic listener made later stays).
+        A worker that never lists the model never switches. Returns the listener ids that moved (the caller restarts them)."""
+        if worker_id in self._ar_done:                     # in memory: no database read on every probe
+            return []
+        with self.db.locked():
+            state = self._ar_state()
+            workers = dict(state.get("workers") or {})
+            if worker_id in workers:
+                self._ar_done.add(worker_id)
+                return []
+            rows = self.db.all("SELECT id, worker_id FROM wyoming_listeners WHERE type='stt' AND engine='whisper'"
+                               " AND language='ar' AND model='large-v3'")
+            mine = [r["id"] for r in rows if (r["worker_id"] or default_worker_id) == worker_id]
+            at = now or now_iso()
+            for lid in mine:
+                self.db.execute("UPDATE wyoming_listeners SET model=?, updated_at=? WHERE id=?", (TURBO_AR, at, lid))
+            workers[worker_id] = mine
+            moved = [lid for ids in workers.values() for lid in ids]
+            first = bool(mine) and not state.get("listener_ids")      # the first switch that really moved listeners
+            self.db.set_setting(AR_SWITCH_KEY, {
+                "at": at if first else state.get("at") or at,
+                "listener_ids": moved,
+                "worker_id": worker_id if first else state.get("worker_id") or worker_id,
+                "seen": False if mine else bool(state.get("seen")),   # more listeners moved: show the note again
+                "workers": workers})
+            self._ar_done.add(worker_id)
+        if mine:
+            log.info("wyoming: %d Arabic listener(s) moved from Large-v3 to %s", len(mine), DISPLAY[TURBO_AR])
+        return mine
+
+    def ar_switch(self) -> dict | None:
+        """What the one-time switch did, for the UI's one-time note: {at, listener_ids, worker_id, seen}, or None.
+        `seen` is the server-side "Got it": once true the note is gone on every device (a later worker that moves more
+        listeners shows it again)."""
+        value = self._ar_state()
+        if not value:
+            return None
+        return {"at": value.get("at"), "listener_ids": list(value.get("listener_ids") or []),
+                "worker_id": value.get("worker_id"), "seen": bool(value.get("seen"))}
+
+    def mark_ar_switch_seen(self) -> dict | None:
+        """The owner dismissed the one-time note (68b3): remembered for every device. None when no switch ran."""
+        with self.db.locked():
+            value = self._ar_state()
+            if not value:
+                return None
+            self.db.set_setting(AR_SWITCH_KEY, {**value, "seen": True})
+        return self.ar_switch()
 
     def _migrate_lfm3_language(self) -> int:
         """QA-DR1-1, one-time and idempotent: before DR-1 an LFM3 row could be stored without a language, i.e. with
@@ -448,9 +527,12 @@ class ListenerStore:
         model = r.get("model")
         if typ == "stt":
             try:
-                model = check_model(model, PARAKEET if engine == "parakeet" else "turbo")
+                model = check_model(model, PARAKEET if engine == "parakeet" else "turbo", listener=True)
             except ModelInvalid as e:
                 raise ListenerInvalid("bad_model", "model", str(e)) from None
+            if model == TURBO_AR and language != "ar":      # #68: the dialect Turbo reads Arabic only
+                raise ListenerInvalid("bad_language", "language", f"{DISPLAY[TURBO_AR]} only reads Arabic: "
+                                                                  "language must be ar")
             if (model == PARAKEET) != (engine == "parakeet"):
                 raise ListenerInvalid("bad_model", "model", "parakeet listeners use model parakeet-v2; "
                                                             "whisper listeners turbo or large-v3")
@@ -573,13 +655,16 @@ class WyomingManager:
                  limits: Limits, on_result: OnResult | None = None,
                  platform: Callable[[], str | None] | str | None = None,
                  gateway_fn: Callable[[], str | None] = default_gateway, server_cls=ListenerServer,
-                 tts_server_cls=TtsListenerServer):
+                 tts_server_cls=TtsListenerServer, turbo_ar_possible: Callable[[], bool] | None = None):
         self.store, self.engines, self.net, self.limits = store, engines, net, limits
         self.on_result = on_result
         self._platform = platform
         self.gateway_fn = gateway_fn
         self.server_cls = server_cls
         self.tts_server_cls = tts_server_cls
+        # #68: can the default worker ever run the dialect Turbo? (False for a native Mac or a cloud worker: the
+        # `assist_ar` preset then falls back to large-v3.) Default: yes.
+        self.turbo_ar_possible = turbo_ar_possible or (lambda: True)
         self.budget = ConnBudget(limits.max_conn_total)
         self._slots: dict[str, _Slot] = {}
         self._lock = asyncio.Lock()
@@ -625,6 +710,17 @@ class WyomingManager:
             slot = self._slots.setdefault(lid, _Slot())
             await self._stop_slot(slot)
             await self._start_slot(slot, row)
+
+    async def worker_models(self, worker_id: str, listed, default_worker_id: str | None) -> list[str]:
+        """#68: a probe of `worker_id` listed its models. When the dialect Turbo is listed there (downloaded or not: 68b4 A),
+        the one-time switch of the Arabic Large-v3 listeners runs and the ones that moved restart on the new model.
+        A worker that never lists it (a Mac, a worker from before #68) never triggers it. Returns their ids."""
+        if not any(isinstance(m, dict) and m.get("id") == WORKER_IDS[TURBO_AR] for m in listed or ()):
+            return []
+        moved = self.store.switch_arabic_to_turbo_ar(worker_id, default_worker_id)
+        for lid in moved:
+            await self.apply(lid)
+        return moved
 
     async def remove(self, lid: str) -> None:
         async with self._lock:
@@ -727,7 +823,9 @@ class WyomingManager:
         rows: {ready, reason, fallback_ready} (addon_missing | not_supported | model_missing | offline; the listener
         stays listening on its fallback); stt Whisper rows: None."""
         if row["type"] == "stt":
-            return await self._parakeet_state(row) if row["engine"] == "parakeet" else None
+            if row["engine"] == "parakeet":
+                return await self._parakeet_state(row)
+            return await self._turbo_ar_state(row) if row["model"] == TURBO_AR else None
         if row["type"] != "tts":
             return None
         engine = self.engine_for(row)
@@ -741,6 +839,20 @@ class WyomingManager:
             log.warning("wyoming listener=%s engine state failed (%s)", row["id"], type(e).__name__)
             return {"ready": False, "reason": "offline"}
         return {"ready": bool(ready), "reason": reason}
+
+    async def _turbo_ar_state(self, row: dict) -> dict:
+        """#68: a dialect Turbo listener: `{ready, reason, fallback_ready}`. `reason` is `not_downloaded` (Large-v3
+        answers meanwhile, the listener stays listening), `addon_missing`, `not_supported` or `offline`; null when ready."""
+        engine = self.engine_for(row)
+        if engine is None or not hasattr(engine, "turbo_ar_state"):
+            return {"ready": False, "reason": "not_supported", "fallback_ready": False}
+        try:
+            ready, reason, fb = await asyncio.wait_for(engine.turbo_ar_state(row["worker_id"]),
+                                                       ENGINE_STATE_TIMEOUT_SEC)
+        except Exception as e:                              # noqa: BLE001 - a view never fails on one engine
+            log.warning("wyoming listener=%s engine state failed (%s)", row["id"], type(e).__name__)
+            return {"ready": False, "reason": "offline", "fallback_ready": False}
+        return {"ready": bool(ready), "reason": reason, "fallback_ready": bool(fb)}
 
     async def _parakeet_state(self, row: dict) -> dict:
         engine = self.engine_for(row)
@@ -782,7 +894,8 @@ class WyomingManager:
         return out
 
     def presets(self, rows: list[dict] | None = None) -> list[dict]:
-        """`reason` is null, `console_update_pending` for a preset the console cannot save yet (DR-1 gate), or
+        """`model` of `assist_ar` is `turbo-ar`, or `large-v3` when the default worker can never run it (#68).
+        `reason` is null, `console_update_pending` for a preset the console cannot save yet (DR-1 gate), or
         `no_free_port` when the range has no port left for it. The port follows WYOMING_PORTS (BUG-9)."""
         used = {r["port"] for r in (self.store.rows() if rows is None else rows)}
         ports = preset_ports(self.net, used)
@@ -790,7 +903,10 @@ class WyomingManager:
         for p in PRESETS:
             port = ports[p["key"]]
             gate = _preset_gate(p["key"]) or (PRESET_NO_PORT if port is None else None)
-            out.append({**p, "port": p["port"] if port is None else port,
+            model = p["model"]
+            if model == TURBO_AR and not self.turbo_ar_possible():
+                model = "large-v3"           # a Mac or cloud default worker can never run it (68b4 A)
+            out.append({**p, "model": model, "port": p["port"] if port is None else port,
                         "available": (p["type"], p["engine"]) in self.engines and gate is None, "reason": gate})
         return out
 
@@ -801,6 +917,7 @@ class WyomingManager:
             "published": self.net.published, "peer_visible": self.platform == "linux", "platform": self.platform,
             "warnings": self.warnings(rows), "limits": self.limits.public(),
             "reserved_ports": self.net.reserved_ports, "presets": self.presets(rows),
+            "ar_switch": self.store.ar_switch(),       # #68: the one-time Large-v3 -> dialect Turbo switch, or null
             "listeners": [self.public(r) for r in rows],
         }
 

@@ -238,7 +238,14 @@ class Services:
                                                ("tts", "paradee"): lambda _cfg: self.paradee,
                                                ("tts", "supertonic"): lambda _cfg: self.supertonic},
                                       net=wy_net, limits=wy_limits, on_result=self.store_utterance_job,
-                                      platform=lambda: self.host.host_file().get("platform"))
+                                      platform=lambda: self.host.host_file().get("platform"),
+                                      turbo_ar_possible=self._turbo_ar_possible)
+        # #68: when a probe lists the dialect Turbo (downloaded or not), the Arabic Large-v3 listeners switch to it, once.
+        def _models_listed(wid, listed):
+            default = self.workers.default()
+            return self.wyoming.worker_models(wid, listed, default["id"] if default else None)
+
+        self.pool.models_hook = _models_listed
         self.voice_models = VoiceModels(settings.tts_models_dir, paradee=self.paradee,
                                         listeners=self.wyoming_listeners,
                                         supertonic=self.supertonic,
@@ -253,6 +260,12 @@ class Services:
                                        platform=lambda: self.host.host_file().get("platform"),
                                        transport=lm_proxy_transport)
         self._tasks: list[asyncio.Task] = []
+
+    def _turbo_ar_possible(self) -> bool:
+        """#68: the default worker is a model-managing GPU worker (not a native Mac, not a cloud worker): the dialect
+        Turbo can be downloaded there, so a new Arabic listener starts on it (Large-v3 answers until it is)."""
+        default = self.workers.default()
+        return bool(default is not None and default["kind"] != "native" and not is_cloud(default))
 
     # --- lifecycle ---
     async def start(self) -> None:
@@ -1066,7 +1079,8 @@ class Services:
     async def cancel_download(self, worker_id: str) -> dict:
         return await self.start_download(worker_id, None, cancel=True)
 
-    async def start_download(self, worker_id: str, model_id: str | None, cancel: bool = False) -> dict:
+    async def start_download(self, worker_id: str, model_id: str | None, cancel: bool = False,
+                             convert: bool = False) -> dict:
         r = self.workers.row(worker_id)
         if r is None:
             raise IngestError(404, "worker not found")
@@ -1078,7 +1092,12 @@ class Services:
                                        "manage models (our GPU worker)")
         try:
             client = self.pool.client(r)
-            res = await (client.cancel_download() if cancel else client.download(model_id))
+            if convert and r["kind"] == "native":
+                raise IngestError(409, "converting a download is only available on our GPU worker")
+            if convert and not model_id:
+                raise IngestError(422, "model_id is required to convert a download")
+            res = await (client.cancel_download() if cancel else
+                         client.convert(model_id) if convert else client.download(model_id))
         except WorkerBusy as e:                 # worker 409: already running / nothing to cancel
             raise IngestError(409, str(e)) from e
         except WorkerError as e:

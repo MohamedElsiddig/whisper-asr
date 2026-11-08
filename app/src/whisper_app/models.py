@@ -13,18 +13,33 @@ MODELS = {
 PARAKEET = "parakeet-v2"
 PARAKEET_REPO = "istupakov/parakeet-tdt-0.6b-v2-onnx"
 PARAKEET_ALIASES = ("parakeet", "parakeet-tdt-0.6b-v2", PARAKEET_REPO)
+# #68: the Arabic-dialect Whisper Turbo (oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2, Apache-2.0), served by the
+# CUDA worker only (it converts the checkpoint itself; worker/worker.py, the Mac's, never lists it). Like Parakeet it is
+# outside MODELS. It is a Whisper engine that reads Arabic only, takes no vocabulary prompt and does not translate.
+# Only a Home Assistant listener can pick it for now (`check_model(..., listener=True)`): jobs, Live and /v1 stay on
+# Turbo / Large-v3 until the owner has compared it (decisions #68).
+TURBO_AR = "turbo-ar"
+TURBO_AR_REPO = "oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2"
+TURBO_AR_ALIASES = ("large-v3-turbo-ar", TURBO_AR_REPO)
+TURBO_AR_FALLBACK = "large-v3"       # answers while the dialect Turbo is not downloaded on the serving worker (68b4)
 # What a model-managing openai_compatible worker (worker/cuda: per-request `model`) understands.
-WORKER_IDS = {"turbo": "large-v3-turbo", "large-v3": "large-v3", PARAKEET: "parakeet-tdt-0.6b-v2"}
+WORKER_IDS = {"turbo": "large-v3-turbo", "large-v3": "large-v3", PARAKEET: "parakeet-tdt-0.6b-v2",
+              TURBO_AR: "large-v3-turbo-ar"}
 DISPLAY = {"turbo": "large-v3-turbo", "large-v3": "large-v3",
-           PARAKEET: "parakeet-tdt-0.6b-v2"}                         # the model's own name (labels, /v1 ids)
-SIZES = {"turbo": 1_613_977_880, "large-v3": 3_083_522_487}         # download sizes (worker/worker.py KNOWN_MODELS)
+           PARAKEET: "parakeet-tdt-0.6b-v2",                         # the model's own name (labels, /v1 ids)
+           TURBO_AR: "Whisper Turbo · Arabic dialects"}              # the worker's display name for the row
+# Sizes: `turbo`/`large-v3` are download sizes (worker/worker.py KNOWN_MODELS). `turbo-ar` is what the converted
+# model holds on the card and on disk (1.62 GB, Turbo-sized; its download is 3.24 GB fp32 and is converted and deleted
+# on the worker), so `gpu_share` plans it like Turbo when the worker publishes no `need_mb`.
+SIZES = {"turbo": 1_613_977_880, "large-v3": 3_083_522_487, TURBO_AR: 1_617_884_929}
+TURBO_AR_DOWNLOAD_BYTES = 3_235_581_408
 DEFAULT_MODEL = "turbo"
 FALLBACK_MODELS = ("large-v3", "turbo")      # what runs when a Parakeet job's audio is not English
 DEFAULT_FALLBACK = "large-v3"
-NAMES = (*MODELS, PARAKEET)
-ENGINE = {"turbo": "whisper", "large-v3": "whisper", PARAKEET: "parakeet"}
-LANGUAGES = {"turbo": None, "large-v3": None, PARAKEET: ("en",)}     # None = every language
-PROMPTABLE = {"turbo": True, "large-v3": True, PARAKEET: False}      # takes a word list / prompt
+NAMES = (*MODELS, PARAKEET)          # what a job / Live / the API may name (turbo-ar: listeners only, see above)
+ENGINE = {"turbo": "whisper", "large-v3": "whisper", PARAKEET: "parakeet", TURBO_AR: "whisper"}
+LANGUAGES = {"turbo": None, "large-v3": None, PARAKEET: ("en",), TURBO_AR: ("ar",)}     # None = every language
+PROMPTABLE = {"turbo": True, "large-v3": True, PARAKEET: False, TURBO_AR: False}      # takes a word list / prompt
 # A chunk goes to Parakeet only when Whisper's own P(en), averaged over the chunk's check windows, is at least this.
 PARAKEET_MIN_EN_PROB = 0.8
 # Why a Parakeet job's audio ran on the fallback model (jobs.fallback_reason).
@@ -32,7 +47,7 @@ FALLBACK_REASONS = ("not_english", "timeout", "unavailable")
 VOCAB_SKIPPED_NO_PROMPT = "parakeet_no_prompt"
 # Whisper's translate task (speech -> English). large-v3-turbo was trained on transcription only and just
 # transcribes when asked to translate (owner decision 29 Oct, option A): a translation runs on Large-v3.
-TRANSLATES = {"turbo": False, "large-v3": True, PARAKEET: False}
+TRANSLATES = {"turbo": False, "large-v3": True, PARAKEET: False, TURBO_AR: False}
 TRANSLATE_MODEL = "large-v3"
 
 
@@ -40,9 +55,10 @@ class ModelInvalid(ValueError):
     pass
 
 
-def check_model(value, default: str | None = None) -> str:
+def check_model(value, default: str | None = None, *, listener: bool = False) -> str:
     """A key (`turbo`, `large-v3`), the model's name (`large-v3-turbo`) or its repo id -> the key.
-    Empty -> `default`. Unknown -> ModelInvalid."""
+    Empty -> `default`. Unknown -> ModelInvalid. `listener=True` (a Home Assistant listener) also takes `turbo-ar`
+    (#68), its worker id and its repo id; everywhere else it is unknown for now."""
     v = (value or "").strip() if isinstance(value, str) else value
     if not v:
         if default is None:
@@ -53,6 +69,8 @@ def check_model(value, default: str | None = None) -> str:
             return key
     if isinstance(v, str) and v.lower() in (PARAKEET, DISPLAY[PARAKEET], *PARAKEET_ALIASES):
         return PARAKEET
+    if listener and isinstance(v, str) and v.lower() in (TURBO_AR, *TURBO_AR_ALIASES, DISPLAY[TURBO_AR].lower()):
+        return TURBO_AR
     raise ModelInvalid(f"model must be one of {', '.join(NAMES)}")
 
 
@@ -109,9 +127,18 @@ def _lists_parakeet(row) -> bool:
     return any(isinstance(m, dict) and m.get("id") == WORKER_IDS[PARAKEET] for m in listed)
 
 
+def _lists(row, worker_id: str) -> bool:
+    listed = _field(row, "models")
+    return isinstance(listed, (list, tuple)) and any(isinstance(m, dict) and m.get("id") == worker_id for m in listed)
+
+
 def supports(row, key: str) -> bool:
     """Can this worker run the model at all? Every Whisper model: yes. Parakeet: a model-managing worker (the CUDA
-    worker, or the Mac's native one once it lists the Parakeet row; a native worker whose list lacks it: no)."""
+    worker, or the Mac's native one once it lists the Parakeet row; a native worker whose list lacks it: no).
+    `turbo-ar` (#68): only a model-managing worker whose model list has the row (the CUDA worker once redeployed); a
+    native Mac worker never lists it, and a row with no list says nothing, so both are False (fail closed)."""
+    if key == TURBO_AR:
+        return row is not None and models_capable(row) and _lists(row, WORKER_IDS[TURBO_AR])
     if ENGINE.get(key) != "parakeet":
         return True
     if row is None or not models_capable(row):
@@ -166,8 +193,10 @@ def worker_id_for(row, key: str) -> str | None:
     model-managing openai_compatible worker (`large-v3-turbo` / `large-v3`), None = its own configured model."""
     if row is None:
         return None
-    if key == PARAKEET and not supports(row, key):
+    if key in (PARAKEET, TURBO_AR) and not supports(row, key):
         return None
+    if key == TURBO_AR:
+        return WORKER_IDS[TURBO_AR]
     if key == PARAKEET:
         return WORKER_IDS[PARAKEET]        # the CUDA row's id on every worker, native included (never the onnx repo)
     if row["kind"] == "native":
@@ -175,6 +204,12 @@ def worker_id_for(row, key: str) -> str | None:
     if models_capable(row):
         return WORKER_IDS[key]
     return None
+
+
+def size_for_worker_id(worker_id: str | None) -> int | None:
+    """What the app knows a model holds, by the id a worker reports (`gpu_share`'s fallback when a row has no size)."""
+    key = next((k for k, w in WORKER_IDS.items() if w == worker_id), None)
+    return SIZES.get(key) if key else None
 
 
 def used_name(row, key: str) -> str:

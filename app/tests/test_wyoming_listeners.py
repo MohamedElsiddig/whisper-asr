@@ -636,7 +636,8 @@ async def test_ring_and_counters_survive_a_restart(manager_for, db):
     assert pub["recent"][0]["chars"] == len("hello there 1") and pub["recent"][0]["peer"] == HA
     assert set(pub["recent"][0]) == {"at", "peer", "audio_sec", "language", "engine", "model", "worker",
                                      "fallback_from", "latency_ms", "outcome", "chars", "heard", "gpu",
-                                     "model_requested", "fallback_reason", "language_probability"}
+                                     "model_requested", "fallback_reason", "language_probability",
+                                     "language_hint", "language_mismatch"}
     # delete forgets them
     st.delete(a["id"])
     await m.remove(a["id"])
@@ -750,8 +751,8 @@ async def test_self_test_describe_and_silence(manager_for, db):
 def test_presets_match_the_owner_decisions():
     by = {p["key"]: p for p in PRESETS}
     assert (by["assist_en"]["port"], by["assist_en"]["model"], by["assist_en"]["language"]) == (10310, "parakeet-v2", "en")   # P11 S3
-    assert (by["assist_ar"]["port"], by["assist_ar"]["model"], by["assist_ar"]["language"]) == (10312, "large-v3",
-                                                                                               "ar")
+    assert (by["assist_ar"]["port"], by["assist_ar"]["model"], by["assist_ar"]["language"]) == (10312, "turbo-ar",
+                                                                                               "ar")      # #68
     assert (by["speak_en"]["engine"], by["speak_en"]["voice"]) == ("paradee", "af_heart")
     assert (by["speak_ar"]["engine"], by["speak_ar"]["voice"], by["speak_ar"]["port"]) == ("supertonic", "ar_female",
                                                                                                 10316)

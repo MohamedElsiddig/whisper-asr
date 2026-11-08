@@ -317,6 +317,12 @@ export interface DownloadState {
   error: string | null;
   /** Which model the download is for (P3.7: more than one model can be downloaded). */
   model_id?: string | null;
+  /** #68 (CUDA worker, additive): the step while `running`; a `failed` state keeps the step it failed in. */
+  phase?: "downloading" | "verifying" | "converting" | null;
+  /** #68: why a `failed` download failed. */
+  code?: "download_failed" | "checksum_mismatch" | "conversion_failed" | string | null;
+  /** #68: whole seconds the conversion has run (live while `converting`). */
+  elapsed_s?: number | null;
 }
 export interface WorkerModel {
   key: ModelKey;
@@ -380,6 +386,10 @@ export interface WorkerModelRow {
   licence?: ParakeetRowInfo["licence"];
   provider?: ParakeetRowInfo["provider"];
   cpu_max_audio_s?: ParakeetRowInfo["cpu_max_audio_s"];
+  /** #68 (additive): takes a word list; made on the worker; a verified download is kept and only needs converting. */
+  promptable?: boolean;
+  converted?: boolean;
+  convertible?: boolean;
 }
 
 /** `POST /api/workers/{id}/models/{model_id}/unload` → the worker's own answer (200 also when not resident). */
@@ -918,6 +928,8 @@ export interface WorkerInfo {
   models_capable?: boolean;
   /** The models the worker reported (optional: a plain OpenAI-compatible server has none). */
   models?: WorkerModelRow[] | null;
+  /** #68: the worker's own download state from its last probe (`phase`, `code`, `elapsed_s`, ...), or null. */
+  download?: DownloadState | null;
   /**
    * BUG-12: false when the worker can never run on this host (the builtin "This Mac" MLX row on Linux), with
    * `reason: "not_this_platform"`. Optional: older backends omit it, which reads as available.
@@ -1387,6 +1399,10 @@ export interface WyRecentStt {
   fallback_reason?: "timeout" | "unavailable" | "not_english" | string | null;
   /** The language check's score (3 decimals), null when none ran. */
   language_probability?: number | null;
+  /** #68: Home Assistant's `transcribe` language (base code), null when none. The listener's language always wins. */
+  language_hint?: string | null;
+  /** #68: a hint came and differs from the listener's fixed language. */
+  language_mismatch?: boolean;
 }
 
 export interface WyRecentTts {
@@ -1408,7 +1424,7 @@ export interface WyRecentTts {
 export interface WyEngineState {
   ready: boolean;
   /** P11 S3: a Parakeet (speech-to-text) row adds `addon_missing` (an older worker without Parakeet). */
-  reason: "model_missing" | "offline" | "not_supported" | "loading" | "addon_missing" | null;
+  reason: "model_missing" | "offline" | "not_supported" | "loading" | "addon_missing" | "not_downloaded" | null;
   /** P11 S3, Parakeet rows only: false when the fallback model is known not to be installed. */
   fallback_ready?: boolean;
 }
@@ -1482,6 +1498,16 @@ export interface WyOverview {
   presets: WyPreset[];
   listeners: WyListener[];
   engines?: { tts?: WyTtsEngines };
+  /** #68: the one-time Large-v3 -> Turbo · Arabic dialects switch, or null when it never ran. */
+  ar_switch?: WyArSwitch | null;
+}
+
+/** #68 (68b3 A): what the one-time switch moved; `seen` is the server-side "Got it" (one dismissal for every device). */
+export interface WyArSwitch {
+  at: string;
+  listener_ids: string[];
+  worker_id: string | null;
+  seen: boolean;
 }
 
 export interface WyListenerBody {

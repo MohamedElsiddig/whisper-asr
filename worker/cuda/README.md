@@ -497,6 +497,30 @@ The **download allowlist must contain both repos** — `istupakov/parakeet-tdt-0
 baked: the weights download at runtime into `./models`, like Whisper's. Rebuilding this worker grows the
 image by **+0.88 GB** (6.12 → 7.01 GB), owner-approved.
 
+## Arabic-dialect Whisper Turbo (#68 S2)
+
+Model id `large-v3-turbo-ar` (aliases `turbo-ar` and the repo id), display name "Whisper Turbo · Arabic dialects":
+`oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2` (Apache-2.0, Turbo fine-tune on 13 dialects, <= 30 s clips,
+no timestamps), pinned to revision `b12b09bc6601...` and its LFS sha256. It is an ordinary Whisper row (same idle
+timers, same GPU lock, `WHISPER_MAX_LOADED` unchanged, about 2.4 GB of VRAM like Turbo) with three differences:
+
+- **It is converted here.** `POST /download` fetches the 3.2 GB fp32 checkpoint (six files, no sample wavs),
+  checks the sha256 (`/health.download.phase` = `verifying`), then converts it on the CPU to CTranslate2 float16
+  in a cancellable child (`phase` = `converting`, `ct2convert.py`; 128-mel `preprocessor_config.json` from
+  `processor_config.json`, patched tokenizer config in a staging copy, `dtype`->`torch_dtype` shim), checks the
+  output loads with 128 mels and **deletes the fp32 source**. Result: `models--oddadmix--...-v2/ct2/` plus a
+  `source.json` (revision, source sha256, converter versions, output sha256), 1.6 GB. A sha mismatch removes every partial
+  file; a failed conversion removes only its own folders. Both set `download.status=failed` with the reason in `error` and the
+  failing `phase`, plus `code` (`download_failed` | `checksum_mismatch` | `conversion_failed`) and `elapsed_s` (the
+  conversion's seconds). A failed conversion, and a cancel while `converting`, **keep the verified 3.2 GB download** (the fp32
+  source is deleted only after a successful conversion); `POST /download/convert {"model_id": "large-v3-turbo-ar"}` converts it
+  again without downloading (`409 no_source` when nothing is kept), and the model row's `convertible` says it is waiting.
+  `DELETE /models/large-v3-turbo-ar` removes the folder.
+- **Arabic only.** `language` other than `ar` answers `400 language_unsupported`; empty or `auto` becomes `ar`
+  (no language detection runs). The refusal is generic: any row with `languages` gets it (Parakeet: `en`).
+  `task=translate` and `/v1/audio/translations` answer `400 task_unsupported` too (trained on transcription only).
+- **No vocabulary prompt.** `initial_prompt` is dropped for this row (`promptable: false` in the model row).
+
 ## Text-to-speech (stage MT, built 2026-10-30 — laptop build + owner test pending)
 
 **LFM3-Audio 2B by LiquidAI — LFM Open License v1.0** (`license: other`, `license_name: lfm1.0` on the model

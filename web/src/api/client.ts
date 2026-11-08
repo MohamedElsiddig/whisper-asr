@@ -1,4 +1,4 @@
-import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut } from "./types";
+import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -264,6 +264,8 @@ export const api = {
   setRouting: (r: Routing) => req<Routing>("/api/workers/routing", json("PUT", r)),
   cancelDownload: (id: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download/cancel`, { method: "POST" }),
   downloadModel: (id: string, modelId: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download`, json("POST", { model_id: modelId })),
+  /** #68 "Retry conversion": convert the kept, verified download again (never downloads). */
+  convertDownload: (id: string, modelId: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download/convert`, json("POST", { model_id: modelId })),
   /**
    * 26 Oct 2026: the console's Unload / Remove from disk. Unload is reversible (the files stay) and answers
    * 200 also when the model was not resident (`was_loaded: false`); Remove deletes that model's own cache
@@ -423,6 +425,8 @@ export const api = {
   // #56 / #60 (MU56): Home Assistant (Wyoming) listeners, network access (MW3) and voice models (MT).
   /** `signal`: the card's poll aborts a request that hangs (S1), so one stuck GET never stops the 5 s poll. */
   wyoming: (signal?: AbortSignal) => req<WyOverview>("/api/wyoming", signal ? { signal } : undefined),
+  /** #68 (68b3 A): the one-time switch note's "Got it", remembered on the server for every device. */
+  arSwitchSeen: () => req<WyArSwitch>("/api/wyoming/ar-switch/seen", { method: "POST" }),
   addListener: (b: WyListenerBody) => req<WyListener>("/api/wyoming/listeners", json("POST", b)),
   updateListener: (id: string, b: WyListenerBody) => req<WyListener>(`/api/wyoming/listeners/${encodeURIComponent(id)}`, json("PATCH", b)),
   removeListener: (id: string) => req<void>(`/api/wyoming/listeners/${encodeURIComponent(id)}`, { method: "DELETE" }),

@@ -2,7 +2,7 @@
  * P3.7 (change 26 + owner modification): local models section, model selects, the Live model control,
  * and the fresh-Mac setup banner. Change 31a–31c: the same card and controls on the Linux/CUDA worker.
  */
-import { useId, useState } from "react";
+import { Fragment, useId, useState } from "react";
 import { api } from "../api/client";
 import { pollResidency, setSettings, useStore } from "../api/store";
 import type { Lang, ModelKey, Settings, WorkerInfo } from "../api/types";
@@ -14,6 +14,8 @@ import { Icon } from "./Icons";
 import { VoiceModelsGroup } from "./VoiceModels";
 import { CloudIcon } from "./Cloud";
 import { hrefFor } from "../lib/router";
+import { TurboArRow, useTurboAr } from "./TurboArRow";
+import { TURBO_AR_SHORT } from "../lib/turboAr";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -313,7 +315,9 @@ export function ModelsSection() {
       setSaving(false);
     }
   };
-  const anyDownloading = models.some((m) => m.downloading);
+  // #68: Turbo · Arabic dialects, only when the model worker lists it (never on a Mac); it shares "one download at a time".
+  const ar = useTurboAr(owner);
+  const anyDownloading = models.some((m) => m.downloading) || ar.running;
   const offline = linux && h?.worker.online === false;
   // 31a: the CUDA worker keeps one model resident, so a row is either Live, Final, or both.
   const usesOf = (m: ModelView): string[] => {
@@ -339,7 +343,11 @@ export function ModelsSection() {
       </div>
       <ul className="mlist">
         {models.map((m) => (
-          <ModelRow key={m.key} m={m} linux={linux} offline={offline} noSetup={noSetup} uses={usesOf(m)} dl={dl} anyDownloading={anyDownloading} owner={owner} manageable={manageable} />
+          <Fragment key={m.key}>
+            <ModelRow m={m} linux={linux} offline={offline} noSetup={noSetup} uses={usesOf(m)} dl={dl} anyDownloading={anyDownloading} owner={owner} manageable={manageable} />
+            {/* 68a1: after Large-v3 and before Parakeet, so the Whisper rows stay together */}
+            {m.key === "large-v3" && ar.row && owner && <TurboArRow owner={owner} offline={offline} otherDownloading={models.some((x) => x.downloading)} />}
+          </Fragment>
         ))}
       </ul>
       {owner?.kind === "native" && <p className="mnote">Managed by LM Studio — remove it there.</p>}
@@ -356,6 +364,7 @@ export function ModelsSection() {
             : "Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
           : "Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record."}
       </p>
+      {ar.row && <p className="mnote">{`${TURBO_AR_SHORT} answers Home Assistant's Arabic listeners only for now — it isn't offered for Final or Live yet.`}</p>}
       {isOffered(models, PARAKEET) && (finalM === PARAKEET || liveM === PARAKEET) && (
         <p className="mnote">
           {`Parakeet v2 is English only: Arabic, and anything Auto doesn't hear as English, uses the model you pick here. Live uses Parakeet only when you set the language to English.`}

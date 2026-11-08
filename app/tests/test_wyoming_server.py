@@ -575,7 +575,8 @@ async def test_ring_keeps_the_newest_20_with_text(listen):
     assert len(items) == 20 and items[0]["heard"] == "hello there 22" and items[-1]["heard"] == "hello there 3"
     assert set(items[0]) == {"at", "peer", "allowed", "audio_sec", "language", "engine", "model", "worker",
                              "fallback_from", "latency_ms", "outcome", "chars", "heard", "gpu", "model_requested",
-                             "fallback_reason", "language_probability"}
+                             "fallback_reason", "language_probability", "language_hint",
+                                 "language_mismatch"}
     ring = RecentRing(maxlen=2)
     for i in range(3):
         ring.add({"n": i})

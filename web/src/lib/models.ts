@@ -50,6 +50,8 @@ export const isWhisper = (k: ModelKey | null | undefined): boolean => k === "tur
 export function modelKeyOf(s: string | null | undefined): ModelKey | null {
   if (!s) return null;
   const v = s.toLowerCase();
+  // #68: the Arabic-dialect Turbo (`large-v3-turbo-ar`) is not Turbo; it has no console key yet (listeners only).
+  if (v === "turbo-ar" || v.endsWith("turbo-ar") || v.includes("arabic-dialectal")) return null;
   if (v.includes("parakeet")) return "parakeet-v2";
   if (v.includes("turbo")) return "turbo";
   if (v.includes("large-v3")) return "large-v3";

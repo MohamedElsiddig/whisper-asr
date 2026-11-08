@@ -389,7 +389,9 @@ class WorkerTest(unittest.TestCase):
                                     "need_mb", "last_load_ms",
                                     # P11 (additive): the engine, its languages and licence. `provider`
                                     # rides only on a Parakeet row, so it is not in a Whisper row's set.
-                                    "engine", "languages", "licence"})
+                                    "engine", "languages", "licence",
+                                    # #68 (additive): not promptable / converted on the worker
+                                    "promptable", "converted", "convertible"})
         self.assertTrue(row["present"] and row["loaded"] and row["default"])
         self.assertEqual(row["need_mb"], server.CACHE.need_mb("large-v3-turbo"))
         self.assertGreater(row["need_mb"], modelcache.VRAM_OVERHEAD_MB - 1)
@@ -636,7 +638,8 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(state["status"], "running")
             self.assertEqual(state["model_id"], "large-v3")
             self.assertEqual(set(state), {"status", "model_id", "bytes", "total", "error",
-                                         "started_at", "finished_at"})
+                                         "started_at", "finished_at", "phase", "code", "elapsed_s"})
+            self.assertEqual(state["phase"], "downloading")
             self.assertTrue(started.wait(2))
             self.assertTrue(wait_for(lambda: server.health()["download"]["total"] == 1234))
             self.assertEqual(server.health()["download"]["status"], "running")

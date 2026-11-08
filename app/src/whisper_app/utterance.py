@@ -32,7 +32,7 @@ from .audio import SAMPLE_RATE
 from .channels import span_silent
 from .fillers import apply_filters
 from .ids import ulid
-from .models import (PARAKEET, WORKER_IDS, check_fallback, models_capable, supports,
+from .models import (PARAKEET, PROMPTABLE, TURBO_AR, TURBO_AR_FALLBACK, WORKER_IDS, check_fallback, models_capable, supports,
                      worker_id_for)
 from .rules import clean_segments
 from .vocabulary import BUDGET_CHARS, build_prompt
@@ -192,6 +192,7 @@ class WhisperEngine:
                                 latency_ms=self._ms(t0), silent=True)
         path = os.path.join(self.tmp_dir, f"wy-{ulid()}.f32")
         prompt = self._prompt(req)
+        run, fallback_reason = req, None          # #68: what really runs (the dialect Turbo may not be downloaded yet)
         write = asyncio.ensure_future(asyncio.to_thread(self._write, path, pcm))
         try:
             async with asyncio.timeout(self.timeout_sec if timeout_sec is None else timeout_sec):
@@ -201,10 +202,13 @@ class WhisperEngine:
                     raise EngineError("error") from e
                 row, gate, fallback_from = await self._acquire(req.worker_id)
                 try:
+                    run, fallback_reason = await self._resolve_turbo_ar(row, req)
+                    if run is not req:
+                        prompt = self._prompt(run)         # Large-v3 answering takes the Dictionary again
                     # BUG-7: a voice command is a third transcription path — the same speech-side decision
                     # before this worker loads the model (Home Assistant keeps its chat model resident).
-                    await self._make_room(row, req, dur)
-                    out = await self._call(row, path, req, prompt, dur)
+                    await self._make_room(row, run, dur)
+                    out = await self._call(row, path, run, prompt, dur)
                 finally:
                     gate.release()
         except TimeoutError as e:
@@ -221,13 +225,47 @@ class WhisperEngine:
         p_en = probs.get("en")
         if p_en is None and language == "en" and isinstance(prob, (int, float)) and not isinstance(prob, bool):
             p_en = prob                                  # a worker that sends only the top language's probability
-        return EngineResult(text=text, language=language, model=req.model, worker_id=row["id"],
+        return EngineResult(text=text, language=language, model=run.model, worker_id=row["id"],
                             worker_name=row["name"], fallback_from=fallback_from, audio_sec=round(dur, 3),
                             latency_ms=self._ms(t0), silent=echo,
+                            model_requested=req.model if fallback_reason else None, fallback_reason=fallback_reason,
                             language_probability=float(prob) if isinstance(prob, (int, float))
                             and not isinstance(prob, bool) else None,
                             p_en=float(p_en) if isinstance(p_en, (int, float)) and not isinstance(p_en, bool)
                             else None)
+
+    async def _resolve_turbo_ar(self, row, req: EngineRequest) -> tuple[EngineRequest, str | None]:
+        """#68 (68b4 A): a listener on the dialect Turbo whose model is not downloaded on this worker is answered by
+        Large-v3 (`fallback_reason: "not_downloaded"`) instead of `engine_unavailable`. Only when the worker lists the row
+        (it can run it once downloaded); a worker that never can keeps refusing in `_call`. An unknown answer (offline,
+        no list) tries the dialect Turbo."""
+        if req.model != TURBO_AR or not supports(row, TURBO_AR):
+            return req, None
+        if await self.pool.model_installed(row, WORKER_IDS[TURBO_AR]) is False:
+            return replace(req, model=TURBO_AR_FALLBACK), "not_downloaded"
+        return req, None
+
+    async def turbo_ar_state(self, worker_id: str | None = None) -> tuple[bool, str | None, bool]:
+        """(ready, reason, fallback_ready) for the listener card: is the dialect Turbo usable on this listener's
+        worker? Reason `offline`, `not_supported` (a native Mac worker, a plain server, a cloud worker), `addon_missing`
+        (a model-managing worker that does not list the row: a worker from before #68), `not_downloaded` (listed,
+        not on disk: Large-v3 answers meanwhile). `fallback_ready` is false only when Large-v3 is known not installed."""
+        row = self.pool.target(worker_id)
+        if row is not None and is_cloud(row):
+            row = self.pool.store.default()
+        if row is None:
+            return False, "offline", False
+        probe = await self.pool.probe(row)
+        if probe.get("status") in ("offline", "auth_failed"):
+            return False, "offline", False
+        fb_ready = await self.pool.model_installed(row, worker_id_for(row, TURBO_AR_FALLBACK)) is not False
+        if not (probe.get("models_capable") or models_capable(row)) or row["kind"] == "native":
+            return False, "not_supported", fb_ready
+        listed = probe.get("models") or (probe.get("health") or {}).get("models") or []
+        entry = next((m for m in listed if m.get("id") == WORKER_IDS[TURBO_AR]), None)
+        if entry is None:
+            return False, "addon_missing", fb_ready
+        return (True, None, fb_ready) if entry.get("present") else (False, "not_downloaded", fb_ready)
 
     def _cleanup(self, write: asyncio.Future, path: str) -> None:
         """Remove the temp file now, or, while the write thread still runs (cancelled mid-write), as soon as it
@@ -288,7 +326,7 @@ class WhisperEngine:
         """No language (auto without a hint) -> no prompt. Otherwise the owner's vocabulary terms, composed as Live
         and jobs do (vocabulary.plan): the Arabic lead-in is decided on the user's prompt alone, which a listener
         does not have, so an empty prompt with Latin-only terms gets no lead-in."""
-        if not req.language or req.model == PARAKEET:       # Parakeet takes no word list
+        if not req.language or not PROMPTABLE.get(req.model, True):     # Parakeet and turbo-ar take no word list
             return ""
         terms, budget = [], BUDGET_CHARS
         if req.vocabulary and self.vocabulary is not None:
@@ -312,7 +350,7 @@ class WhisperEngine:
 
     async def _call(self, row, path: str, req: EngineRequest, prompt: str, dur: float) -> dict:
         """One worker call; the caller's deadline (`timeout_sec`) bounds it."""
-        if req.model == PARAKEET and not supports(row, PARAKEET):      # never silently run another model
+        if req.model in (PARAKEET, TURBO_AR) and not supports(row, req.model):    # never silently run another model
             raise EngineError("engine_unavailable")
         client = self.pool.client(row)
         try:

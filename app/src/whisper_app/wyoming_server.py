@@ -30,6 +30,7 @@ import errno
 import ipaddress
 import json
 import logging
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -40,7 +41,7 @@ from typing import Awaitable, Callable
 import numpy as np
 
 from . import __version__
-from .models import DISPLAY, PARAKEET
+from .models import DISPLAY, PARAKEET, TURBO_AR
 from .utterance import MAX_UTTERANCE_SEC, AudioFormat, Engine, EngineError, EngineRequest, EngineResult, to_mono16k
 from .wyoming import (MAX_HEADER_BYTES, FrameError, error_data, info_data, info_languages, pong_data, read_event,
                       transcript_data, write_event)
@@ -58,7 +59,8 @@ CLOSE_SEC = 2                    # a close that cannot flush within this is abor
 MAX_STREAM_SEC = 2 * MAX_UTTERANCE_SEC   # wall clock from audio-start before an unstopped stream is finished
 LANGUAGES = ("en", "ar", "auto")
 MODEL_DESCRIPTION = {"turbo": "Whisper Large-v3 Turbo", "large-v3": "Whisper Large-v3",
-                     PARAKEET: "NVIDIA Parakeet TDT 0.6B v2 (English)"}
+                     PARAKEET: "NVIDIA Parakeet TDT 0.6B v2 (English)",
+                     TURBO_AR: "Whisper Large-v3 Turbo fine-tuned on Arabic dialects (Arabic only)"}
 # Parakeet v2 is CC-BY-4.0: credit NVIDIA in `info` (what Home Assistant shows for the model)
 PARAKEET_ATTRIBUTION = {"model_attribution": {"name": "NVIDIA (CC-BY-4.0)",
                                               "url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2"},
@@ -145,6 +147,15 @@ def hint_language(value) -> str | None:
     return base if base in ("en", "ar") else None
 
 
+def hint_code(value) -> str | None:
+    """A `transcribe` language as its base code ("en-US" -> "en", "fr" -> "fr"), for the log and Recent only; anything
+    that is not 2-3 letters -> None. Unlike `hint_language` it keeps languages the app does not serve."""
+    if not isinstance(value, str):
+        return None
+    base = value.strip().lower().replace("_", "-").split("-", 1)[0]
+    return base if re.fullmatch(r"[a-z]{2,3}", base) else None
+
+
 # ---------------------------------------------------------------- shared limits and the ring
 class ConnBudget:
     """Connections across listeners (MW2 shares one; a listener without one gets its own)."""
@@ -195,6 +206,7 @@ OnResult = Callable[[ListenerConfig, UtteranceRecord], Awaitable[None]]
 @dataclass
 class _Request:
     hint: str | None = None
+    hint_code: str | None = None         # #68: Home Assistant's language as sent, reduced to its base code (any language)
     fmt: AudioFormat | None = None
     audio: bytearray = field(default_factory=bytearray)
     extra: int = 0                       # bytes received past the 30 s cut
@@ -413,7 +425,8 @@ class SttListenerServer(BaseListenerServer):
                 elif ev.type == "ping":
                     await self._send(writer, "pong", pong_data(ev.data.get("text")))
                 elif ev.type == "transcribe":
-                    req = _Request(hint=hint_language(ev.data.get("language")))
+                    req = _Request(hint=hint_language(ev.data.get("language")),
+                                   hint_code=hint_code(ev.data.get("language")))
                 elif ev.type == "audio-start":
                     req.fmt, req.audio, req.extra, req.started = _format(ev.data), bytearray(), 0, time.monotonic()
                     if req.fmt is None:
@@ -442,6 +455,8 @@ class SttListenerServer(BaseListenerServer):
         at, t0 = datetime.now(timezone.utc), time.monotonic()
         fmt = req.fmt or AudioFormat(16000, 2, 1)
         language = self.cfg.language if self.cfg.language in ("en", "ar") else req.hint
+        # #68: the listener's language always wins; Home Assistant's own hint is only recorded, with a mismatch flag
+        mismatch = bool(req.hint_code) and self.cfg.language in ("en", "ar") and req.hint_code != self.cfg.language
         audio_sec = len(req.audio) / fmt.bytes_per_sec
         result, pcm, code = None, None, None
         try:
@@ -463,13 +478,15 @@ class SttListenerServer(BaseListenerServer):
         text = result.text if result is not None else None
         worker = result.worker_name if result is not None else None
         log.info("wyoming done listener=%s peer=%s audio_sec=%.2f latency_ms=%d engine=%s model=%s worker=%s "
-                 "outcome=%s chars=%d", self.cfg.id, peer, audio_sec, latency_ms,
+                 "outcome=%s chars=%d language=%s language_hint=%s%s%s", self.cfg.id, peer, audio_sec, latency_ms,
                  result.engine if result is not None else self.cfg.engine,
                  (result.model if result is not None else None) or self.cfg.model, worker, outcome,
-                 len(text or ""))
+                 len(text or ""), language, req.hint_code, " hint_mismatch" if mismatch else "",
+                 f" fallback={result.fallback_reason}" if result is not None and result.fallback_reason else "")
         self.recent.add(self._entry(peer, allowed=True, outcome=outcome, at=at, audio_sec=audio_sec,
                                     language=(result.language if result is not None else None) or language,
-                                    result=result, latency_ms=latency_ms, text=text))
+                                    result=result, latency_ms=latency_ms, text=text, hint=req.hint_code,
+                                    mismatch=mismatch))
         if result is not None:
             await self._send(writer, "transcript", transcript_data(result.text, result.language or language))
         else:
@@ -483,7 +500,7 @@ class SttListenerServer(BaseListenerServer):
 
     def _entry(self, peer, *, allowed: bool, outcome: str, at: datetime | None = None, audio_sec: float = 0.0,
                language: str | None = None, result: EngineResult | None = None, latency_ms: int | None = None,
-               text: str | None = None) -> dict:
+               text: str | None = None, hint: str | None = None, mismatch: bool = False) -> dict:
         return {"at": (at or datetime.now(timezone.utc)).isoformat(timespec="milliseconds"), "peer": peer,
                 "allowed": allowed, "audio_sec": round(audio_sec, 3), "language": language,
                 "engine": result.engine if result is not None else (self.cfg.engine if allowed else None),
@@ -499,7 +516,10 @@ class SttListenerServer(BaseListenerServer):
                 "fallback_from": result.fallback_from if result is not None else None,
                 "latency_ms": latency_ms, "outcome": outcome,
                 # what was heard (memory only: never logged, never stored outside History) and its length
-                "chars": len(text or ""), "heard": text, "gpu": None}
+                "chars": len(text or ""), "heard": text, "gpu": None,
+                # #68: what Home Assistant's `transcribe` asked for (en / ar / null) and whether the listener's
+                # fixed language overrode it
+                "language_hint": hint, "language_mismatch": mismatch}
 
     def _info(self) -> dict:
         model = self.cfg.model

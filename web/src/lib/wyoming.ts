@@ -4,6 +4,7 @@
  * Contract: docs/API-CONTRACT.md "Home Assistant (Wyoming) listeners", "Network access (MW3)", "Text-to-speech".
  */
 import { ApiError } from "../api/client";
+import { isTurboAr, TURBO_AR_NAME } from "./turboAr";
 import type { TtsEngine, VoiceInfo, VoiceModelRow, WyListener, WyNetAddress, WyOverview, WyRecentStt, WyRecentTts, WySttTest, WyTtsTest } from "../api/types";
 
 export const DEFAULT_RANGE = { from: 10310, to: 10319 };
@@ -37,15 +38,19 @@ const MODEL_LABEL: Record<string, string> = {
   "large-v3": "Whisper Large-v3",
   [PARAKEET_MODEL]: "Parakeet v2",
   "parakeet-tdt-0.6b-v2": "Parakeet v2",
+  // #68: the Arabic-dialect Turbo (key, worker id); modelShort strips "Whisper " → "Turbo · Arabic dialects".
+  "turbo-ar": TURBO_AR_NAME,
+  "large-v3-turbo-ar": TURBO_AR_NAME,
 };
 export const isParakeetModel = (m: string | null | undefined) => m === PARAKEET_MODEL || m === "parakeet-tdt-0.6b-v2";
 export function engineLabel(l: Pick<WyListener, "type" | "engine" | "model">): string {
   if (l.type === "tts") return TTS_ENGINE_LABEL[l.engine] ?? l.engine;
   if (l.engine === "parakeet") return "Parakeet v2";
+  if (isTurboAr(l.model)) return TURBO_AR_NAME;
   return MODEL_LABEL[l.model ?? "turbo"] ?? `Whisper ${l.model}`;
 }
 /** A model's short name in Last requests: "Parakeet v2", "Turbo", "Large-v3". */
-export const modelShort = (m: string | null | undefined) => (m ? (MODEL_LABEL[m] ?? m).replace(/^Whisper /, "") : "–");
+export const modelShort = (m: string | null | undefined) => (m ? (MODEL_LABEL[m] ?? (isTurboAr(m) ? TURBO_AR_NAME : m)).replace(/^Whisper /, "") : "–");
 /** #64j: a Parakeet listener's fallback model ("turbo" when unset). */
 export const listenerFallback = (l: Pick<WyListener, "fallback_model">) => (l.fallback_model === "large-v3" ? "large-v3" : "turbo");
 
@@ -123,7 +128,7 @@ export interface StatusView {
   icon: "dot" | "stop" | "warn";
   text: string;
   /** The strip under the row (56f / 56j), when the state needs a way out. */
-  strip?: { tone: "red" | "amber"; kind: "refused" | "port" | "engine" | "bind" | "offline" | "loading" | "fallback" };
+  strip?: { tone: "red" | "amber"; kind: "refused" | "port" | "engine" | "bind" | "offline" | "loading" | "fallback" | "not_downloaded" };
 }
 
 /** 56c / 56j / 60a: the status pill and its strip, from `state` + `reason` + the tts `engine_state`. */
@@ -146,6 +151,13 @@ export function listenerStatus(l: WyListener): StatusView {
     if (es.reason === "offline") return { tone: "warn", icon: "warn", text: "Listening · worker offline", strip: { tone: "amber", kind: "offline" } };
     if (es.fallback_ready === false) return { tone: "bad", icon: "stop", text: "Engine missing", strip: { tone: "red", kind: "engine" } };
     return { tone: "warn", icon: "warn", text: "Listening · on fallback", strip: { tone: "amber", kind: "fallback" } };
+  }
+  // #68 (68b4 A): Turbo · Arabic dialects not downloaded yet: the listener keeps listening and Large-v3 answers, so the
+  // pill stays green and an amber strip offers the download. Without Large-v3, or on a worker that can't run it: red.
+  if (l.type === "stt" && isTurboAr(l.model) && es && !es.ready) {
+    if (es.reason === "offline") return { tone: "warn", icon: "warn", text: "Listening · worker offline", strip: { tone: "amber", kind: "offline" } };
+    if (es.reason === "not_downloaded" && es.fallback_ready !== false) return { tone: "ok", icon: "dot", text: "Listening", strip: { tone: "amber", kind: "not_downloaded" } };
+    return { tone: "bad", icon: "stop", text: "Engine missing", strip: { tone: "red", kind: "engine" } };
   }
   return { tone: "ok", icon: "dot", text: "Listening" };
 }
@@ -181,6 +193,8 @@ export function stripText(l: WyListener, kind: NonNullable<StatusView["strip"]>[
       return parakeetWhy(l, o.workerName, true, o.workerNative);
     case "loading":
       return { b: "Loading the voice…", rest: "" };
+    case "not_downloaded":
+      return { b: `${TURBO_AR_NAME} isn't downloaded yet,`, rest: ` so Large-v3 answers ${l.name}. 3.2 GB download, 1.6 GB on disk.` };
     case "engine":
     default:
       if (l.type === "tts") {
@@ -189,6 +203,7 @@ export function stripText(l: WyListener, kind: NonNullable<StatusView["strip"]>[
         return { b: `${engineLabel(l)} isn't downloaded on this machine.`, rest: " Home Assistant gets an error until you download it." };
       }
       if (l.engine === "parakeet" && l.engine_state && !l.engine_state.ready) return parakeetWhy(l, o.workerName, false, o.workerNative);
+      if (isTurboAr(l.model) && l.engine_state && !l.engine_state.ready) return turboArWhy(l, o.workerName);
       return { b: `${engineLabel(l)} isn't available on ${o.workerName}.`, rest: " Home Assistant gets an error until you install it." };
   }
 }
@@ -206,6 +221,14 @@ function parakeetWhy(l: WyListener, worker: string, fb: boolean, native = false)
     : `${worker} can't run Parakeet v2.`;
   if (fb) return { b, rest: ` ${fbName} answers meanwhile.` };
   return { b, rest: ` ${fbName}, its fallback, isn't installed either, so Home Assistant gets an error until you download one of them.` };
+}
+
+/** #68: why a Turbo · Arabic dialects listener can't answer at all (Large-v3 answers only while it isn't downloaded). */
+function turboArWhy(l: WyListener, worker: string): { b: string; rest: string } {
+  const r = l.engine_state?.reason;
+  if (r === "not_downloaded") return { b: `${TURBO_AR_NAME} isn't downloaded on ${worker}, and Large-v3 isn't installed either,`, rest: " so Home Assistant gets an error until you download one of them." };
+  if (r === "addon_missing") return { b: `${TURBO_AR_NAME} isn't available on ${worker} — update the worker.`, rest: " Home Assistant gets an error until then, or Edit → Whisper Large-v3." };
+  return { b: `${worker} can't run ${TURBO_AR_NAME}.`, rest: " Home Assistant gets an error until you pick another engine or worker in Edit." };
 }
 
 /** #64m: the Parakeet engine card's amber sub-line while editing a listener whose Parakeet can't answer. */
@@ -349,6 +372,8 @@ export function fallbackTag(r: Pick<WyRecentStt, "fallback_reason" | "fallback_f
       return "fallback · Parakeet unavailable";
     case "not_english":
       return "fallback · not English";
+    case "not_downloaded":
+      return "fallback · not downloaded";
     default:
       return r.fallback_reason ? "fallback" : r.fallback_from ? "fallback" : undefined;
   }

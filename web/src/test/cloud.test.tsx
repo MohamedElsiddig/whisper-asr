@@ -337,7 +337,9 @@ describe("#67a the Add worker chooser and the cloud form", () => {
     state({ workers: [mac()] });
     const add = vi.spyOn(api, "addWorker");
     render(<CloudWorkerForm onDone={() => {}} />);
-    await screen.findByRole("radiogroup", { name: /Model/ });
+    const group = await screen.findByRole("radiogroup", { name: /Model/ });
+    // The first catalogue model is picked by an effect after the cards render: wait for it, else "Pick a model." races.
+    await waitFor(() => expect(within(group).getAllByRole("radio").some((r) => (r as HTMLInputElement).checked)).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: "Add Groq" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Paste your Groq API key.");
     expect(add).not.toHaveBeenCalled();

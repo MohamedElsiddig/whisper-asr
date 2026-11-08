@@ -310,6 +310,19 @@ def build_router() -> APIRouter:
             return _err(e.status, str(e))
         return JSONResponse(res, status_code=202)
 
+    @r.post("/{wid}/download/convert", status_code=202)
+    async def convert_download(request: Request, wid: str, body: DownloadBody | None = None):
+        """#68 "Retry conversion": convert the kept, verified download of the dialect Turbo again (no download).
+        409 when the worker has nothing kept to convert, or is already working."""
+        svc = _svc(request)
+        if _is_cloud_id(svc, wid):
+            return _not_applicable("converting a model")
+        try:
+            res = await svc.start_download(wid, body.model_id if body else None, convert=True)
+        except IngestError as e:
+            return _err(e.status, str(e))
+        return JSONResponse(res, status_code=202)
+
     @r.post("/{wid}/download/cancel")
     async def cancel_download(request: Request, wid: str):
         svc = _svc(request)

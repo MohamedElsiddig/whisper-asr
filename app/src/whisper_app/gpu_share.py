@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 from .ids import now_iso
+from .models import size_for_worker_id
 from .workers import is_cloud
 from .lmstudio import LmStudioClient, LmStudioError, LmStudioUnsupported, api_root, is_loaded, loaded_instances, netloc
 from .worker_client import WorkerBusy, WorkerTtsError, idle_block
@@ -216,7 +217,7 @@ def whisper_mb(row: dict | None, kind: str | None) -> int | None:
     need = _num(row.get("need_mb"))
     if need is not None:
         return need
-    size = _num(row.get("size_bytes"))
+    size = _num(row.get("size_bytes")) or size_for_worker_id(row.get("id"))     # SIZES: the app's own figure (#68)
     return int(size / 2**20) + _overhead_mb(kind) if size else None
 
 

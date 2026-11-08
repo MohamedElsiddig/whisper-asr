@@ -1225,6 +1225,101 @@ row's `long_audio_s` (fallbacks: 5,450 MB above 120 s), so a long recording make
 `PARAKEET_PROVIDER=auto` (worker S1c) a clip longer than the row's `cpu_max_audio_s` runs on the card and is planned
 with `need_mb_long` too. A worker that sends none of the three keys is planned exactly as before.
 
+## Arabic-dialect Whisper Turbo and fixed listener languages (#68 S2/S3, built 2026-11-07, not deployed)
+
+`oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2` (Apache-2.0, a Turbo fine-tune on 13 Arabic dialects, clips up to
+30 s, no timestamps) on the **CUDA worker only**. Owner decisions: Home Assistant first (console jobs, Live and dictation
+only after the owner compares it with Large-v3), the Dictionary prompt is **off** for it, the original 3.2 GB checkpoint is
+deleted after a successful conversion, the existing Assist AR switches automatically and **now** (68b4 A: even before the
+download, Large-v3 answers meanwhile), and the one-time note is dismissed once for every device (68b3 A).
+
+### Worker (`worker/cuda`)
+Model id `large-v3-turbo-ar` (aliases `turbo-ar`, the repo id), display name "Whisper Turbo · Arabic dialects".
+`POST /download` fetches the pinned revision (3.24 GB fp32, six files), checks its sha256, converts it on the CPU to
+CTranslate2 float16 (1.6 GB) and deletes the source **only after a successful conversion**.
+- **`download` state** gains `phase`, `code` and `elapsed_s` (additive; `status` keeps its values):
+
+  | key | values |
+  |---|---|
+  | `phase` | `downloading` \| `verifying` \| `converting` while `status` is `running`; a `failed` state keeps the phase it failed in; null when idle, done or cancelled |
+  | `code` | `download_failed` \| `checksum_mismatch` \| `conversion_failed` on `status: "failed"`; null otherwise |
+  | `elapsed_s` | whole seconds the conversion has run (live while `converting`, final after it); null otherwise |
+
+  `bytes == total` while `verifying`/`converting`. `error` keeps the text (`sha256 mismatch, bad files removed:
+  model.safetensors` / `conversion failed: <Type>: <message>` / `the converted model is incomplete` / the download's own error).
+- **What stays on disk:** `checksum_mismatch` and `download_failed` leave nothing (partials removed). `conversion_failed`
+  and a **cancel while `converting` keep the verified 3.2 GB download** (only the conversion's own folders go), so the retry
+  only converts. A cancel while `downloading`/`verifying` removes everything as before.
+- **`POST /download/convert` `{model_id}`** ("Retry conversion"): re-checks the kept checkpoint's sha256 (`phase: verifying`),
+  then converts it (`phase: converting`); never downloads. `202 {download}`; `409 {error, code: "no_source"}` when nothing is
+  kept (download the model instead); `409` while another download runs; `400` without `model_id`; `403` off the allowlist.
+  A model that is already present answers `202` with `status: "done"`. `POST /download` on a model whose download is
+  kept resumes cheaply (the cache is reused) and then converts too.
+- **`models[]` rows** (`/health`, `/api/system`, `/v1/models`) gain `promptable` (false for this row: the worker also drops
+  `prompt`), `converted` (true: made on the worker) and **`convertible`** (true while a verified download is kept and only
+  needs converting: the Models card's "Retry conversion" state; false once present). This row reports `engine: "whisper"`,
+  `languages: ["ar"]`, `licence: "apache-2.0"`, `size_bytes` = 1.6 GB once present (3.24 GB before).
+- A request for it: `language` other than `ar` -> `400 language_unsupported`; empty or `auto` -> `ar` (no detection);
+  `task=translate` and `/v1/audio/translations` -> `400 task_unsupported`. Parakeet: `auto` is now accepted as `en`.
+
+### App registry (`models.py`)
+Key **`turbo-ar`**, worker id `large-v3-turbo-ar`, display "Whisper Turbo · Arabic dialects"; `ENGINE whisper`, `LANGUAGES
+("ar",)`, `PROMPTABLE false`, `TRANSLATES false` (a translation runs on Large-v3), `SIZES` = 1,617,884,929 (on disk;
+`TURBO_AR_DOWNLOAD_BYTES` = 3,235,581,408), `TURBO_AR_FALLBACK = "large-v3"`. Outside `MODELS` and `NAMES`, like Parakeet,
+and **only a Home Assistant listener may name it for now**: a job, Live or a setting with it is refused (422; `/v1` serves
+the default as ever) until the owner has compared it. `supports(row, "turbo-ar")` is true only for a model-managing worker
+whose model list has the row (listed, downloaded or not); native Mac workers never list it, so it is false there.
+
+### Models card (what the app proxies)
+- `GET /api/workers` rows: `models[]` carry the worker's `languages`, `licence`, `promptable`, `converted`, `convertible`
+  verbatim (with the existing `present`, `loaded`, `size_bytes`, `engine`, `need_mb`, remove fields), and each worker row gains
+  **`download`**: the worker's own download state above (`status`, `model_id`, `bytes`, `total`, `error`, `phase`, `code`,
+  `elapsed_s`, ...), verbatim from its last probe, or null. `/api/system` `worker.download` carries the default worker's.
+- `POST /api/workers/{id}/download {model_id}` and `POST /api/workers/{id}/download/cancel` are unchanged and pass the new
+  fields through.
+- **`POST /api/workers/{id}/download/convert {model_id}`** (new, 202): the worker's "Retry conversion". `422` without
+  `model_id`; `409` with the worker's text when there is nothing kept to convert, another download runs, or the worker is not
+  a model-managing GPU worker (a native Mac or a plain server); `404` unknown worker; cloud workers `409/not applicable` as for download.
+- Card states from `download` + the row: not downloaded (`present: false`, `convertible: false`, no running download) ·
+  downloading (`status running`, `phase downloading`, step 1 of 2) · converting (`phase converting`, `elapsed_s`, step 2 of 2,
+  Cancel) · verifying (`phase verifying`) · ready (`present`) · **conversion failed** (`status failed`, `code
+  conversion_failed`, `convertible: true`: Retry conversion) · **checksum mismatch** (`code checksum_mismatch`: Retry
+  download) · **download failed** (`code download_failed`: Retry download) · cancelled while converting (`status cancelled`,
+  `convertible: true`: Retry conversion, no red box).
+
+### Listeners
+- `language` of a **speech-to-text** listener is `en` | `ar`: **`auto` is a 422 `bad_language`** on create and edit (the
+  same 422 shape as every listener refusal, kept for consistency). A stored `auto` row is set to its model's language once
+  at start-up (`turbo-ar` or `large-v3` -> `ar`, otherwise `en`) and logged.
+- `model: "turbo-ar"` (alias `large-v3-turbo-ar`, the repo id) needs `engine: "whisper"` and `language: "ar"` (422
+  `bad_language` otherwise, also when an edit changes only one of the two: send both). The form may save it before the model is downloaded.
+- **Fallback while not downloaded (68b4 A).** A `turbo-ar` listener whose worker lists the row but has not downloaded it is
+  answered by Large-v3 with `language ar`, and **the Dictionary applies again while Large-v3 answers**. The reply is
+  tagged: Recent `model: "large-v3"`, `model_requested: "turbo-ar"`, **`fallback_reason: "not_downloaded"`**, and the log line gains
+  `fallback=not_downloaded`. A worker that never lists the row (a native Mac, a plain server, a worker from before #68) keeps
+  answering `engine_unavailable`: no silent other model. Once the model is present the listener uses it by itself.
+- **`engine_state`** of a `turbo-ar` listener: `{ready, reason, fallback_ready}`; `reason` is `not_downloaded` (listed, not on disk:
+  the listener keeps listening and Large-v3 answers: the 68b4 strip / 68b5 card text), `addon_missing` (a model-managing worker that lists
+  no such row), `not_supported` (a native Mac, plain or cloud worker), `offline`, or null when ready. `fallback_ready` is false
+  only when Large-v3 is known not to be installed (then the listener errors `model_missing`). Other Whisper listeners: null.
+- **Presets.** `assist_ar` is `{engine: "whisper", model: "turbo-ar", language: "ar"}`; **`GET /api/wyoming` `presets[].model` is
+  `large-v3` when the default worker can never run it** (a native Mac or a cloud worker), so a Mac keeps Large-v3. Picking Arabic
+  on a new listener defaults to `turbo-ar` in the form (the backend default model for an omitted `model` is still `turbo`).
+- **One-time switch of the existing Assist AR.** When any probe lists `large-v3-turbo-ar` on a worker (**present or not**), every
+  `stt` listener with `engine whisper`, `language ar`, `model large-v3` that this worker serves (its `worker_id`, else the default
+  worker) is set to `turbo-ar` and restarted. A worker that never lists the row never triggers it, so Mac listeners keep
+  Large-v3. It runs **once**: the first time it finishes it stores `wyoming_ar_switch` and never repeats, so a listener the owner puts
+  back on Large-v3 stays there. With listeners on other workers still waiting nothing is stored yet; with no such listener it
+  stores an empty switch.
+- `GET /api/wyoming` gains **`ar_switch`**: `{at, listener_ids: [...], worker_id, seen}` once the switch ran, else `null`
+  (`listener_ids` empty = nothing moved: show no note). **`seen`** is the server-side "Got it".
+- **`POST /api/wyoming/ar-switch/seen`** (new): marks the note dismissed for every device; `200` with the updated `ar_switch`
+  (idempotent), `404 {code: "not_found"}` when no switch ever ran. Same origin check as the other writes.
+- **`recent[]`** entries gain **`language_hint`** (Home Assistant's `transcribe` language reduced to its base code, `en`, `ar`, `fr`...;
+  null when none or not 2-3 letters) and **`language_mismatch`** (true when a hint came and differs from the listener's fixed
+  language). The listener's language always wins. The `wyoming done` log line gains `language=`, `language_hint=`, `hint_mismatch`.
+- `info` for a `turbo-ar` listener: model name "Whisper Turbo · Arabic dialects", languages `["ar"]`.
+
 ### Worker side: `PARAKEET_PROVIDER=auto` (CUDA worker S1c, built 2026-11-01)
 `PARAKEET_PROVIDER` takes `cuda` | `cpu` | `auto`; the worker's compose default is now **`auto`** (`cuda` and `cpu`
 behave exactly as before). Under `auto` a transcription of the Parakeet model picks its session by the clip's length
@@ -2878,7 +2973,7 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   · `type` (PATCH) · `bad_name` · `name` (1–40 after trimming) · `name_taken` · `name` (ignores case) ·
   `port_out_of_range` · `port` (inside `WYOMING_PORTS`) · `port_reserved` · `port` (9000, 9001,
   10320, 10400, 1234, `APP_HOST_PORT`; 10200/10201 are free since 30 Oct) · `port_taken` · `port` (disabled rows count) · `bad_engine` · `engine`
-  (stt `whisper` | `parakeet`; tts `paradee` | `supertonic` — **`lfm3` is `bad_engine` since S5**) · `bad_language` · `language` (stt en|ar|auto, but `parakeet` en only; tts: `paradee` en,
+  (stt `whisper` | `parakeet`; tts `paradee` | `supertonic` — **`lfm3` is `bad_engine` since S5**) · `bad_language` · `language` (stt en|ar since #68, `auto` is refused; `parakeet` en only; `turbo-ar` ar only; tts: `paradee` en,
   `supertonic` ar; a create without
   `language` but with a voice that speaks one language takes that language; at start-up the store (1) sets LFM3 rows
   an older build stored as `en` with no voice or an `ar_*` voice back to `ar` (QA-DR1-1) and (2) **moves every tts row

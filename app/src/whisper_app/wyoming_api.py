@@ -153,6 +153,14 @@ def build_router() -> APIRouter:
         ov["engines"] = {"tts": await svc(request).voice_models.engines_state()}
         return ov
 
+    @r.post("/ar-switch/seen")
+    async def ar_switch_seen(request: Request):
+        """#68 (68b3 A): the owner dismissed the one-time "Assist AR now uses ..." note. Remembered on the server, so it
+        is gone on every device. 404 `not_found` when no switch ever ran. Idempotent."""
+        check_origin(request)
+        seen = svc(request).wyoming_listeners.mark_ar_switch_seen()
+        return seen if seen is not None else _error(404, "not_found", "no switch to dismiss")
+
     @r.post("/listeners", status_code=201)
     async def create(request: Request, body: ListenerBody):
         check_origin(request)

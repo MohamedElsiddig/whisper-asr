@@ -9,13 +9,15 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
-import { useStore } from "../api/store";
+import { loadWorkers, pollResidency, useStore } from "../api/store";
 import type { VoiceModels, WyListener, WyNetwork, WyOverview, WyRecentStt, WyRecentTts, WyTest } from "../api/types";
 import { CopyButton } from "./ExportBar";
+import { Icon } from "./Icons";
 import { NetworkAccess, netDisabledWhy, type NetControl } from "./NetworkAccess";
 import { LmProxyCard } from "./LmProxy";
 import { I, ListenerForm, SamplePlayerProvider, useSamplePlayer, useSamplePlayerImpl, type FormSeed } from "./WyomingForm";
 import { relTime } from "../lib/format";
+import { fmtClock, isTurboAr, languageHintLine, listenerWorker, onArFallback, TURBO_AR_ID, TURBO_AR_NAME, turboArDownload, turboArRow, turboArState } from "../lib/turboAr";
 import {
   clockOf,
   engineLabel,
@@ -110,6 +112,8 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
   /** #64 S4: the proxy card opens Network access through this, not by querying the DOM. */
   const netCtl = useRef<NetControl | null>(null);
   const workers = useStore((s) => s.workers) ?? [];
+  const health = useStore((s) => s.health);
+  const [arBusy, setArBusy] = useState(false);
   const player = useSamplePlayerImpl();
   const stopPlayer = useRef(player.stop);
   stopPlayer.current = player.stop;
@@ -244,6 +248,37 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
     } catch (e) {
       const i = errInfo(e);
       setTests((t) => ({ ...t, [l.id]: { busy: false, err: i.code ? testErr(i.code) : i.text } }));
+    }
+  }
+
+  /** #68b3: "Got it" on the one-time switch note, remembered on the server for every device. */
+  async function arSeen(lid: string) {
+    setArBusy(true);
+    setRowErr(null);
+    try {
+      const sw = await api.arSwitchSeen();
+      bump();
+      setOv((o) => (o ? { ...o, ar_switch: sw && typeof sw === "object" ? { ...sw, seen: true } : o.ar_switch ? { ...o.ar_switch, seen: true } : null } : o));
+    } catch (e) {
+      setRowErr({ id: lid, text: errInfo(e).text });
+    } finally {
+      setArBusy(false);
+    }
+  }
+  /** #68b4: the amber strip's Download starts the listener's worker download (nothing downloads by itself). */
+  async function arDownload(l: WyListener) {
+    const w = listenerWorker(workers, l.worker_id);
+    if (!w) return;
+    setArBusy(true);
+    setRowErr(null);
+    try {
+      await api.downloadModel(w.id, TURBO_AR_ID);
+      pollResidency();
+      void loadWorkers(true);
+    } catch (e) {
+      setRowErr({ id: l.id, text: errInfo(e).text });
+    } finally {
+      setArBusy(false);
     }
   }
 
@@ -426,7 +461,46 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
                       const lanOpen = ov.warnings.includes(`lan_open:${l.id}`);
                       const strip = st.strip;
                       const subs: React.ReactNode[] = [];
-                      if (strip) {
+                      const arSw = ov.ar_switch;
+                      // #68b3 A: the one-time note under the first switched listener, until Got it (not while 68b4 shows).
+                      const arNote =
+                        !!arSw && !arSw.seen && arSw.listener_ids[0] != null && ls.find((x) => arSw.listener_ids.includes(x.id) && isTurboAr(x.model))?.id === l.id && strip?.kind !== "not_downloaded";
+                      if (arNote) {
+                        const names = ls.filter((x) => arSw!.listener_ids.includes(x.id) && isTurboAr(x.model)).map((x) => x.name);
+                        const who = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
+                        subs.push(
+                          <div key="arsw" className="ha-why p68-info" role="status">
+                            {I.info}
+                            <span><b>{`${who} now ${names.length > 1 ? "use" : "uses"} ${TURBO_AR_NAME}.`}</b> It keeps the dialect words Large-v3 turned into formal Arabic. To go back, Edit → Whisper Large-v3.</span>
+                            <span className="sp" />
+                            <button type="button" className="btn sm" disabled={arBusy} onClick={() => void arSeen(l.id)}>Got it</button>
+                          </div>,
+                        );
+                      }
+                      if (strip?.kind === "not_downloaded") {
+                        const tx = stripText(l, strip.kind, { workerName: workerName(l.worker_id), bind: view.bind, bindAll });
+                        const w = listenerWorker(workers, l.worker_id);
+                        const ast = turboArState(turboArRow(w), turboArDownload(w, health));
+                        const progress =
+                          ast.kind === "downloading" ? `Downloading · 1 of 2 · ${ast.pct}%`
+                          : ast.kind === "verifying" ? "Checking the download · 1 of 2"
+                          : ast.kind === "converting" ? `Converting · 2 of 2 · about a minute${ast.elapsed != null ? ` · ${fmtClock(ast.elapsed)}` : ""}`
+                          : null;
+                        const failed = ast.kind === "download_failed" || ast.kind === "conversion_failed" || ast.kind === "checksum_mismatch" || ast.kind === "convertible";
+                        subs.push(
+                          <div key="strip" className="ha-why amber" role="status">
+                            {I.warn}
+                            <span><b>{tx.b}</b>{tx.rest}{progress && <span className="p68-prog"> {progress}</span>}</span>
+                            <span className="sp" />
+                            {/* S4: a row already ready (engine_state not refreshed yet) offers no Download */}
+                            {progress || ast.kind === "ready" ? null : failed || !w ? (
+                              <button type="button" className="btn sm" onClick={openWorkersModels}>Open Workers &amp; models</button>
+                            ) : (
+                              <button type="button" className="btn sm" disabled={arBusy} aria-label={`Download ${TURBO_AR_NAME} (3.2 GB)`} onClick={() => void arDownload(l)}><Icon name="dl" />Download</button>
+                            )}
+                          </div>,
+                        );
+                      } else if (strip) {
                         const tx = stripText(l, strip.kind, { workerName: workerName(l.worker_id), workerNative: workerKind(l.worker_id) === "native", bind: view.bind, bindAll });
                         subs.push(
                           <div key="strip" className={`ha-why ${strip.tone}`} role={strip.tone === "red" ? "alert" : "status"}>
@@ -445,7 +519,7 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
                             )}
                             {(strip.kind === "port" || strip.kind === "bind") && <button type="button" className="btn sm" disabled={!!form} onClick={() => openForm(l, null, "port")}>Edit port</button>}
                             {(strip.kind === "engine" || strip.kind === "fallback") &&
-                              (l.engine === "parakeet" && l.engine_state?.reason === "not_supported" ? (
+                              ((l.engine === "parakeet" || isTurboAr(l.model)) && l.engine_state?.reason === "not_supported" ? (
                                 <button type="button" className="btn sm" disabled={!!form} onClick={() => openForm(l)}>Pick another worker</button>
                               ) : (
                                 <button type="button" className="btn sm" onClick={openWorkersModels}>Open Workers &amp; models</button>
@@ -489,6 +563,7 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
                           testing={!!t?.busy}
                           busy={rowBusy.has(l.id)}
                           engineSubText={engineSub(l, workerName)}
+                          engineNote={onArFallback(l) ? "Large-v3 answers until it's downloaded" : null}
                           sub={hasSub ? <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{subs}</div> : null}
                           onToggle={() => void toggle(l)}
                           onTest={() => void test(l)}
@@ -513,8 +588,10 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
 }
 
 function ListenerRows({
-  l, st, last, mac, isOpen, testing, busy, engineSubText, sub, editDisabled, onToggle, onTest, onEdit, onDetails,
+  l, st, last, mac, isOpen, testing, busy, engineSubText, engineNote, sub, editDisabled, onToggle, onTest, onEdit, onDetails,
 }: {
+  /** #68b4: the amber line under the engine while Large-v3 answers for Turbo · Arabic dialects. */
+  engineNote?: string | null;
   editDisabled: boolean;
   l: WyListener;
   st: ReturnType<typeof listenerStatus>;
@@ -533,7 +610,10 @@ function ListenerRows({
   const tts = l.type === "tts";
   const lastSub = last ? (tts ? fmtMs((last as WyRecentTts).gen_ms) : fmtMs((last as WyRecentStt).latency_ms)) : null;
   // #64l / P11 S5: a Parakeet listener's last request names the model that answered, tagged when it fell back.
-  const lastStt = !tts && l.engine === "parakeet" ? (last as WyRecentStt | undefined) : undefined;
+  // #68b4: so does a Turbo · Arabic dialects listener (Large-v3 answers while it isn't downloaded).
+  // Only when Large-v3 answered for it: the cell then names Large-v3 with the fallback chip (the mockup's 68b4).
+  const lastAny = !tts ? (last as WyRecentStt | undefined) : undefined;
+  const lastStt = l.engine === "parakeet" || (isTurboAr(l.model) && !!lastAny?.fallback_reason) ? lastAny : undefined;
   const lastTag = lastStt?.outcome === "ok" ? fallbackTag(lastStt) : undefined;
   return (
     <>
@@ -545,7 +625,11 @@ function ListenerRows({
         </td>
         <td className="ha-meta" data-l="Port"><span className="ha-port">{l.port}</span></td>
         <td className="ha-meta" data-l="Language">{langLabel(l.language)} <span className="ktag" style={{ marginLeft: 4 }}>{l.language}</span></td>
-        <td className="ha-meta" data-l="Engine">{engineLabel(l)}<small>{engineSubText}</small></td>
+        <td className="ha-meta" data-l="Engine">
+          {engineLabel(l)}
+          <small>{engineSubText}</small>
+          {engineNote && <span className="p68-was p68-amb">{engineNote}</span>}
+        </td>
         <td className="ha-meta" data-l="Allowed">
           {l.allow_any ? (
             <span className="chip ha-any">{I.warn} Any address</span>
@@ -704,6 +788,7 @@ function Details({ l, host, lan }: { l: WyListener; host: string | null; lan: bo
               <tbody>
                 {(l.recent as WyRecentStt[]).map((r, i) => {
                   const o = sttOutcome(r);
+                  const ask = languageHintLine(r, l.language);
                   return (
                     <tr key={`${r.at}-${i}`}>
                       <td className="mono">{clockOf(r.at)}</td>
@@ -711,7 +796,12 @@ function Details({ l, host, lan }: { l: WyListener; host: string | null; lan: bo
                       <td className="num mono">{fmtAudioSec(r.audio_sec)}</td>
                       <td>{modelShort(r.model)}</td>
                       <td className="num mono">{fmtMs(r.latency_ms)}</td>
-                      <td><span className={`tres ${o.ok ? "ok" : "bad"}`}>{o.text}</span>{o.tag && <span className="ha-fb">{o.tag}</span>}</td>
+                      <td>
+                        <span className={`tres ${o.ok ? "ok" : "bad"}`}>{o.text}</span>
+                        {o.tag && <span className="ha-fb">{o.tag}</span>}
+                        {/* #68c: neutral, only when Home Assistant's language hint differs from the listener's */}
+                        {ask && <span className="p68-ask">{ask}</span>}
+                      </td>
                       <td className="ha-txt">{r.heard ? `“${r.heard}”` : <span style={{ color: "var(--faint)" }}>–</span>}</td>
                     </tr>
                   );

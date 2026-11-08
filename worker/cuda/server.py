@@ -14,7 +14,9 @@ answers `400 language_unsupported` / `400 task_unsupported` before the upload is
 
 Model management (this worker's own, at the origin):
   POST /download                    -> {"model_id": id} start a Hugging Face snapshot download
-  POST /download/cancel             -> stop it and remove the partial files
+  POST /download/cancel             -> stop it and remove the partial files (a cancel while a convertible model is
+                                       verifying or converting keeps its verified download)
+  POST /download/convert            -> convert a kept download again (#68), no download
   POST /config                      -> idle unload per kind (MI): {"whisper_idle_unload_min"|"text_idle_unload_min"|
                                        "tts_idle_unload_min": 1-1440|"never", "whisper_floor_min": 0-1440,
                                        legacy "idle_unload_min": 0-1440}; saved in $DATA_DIR/idle.json
@@ -158,7 +160,7 @@ import textmodels
 import textruntime
 import ttsmodels
 import ttsruntime
-from downloader import DownloadBusy, DownloadNotAllowed, Downloader
+from downloader import DownloadBusy, DownloadNotAllowed, Downloader, NothingToConvert
 from modelcache import ModelCache, VRAMInsufficient
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -1010,6 +1012,12 @@ def _models_info() -> list[dict]:
             "engine": models.engine(model_id),
             "languages": list(models.languages(model_id) or []) or None,
             "licence": models.licence(model_id),
+            # #68 (additive): False = the vocabulary prompt is not sent to this model (the worker drops it too)
+            "promptable": models.promptable(model_id),
+            # #68 (additive): this model is made on this worker by a CPU conversion after its download
+            "converted": models.source(model_id) is not None,
+            # #68 (additive): a verified download is kept and only needs converting (`POST /download/convert`)
+            "convertible": models.source_convertible(model_id),
         }
         if row["engine"] == "parakeet":
             provider = models.parakeet_provider()
@@ -1023,30 +1031,53 @@ def _models_info() -> list[dict]:
     return out
 
 
-def _engine_refusal(served: str, language: str, task: str, translating: bool) -> JSONResponse | None:
-    """`400` for a request the chosen engine cannot serve, or None when it can.
+LANGUAGE_NAMES = {"en": "English", "ar": "Arabic"}
 
-    Parakeet is **English only** and has no translate task (PARAKEET-PLAN §4.2). The app routes Arabic and
-    the translate chord to a Whisper model; this worker is the backstop, so the answer is explicit instead of
-    a transcript in the wrong language: `language_unsupported` for any code but `en`/empty, and
-    `task_unsupported` for `/v1/audio/translations` or `task=translate`. The code rides in
-    `error.code` (this route's OpenAI error shape) **and** at the top level, so a client that reads either
-    finds it. Called before `file.read()`: a refused request never touches the disk.
+
+def _row_language(served: str, language: str) -> str:
+    """The language a request runs in: what was asked, except that a single-language row (Parakeet: `en`, the
+    Arabic-dialect Turbo: `ar`) turns an empty or `auto` request into its own language, so no detection runs."""
+    code = (language or "").strip().lower()
+    only = models.languages(served)
+    if only and len(only) == 1 and code in ("", "auto"):
+        return only[0]
+    return code
+
+
+def _row_prompt(served: str, prompt: str) -> str:
+    """The `initial_prompt` to send: none to a row that is not `promptable` (#68, owner: vocabulary off)."""
+    return (prompt or "") if models.promptable(served) else ""
+
+
+def _engine_refusal(served: str, language: str, task: str, translating: bool) -> JSONResponse | None:
+    """`400` for a request the chosen engine or model cannot serve, or None when it can.
+
+    A row with `languages` (Parakeet: English; the Arabic-dialect Turbo, #68: Arabic) transcribes only those:
+    any other code is `language_unsupported`, and an empty/`auto` one becomes the row's language
+    (`_row_language`). Neither has a translate task (Parakeet, PARAKEET-PLAN §4.2; the Arabic Turbo, #68):
+    `task_unsupported` for `/v1/audio/translations` or `task=translate`. The app routes the other languages and the translate chord
+    to a Whisper model; this worker is the backstop, so the answer is explicit instead of a transcript in the
+    wrong language. The code rides in `error.code` (this route's OpenAI error shape) **and** at the top level,
+    so a client that reads either finds it. Called before `file.read()`: a refused request never touches the disk.
     """
-    if models.engine(served) != "parakeet":
+    only = models.languages(served)
+    if models.engine(served) != "parakeet" and not only:
         return None
 
     def _refuse(code: str, message: str) -> JSONResponse:
         return JSONResponse({"error": {"message": message, "type": "invalid_request_error", "code": code},
                              "code": code, "model": served}, status_code=400)
 
-    if translating or (task or "").strip().lower() == "translate":
+    if only and (translating or (task or "").strip().lower() == "translate"):
+        # Parakeet has no translate task; the Arabic-dialect Turbo was trained on transcription only (#68).
+        names = " / ".join(LANGUAGE_NAMES.get(c, c) for c in only)
         return _refuse("task_unsupported",
-                       f"{models.name(served)} is English only and cannot translate; use a Whisper model")
-    code = (language or "").strip().lower()
-    if code not in ("", "en"):
+                       f"{models.name(served)} is {names} only and cannot translate; use a Whisper model")
+    code = _row_language(served, language)
+    if only and code not in ("", *only):
+        names = " / ".join(LANGUAGE_NAMES.get(c, c) for c in only)
         return _refuse("language_unsupported",
-                       f"{models.name(served)} is English only (language={code} was requested)")
+                       f"{models.name(served)} is {names} only (language={code} was requested)")
     return None
 
 
@@ -1251,6 +1282,7 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
                     "t0": t0, "started_at": started_at}
             live = _in_flight(**meta)       # the dashboard shows "loading model" until segments arrive
             wm, evicted_text = _acquire(DEFAULT_MODEL)
+            language, prompt = _row_language(DEFAULT_MODEL, language), _row_prompt(DEFAULT_MODEL, prompt)
             try:
                 temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
                 segments_iter, info = wm.transcribe(
@@ -1666,6 +1698,7 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
     """
     global _waiting
     engine = models.engine(served)
+    language, prompt = _row_language(served, language), _row_prompt(served, prompt)    # #68: ar default, no prompt
     # Parakeet under `auto` (P11 S1c) picks its session by the clip's length: up to `PARAKEET_CPU_MAX_S` the
     # CPU copy (own cache key, own lock), longer the GPU one. `served` stays the public id (meta, response);
     # `key` is what the cache, the lock and the idle clock see.
@@ -1916,6 +1949,28 @@ def download_model(body: dict | None = Body(default=None)):
         return JSONResponse({"error": str(exc)}, status_code=400)
     except DownloadNotAllowed as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
+    except DownloadBusy as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse({"download": state}, status_code=202)
+
+
+@app.post("/download/convert")
+def download_convert(body: dict | None = Body(default=None)):
+    """#68 "Retry conversion": convert the kept, verified download of a convertible model again (after a failed or
+    cancelled conversion). The checkpoint's sha256 is checked once more, then the CPU conversion runs; no download.
+    `409 no_source` when there is nothing kept to convert (download the model instead)."""
+    model_id = (body or {}).get("model_id")
+    if not isinstance(model_id, str) or not model_id.strip():
+        return JSONResponse({"error": "model_id must be a non-empty string"}, status_code=400)
+    try:
+        with _models_fs_lock:
+            state = DOWNLOAD.start(model_id, convert_only=True)
+    except models.UnknownModel as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except DownloadNotAllowed as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except NothingToConvert as exc:
+        return JSONResponse({"error": str(exc), "code": "no_source"}, status_code=409)
     except DownloadBusy as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     return JSONResponse({"download": state}, status_code=202)

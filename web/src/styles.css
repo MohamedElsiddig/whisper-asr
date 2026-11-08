@@ -3922,6 +3922,35 @@ table.dt td.muted { color: var(--muted); }
   .acts .cl-lnk { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
+/* ===================== #68 (approved 7 Nov): Whisper Turbo · Arabic dialects =====================
+   Ported from changes/68-arabic-dialect.js. 68a: the Models row (two-line name, About, step lines, red boxes, the
+   striped conversion bar). 68b: the listener's info / amber strips, the engine-cell line, the form hint, the disabled
+   Dictionary box. 68c: the neutral language-hint line in Last requests. Existing tokens only. */
+.ktag.p68-ar { font-weight: 500; }
+.mrow.p68-row .mid { flex-wrap: wrap; row-gap: 3px; }
+.mrow.p68-row .mid code { flex-basis: 100%; overflow: visible; }
+.mrow.p68-row .mnm { white-space: nowrap; }
+.mrow.p68-row > .merr, .mrow.p68-row > .mres, .mrow.p68-row > .mreason { order: 7; }
+.pbar.p68-ind i { width: 100% !important; background: repeating-linear-gradient(-45deg, var(--primary) 0 8px, color-mix(in srgb, var(--primary) 55%, transparent) 8px 16px); background-size: 22.6px 100%; animation: p68-stripe 1s linear infinite; }
+@keyframes p68-stripe { to { background-position: 22.6px 0; } }
+@media (prefers-reduced-motion: reduce) { .pbar.p68-ind i { animation: none; } }
+.mrow > .p68-line { order: 7; grid-column: 1 / -1; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.mrow > .p68-bad { order: 7; grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: var(--r-ctl); background: var(--red-soft); font-size: 12px; color: var(--text-2); line-height: 1.45; }
+.mrow > .p68-bad b { color: var(--red); }
+.mrow > .p68-bad svg { width: 14px; height: 14px; flex: none; color: var(--red); margin-top: 1px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ha .ha-why.p68-info { background: var(--primary-soft); border: 1px solid var(--primary-soft-border); }
+.ha .ha-why.p68-info > svg { color: var(--primary); }
+.ha .ha-why svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ha .ha-why .p68-prog { font-weight: 600; color: var(--text); }
+.ha .p68-was { display: block; font-size: 11.5px; color: var(--muted); font-family: var(--sans); margin-top: 2px; }
+.ha .p68-amb { color: var(--amber) !important; }
+.ha .p68-hint { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text-2); margin-top: 6px; }
+.ha .p68-hint .btn { margin-left: auto; }
+.ha .p68-ask { display: block; white-space: normal; font-size: 11.5px; color: var(--muted); font-weight: 400; margin-top: 2px; }
+.ha label.chk.p68-off { cursor: not-allowed; }
+.ha label.chk.p68-off > span { color: var(--faint); }
+.ha label.chk.p68-off small { color: var(--muted); }
+
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the
    same controls sit at 30–33 px on a desktop. This block raises the measured ones to ≥44 px (40 px for a

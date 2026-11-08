@@ -800,7 +800,8 @@ class HealthBlockTest(unittest.TestCase):
                                     "downloadable", "disk_mb", "can_remove",
                                     "remove_blocked_reason", "remove_reason",     # #48 added these four
                                     "need_mb", "last_load_ms",                    # GS-2 added these two
-                                    "engine", "languages", "licence"})            # P11 added these three
+                                    "engine", "languages", "licence",             # P11 added these three
+                                    "promptable", "converted", "convertible"})    # #68 added these three
         self.assertIn("text_model", system)
         self.assertEqual(system["model"], "large-v3-turbo")
 

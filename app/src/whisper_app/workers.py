@@ -407,6 +407,9 @@ class NoWorker:
     async def cancel_download(self, *a, **kw) -> dict:
         raise WorkerOffline(self.reason)
 
+    async def convert(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
     # #44 stage 3: the built-in text model's worker routes
     async def text_context(self, *a, **kw) -> dict:
         raise WorkerOffline(self.reason)
@@ -457,6 +460,7 @@ class WorkerPool:
         self.platform_fn = lambda: "unknown"
         self._gates: dict[str, "WorkerGate"] = {}
         self._probes: dict[str, tuple[float, dict]] = {}
+        self.models_hook = None          # async (worker_id, listed): what a good probe listed (#68)
 
     def gate(self, wid: str) -> "WorkerGate":
         if wid not in self._gates:
@@ -529,7 +533,7 @@ class WorkerPool:
                 listed = h.get("models")
                 info = {"status": _status_from_native(h), "device": h.get("device"),
                         "backend": h.get("backend", "mlx"), "model": h.get("model"),
-                        "models": listed, "models_capable": bool(listed),
+                        "models": listed, "models_capable": bool(listed), "download": h.get("download"),
                         "model_line": " · ".join(x for x in (h.get("device"), h.get("model"),
                                                              f"{(h.get('backend') or 'mlx').upper()} "
                                                              f"{h.get('dtype', '')}".strip()) if x),
@@ -539,13 +543,14 @@ class WorkerPool:
                 listed = p.get("model_info")
                 info = {"status": "ready", "device": p.get("device"), "backend": "openai_compatible",
                         "model": p.get("default_model") or row["model"], "models": listed,
-                        "models_capable": bool(p.get("models_capable")),
+                        "models_capable": bool(p.get("models_capable")), "download": p.get("download"),
                         "model_line": " · ".join(x for x in (p.get("device"), row["model"] or p.get("default_model"),
                                                              "OpenAI-compatible") if x),
                         "idle_mode": idle_mode(p)}   # MI: Live's keep-warm when /health fails (`cached_idle_mode`)
             info["latency_ms"] = round((time.monotonic() - t0) * 1000)
             info["last_seen_at"] = now_iso()
             self.store.set_models_capable(row["id"], info["models_capable"], info.get("models"))
+            self._models_listed(row["id"], info)
             return {**base, **info}
         except WorkerAuthError as e:
             self.store.forget_models_list(row["id"])
@@ -558,6 +563,24 @@ class WorkerPool:
         except WorkerError as e:
             self.store.forget_models_list(row["id"])
             return {**base, "status": "offline", "error": str(e)}
+
+    def _models_listed(self, wid: str, info: dict) -> None:
+        """Tell `models_hook(worker_id, listed)` (an async callable; #68's one-time listener switch) what a good probe
+        listed. Fire and forget: a failing hook never fails a probe."""
+        hook, listed = self.models_hook, info.get("models")
+        if hook is None or not info.get("models_capable") or not isinstance(listed, list):
+            return
+        try:
+            asyncio.ensure_future(self._run_hook(hook, wid, listed))
+        except RuntimeError:                                # no running loop (a sync caller): nothing to schedule
+            pass
+
+    @staticmethod
+    async def _run_hook(hook, wid: str, listed: list) -> None:
+        try:
+            await hook(wid, listed)
+        except Exception as e:                              # noqa: BLE001
+            log.warning("models hook failed (%s)", type(e).__name__)
 
     def _cloud_probe(self, row) -> dict:
         """Plan 3.6: the status of a cloud worker comes from the key and the last Test or job. No request is made."""
@@ -643,6 +666,9 @@ class WorkerPool:
                 # P7 dual-model: a worker that manages models per request (native, or our CUDA worker)
                 "models_capable": bool(probe.get("models_capable")),
                 "models": probe.get("models") or None,
+                # #68: the worker's own download state (`status`, `phase`, `code`, `elapsed_s`, `bytes`, `total`,
+                # `error`), verbatim from its last probe; null when it sent none
+                "download": probe.get("download") if isinstance(probe.get("download"), dict) else None,
                 "status_note": "app-only mode" if setup == "app-only" and not_set_up else None,
                 # BUG-12: false (+ reason "not_this_platform") for the Mac-only builtin row on a Linux host
                 "available": ok, "reason": None if ok else "not_this_platform",

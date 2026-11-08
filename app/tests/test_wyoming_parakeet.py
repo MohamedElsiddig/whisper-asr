@@ -256,11 +256,11 @@ def test_engine_switch_and_no_migration(store, db):
     assert (w["engine"], w["model"], w["fallback_model"]) == ("whisper", "turbo", None)
 
 
-def test_assist_en_preset_is_parakeet_with_turbo_and_assist_ar_unchanged():
+def test_assist_en_preset_is_parakeet_with_turbo_and_assist_ar_is_the_dialect_turbo():
     by = {p["key"]: p for p in PRESETS}
     a = by["assist_en"]
     assert (a["engine"], a["model"], a["fallback_model"], a["language"]) == ("parakeet", "parakeet-v2", "turbo", "en")
-    assert (by["assist_ar"]["engine"], by["assist_ar"]["model"]) == ("whisper", "large-v3")
+    assert (by["assist_ar"]["engine"], by["assist_ar"]["model"]) == ("whisper", "turbo-ar")    # #68
 
 
 # ---------------------------------------------------------------- server: Recent + info

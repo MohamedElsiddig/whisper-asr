@@ -962,3 +962,22 @@ Spec `mockups/p68-arabic-dialect.md`, prototype `changes/68-arabic-dialect.js`, 
 | 68c | (optional) Last requests: "Home Assistant asked for English · answered in Arabic" under Answered, only when the hint differs; neutral. | S | **yes** (7 Nov) | |
 
 **Owner, 7 Nov — the rest, all recommendations:** nothing downloads by itself (Download only on a click); picking Arabic on a new listener selects Turbo · Arabic dialects; Cancel during converting keeps the 3.2 GB download (a retry only converts); the 68c hint line shows only when Home Assistant's language differs; the Dictionary box is shown disabled with its reason (no word list on this model). 68b4 = A supersedes the earlier "switch once the model is present" build: Assist AR switches now and Large-v3 answers (tagged `fallback · not downloaded`) until the download finishes.
+
+## #69 — Live screen updates (the console updates without a refresh) — owner decisions 8 Nov
+Architect plan (8 Nov, read-only): one `change` event per topic (version only, no data) on the existing `/api/events` SSE, emitted from a central DB write hook plus runtime sources (worker probe diff, voice/text downloads, listeners, index, GPU sharing); each card refetches its topic; forms never overwritten. Owner answers:
+- **Edit clash: keep your edits + a "Changed elsewhere · Reload" note** (recommended).
+- **Connection indicator: an always-visible live/offline dot** (owner chose this over the recommended "Reconnecting…" chip after 5 s).
+- **Worker-side changes within 2 s** (owner chose this over the recommended 10 s; more probe traffic while a console tab is open — the plan must keep it to an open, visible console).
+- **The rest, all recommendations:** slow 5–15 s per-card polls become events (1 s progress polls stay); a password set on another device signs other open consoles out at once; no highlight on new rows.
+- Mockup #69 needed for 69a (the note) and 69b (the dot) before S5.
+
+### #69 UI — mockups 8 Nov — **proposed, awaiting the owner**
+Spec `mockups/p69-live-updates.md`, prototype `changes/69-live-updates.js`, captures `review-out/p69-live-updates/`
+(`tools/run.sh p69-review.cjs`; fake data only: every `/api/*` answer is a [sample] fixture, the live app's data is never read).
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 69a | Dirty form + same data changed elsewhere: a quiet inline note under the card header (or first row of an inline edit form) — info icon, **Changed elsewhere** · "<fields> have new values. Your edits are kept." · `Reload` (secondary; Save stays primary). Overlap: "Save keeps your <field>; Reload shows theirs" + an `Elsewhere: 30 days` chip on the row. Removed elsewhere: amber, Save disabled, `Close`. After Reload: `Reloaded · new values shown`. Clean forms update silently. role=status, Reload a real button. | M | **yes** (8 Nov) | |
+| 69b | Live/offline chip in the **top bar, left of Healthy** (option **A**, recommended; B sidebar Endpoint box, C joined to the Healthy pill): `● Live` · `Reconnecting…` (amber ring, after a 3 s grace) · `Offline` (after ~30 s) · `Signed out`; always a word; click/tap opens details + `Retry now` / `Reload`. While not live, Healthy turns grey `· last known` (desktop) or gives way to the chip (phone). | S | **yes** (8 Nov, A) | |
+
+**#69 mockups — owner approved, 8 Nov:** 69a "Changed elsewhere · Reload" note: **yes**. 69b live dot: **top bar next to Healthy** (A); **Reconnecting… after a 3 s grace, Offline after ~30 s** (A). The rest, all recommendations: Healthy turns grey "· last known" while not live on desktop and is hidden on the phone; the note names the changed fields ("5 settings" when 4 or more); an item removed elsewhere turns Save off and offers Close. Spec `mockups/p69-live-updates.md`, prototype `changes/69-live-updates.js`, captures `review-out/p69-live-updates/`.

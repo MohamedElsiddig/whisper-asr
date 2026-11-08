@@ -301,13 +301,13 @@ async def test_keep_in_history_creates_a_finished_job(wy, monkeypatch):
     assert started == []
 
 
-async def test_auto_listener_records_detected_language(wy):
-    await add(wy, language="auto", keep_in_history=True)
-    wy.worker.detected = "ar"
-    assert text_of(await ask(FROM, tone(1.0))) == "turn on the kitchen light"
-    await wait_for(lambda: len(jobs(wy)) == 1)
-    row = jobs(wy)[0]
-    assert row["language_req"] == "auto" and row["language_source"] == "detected"
+async def test_a_speech_to_text_listener_cannot_be_auto(wy):
+    """#68: no `auto` on a speech-to-text listener any more (create or edit); the language is fixed."""
+    r = await wy.client.post("/api/wyoming/listeners", json={"name": "Auto", "port": FROM, "language": "auto"})
+    assert r.status_code == 422 and r.json()["code"] == "bad_language" and r.json()["field"] == "language"
+    row = await add(wy, language="ar")
+    r = await wy.client.patch(f"/api/wyoming/listeners/{row['id']}", json={"language": "auto"})
+    assert r.status_code == 422 and r.json()["code"] == "bad_language"
 
 
 async def test_history_off_silent_and_errors_store_nothing(wy):

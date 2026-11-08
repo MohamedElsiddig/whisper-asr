@@ -61,7 +61,8 @@ services:
       WHISPER_IDLE_UNLOAD_MIN: ${WHISPER_IDLE_UNLOAD_MIN:-5}
       # P11: the Parakeet rows are in the default too, together with the Silero VAD its download fetches
       # (`istupakov/silero-vad-onnx`): a list without that repo answers 403 for the Parakeet model, by design.
-      WHISPER_DOWNLOAD_ALLOWLIST: ${WHISPER_DOWNLOAD_ALLOWLIST:-mobiuslabsgmbh/faster-whisper-large-v3-turbo,Systran/faster-whisper-large-v3,istupakov/parakeet-tdt-0.6b-v2-onnx,istupakov/silero-vad-onnx}
+      # #68: the Arabic-dialect Turbo repo is in the default too (downloaded, then converted to CTranslate2 here).
+      WHISPER_DOWNLOAD_ALLOWLIST: ${WHISPER_DOWNLOAD_ALLOWLIST:-mobiuslabsgmbh/faster-whisper-large-v3-turbo,Systran/faster-whisper-large-v3,istupakov/parakeet-tdt-0.6b-v2-onnx,istupakov/silero-vad-onnx,oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2}
       # P11 S1c: `auto` (default) runs a clip up to PARAKEET_CPU_MAX_S seconds (a voice command) on a CPU int8
       # copy so Turbo stays on the card, and longer audio on the GPU (fp32); it keeps both file sets (+0.7 GB).
       # P11 S1a: `cuda` loads the fp32 file set on the CUDA EP (26 ms p50 on a 5 s clip, 134x realtime on
@@ -109,6 +110,7 @@ services:
       - ./ttsmodels.py:/work/ttsmodels.py:ro
       - ./ttsruntime.py:/work/ttsruntime.py:ro
       - ./idletimers.py:/work/idletimers.py:ro
+      - ./ct2convert.py:/work/ct2convert.py:ro      # #68: the dialect Turbo's CPU converter (a child process)
       - ./static:/work/static:ro
       - ${MODELS_DIR:-./models}:/models
       - ${DATA_DIR:-./data}:/data
