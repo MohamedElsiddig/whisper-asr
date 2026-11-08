@@ -1248,7 +1248,7 @@ class Bug11TextChildTest(unittest.TestCase):
                 patch.object(server, "_whisper_sizes", lambda: (1500, 2900, 3800)):
             block = server._text_model()
         self.assertEqual(block["orphans"], [777])
-        self.assertTrue(block["loaded"])                  # truthful: an untracked child holds the card
+        self.assertIsNone(block["loaded"])                # honest: orphans are listed, not disguised as a model
         self.assertIsNone(block["pid"])
         self.orphans = []
         with patch.object(server, "_sys", lambda fresh=False: {"vram_total_mb": 8188, "vram_free_mb": 5000,
@@ -1360,6 +1360,124 @@ class Bug11TextChildTest(unittest.TestCase):
         with patch.object(server.subprocess, "run", lambda *a, **k: done):
             self.assertEqual(server._ours_vram_mb(fresh=True), 1500)
 
+
+class Bug11ReviewTest(unittest.TestCase):
+    """Review fixes W1-W4 and the freed_mb / port-prefix points."""
+
+    def setUp(self):
+        import textruntime
+        self.gpu = threading.Lock()
+        self.runtime = textruntime.TextRuntime(self.gpu, loader=lambda mid: SimpleNamespace(fake=mid),
+                                               generator=lambda m, msgs, n: "ok")
+        self.orphans, self.kills = [], []
+
+        def kill(reason):
+            self.kills.append(reason)
+            gone, self.orphans = list(self.orphans), []
+            return gone
+
+        self.runtime.orphan_pids = lambda max_age=3.0: list(self.orphans)
+        self.runtime.kill_orphans = kill
+        for p in (patch.object(server, "TEXT_RUNTIME", self.runtime), patch.object(server, "_model_lock", self.gpu)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def resident(self, survives=False):
+        model = SimpleNamespace(fake="m", stop=lambda reason: None, pid=(lambda: 4242) if survives else (lambda: None))
+        self.runtime._model, self.runtime._model_id = model, server.textmodels.default_id()
+
+    def _sys(self):
+        return patch.object(server, "_sys", lambda fresh=False: {"vram_total_mb": 8188, "vram_free_mb": 5000,
+                                                                 "vram_used_mb": 3000, "gpu": "x"})
+
+    def test_w1_health_during_a_load_reports_no_orphan_and_no_fabricated_loaded(self):
+        import contextlib
+        import signal
+        import subprocess
+        import textruntime
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        binary = Path(tmp) / "llama-server-w1"
+        binary.write_text("#!/bin/sh\nsleep 60\n")
+        binary.chmod(0o755)
+        proc = subprocess.Popen([str(binary), "--port", "10497"], start_new_session=True)
+        self.addCleanup(lambda: (contextlib.suppress(OSError) and None) or os.killpg(proc.pid, signal.SIGKILL))
+        rt = textruntime.TextRuntime(self.gpu, binary=str(binary), port=10497,
+                                     generator=lambda m, msgs, n: "ok")
+        entered, release = threading.Event(), threading.Event()
+        llama = SimpleNamespace(pid=lambda: proc.pid, startup_lines=lambda: [], state=lambda: {},
+                                ensure_running=lambda: (entered.set(), release.wait(30)))
+        rt._make_server = lambda mid: llama
+        rt.info = lambda: {}                       # the real one runs the (sleeping) fake binary
+        deadline = time.time() + 5
+        while proc.pid not in rt.orphan_pids(max_age=0) and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(rt.orphan_pids(max_age=0), [proc.pid])           # untracked: a real orphan
+        t = threading.Thread(target=lambda: rt._load(server.textmodels.default_id()), daemon=True)
+        t.start()
+        self.assertTrue(entered.wait(5))
+        try:
+            with patch.object(server, "TEXT_RUNTIME", rt), self._sys(), \
+                    patch.dict(os.environ, {"TEXT_MODELS_DIR": tmp}), \
+                    patch.object(server, "_whisper_sizes", lambda: (1500, 2900, 3800)):
+                block = server._text_model()                              # /health while _load is blocked
+        finally:
+            release.set()
+            t.join(5)
+        self.assertEqual(block["orphans"], [])                            # still starting: not an orphan
+        self.assertIsNone(block["loaded"])
+        self.assertEqual(block["pid"], proc.pid)
+        self.assertIsNone(rt._starting)                                   # cleared in the finally
+
+    def test_w1_health_loaded_stays_the_tracked_id(self):
+        self.orphans = [777]
+        with self._sys(), patch.object(server, "_whisper_sizes", lambda: (1500, 2900, 3800)):
+            block = server._text_model()
+        self.assertIsNone(block["loaded"])            # no fabricated default id; orphans are listed instead
+        self.assertEqual(block["orphans"], [777])
+
+    def test_w2_context_change_with_a_surviving_child_is_still_held(self):
+        self.resident(survives=True)
+        before = self.runtime.n_ctx
+        with patch.object(server, "_text_context_refusal", lambda n, m: None), \
+                patch.object(server, "_whisper_sizes", lambda: (1500, 2900, 3800)):
+            res = server.text_context({"n_ctx": before + 4096})
+        self.assertEqual(res.status_code, 500)
+        self.assertTrue(json.loads(res.body)["still_held"])
+        self.assertEqual(self.runtime.n_ctx, before)
+
+    def test_w3_no_compute_apps_means_unknown_not_zero(self):
+        server._ours_cache["at"] = 0.0
+        with patch.object(server.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="")):
+            self.assertIsNone(server._ours_vram_mb(fresh=True))
+        gpu = {"vram_used_mb": 1000, "vram_total_mb": 8188, "vram_free_mb": 7000}
+        server._ours_cache["at"] = 0.0
+        with patch.object(server.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="")):
+            self.assertIsNone(server._vram_split(gpu, fresh=True)["vram_foreign_mb"])
+
+    def test_w4_a_surviving_child_is_not_a_success_even_when_an_orphan_was_swept(self):
+        self.resident(survives=True)
+        self.orphans = [9]
+        with self.assertLogs(server.log, "ERROR"):
+            self.assertFalse(server._unload_text("test"))
+        self.assertEqual(self.kills, ["test"])
+
+    def test_unload_freed_mb_counts_an_orphan_sweep(self):
+        self.orphans = [9]
+        frees = iter([1000, 4800])
+        with patch.object(server.modelcache, "free_vram_mb", lambda: next(frees)):
+            res = server.text_unload()
+        self.assertEqual(res["freed_mb"], 3800)
+        self.assertTrue(res["was_loaded"])
+
+    def test_s4_a_longer_port_is_not_the_text_port(self):
+        import textruntime
+        rt = textruntime.TextRuntime(threading.Lock(), port=10498)
+        argv = lambda *a: [x.encode() for x in ("/opt/llama/llama-server", *a)]  # noqa: E731
+        self.assertTrue(rt._is_text_child(argv("--port", "10498"), "llama-server"))
+        self.assertTrue(rt._is_text_child(argv("--port=10498"), "llama-server"))
+        self.assertFalse(rt._is_text_child(argv("--port", "104980"), "llama-server"))
+        self.assertFalse(rt._is_text_child(argv("--port=104980"), "llama-server"))
 
 if __name__ == "__main__":
     unittest.main()

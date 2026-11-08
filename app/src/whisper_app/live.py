@@ -588,6 +588,8 @@ class LiveManager:
 
         Once per session: a second 507 (or any later one) propagates as before. The make-room is capped at
         `SHORT_RETRY_MAX_SEC` inside `prepare_speech`, so a window is never held for a clean-up's load."""
+        # The session's gate is held here (acquire_live): the make-room below is bounded (8 s cap, and a held
+        # domain lock gives up after 2 s), so the retry delays only this window, never another session's.
         try:
             return await call()
         except WorkerVramInsufficient as first:

@@ -546,24 +546,37 @@ async def require_worker_token(request: Request, call_next):
     return await call_next(request)
 
 
-def _unload_text(reason: str) -> bool:
-    """Unload the text model for an eviction, then sweep any untracked text child (BUG-11, L2/L3).
+def _unload_text_detail(reason: str) -> tuple[bool, str | None]:
+    """Unload the text model, then sweep any untracked text child (BUG-11, L2/L3): `(freed, held)`.
 
-    `TextRuntime.unload` raises when the child survived its stop: the card is still held, so this logs it and
-    returns False ("nothing was freed") and the caller's own pre-flight answers the honest 507. A real
-    unload with an orphan behind it still frees the card, because the sweep runs either way. Caller holds
-    `_model_lock`."""
+    `TextRuntime.unload` raises when the child survived its stop: the card is still held, so `held` carries the
+    message (logged here) and the child stays tracked for a retry. The sweep runs either way, and `freed` is
+    true when a model was unloaded or an orphan was killed. Caller holds `_model_lock`."""
+    held = None
     try:
         done = TEXT_RUNTIME.unload(reason)
     except RuntimeError as exc:
         log.error("text model could not be unloaded (%s): %s; the card is still held", reason, exc)
-        done = False
+        held, done = str(exc), False
     try:
         killed = TEXT_RUNTIME.kill_orphans(reason)
     except Exception:  # noqa: BLE001 - the sweep must never fail an eviction
         log.warning("text orphan sweep failed (%s)", reason, exc_info=True)
         killed = []
-    return done or bool(killed)
+    return done or bool(killed), held
+
+
+def _unload_text(reason: str) -> bool:
+    """`_unload_text_detail` for the evict helpers: True only when something was freed and the tracked child is
+    really gone. A surviving child means False even if an orphan was swept (W4): the caller's pre-flight then
+    answers the honest 507."""
+    freed, held = _unload_text_detail(reason)
+    return freed and held is None
+
+
+def _still_held(message: str) -> JSONResponse:
+    return JSONResponse({"error": f"the text model could not be stopped: {message}", "loaded": True,
+                         "still_held": True}, status_code=500)
 
 
 def _evict_text_for_transcription() -> bool:
@@ -579,7 +592,7 @@ def _evict_text_for_transcription() -> bool:
     """
     stats = TEXT_RUNTIME.stats()
     model_id = stats.get("model")
-    if not model_id and not TEXT_RUNTIME.orphan_pids(max_age=0):
+    if not model_id and not TEXT_RUNTIME.orphan_pids():     # cached scan: hot path; the sweep itself rescans
         return False
     if not _unload_text("transcription needs the GPU (Whisper)"):
         return False
@@ -691,7 +704,7 @@ def _evict_text_for_tts() -> bool:
     model was evicted *for a transcription* when speech asked for the room.
     """
     model_id = TEXT_RUNTIME.stats().get("model")
-    if not model_id and not TEXT_RUNTIME.orphan_pids(max_age=0):
+    if not model_id and not TEXT_RUNTIME.orphan_pids():
         return False
     if not _unload_text("TTS needs the GPU"):
         return False
@@ -1430,7 +1443,8 @@ def _ours_vram_mb(fresh: bool = False) -> int | None:
     try:
         out = subprocess.run([exe, "--query-compute-apps=used_memory", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=4, check=True).stdout
-        mb = sum(int(float(line)) for line in out.splitlines() if line.strip() not in ("", "[N/A]"))
+        vals = [int(float(line)) for line in out.splitlines() if line.strip() not in ("", "[N/A]")]
+        mb = sum(vals) if vals else None      # no compute apps listed (typical in a container): unknown, not 0
     except Exception:  # noqa: BLE001 - no driver / odd output: the split is just unknown
         mb = None
     _ours_cache["at"], _ours_cache["mb"] = time.time(), mb
@@ -1615,9 +1629,9 @@ def _text_model(fitting_for: str | None = None) -> dict:
         "custom": textcustom.custom_block(),
         "models_root": str(textmodels.root()),
         "download": download,
-        # truthful about the card: an untracked child still holds it, so `loaded` stays truthy (the default
-        # row's id) while `orphans` lists it; the next unload/eviction/load SIGKILLs it
-        "loaded": stats["model"] or (textmodels.default_id() if orphans else None),
+        # `loaded` stays the tracked model's id (the app's pill compares it to a row id); an untracked child
+        # holding the card is reported in `orphans`, and the next unload/eviction/load SIGKILLs it
+        "loaded": stats["model"],
         "pid": TEXT_RUNTIME.child_pid(),
         "orphans": orphans,
         "evicted_whisper": stats["evicted_whisper"],
@@ -2617,7 +2631,9 @@ def text_context(body: dict | None = Body(default=None)):
             # Whisper is *not* released: nothing is loaded here, and the next /text/generate decides that.
             if previous != n_ctx:
                 if was_loaded:
-                    unloaded = TEXT_RUNTIME.unload(f"context change {previous} -> {n_ctx}")
+                    unloaded, held = _unload_text_detail(f"context change {previous} -> {n_ctx}")
+                    if held is not None:               # the old child is still running: n_ctx stays as it was
+                        return _still_held(held)
                 TEXT_RUNTIME.n_ctx = n_ctx
     finally:
         _model_lock.release()
@@ -2644,14 +2660,10 @@ def text_unload():
     try:
         before = modelcache.free_vram_mb()
         was_loaded = TEXT_RUNTIME.loaded
-        try:
-            TEXT_RUNTIME.unload("requested (POST /text/unload)")
-        except RuntimeError as exc:
-            log.error("POST /text/unload: %s", exc)
-            return JSONResponse({"error": f"the text model could not be stopped: {exc}", "loaded": True,
-                                 "still_held": True}, status_code=500)
-        finally:
-            TEXT_RUNTIME.kill_orphans("requested (POST /text/unload)")
+        freed_any, held = _unload_text_detail("requested (POST /text/unload)")
+        if held is not None:
+            return _still_held(held)
+        was_loaded = was_loaded or freed_any          # an orphan the sweep killed counts as memory freed
         after = modelcache.free_vram_mb()
         freed = (after - before) if (was_loaded and before is not None and after is not None) else 0
     finally:

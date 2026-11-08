@@ -288,6 +288,7 @@ class TextRuntime:
         # so a per-model setting only has to set it — there is no second copy of the numbers.
         self.n_ctx = int(n_ctx or configured_n_ctx())
         self._meta = threading.Lock()
+        self._starting = None                     # the child `_load` is starting right now (never an orphan)
         self._orphans: list[int] = []             # cached /proc scan (see orphan_pids)
         self._orphans_at = 0.0
         self._model = None
@@ -428,6 +429,8 @@ class TextRuntime:
         with self._meta:
             staged, self._staged = self._staged, None
         server = staged[1] if staged and staged[0] == (model_id, self.n_ctx) else self._make_server(model_id)
+        with self._meta:
+            self._starting = server
         try:
             server.ensure_running()
         except llamaserver.ChildFailed as exc:
@@ -438,6 +441,9 @@ class TextRuntime:
                 raise ChildOutOfMemory(message) from exc
             # `...{tail}`: `load()` records only 300 characters, and the cause is at the end
             raise RuntimeError(message) from exc
+        finally:
+            with self._meta:
+                self._starting = None
         log.info("text model %s loaded from %s in %.1fs (pid %s)", model_id, path, time.time() - t0, server.pid())
         return server
 
@@ -516,7 +522,7 @@ class TextRuntime:
     def child_pid(self) -> int | None:
         """The pid of the child this runtime supervises, while alive (liveness, not readiness)."""
         with self._meta:
-            model = self._model
+            model = self._model or self._starting
         pid = getattr(model, "pid", None)
         return pid() if callable(pid) else None
 
@@ -538,6 +544,10 @@ class TextRuntime:
 
         `/proc` is scanned (cached, `/health` polls it); the tracked pid is excluded."""
         now = time.monotonic()
+        with self._meta:
+            starting = self._starting is not None
+        if starting:
+            return []                              # a child that is still starting is ours, not an orphan (W1)
         if max_age > 0 and now - self._orphans_at < max_age:
             return list(self._orphans)
         tracked = self.child_pid()

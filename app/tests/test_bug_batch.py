@@ -430,6 +430,29 @@ async def test_short_by_is_capped_under_the_utterance_deadline(tmp_path, monkeyp
     assert await prepare(share, short_by=SHORT) is None
 
 
+async def test_the_cap_does_not_cancel_the_unloads_and_the_event_is_recorded(tmp_path, monkeypatch):
+    """S2: the 8 s cap bounds the caller's wait only; the decision keeps running and still records its event."""
+    share, tm, worker, lm, st = build(tmp_path, worker=CudaWorker(free=(9000,)), lm=lm_with_chat())
+    st.data["gpu_share_may_unload"] = [CHAT]
+    real = share._execute
+    gate = asyncio.Event()
+
+    async def slow_execute(domain, actions):
+        await gate.wait()
+        return await real(domain, actions)
+
+    monkeypatch.setattr(share, "_execute", slow_execute)
+    monkeypatch.setattr(gs, "SHORT_RETRY_MAX_SEC", 0.05)
+    assert await prepare(share, short_by=SHORT) is None          # the caller gave up waiting
+    assert lm.unloads() == []
+    gate.set()
+    for _ in range(100):
+        if share.events():
+            break
+        await asyncio.sleep(0.02)
+    assert lm.unloads() == ["chat-1"] and share.events()[0]["outcome"] == "freed"
+
+
 class StaleHealthWorker(ChatAwareWorker):
     """Health claims plenty of room (so no up-front decision), but the worker's load is refused with its own 507
     while the chat model is resident."""

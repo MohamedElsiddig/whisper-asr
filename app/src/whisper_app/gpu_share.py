@@ -72,6 +72,15 @@ PROXY_LOAD_TTL_SEC = 3600                   # a proxy load nobody released stops
 EVENTS_MAX = 50
 FOOTPRINTS_MAX = 20
 POLL_SEC, POLL_MAX_SEC = 0.5, 5.0
+_BACKGROUND: set = set()                    # tasks finishing after their caller's cap ran out (kept referenced)
+
+
+def _background_done(task) -> None:
+    _BACKGROUND.discard(task)
+    if not task.cancelled():
+        task.exception()                        # retrieved so asyncio never warns; a waiting caller logged it
+
+
 SHORT_RETRY_MAX_SEC = 8.0                   # BUG-11: a 507's make-room (lock + unloads + wait) stays well under the 20 s utterance deadline
 SPEECH_LOCK_TIMEOUT_SEC = 2.0               # a speech decision never waits on a clean-up's load (LOAD_TIMEOUT 180 s)
 LEARN_MIN_LOAD_SEC = 3.0                    # nvidia-smi is cached 3 s in the worker: a faster load reads stale
@@ -1303,7 +1312,13 @@ class GpuShare:
                                         policy=policy, allow=allow, short_by=short_by)
             if short_by is None:
                 return await coro
-            return await asyncio.wait_for(coro, SHORT_RETRY_MAX_SEC)
+            # The cap bounds how long the caller waits, never the unloads themselves: the work keeps running as a
+            # task (shielded from the timeout's cancellation) so an unload is never cut half-way and its event
+            # is still recorded.
+            task = asyncio.ensure_future(coro)
+            _BACKGROUND.add(task)
+            task.add_done_callback(_background_done)
+            return await asyncio.wait_for(asyncio.shield(task), SHORT_RETRY_MAX_SEC)
         except TimeoutError:
             log.warning("gpu share: making room after a 507 took more than %.0f s — retrying as is", SHORT_RETRY_MAX_SEC)
             return None
