@@ -7,6 +7,7 @@
  * Reads `GET /api/wyoming` (+ `/api/wyoming/network`, `/api/tts/models`) on mount, then every 5 s while the
  * Connections tab is open. Every write is one of the listener routes in docs/API-CONTRACT.md.
  */
+import { DEFER, useChange } from "../api/changes";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { loadWorkers, pollResidency, useStore } from "../api/store";
@@ -42,7 +43,6 @@ import {
   voiceShort,
 } from "../lib/wyoming";
 
-const POLL_MS = 5000;
 /** S1: a poll request that hangs is aborted after 15 s, and a load still "running" after 20 s is treated as dead. */
 const REQ_TIMEOUT_MS = 15_000;
 const DEAD_LOAD_MS = 20_000;
@@ -92,7 +92,7 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
   const [net, setNet] = useState<WyNetwork | null>(null);
   const [netAvail, setNetAvail] = useState(false);
   const [voices, setVoices] = useState<VoiceModels | null>(null);
-  const [form, setForm] = useState<{ editing: WyListener | null; seed: FormSeed | null; focus?: "port" | "allow" | null } | null>(null);
+  const [form, setForm] = useState<{ editing: WyListener | null; seed: FormSeed | null; focus?: "port" | "allow" | null; reloaded?: boolean } | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [tests, setTests] = useState<Record<string, TestState>>({});
@@ -193,15 +193,19 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
     if (active || !ov) void load({ recheckNet: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, load]);
-  useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => {
-      // S1: a load still running after DEAD_LOAD_MS is dead (its answer is dropped by the newer ticket).
-      const idle = inflight.current == null || Date.now() - inflightAt.current > DEAD_LOAD_MS;
-      if (!document.hidden && !panelOpen && idle) void load();
-    }, POLL_MS);
-    return () => clearInterval(t);
-  }, [active, load, panelOpen]);
+  // #69: the 5 s poll became events — a listener added, edited, (re)started, stopped or failing to bind, and its Recent
+  // requests, here or elsewhere. Only while the Connections tab is open; the Network access panel holds it (the card
+  // reads once the panel closes). An open listener form follows the change itself (#69a).
+  const writing = useRef(false);
+  writing.current = rowBusy.size > 0 || arBusy;
+  useChange("wyoming", () => {
+    // S1: a load still running after DEAD_LOAD_MS is dead (its answer is dropped by the newer ticket).
+    const idle = inflight.current == null || Date.now() - inflightAt.current > DEAD_LOAD_MS;
+    // W1: a load or a write in flight → DEFER (asked again shortly), so the event is never lost.
+    return idle && !writing.current ? load() : DEFER;
+  }, { enabled: active && !panelOpen, skipOwn: true });
+  // The owner's original case: a voice downloaded on another device shows up in the Speak picker without a reload.
+  useChange("voices", loadVoices);
   const onPanel = useCallback((o: boolean) => setPanelOpen(o), []);
 
   // P11 S1b: the native Mac worker sets Parakeet up with `make setup-parakeet`, so its copy differs.
@@ -357,6 +361,8 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
   const formEl = form && (
     <ListenerForm
       key={form.editing?.id ?? form.seed?.name ?? "new"}
+      reloaded={!!form.reloaded}
+      onFollow={(l, reload) => setForm((f) => (f ? { ...f, editing: l, reloaded: reload } : f))}
       editing={form.editing}
       seed={form.seed}
       focus={form.focus}

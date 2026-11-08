@@ -11,6 +11,7 @@ import { scrollTopOnPlainClick } from "../lib/scroll";
 import type { Theme } from "../lib/theme";
 import { builtinLoaded } from "../lib/vram";
 import { Icon, type IconName } from "./Icons";
+import { LiveChip, useLiveView } from "./LiveChip";
 import { EndedEarlyNotice, GlobalRecordingBar, RecoveryCard } from "./RecordingBar";
 
 /**
@@ -81,11 +82,15 @@ export function HealthPill() {
   const err = useStore((s) => s.healthError);
   const platform = useHostPlatform();
   const v = healthView(h, err, platform);
+  // #69b: while the page isn't live the pill is the last known state — grey with "· last known" (hidden on a phone,
+  // where the live chip takes its place).
+  const view = useLiveView();
+  const stale = view === "rec" || view === "off";
   return (
-    <span className={`pill ${v.tone}`} role="status" aria-live="polite">
+    <span className={`pill ${stale ? "neutral stale" : v.tone}`} role="status" aria-live="polite" title={stale ? "Last known state — the page isn't updating" : undefined}>
       <span className="dot" aria-hidden="true" />
       {v.label}
-      {v.hint && <span className="hint">· {v.hint}</span>}
+      {stale ? <span className="hint">· last known</span> : v.hint && <span className="hint">· {v.hint}</span>}
     </span>
   );
 }
@@ -194,6 +199,7 @@ export function TopBar({ page, theme, onToggleTheme }: { page: Page; theme: Them
           {result.text}
         </span>
       )}
+      <LiveChip />
       <HealthPill />
       <button className="iconbtn" type="button" onClick={onToggleTheme} aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}>
         <Icon name={dark ? "sun" : "moon"} />

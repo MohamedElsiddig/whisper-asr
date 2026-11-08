@@ -2,6 +2,7 @@
  * GS-7 (design #58e): the GPU sharing block on the Wording card's LM Studio panel. Every request is a stubbed
  * fetch — the shared base's own API only (`/api/gpu-share*`), never a model call, never a provider.
  */
+import { emitChange } from "./changeFeed";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GpuSharing } from "../components/GpuSharing";
@@ -922,5 +923,42 @@ describe("#63c: intro and the protected hint", () => {
     await group();
     expect(document.getElementById("gpu-prot-hint")).toBeNull();
     expect(document.querySelector(".p63intro")).toBeInTheDocument();
+  });
+});
+
+describe("#69 live updates", () => {
+  it("a gpu_share change re-reads the policy and shows the new one", async () => {
+    let policy = "smart";
+    stub({ "GET /api/gpu-share": () => json(state({ policy })), "GET /api/gpu-share/lmstudio": () => json(lmRows()) });
+    render(<GpuSharing />);
+    const g = await group();
+    expect(within(g).getByRole("button", { name: "Smart" })).toHaveAttribute("aria-pressed", "true");
+    policy = "always";
+    emitChange("gpu_share");
+    await waitFor(() => expect(within(g).getByRole("button", { name: "Always swap" })).toHaveAttribute("aria-pressed", "true"));
+  });
+});
+
+describe("#69 review W1", () => {
+  it("an event during a save is read once the save settles (no second event)", async () => {
+    let policy = "smart";
+    let release!: () => void;
+    const f = stub({
+      "GET /api/gpu-share": () => json(state({ policy })),
+      "GET /api/gpu-share/lmstudio": () => json(lmRows()),
+      "PUT /api/gpu-share": () => new Promise<Response>((r) => (release = () => r(json(state({ policy: "off" }))))),
+    });
+    render(<GpuSharing />);
+    const g = await group();
+    fireEvent.click(within(g).getByRole("button", { name: "Off" }));
+    await waitFor(() => expect(calls(f, "PUT", "/api/gpu-share")).toHaveLength(1));
+    const n = calls(f, "GET", "/api/gpu-share").length;
+    policy = "always"; // changed on another device meanwhile
+    emitChange("gpu_share");
+    await new Promise((r) => setTimeout(r, 700));
+    expect(calls(f, "GET", "/api/gpu-share").length).toBe(n); // held while saving
+    release();
+    await waitFor(() => expect(calls(f, "GET", "/api/gpu-share").length).toBe(n + 1));
+    await waitFor(() => expect(within(g).getByRole("button", { name: "Always swap" })).toHaveAttribute("aria-pressed", "true"));
   });
 });

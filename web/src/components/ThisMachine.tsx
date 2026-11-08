@@ -4,6 +4,7 @@
  * (setup / start / stop / uninstall / start_gpu). While an action runs we poll it; when it ends,
  * workers, health and the host info are refreshed.
  */
+import { useChange } from "../api/changes";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { loadHealth, loadHost, loadWorkers, useStore } from "../api/store";
@@ -118,13 +119,12 @@ export function ThisMachineCard() {
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
 
-  // Host info on open, then a light refresh (helper online/offline, state changes made from the terminal).
+  // Host info on open. #69: the 15 s refresh became events — the helper's own `host` event (online/offline, an
+  // action) updates the store directly, and a worker or model change re-reads it here.
   useEffect(() => {
     void loadHost();
-    if (actId) return;
-    const t = setInterval(() => void loadHost(), 15000);
-    return () => clearInterval(t);
-  }, [actId]);
+  }, []);
+  useChange(["workers", "models"], loadHost, { enabled: !actId });
 
   // An action already running (another tab, or started before a reload): follow it.
   const running = host?.action && RUNNING(host.action.status) ? host.action.id : null;

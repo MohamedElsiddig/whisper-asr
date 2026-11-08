@@ -13,6 +13,7 @@
  * list — never a model call). Writes are `PUT /api/gpu-share` (policy, rule, protected, worker) and the unload POST.
  * Shown by the card under the same conditions as the old switch (LM Studio running, 0.4.0+, worker online).
  */
+import { DEFER, useChange } from "../api/changes";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api, ApiError } from "../api/client";
 import { useStore } from "../api/store";
@@ -133,6 +134,10 @@ export function GpuSharing() {
     void loadShare();
     void loadLm();
   }, [loadShare, loadLm]);
+  // #69: the policy, the worker or the keep-list changed elsewhere, or an eviction happened (the LM Studio list moves
+  // with it). Writes save on change here (no draft), so a fresh read never overwrites an edit; a write in flight wins.
+  useChange("gpu_share", () => (saving ? DEFER : Promise.all([loadShare(), loadLm()])), { skipOwn: true });
+  useChange("workers", () => (saving ? DEFER : loadShare()));
 
   async function save(patch: GpuSharePatch, optimistic: Partial<GpuShareState>) {
     if (!share) return;

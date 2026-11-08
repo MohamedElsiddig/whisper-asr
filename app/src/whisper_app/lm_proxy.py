@@ -809,6 +809,18 @@ class Handover:
 
 
 # ---------------------------------------------------------------- the ASGI app
+class _Counters(dict):
+    """The proxy's counters; every `counters[k] += n` tells `on_change` (the change feed, coalesced there)."""
+
+    def __init__(self, data, on_change):
+        super().__init__(data)
+        self._on_change = on_change
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self._on_change()
+
+
 class LmProxy:
     """The proxy as a raw ASGI app (no buffering, no framework). Ring and counters live here, so they survive a
     restart of the listener; the upstream httpx client is shared and created on first use (`transport` is the test
@@ -829,7 +841,7 @@ class LmProxy:
         # a turn that continues inherits "we loaded this model", so the last turn of the turn still releases it
         self._carry: dict[str, _Handover] = {}
         self.ring = RecentRing(RECENT_MAX)
-        self.counters = dict.fromkeys(COUNTERS, 0)
+        self.counters = _Counters(dict.fromkeys(COUNTERS, 0), self.ring.touch)   # #69: either one moving is a change
         self.active = 0
         # QA W3: generations in flight per model, and the release a finished turn still owes while another turn
         # of that model is running: the **last** turn to end on a model the proxy loaded schedules the release.

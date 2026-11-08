@@ -5,6 +5,7 @@
  * here as candidates; nothing is ever added automatically (a candidate is `status=pending` until Add),
  * and A/B compare runs never produce one (the backend ignores them). Newest first, cap 20.
  */
+import { useChange } from "../api/changes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { jobEventListeners } from "../api/store";
@@ -95,6 +96,9 @@ export function Suggestions({ terms, onAdded, onError }: {
       if (reloadTimer.current != null) window.clearTimeout(reloadTimer.current);
     };
   }, [bump]);
+
+  // #69: a suggestion added, dismissed or learned elsewhere (`vocab_candidates` is part of the vocabulary topic).
+  useChange("vocabulary", () => setReload((n) => n + 1));
 
   // Newest first, cap 20: the 21st drops the oldest (the backend keeps the same 20).
   const list = useMemo(() => {

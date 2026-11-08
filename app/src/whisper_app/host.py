@@ -338,6 +338,8 @@ class HostHelper:
         self._last_id: str | None = None
         self._hold_seen: dict[str, float] = {}       # network action id -> when the queue hold first saw it
         self._hold_released: set[str] = set()
+        self.change_fn = None                        # #69: (topic) -> the console's change feed
+        self._dictate_fp = None
         if runner is not None:                     # P10 MW3: no job starts while a network change is under way
             runner.hold_fn = self.network_applying
 
@@ -541,6 +543,7 @@ class HostHelper:
             body["pane"] = pane                                  # P8 G2-S1 (macOS): the Privacy & Security pane
         self._write_request(body)
         log.info("dictation action %s: %s%s", aid, action, f" (mode {mode})" if mode else "")
+        self._dictate_changed()
         return aid
 
     def start_network(self, mode: str, bind: str, ports: str, *, check_only: bool = False) -> str:
@@ -647,6 +650,18 @@ class HostHelper:
         return a
 
     # --- change 42i: the dictation setup card ---
+    def _dictate_changed(self) -> None:
+        if self.change_fn is not None:
+            self.change_fn("dictate")
+
+    def _note_dictate(self) -> None:
+        """#69: the helper wrote a new dictate.json, or the newest dictation action moved on (running, done, failed)."""
+        act = self.latest_dictate()
+        fp = (act and act["id"], act and act["status"], json.dumps(self.dictate_file(), sort_keys=True, default=str))
+        prev, self._dictate_fp = self._dictate_fp, fp
+        if prev is not None and prev != fp:
+            self._dictate_changed()
+
     def dictate_file(self) -> dict:
         """run/helper/dictate.json, written by the helper from the host's own files (entry = source of truth)."""
         return _read_json(os.path.join(self.dir, "dictate.json")) or {}
@@ -925,6 +940,7 @@ class HostHelper:
     async def tick(self) -> None:
         await self.apply_outcomes()
         self.start_pending_network()
+        self._note_dictate()
         act = self.latest()
         key = (self.online(), act and act["id"], act and act["status"])
         if key != self._last_key:

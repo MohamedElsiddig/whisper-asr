@@ -5,6 +5,7 @@
  * download (pinned revision + sha256 checked by the app), progress + Cancel, a failed checksum, Remove. Removing a
  * model an **enabled** listener uses asks first ("This will stop Speak EN.", owner 30 Oct) and then sends `force=1`.
  */
+import { useChange } from "../api/changes";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { VoiceModelRow } from "../api/types";
@@ -192,6 +193,8 @@ export function VoiceModelsGroup() {
   useEffect(() => {
     void load();
   }, [load]);
+  // #69: a voice download started, finished, failed or was removed (here, in another tab or over the API).
+  useChange("voices", load);
   const downloading = !!data?.some((m) => m.state === "downloading");
   useEffect(() => {
     if (!downloading) return;

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { emitChange } from "./changeFeed";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
@@ -77,5 +78,45 @@ describe("keys → models", () => {
     fireEvent.click(within(rowOf("OpenCode Go")).getByRole("button", { name: /OpenCode Go model/ }));
     expect(await screen.findByText(/isn't available to this key. Pick another model below./)).toBeInTheDocument();
     expect(within(rowOf("OpenCode Go")).getByText("· not available to this key")).toBeInTheDocument();
+  });
+});
+
+describe("#69 live updates: providers", () => {
+  it("a providers change re-reads the list: a key saved on another device shows", async () => {
+    const openai = prov({ id: "prv_oa9" });
+    act(() => setStateForTests({ providers: [openai] }));
+    const get = vi.spyOn(api, "providers").mockResolvedValue([{ ...openai, has_key: true, key_hint: "••••9f2c" }]);
+    render(<ProvidersCard />);
+    expect(within(rowOf("OpenAI")).getByText("no key")).toBeInTheDocument();
+    emitChange("providers");
+    expect(await within(rowOf("OpenAI")).findByText("••••9f2c")).toBeInTheDocument();
+    expect(get).toHaveBeenCalled();
+  });
+
+  it("69a editor: a key you are typing is kept when the key changes elsewhere; Reload drops it", async () => {
+    const keyed = prov({ id: "prv_oa8", has_key: true, key_hint: "••••1111" });
+    act(() => setStateForTests({ providers: [keyed] }));
+    render(<ProvidersCard />);
+    fireEvent.click(within(rowOf("OpenAI")).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(rowOf("OpenAI")).getByLabelText("OpenAI API key"), { target: { value: "sk-mine" } });
+    act(() => setStateForTests({ providers: [{ ...keyed, key_hint: "••••2222" }] }));
+    expect(await within(rowOf("OpenAI")).findByText(/API key has a new value\. Save keeps your API key; Reload shows theirs\./)).toBeInTheDocument();
+    expect(within(rowOf("OpenAI")).getByLabelText("OpenAI API key")).toHaveValue("sk-mine");
+    fireEvent.click(within(rowOf("OpenAI")).getByRole("button", { name: /^Reload OpenAI/ }));
+    await waitFor(() => expect(within(rowOf("OpenAI")).getByLabelText("OpenAI API key")).toHaveValue(""));
+    expect(within(rowOf("OpenAI")).getByText("Reloaded · new values shown")).toBeInTheDocument();
+  });
+
+  it("69a editor: removed elsewhere — Save off, Close", async () => {
+    const keyed = prov({ id: "prv_oa7", has_key: true, key_hint: "••••1111" });
+    act(() => setStateForTests({ providers: [keyed] }));
+    render(<ProvidersCard />);
+    fireEvent.click(within(rowOf("OpenAI")).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(rowOf("OpenAI")).getByLabelText("OpenAI API key"), { target: { value: "sk-mine" } });
+    act(() => setStateForTests({ providers: [] }));
+    expect(await within(rowOf("OpenAI")).findByText(/OpenAI was removed, so its key can't be saved\./)).toBeInTheDocument();
+    expect(within(rowOf("OpenAI")).getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(within(rowOf("OpenAI")).getByRole("button", { name: "Close the form" }));
+    await waitFor(() => expect(within(rowOf("OpenAI")).queryByLabelText("OpenAI API key")).toBeNull());
   });
 });

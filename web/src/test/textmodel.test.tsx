@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { emitChange } from "./changeFeed";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getState, setStateForTests } from "../api/store";
 import type { Health, Settings, TextModelProbe, TextModelSource, TextModelState } from "../api/types";
@@ -859,5 +860,67 @@ describe("#54: LM Studio residency", () => {
     expect(screen.queryByRole("checkbox", { name: UNLOAD_LABEL })).toBeNull();
     expect(screen.queryByRole("group", { name: GPU })).toBeNull();
     expect(screen.queryByText(OLD_TITLE)).toBeNull();
+  });
+});
+
+describe("#69 live updates: the Text model card", () => {
+  const OTHER = "http://192.168.1.70:1234/v1";
+  it("69a: a Base URL being typed is kept when it changes elsewhere (the blur does not save over it); Reload shows theirs", async () => {
+    let saved = state();
+    const f = stub({ ...localProbes(), "GET /api/textmodel": () => json(saved) });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+    const input = screen.getByLabelText("Base URL");
+    input.focus();
+    fireEvent.change(input, { target: { value: "http://192.168.1.50:1234/v1" } });
+    saved = state({ base_url: OTHER });
+    emitChange("textmodel");
+    expect(await screen.findByText(/Base URL has a new value\. Save keeps your Base URL; Reload shows theirs\./)).toBeInTheDocument();
+    expect(screen.getByLabelText("Base URL")).toHaveValue("http://192.168.1.50:1234/v1");
+    fireEvent.blur(screen.getByLabelText("Base URL"));
+    expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: /^Reload the Base URL/ }));
+    await waitFor(() => expect(screen.getByLabelText("Base URL")).toHaveValue(OTHER));
+    expect(screen.getByText("Reloaded · new values shown")).toBeInTheDocument();
+    expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(0);
+  });
+
+  it("a clean card shows a model picked elsewhere", async () => {
+    let saved = state();
+    const f = stub({ ...localProbes(), "GET /api/textmodel": () => json(saved) });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+    const before = calls(f, "GET", "/api/textmodel").length;
+    saved = state({ base_url: OTHER });
+    emitChange("textmodel");
+    await waitFor(() => expect(screen.getByLabelText("Base URL")).toHaveValue(OTHER));
+    // The card's own read, plus the store's (the top bar's resident-model pill reads the same route).
+    expect(calls(f, "GET", "/api/textmodel").length).toBe(before + 2);
+    expect(screen.queryByText(/Changed elsewhere/)).toBeNull();
+  });
+});
+
+describe("#69 review W1: the Text model card", () => {
+  it("an event during a save is read once the save settles (no second event)", async () => {
+    let saved = state();
+    let release!: () => void;
+    const f = stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(saved),
+      "PUT /api/textmodel": (init) => new Promise<Response>((r) => (release = () => r(json(state({ base_url: body(init).base_url }))))),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+    const input = screen.getByLabelText("Base URL");
+    fireEvent.change(input, { target: { value: "http://192.168.1.50:1234/v1" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1));
+    const n = calls(f, "GET", "/api/textmodel").length;
+    saved = state({ base_url: "http://192.168.1.50:1234/v1", model: "qwen2.5-3b-instruct" });
+    emitChange("textmodel");
+    await new Promise((r) => setTimeout(r, 700));
+    release();
+    // The card's own deferred read lands after the save (the store's pill read happens at once).
+    await waitFor(() => expect(calls(f, "GET", "/api/textmodel").length).toBe(n + 2));
   });
 });

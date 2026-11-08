@@ -21,6 +21,9 @@
  * Writes can overlap (MCP, then the switch): each control is disabled only while its own write runs, polls wait until
  * no write is in flight, and only the newest write's answer is applied (#64 review W2 / QA B6).
  */
+import { ChangedElsewhere } from "./ChangedElsewhere";
+import { RELOADED_TEXT } from "../lib/remoteDraft";
+import { DEFER, useChange } from "../api/changes";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { ProxyRouteRow, ProxyState, ProxyTest } from "../api/types";
@@ -47,7 +50,6 @@ import {
   tokenText,
 } from "../lib/lmproxy";
 
-const POLL_MS = 10_000;
 const WORDING = "#/system?tab=text";
 
 type Props = {
@@ -68,7 +70,8 @@ type Props = {
 type TestState = { busy: boolean; res?: ProxyTest; err?: string };
 type FieldErr = { field: "model" | "allow" | null; text: string };
 /** `limit`: opened by "Limit to Home Assistant" (W4). */
-type Draft = { list: string[]; input: string; any: boolean; limit?: boolean };
+/** `from`: the saved allow-list the editor opened on (#69a: what changed elsewhere is measured against it). */
+type Draft = { list: string[]; input: string; any: boolean; limit?: boolean; from?: { list: string[]; any: boolean } };
 
 const BAD_ADDR = "Use an IP address or a range (CIDR), e.g. 192.168.1.60 or 192.168.1.0/24.";
 const NO_NETWORK = "Network access isn't available right now — reload the Home Assistant card above.";
@@ -206,6 +209,7 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
   /** Which "Allow any address" confirm is open: the strip's (PATCHes at once) or the editor's (sets the draft). */
   const [confirmAny, setConfirmAny] = useState<"strip" | "edit" | null>(null);
   const [allowEdit, setAllowEdit] = useState<Draft | null>(null);
+  const [allowNote, setAllowNote] = useState<string | null>(null);
   const alive = useRef(true);
   /** Every load and every write takes a ticket; a load answer older than the newest ticket is dropped. */
   const seq = useRef(0);
@@ -256,13 +260,9 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, load]);
-  useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => {
-      if (!document.hidden && inflight.current === 0) void load();
-    }, POLL_MS);
-    return () => clearInterval(t);
-  }, [active, load]);
+  // #69: the 10 s poll became events — the proxy switched, its model, key or allowed addresses changed elsewhere.
+  // W1: a write in flight → DEFER: the event is read once the write settles (never dropped).
+  useChange("lm_proxy", () => (inflight.current === 0 ? load() : DEFER), { enabled: active, skipOwn: true });
 
   /** The field a write's own errors belong to (a write clears only those). */
   const fieldOf = (what: string): FieldErr["field"] => (what === "model" || what === "allow" ? what : null);
@@ -424,8 +424,30 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
     if (!st) return;
     const list = limit ? [...new Set(haAddrs)] : st.allow;
     setErr(null);
-    setAllowEdit({ list, input: "", any: limit ? false : st.allow_any, limit });
+    setAllowEdit({ list, input: "", any: limit ? false : st.allow_any, limit, from: { list: [...st.allow], any: st.allow_any } });
+    setAllowNote(null);
     later(() => allowInput.current?.focus());
+  };
+  /** #69a: the allow-list changed elsewhere while the editor is open (your list is kept). */
+  const allowClash = (() => {
+    const f = allowEdit?.from;
+    if (!allowEdit || !f || !st) return null;
+    const sameList = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
+    const changed: string[] = [];
+    const mine: string[] = [];
+    if (!sameList(st.allow, f.list)) changed.push("Allowed addresses");
+    if (st.allow_any !== f.any) changed.push("Allow any address");
+    if (!changed.length) return null;
+    if (!sameList(allowEdit.list, f.list) || allowEdit.input.trim()) mine.push("Allowed addresses");
+    if (allowEdit.any !== f.any) mine.push("Allow any address");
+    return { changed, overlap: changed.filter((c) => mine.includes(c)) };
+  })();
+  const reloadAllow = () => {
+    if (!st) return;
+    setAllowEdit({ list: [...st.allow], input: "", any: st.allow_any, from: { list: [...st.allow], any: st.allow_any } });
+    setConfirmAny(null);
+    setErr(null);
+    setAllowNote(RELOADED_TEXT);
   };
   const cancelAllowEdit = () => {
     setAllowEdit(null);
@@ -693,6 +715,8 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
         <dd>
           {allowEdit ? (
             <div className="lmp-allow">
+              <ChangedElsewhere show={!!allowClash} changed={allowClash?.changed ?? []} overlap={allowClash?.overlap ?? []} onReload={reloadAllow} what="the allowed addresses" />
+              {!allowClash && allowNote && <span className="smsg ok" role="status">{allowNote}</span>}
               <div className="ha-allow">
                 {allowEdit.list.map((a) => (
                   <span className="chip" key={a}>

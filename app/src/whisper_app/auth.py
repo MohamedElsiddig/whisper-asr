@@ -65,6 +65,7 @@ class AccessGuard:
         self.record_ttl = RECORD_TTL_SEC
         self._cache: dict[str, tuple[float, bool]] = {}
         self._fails: dict[str, list[float]] = {}
+        self.on_change = None        # #69: called after the password is set or cleared (Services: auth event, then close streams)
         self.pbkdf2_calls = 0        # how many PBKDF2 runs happened (tests assert the cache is used)
         self._lock = threading.Lock()
 
@@ -75,10 +76,13 @@ class AccessGuard:
             return self._record
         fresh = self.db.get_setting(SETTINGS_KEY)
         changed = fresh != self._record
+        was_loaded = self._record is not _UNLOADED
         self._record = fresh
         self._loaded_at = now
         if changed:
             self._forget_attempts()
+            if was_loaded:
+                self._changed()      # written out of process (reset_password CLI): open consoles hear of it now
         return fresh
 
     @property
@@ -103,12 +107,23 @@ class AccessGuard:
         self._record = record
         self._loaded_at = _now()
         self._forget_attempts()
+        self._changed()
+
+    def _changed(self) -> None:
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception:                              # noqa: BLE001 - a feed problem never fails the change
+                log.exception("access password change hook failed")
 
     def clear_password(self) -> None:
+        was_set = self.password_set
         self.db.set_setting(SETTINGS_KEY, "")
         self._record = ""
         self._loaded_at = _now()
         self._forget_attempts()
+        if was_set:
+            self._changed()
 
     def reload(self) -> None:
         """Pick up a record written outside this instance (e.g. `python -m whisper_app.reset_password`)."""

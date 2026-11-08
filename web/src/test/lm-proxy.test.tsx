@@ -9,6 +9,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProxyRecent, ProxyRouteRow, ProxyState, ProxyTest } from "../api/types";
+import { CHANGE_DEBOUNCE_MS } from "../api/changes";
+import { emitChange } from "./changeFeed";
 import { LmProxyCard } from "../components/LmProxy";
 import {
   createdText,
@@ -371,18 +373,25 @@ describe("LM Studio proxy card", () => {
     await waitFor(() => expect(writes()).toEqual([{ method: "PATCH", url: "/api/lm-proxy", body: { allow: ["192.168.1.60", "192.168.1.0/24"], allow_any: false } }]));
   });
 
-  it("polls every 10 s while the tab is open, never while it is closed", async () => {
+  it("#69: an lm_proxy change reads it while the tab is open; a closed tab waits and reads once on open", async () => {
     vi.useFakeTimers();
     try {
       mockApi({ "GET /api/lm-proxy": () => json(state()) });
       const { rerender } = render(<LmProxyCard active />);
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       const n0 = calls.length;
-      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(calls.length).toBe(n0); // no timer poll
+      emitChange("lm_proxy");
+      await act(async () => { await vi.advanceTimersByTimeAsync(CHANGE_DEBOUNCE_MS); });
       expect(calls.length).toBe(n0 + 1);
       rerender(<LmProxyCard active={false} />);
+      emitChange("lm_proxy");
       await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
       expect(calls.length).toBe(n0 + 1);
+      rerender(<LmProxyCard active />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(CHANGE_DEBOUNCE_MS); });
+      expect(calls.length).toBeGreaterThanOrEqual(n0 + 2);
     } finally {
       vi.useRealTimers();
     }
@@ -686,5 +695,25 @@ describe("bug 7 Nov: the switches take a click or tap anywhere on the visible tr
       expect(b.nextElementSibling?.tagName).toBe("I");
       expect(b.parentElement!.children).toHaveLength(2);
     }
+  });
+});
+
+describe("#69 live updates: the allowed addresses editor (69a)", () => {
+  it("keeps your list when the allowlist changes elsewhere, says so, and Reload shows theirs", async () => {
+    let st = state();
+    mockApi({ "GET /api/lm-proxy": () => json(st) });
+    render(<LmProxyCard active haAddrs={["192.168.1.60"]} />);
+    await screen.findByText("Home Assistant only");
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Add an address" }), { target: { value: "192.168.1.0/24" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    st = state({ allow: ["192.168.1.60", "192.168.1.77"] });
+    emitChange("lm_proxy");
+    expect(await screen.findByText(/Allowed addresses has a new value\. Save keeps your Allowed addresses; Reload shows theirs\./)).toBeInTheDocument();
+    expect(screen.getByText("192.168.1.0/24")).toBeInTheDocument(); // your draft is kept
+    fireEvent.click(screen.getByRole("button", { name: /^Reload the allowed addresses/ }));
+    await waitFor(() => expect(screen.queryByText("192.168.1.0/24")).toBeNull());
+    expect(screen.getByText("192.168.1.77")).toBeInTheDocument();
+    expect(screen.getByText("Reloaded · new values shown")).toBeInTheDocument();
   });
 });

@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CLIENT_ID } from "../api/client";
 
 vi.mock("../lib/upload", () => ({ startUpload: vi.fn(async () => ({ id: "job-live" })), useUpload: () => null }));
 // The tap is the only browser-audio piece; tests feed it 16 kHz blocks directly.
@@ -87,7 +88,7 @@ describe("live session lifecycle", () => {
     expect(s.state).toMatchObject({ status: "live", language: "en", lagSec: 4 });
     expect(s.state.lines.map((l) => l.text).sort()).toEqual(["hello", "hi"]);
     await s.end();
-    expect(f.mock.calls.at(-1)).toEqual(["/api/live/sessions/S1", { method: "DELETE" }]);
+    expect(f.mock.calls.at(-1)).toEqual(["/api/live/sessions/S1", { method: "DELETE", headers: { "X-Client-Id": CLIENT_ID } }]); // #69 S4
   });
   it("409 busy pauses (recording unaffected) and retries on the next window; 503 shows offline", async () => {
     let busy = true;

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { emitChange } from "./changeFeed";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { applyJobEvent, setStateForTests, stopResidencyPoll } from "../api/store";
@@ -552,5 +553,115 @@ describe("26 Oct: the resident model in the top bar, and Unload", () => {
       expect(await screen.findByText("model idle · cuda")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /^Unload / })).toBeNull();
     });
+  });
+});
+
+describe("#69 live updates: Workers", () => {
+  const mac = wk({});
+  const studio = wk({ id: "wk_studio", name: "Studio PC", builtin: false, is_default: false, url: "http://192.168.1.50:9001", device: null, model_line: null });
+  const rowOf = (name: string) => screen.getByText(name).closest("li")!;
+
+  it("a workers change re-reads the list: a worker added elsewhere shows up", async () => {
+    act(() => setStateForTests({ workers: [mac], routing: { fallback: "next_ready" } }));
+    const get = vi.spyOn(api, "workers").mockResolvedValue({ workers: [mac, studio], routing: { fallback: "next_ready" } });
+    render(<WorkersCard />);
+    expect(screen.queryByText("Studio PC")).toBeNull();
+    emitChange("workers");
+    expect(await screen.findByText("Studio PC")).toBeInTheDocument();
+    expect(get).toHaveBeenCalled();
+  });
+
+  it("69a Edit form: keeps your edits, names the field, Reload shows theirs, Save sends only yours", async () => {
+    act(() => setStateForTests({ workers: [mac, studio], routing: { fallback: "next_ready" } }));
+    const upd = vi.spyOn(api, "updateWorker").mockImplementation(async (_id, b) => ({ ...studio, url: "http://192.168.1.51:9001", ...b }) as WorkerInfo);
+    vi.spyOn(api, "workers").mockResolvedValue({ workers: [mac, studio], routing: { fallback: "next_ready" } });
+    render(<WorkersCard />);
+    fireEvent.click(within(rowOf("Studio PC")).getByRole("button", { name: "Edit" }));
+    const form = screen.getByRole("form", { name: "Edit Studio PC" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Studio 2" } });
+    act(() => setStateForTests({ workers: [mac, { ...studio, url: "http://192.168.1.51:9001" }] }));
+    expect(await within(form).findByText(/URL has a new value\. Your edits are kept\./)).toBeInTheDocument();
+    expect(within(form).getByLabelText("Name")).toHaveValue("Studio 2");
+    expect(within(form).getByLabelText("URL")).toHaveValue("http://192.168.1.50:9001");
+    // Save keeps yours and leaves theirs alone: only the name is sent.
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(upd).toHaveBeenCalledWith("wk_studio", { name: "Studio 2" }));
+  });
+
+  it("69a Edit form: Reload takes the new values; a clean form follows silently", async () => {
+    act(() => setStateForTests({ workers: [mac, studio], routing: { fallback: "next_ready" } }));
+    render(<WorkersCard />);
+    fireEvent.click(within(rowOf("Studio PC")).getByRole("button", { name: "Edit" }));
+    const form = screen.getByRole("form", { name: "Edit Studio PC" });
+    act(() => setStateForTests({ workers: [mac, { ...studio, url: "http://192.168.1.52:9001" }] }));
+    await waitFor(() => expect(within(form).getByLabelText("URL")).toHaveValue("http://192.168.1.52:9001"));
+    expect(within(form).queryByText(/Changed elsewhere/)).toBeNull();
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Studio 2" } });
+    act(() => setStateForTests({ workers: [mac, { ...studio, url: "http://192.168.1.53:9001" }] }));
+    fireEvent.click(await within(form).findByRole("button", { name: /^Reload this worker/ }));
+    await waitFor(() => expect(within(form).getByLabelText("URL")).toHaveValue("http://192.168.1.53:9001"));
+    expect(within(form).getByLabelText("Name")).toHaveValue("Studio PC");
+    expect(within(form).getByText("Reloaded · new values shown")).toBeInTheDocument();
+  });
+
+  it("69a Edit form: removed elsewhere — the row stays while the form is open, amber note, Save off, Close", async () => {
+    act(() => setStateForTests({ workers: [mac, studio], routing: { fallback: "next_ready" } }));
+    render(<WorkersCard />);
+    fireEvent.click(within(rowOf("Studio PC")).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(screen.getByRole("form", { name: "Edit Studio PC" })).getByLabelText("Name"), { target: { value: "Studio 2" } });
+    act(() => setStateForTests({ workers: [mac] }));
+    const form = screen.getByRole("form", { name: "Edit Studio PC" });
+    expect(within(form).getByLabelText("Name")).toHaveValue("Studio 2"); // same form, your edit kept
+    expect(within(form).getByText(/This worker was removed, so it can't be saved\./)).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(within(form).getByRole("button", { name: "Close the form" }));
+    await waitFor(() => expect(screen.queryByText("Studio PC")).toBeNull());
+  });
+});
+
+describe("#69 review W4", () => {
+  it("removing a worker while its own Edit form is open closes the form (no false 'Removed elsewhere', no ghost row)", async () => {
+    const mac = wk({});
+    const studio = wk({ id: "wk_studio", name: "Studio PC", builtin: false, is_default: false, url: "http://192.168.1.50:9001" });
+    act(() => setStateForTests({ workers: [mac, studio], routing: { fallback: "next_ready" } }));
+    vi.spyOn(api, "removeWorker").mockResolvedValue(undefined as never);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<WorkersCard />);
+    const row = screen.getByText("Studio PC").closest("li")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(screen.getByRole("form", { name: "Edit Studio PC" })).getByLabelText("Name"), { target: { value: "x" } });
+    fireEvent.click(within(row).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(screen.queryByText("Studio PC")).toBeNull());
+    expect(screen.queryByText(/Removed elsewhere/)).toBeNull();
+    expect(screen.queryByRole("form", { name: "Edit Studio PC" })).toBeNull();
+  });
+
+  it("a ghost row (removed elsewhere, form open) has its actions disabled", async () => {
+    const mac = wk({});
+    const studio = wk({ id: "wk_studio", name: "Studio PC", builtin: false, is_default: false, url: "http://192.168.1.50:9001" });
+    act(() => setStateForTests({ workers: [mac, studio], routing: { fallback: "next_ready" } }));
+    render(<WorkersCard />);
+    const row = screen.getByText("Studio PC").closest("li")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    act(() => setStateForTests({ workers: [mac] }));
+    const ghost = screen.getByText("Studio PC").closest("li")!;
+    for (const name of ["Test", "Edit", "Remove"]) expect(within(ghost).getAllByRole("button", { name })[0]).toBeDisabled();
+  });
+});
+
+describe("#69 review S7: WorkerForm", () => {
+  it("switching an OpenAI-compatible worker to native sends no model", async () => {
+    const mac = wk({});
+    const oa = wk({ id: "wk_oa", name: "OA box", kind: "openai_compatible", builtin: false, is_default: false, url: "http://10.0.0.5:9000/v1", model: "large-v3-turbo" });
+    act(() => setStateForTests({ workers: [mac, oa], routing: { fallback: "next_ready" } }));
+    const upd = vi.spyOn(api, "updateWorker").mockImplementation(async (_id, b) => ({ ...oa, ...b }) as WorkerInfo);
+    vi.spyOn(api, "workers").mockResolvedValue({ workers: [mac, oa], routing: { fallback: "next_ready" } });
+    vi.spyOn(api, "workerModels").mockResolvedValue({ models: [] } as never);
+    render(<WorkersCard />);
+    fireEvent.click(within(screen.getByText("OA box").closest("li")!).getByRole("button", { name: "Edit" }));
+    const form = screen.getByRole("form", { name: "Edit OA box" });
+    fireEvent.click(within(form).getByRole("button", { name: "Native worker" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(upd).toHaveBeenCalledWith("wk_oa", { kind: "native" }));
   });
 });

@@ -500,20 +500,27 @@ def build_router() -> APIRouter:
     @r.get("/events")
     async def events(request: Request):
         svc = _svc(request)
-        q = svc.broker.subscribe()
 
         async def stream():
+            q = None
             try:
+                q = svc.broker.subscribe()      # inside the try: a response that never starts leaks nothing
+                svc.changes.attach_loop()
+                hello = svc.changes.hello()     # after subscribe: a change between the two arrives as an event too
                 yield "retry: 3000\n\n"
+                yield f"event: hello\ndata: {json.dumps(hello)}\n\n"
                 yield f"event: health\ndata: {json.dumps(svc.health.snapshot(), ensure_ascii=False)}\n\n"
                 while True:
                     try:
                         msg = await asyncio.wait_for(q.get(), SSE_KEEPALIVE_SEC)
+                        if msg is None:          # close_all(): the access password changed, or the app is stopping
+                            return
                         yield msg
                     except asyncio.TimeoutError:
                         yield ": keepalive\n\n"
             finally:
-                svc.broker.unsubscribe(q)
+                if q is not None:
+                    svc.broker.unsubscribe(q)
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

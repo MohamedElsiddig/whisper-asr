@@ -1,4 +1,6 @@
 /** MI · S3 (#64n–p): the Unload when idle block, the Settings pointer and the WorkerForm panel. */
+import { CHANGE_DEBOUNCE_MS } from "../api/changes";
+import { emitChange } from "./changeFeed";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
@@ -138,7 +140,7 @@ describe("IdleBlock · legacy mode", () => {
 });
 
 describe("IdleBlock · countdown", () => {
-  it("counts down locally and re-reads every 15 s while visible", async () => {
+  it("counts down locally; re-reads on a workers/models change event (#69), not on a timer", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
     vi.setSystemTime(new Date("2026-10-31T10:00:00Z"));
     // First read: 239 s left. Later reads fail (the worker went away), so only the local countdown moves.
@@ -147,8 +149,11 @@ describe("IdleBlock · countdown", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(screen.getByText("loaded now · unloads in about 4 min")).toBeInTheDocument();
     await act(async () => { await vi.advanceTimersByTimeAsync(IDLE_POLL_MS * 8); }); // 120 s
-    expect(get.mock.calls.length).toBeGreaterThanOrEqual(9);
+    expect(get).toHaveBeenCalledTimes(1); // no timer poll
     expect(screen.getByText("loaded now · unloads in about 2 min")).toBeInTheDocument();
+    emitChange("models");
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHANGE_DEBOUNCE_MS); });
+    expect(get).toHaveBeenCalledTimes(2);
     await act(async () => { await vi.advanceTimersByTimeAsync(IDLE_POLL_MS * 8); }); // 240 s
     expect(screen.getByText("loaded now · unloading now")).toBeInTheDocument();
   });
@@ -264,7 +269,7 @@ describe("IdleBlock · review fixes (W1–W3, S1–S4)", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("S4: a poll answer arriving during a PUT does not flip the select", async () => {
+  it("S4: an event during a PUT waits for it (W1) and does not flip the select", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
     // the poll during the save still answers the old 5 min
     const get = vi.spyOn(api.workers.idle, "get").mockResolvedValue(W());
@@ -274,10 +279,15 @@ describe("IdleBlock · review fixes (W1–W3, S1–S4)", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const wh = sel("Unload Whisper after");
     fireEvent.change(wh, { target: { value: "60" } });
-    await act(async () => { await vi.advanceTimersByTimeAsync(IDLE_POLL_MS); });
-    expect(get).toHaveBeenCalledTimes(2);
+    emitChange("workers"); // #69: a change event arrives during the PUT: it waits (W1), nothing is read yet
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHANGE_DEBOUNCE_MS * 3); });
+    expect(get).toHaveBeenCalledTimes(1);
     expect(wh.value).toBe("60");
+    get.mockResolvedValue(W({}, { whisper: K({ minutes: 60 }) }));
     await act(async () => { d.resolve(W({}, { whisper: K({ minutes: 60 }) })); await vi.advanceTimersByTimeAsync(0); });
+    // …and is read once the save settles, with no second event.
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHANGE_DEBOUNCE_MS); });
+    expect(get).toHaveBeenCalledTimes(2);
     expect(wh.value).toBe("60");
   });
 

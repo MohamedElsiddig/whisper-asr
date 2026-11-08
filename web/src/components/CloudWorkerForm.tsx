@@ -11,6 +11,8 @@ import type { CloudCatalogueModel, CloudProviderId, WorkerInfo, WorkerInput, Wor
 import { cloudTestText, deprecatedText, fmtUsdHour, KEY_HINT, KEY_PLACEHOLDER, PROVIDER_LABEL, providerOf, useCloudCatalogue } from "../lib/cloud";
 import { SaveButton } from "./Buttons";
 import { PrivacyNote } from "./Cloud";
+import { ChangedElsewhere } from "./ChangedElsewhere";
+import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -31,7 +33,10 @@ export function modelChips(m: CloudCatalogueModel): Chip[] {
   return out;
 }
 
-export function CloudWorkerForm({ initial, onDone, onCancel, cancelLabel = "Back" }: { initial?: WorkerInfo; onDone: (w?: WorkerInfo) => void; onCancel?: () => void; cancelLabel?: string }) {
+/** #69a: the Edit form's fields, named in the "Changed elsewhere" note. */
+const CW_FIELDS = { name: "Name", model: "Model", token_hint: "API key" } as const;
+
+export function CloudWorkerForm({ initial, onDone, onCancel, cancelLabel = "Back", removed = false }: { initial?: WorkerInfo; onDone: (w?: WorkerInfo) => void; onCancel?: () => void; cancelLabel?: string; removed?: boolean }) {
   const uid = useId();
   const editing = !!initial;
   const cat = useCloudCatalogue();
@@ -65,6 +70,32 @@ export function CloudWorkerForm({ initial, onDone, onCancel, cancelLabel = "Back
   }, [entry, initial]);
   const L = PROVIDER_LABEL[prov];
   const savedOn = prov === "openai" && useSaved && !!saved;
+  const [note, setNote] = useState<string | null>(null);
+  /** What you changed, against the row the form started from. */
+  const editedOf = (b: WorkerInfo) => {
+    const out: string[] = [];
+    if (name !== b.name) out.push("name");
+    if (model !== (b.model ?? "")) out.push("model");
+    if (token.trim() || savedOn) out.push("token_hint");
+    return out;
+  };
+  // #69a: a clean Edit form follows the live row; a dirty one keeps your edits and names what changed elsewhere.
+  const rd = useRemoteDraft(editing ? (removed ? null : initial ?? null) : null, (b) => !!b && editedOf(b).length > 0, {
+    fields: CW_FIELDS,
+    edited: (b: WorkerInfo) => editedOf(b),
+    removable: editing,
+  });
+  const base = editing ? rd.base ?? initial ?? null : null;
+  useEffect(() => {
+    if (!editing || !rd.base) return;
+    setName(rd.base.name);
+    setModel(rd.base.model ?? "");
+    if (rd.reloaded) {
+      setToken("");
+      setUseSaved(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rd.base]);
 
   // Adding: the first catalogue model is the pick until the owner chooses one (also after switching the service).
   // Editing keeps the row's own model (review W5).
@@ -113,12 +144,16 @@ export function CloudWorkerForm({ initial, onDone, onCancel, cancelLabel = "Back
     setErr(null);
     if (!model) return setErr("Pick a model.");
     if (!editing && !token.trim() && !savedOn) return setErr(`Paste your ${L} API key.`);
+    if (removed) return;
     setSaving(true);
     try {
       const b = body();
+      // An edit sends only what you changed: a field changed elsewhere that you didn't touch survives Save.
+      const mine = new Set(base ? editedOf(base) : ["name", "model"]);
       const w = editing && initial
-        ? await api.updateWorker(initial.id, { name: b.name, model: b.model, ...(b.token ? { token: b.token } : {}), ...(b.key_from_provider ? { key_from_provider: b.key_from_provider } : {}) })
+        ? await api.updateWorker(initial.id, { ...(mine.has("name") ? { name: b.name } : {}), ...(mine.has("model") ? { model: b.model } : {}), ...(b.token ? { token: b.token } : {}), ...(b.key_from_provider ? { key_from_provider: b.key_from_provider } : {}) })
         : await api.addWorker(b);
+      if (editing) rd.adopt(w);
       setToken(""); // the key is sent once and never kept in the page
       setWorkers((list) => (list.some((x) => x.id === w.id) ? list.map((x) => (x.id === w.id ? w : x)) : [...list, w]));
       loadWorkers(true);
@@ -131,10 +166,25 @@ export function CloudWorkerForm({ initial, onDone, onCancel, cancelLabel = "Back
   }
 
   const res = test ? cloudTestText(test, prov) : null;
-  const dirty = editing && initial ? name !== initial.name || model !== initial.model || !!token.trim() || savedOn : true;
+  const dirty = editing && base ? editedOf(base).length > 0 : true;
 
   return (
     <form className="wform cl-form" onSubmit={save} aria-label={editing ? `Edit ${initial?.name}` : "Add a cloud service"} noValidate>
+      <ChangedElsewhere
+        show={editing && (rd.removed || rd.changed.length > 0)}
+          changed={rd.changed}
+          overlap={rd.overlap}
+          removed={rd.removed}
+          onReload={() => {
+            rd.reload();
+            setErr(null);
+            setNote(RELOADED_TEXT);
+          }}
+          onClose={() => (onCancel ?? onDone)()}
+          what="this worker"
+          noun="fields"
+          thing="worker"
+        />
       <div className="fl">
         <span id={`${uid}-svc`}>Service</span>
         <div className="seg" role="group" aria-labelledby={`${uid}-svc`}>
@@ -233,10 +283,11 @@ export function CloudWorkerForm({ initial, onDone, onCancel, cancelLabel = "Back
       </div>
       <div className="facts">
         {err && <span className="tres bad" role="alert">{err}</span>}
+        {note && !err && <span className="smsg ok" role="status">{note}</span>}
         <span className="sp" />
         <button type="button" className="btn sm" onClick={() => (onCancel ?? onDone)()}>{cancelLabel}</button>
         {editing ? (
-          <SaveButton type="submit" dirty={dirty} busy={saving} cleanLabel="✓ Saved" />
+          rd.removed ? <button type="button" className="btn sm" disabled>Save</button> : <SaveButton type="submit" dirty={dirty} busy={saving} cleanLabel="✓ Saved" />
         ) : (
           <button type="submit" className="btn sm primary" disabled={saving}>
             {saving && <span className="spin" aria-hidden="true" />}Add {L}

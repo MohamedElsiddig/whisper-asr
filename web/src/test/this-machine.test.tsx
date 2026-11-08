@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { emitChange } from "./changeFeed";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
@@ -179,5 +180,18 @@ describe("This machine card (27a)", () => {
     act(() => setStateForTests({ host: null, hostStatus: "absent" }));
     const { container } = render(<ThisMachineCard />);
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("#69 live updates", () => {
+  it("no 15 s host poll; a workers/models change re-reads the host and shows it", async () => {
+    const get = vi.spyOn(api, "host").mockResolvedValue(host());
+    act(() => setStateForTests({ host: host(), hostStatus: "ok", workers: [mac] }));
+    render(<ThisMachineCard />);
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    get.mockResolvedValue(host({ chip: "Apple M6 Ultra" }));
+    emitChange("models");
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/Apple M6 Ultra/)).toBeInTheDocument();
   });
 });

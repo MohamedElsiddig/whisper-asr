@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { emitChange } from "./changeFeed";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1883,5 +1884,17 @@ describe("#47e: the phone rules (the pixels are the browser pass)", () => {
   it("the Custom… panel is full width with 36 px buttons, never a modal", () => {
     expect(css).toContain(".p47ctx { flex-basis: 100%;");
     expect(phone).toContain(".p47ctx-acts .btn { height: 36px; flex: 1 1 auto; }");
+  });
+});
+
+describe("#69 live updates: the Text model residency", () => {
+  it("a textmodel change (evicted for a transcription, elsewhere) re-reads the card: Loaded → not loaded", async () => {
+    let loaded: string | null = "text-qwen2.5-3b-q4";
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(builtinRaw({ loaded }))) });
+    render(<TextModelCard />);
+    await screen.findByText("Loaded", { selector: ".tmst" });
+    loaded = null;
+    emitChange("textmodel");
+    expect(await screen.findByText("Downloaded · not loaded", { selector: ".tmst" })).toBeInTheDocument();
   });
 });

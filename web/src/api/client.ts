@@ -93,8 +93,32 @@ async function errorMessage(res: Response): Promise<string> {
   return (await readError(res)).message;
 }
 
+/**
+ * #69: a random id per tab, sent as `X-Client-Id` on every `/api` request. The app echoes it as a `change`
+ * event's `origin`, so the tab that saved skips its own refetch. 1–64 of `[A-Za-z0-9._-]`.
+ */
+function newClientId(): string {
+  try {
+    const b = new Uint8Array(12);
+    crypto.getRandomValues(b);
+    return "c-" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return "c-" + Math.random().toString(36).slice(2, 14) + Date.now().toString(36);
+  }
+}
+export const CLIENT_ID = newClientId();
+export const CLIENT_ID_HEADER = "X-Client-Id";
+
+/** `init` with the tab's client id added to its headers (an object, a `Headers` or a pair list). */
+export function withClientId(init: RequestInit = {}): RequestInit {
+  const h = new Headers(init.headers ?? undefined);
+  if (!h.has("Accept")) h.set("Accept", "application/json");
+  h.set(CLIENT_ID_HEADER, CLIENT_ID);
+  return { ...init, headers: h };
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { headers: { Accept: "application/json" }, ...init });
+  const res = await fetch(path, withClientId(init));
   if (res.status === 401) {
     authListener?.(true);
     throw new AuthRequiredError(await errorMessage(res));
@@ -145,7 +169,7 @@ function parseLinkError(body: any) {
  * into copy — a 422 "too_long" is not a generic failure.
  */
 async function linkReq<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { headers: { Accept: "application/json" }, ...init });
+  const res = await fetch(path, withClientId(init));
   if (res.status === 401) {
     authListener?.(true);
     throw new AuthRequiredError(await errorMessage(res));
@@ -171,7 +195,7 @@ async function linkReq<T>(path: string, init?: RequestInit): Promise<T> {
  * `running_jobs`, so the row can say "2 jobs are running" instead of a bare error.
  */
 async function startHistoryClear(): Promise<HistoryClearStart> {
-  const res = await fetch("/api/history/clear", json("POST", { confirm: true }));
+  const res = await fetch("/api/history/clear", withClientId(json("POST", { confirm: true })));
   if (res.status === 401) {
     authListener?.(true);
     throw new AuthRequiredError(await errorMessage(res));
@@ -457,7 +481,7 @@ export const api = {
     req<{ removed: boolean; stopped: { id: string; name: string }[] }>(`/api/tts/models/${encodeURIComponent(id)}${force ? "?force=1" : ""}`, { method: "DELETE" }),
   /** POST /api/tts/sample → a WAV blob. The client never sends text: the server speaks its fixed sentence. */
   voiceSample: async (model: string, voice: string | null, signal?: AbortSignal): Promise<Blob> => {
-    const res = await fetch("/api/tts/sample", { ...json("POST", { model, ...(voice ? { voice } : {}) }), signal });
+    const res = await fetch("/api/tts/sample", withClientId({ ...json("POST", { model, ...(voice ? { voice } : {}) }), signal }));
     if (res.status === 401) {
       authListener?.(true);
       throw new AuthRequiredError(await errorMessage(res));
@@ -516,6 +540,7 @@ export function uploadJob(file: Blob, filename: string, o: UploadOpts): Promise<
     const x = new XMLHttpRequest();
     x.open("POST", "/api/jobs");
     x.setRequestHeader("Accept", "application/json");
+    x.setRequestHeader(CLIENT_ID_HEADER, CLIENT_ID);
     x.upload.onprogress = (e) => e.lengthComputable && o.onProgress?.(e.loaded, e.total);
     x.onload = () => {
       let body: any = null;

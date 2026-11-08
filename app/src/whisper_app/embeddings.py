@@ -31,6 +31,7 @@ import time
 import numpy as np
 
 from .db import Database
+from .events import current_origin
 from .ids import now_iso
 from .jobs import JobStore
 
@@ -177,6 +178,11 @@ class EmbeddingIndex:
         self._done = 0
         self._total = 0
         self._model_bytes_cache: int | None = None
+        self.change_fn = None                         # #69: (topic) -> the console's change feed
+
+    def _changed(self) -> None:
+        if self.change_fn is not None:
+            self.change_fn("search_index")
 
     # --- settings ---
     @property
@@ -351,8 +357,16 @@ class EmbeddingIndex:
         return [r["id"] for r in self.db.all(sql + " ORDER BY created_at", params)]
 
     async def _build(self, *, full: bool) -> None:
+        current_origin.set(None)                      # #69: started inside a request; the build's changes are nobody's
         self._cancel.clear()
         self.error = None
+        self._changed()                               # building (the rows' own writes keep it moving)
+        try:
+            await self._build_jobs(full=full)
+        finally:
+            self._changed()                           # ready, stopped or failed
+
+    async def _build_jobs(self, *, full: bool) -> None:
         try:
             await asyncio.to_thread(self._guarded, self._purge_orphans)
             ids = await asyncio.to_thread(self._guarded, self._todo, full)

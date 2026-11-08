@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import { loadHealth, loadWorkers, setRouting, setSettings, setWorkers, useStore } from "../api/store";
 import type { Routing, WorkerInfo, WorkerKind, WorkerTest } from "../api/types";
@@ -293,8 +293,26 @@ function CloudStatus({ w }: { w: WorkerInfo }) {
   );
 }
 
-function CloudRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
+interface RowProps {
+  w: WorkerInfo;
+  fresh?: boolean;
+  /** #69a: the worker is gone on the server; the row stays only while its Edit form is open. */
+  removed?: boolean;
+  onEditing?: (id: string, on: boolean) => void;
+}
+
+/** A row's Edit state, reported up so a worker removed elsewhere keeps its open form (#69a). */
+function useEditing(id: string, onEditing?: (id: string, on: boolean) => void) {
   const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    onEditing?.(id, editing);
+  }, [id, editing, onEditing]);
+  useEffect(() => () => onEditing?.(id, false), [id, onEditing]);
+  return [editing, setEditing] as const;
+}
+
+function CloudRow({ w, fresh, removed = false, onEditing }: RowProps) {
+  const [editing, setEditing] = useEditing(w.id, onEditing);
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState<"" | "test" | "remove" | "switch">("");
   const [err, setErr] = useState<string | null>(null);
@@ -346,7 +364,7 @@ function CloudRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
           <button
             type="button"
             className="btn sm"
-            disabled={busy === "test"}
+            disabled={removed || busy === "test"}
             onClick={() =>
               run("test", async () => {
                 setTest(cloudTestText(await api.testWorker(w.id), prov));
@@ -356,15 +374,17 @@ function CloudRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
           >
             {busy === "test" && <span className="spin" aria-hidden="true" />}Test
           </button>
-          <button type="button" className="btn sm ghost" aria-expanded={editing} onClick={() => setEditing((e) => !e)} style={editing ? { color: "var(--primary)" } : undefined}>Edit</button>
+          <button type="button" className="btn sm ghost" disabled={removed} aria-expanded={editing} onClick={() => setEditing((e) => !e)} style={editing ? { color: "var(--primary)" } : undefined}>Edit</button>
           <button
             type="button"
             className="btn sm ghost danger"
-            disabled={busy === "remove"}
+            disabled={removed || busy === "remove"}
             onClick={() => {
               if (!confirm(on ? `Remove ${w.name}? New transcriptions go to ${localDefaultName} again.` : `Remove ${w.name}?`)) return;
               run("remove", async () => {
                 await api.removeWorker(w.id);
+                setEditing(false); // W4: removed here, not elsewhere — the form just closes (and no ghost row)
+                onEditing?.(w.id, false);
                 setWorkers((l) => l.filter((x) => x.id !== w.id));
                 if (on) setSettings(await api.settings());
               });
@@ -382,7 +402,7 @@ function CloudRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
           aria-checked={on}
           className={`lswitch${on ? " on" : ""}`}
           // A keyless / rejected row can't be turned on; one that is on can always be turned off.
-          disabled={busy === "switch" || (!on && !usable)}
+          disabled={removed || busy === "switch" || (!on && !usable)}
           aria-describedby={`${uid}-sws`}
           title={!on && !usable ? "Needs a working key first" : undefined}
           onClick={toggle}
@@ -399,7 +419,7 @@ function CloudRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
       {err && <div className="perr" role="alert">{err}</div>}
       {editing && (
         <div className="padd" style={{ paddingTop: 0 }}>
-          <CloudWorkerForm initial={w} cancelLabel="Cancel" onDone={() => setEditing(false)} />
+          <CloudWorkerForm initial={w} cancelLabel="Cancel" removed={removed} onDone={() => setEditing(false)} />
         </div>
       )}
     </li>
@@ -418,8 +438,8 @@ function CloudUses({ w, linux }: { w: WorkerInfo; linux: boolean }) {
   );
 }
 
-function WorkerRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
-  const [editing, setEditing] = useState(false);
+function WorkerRow({ w, fresh, removed = false, onEditing }: RowProps) {
+  const [editing, setEditing] = useEditing(w.id, onEditing);
   const [test, setTest] = useState<WorkerTest | null>(null);
   const [busy, setBusy] = useState<"" | "test" | "default" | "remove" | "dash">("");
   const [err, setErr] = useState<string | null>(null);
@@ -501,7 +521,7 @@ function WorkerRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
             type="radio"
             name="defwk"
             checked={w.is_default}
-            disabled={busy === "default" || !w.enabled}
+            disabled={removed || busy === "default" || !w.enabled}
             onChange={() =>
               run("default", async () => {
                 await api.updateWorker(w.id, { is_default: true });
@@ -513,14 +533,14 @@ function WorkerRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
           <span>Default</span>
         </label>
         <div className="pacts">
-          <button type="button" className="btn sm" disabled={busy === "test"} onClick={() => run("test", async () => setTest(await api.testWorker(w.id)))}>
+          <button type="button" className="btn sm" disabled={removed || busy === "test"} onClick={() => run("test", async () => setTest(await api.testWorker(w.id)))}>
             {busy === "test" && <span className="spin" aria-hidden="true" />}Test
           </button>
           <button
             type="button"
             className="btn sm"
             aria-label={`Open worker dashboard for ${w.name}`}
-            disabled={!dash.ok || busy === "dash"}
+            disabled={removed || !dash.ok || busy === "dash"}
             aria-disabled={!dash.ok || undefined}
             aria-describedby={!dash.ok ? `${uid}-why` : undefined}
             title={dash.ok ? undefined : dash.why}
@@ -529,17 +549,19 @@ function WorkerRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
             {busy === "dash" && <span className="spin" aria-hidden="true" />}
             <span aria-hidden="true">Dashboard</span>
           </button>
-          <button type="button" className="btn sm ghost" aria-expanded={editing} onClick={() => setEditing((e) => !e)} style={editing ? { color: "var(--primary)" } : undefined}>Edit</button>
+          <button type="button" className="btn sm ghost" disabled={removed} aria-expanded={editing} onClick={() => setEditing((e) => !e)} style={editing ? { color: "var(--primary)" } : undefined}>Edit</button>
           {!w.builtin && (
             <button
               type="button"
               className="btn sm ghost danger"
-              disabled={busy === "remove" || w.is_default}
+              disabled={removed || busy === "remove" || w.is_default}
               title={w.is_default ? "Make another worker the default first" : undefined}
               onClick={() => {
                 if (!confirm(`Remove ${w.name}?`)) return;
                 run("remove", async () => {
                   await api.removeWorker(w.id);
+                  setEditing(false); // W4: removed here, not elsewhere — the form just closes (and no ghost row)
+                onEditing?.(w.id, false);
                   setWorkers((l) => l.filter((x) => x.id !== w.id));
                 });
               }}
@@ -563,7 +585,7 @@ function WorkerRow({ w, fresh }: { w: WorkerInfo; fresh?: boolean }) {
       {showModel && <ModelBanner inline worker={w} />}
       {editing && (
         <div className="padd" style={{ paddingTop: 0 }}>
-          <WorkerForm initial={w} existing onDone={() => setEditing(false)} />
+          <WorkerForm initial={w} existing removed={removed} onDone={() => setEditing(false)} />
         </div>
       )}
     </li>
@@ -583,6 +605,21 @@ export function WorkersCard() {
   const cloudDef = jobDefaultCloud(shown, useStore((s) => s.settings?.job_default_worker ?? null));
   const [adding, setAdding] = useState(false);
   const [fresh, setFresh] = useState<string | null>(null);
+  // #69a: a worker removed elsewhere while its Edit form is open keeps its row (same key, so the form and your edits
+  // stay) until the form is closed; the form says "Removed elsewhere" and turns Save off.
+  const [editingIds, setEditingIds] = useState<ReadonlySet<string>>(new Set());
+  const lastSeen = useRef<Record<string, WorkerInfo>>({});
+  for (const w of shown) lastSeen.current[w.id] = w;
+  const onEditing = useCallback((id: string, on: boolean) => {
+    setEditingIds((cur) => {
+      if (cur.has(id) === on) return cur;
+      const next = new Set(cur);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const ghosts = [...editingIds].filter((id) => !shown.some((w) => w.id === id) && lastSeen.current[id]).map((id) => lastSeen.current[id]);
   const [rErr, setRErr] = useState<string | null>(null);
   // 50d: a worker added by the wizard is proposed, never made default; its row is highlighted briefly.
   useEffect(() => {
@@ -619,7 +656,14 @@ export function WorkersCard() {
         </div>
       ) : (
         <ul className="prov wlist">
-          {shown.map((w) => (isCloud(w) ? <CloudRow key={w.id} w={w} fresh={fresh === w.id} /> : <WorkerRow key={w.id} w={w} fresh={fresh === w.id} />))}
+          {/* One array, so a row that turns into a ghost keeps its key, its state and its open form. */}
+          {[...shown.map((w) => ({ w, removed: false })), ...ghosts.map((w) => ({ w, removed: true }))].map(({ w, removed }) =>
+            isCloud(w) ? (
+              <CloudRow key={w.id} w={w} fresh={fresh === w.id} removed={removed} onEditing={onEditing} />
+            ) : (
+              <WorkerRow key={w.id} w={w} fresh={fresh === w.id} removed={removed} onEditing={onEditing} />
+            ),
+          )}
           <li className="padd">
             <AddButton id="w50-add-worker" aria-expanded={adding} onClick={() => setAdding((a) => !a)}>Add worker</AddButton>
             {adding && <WorkerSetup onClose={closeSetup} />}

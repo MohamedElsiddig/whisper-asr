@@ -7,9 +7,10 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 log = logging.getLogger(__name__)
 
@@ -345,9 +346,22 @@ JOB_COUNTS_SQL = f"""UPDATE jobs SET
     THEN 'no_speech' END"""
 
 
+# #69: the table a write statement changes (None for anything else: SELECT, DDL, PRAGMA).
+_WRITE_TABLE = re.compile(r"^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)"
+                          r"\s+[\"`\[]?(\w+)", re.I)
+
+
+def write_table(sql: str) -> str | None:
+    m = _WRITE_TABLE.match(sql)
+    return m.group(1).lower() if m else None
+
+
 class Database:
     def __init__(self, path: str):
         self.path = path
+        # #69 live screen updates: `on_write(table, key)` runs after a write COMMITS (never on a rollback, and
+        # never raises into the writer). `key` is the settings key for set_setting, else None.
+        self.on_write: Callable[[str, str | None], None] | None = None
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self._lock = threading.RLock()
         self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
@@ -409,9 +423,23 @@ class Database:
         with self._lock:
             yield
 
+    def _notify(self, tables, key: str | None = None) -> None:
+        hook = self.on_write
+        if hook is None:
+            return
+        for table in tables:
+            try:
+                hook(table, key)
+            except Exception:                              # noqa: BLE001 - a feed problem never fails a write
+                log.exception("change feed hook failed for %s", table)
+
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self._lock:
-            return self.conn.execute(sql, tuple(params))
+            cur = self.conn.execute(sql, tuple(params))      # autocommit: the statement is committed here
+        table = write_table(sql)
+        if table and cur.rowcount != 0:
+            self._notify((table,))
+        return cur
 
     def one(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Row | None:
         with self._lock:
@@ -422,15 +450,23 @@ class Database:
             return self.conn.execute(sql, tuple(params)).fetchall()
 
     def transaction(self, statements: list[tuple[str, Iterable[Any]]]) -> None:
+        touched: set[str] = set()
         with self._lock:
             self.conn.execute("BEGIN")
             try:
-                for sql, params in statements:
-                    self.conn.execute(sql, tuple(params))
+                self._run(statements, touched)
                 self.conn.execute("COMMIT")
             except BaseException:
                 self.conn.execute("ROLLBACK")
                 raise
+        self._notify(sorted(touched))
+
+    def _run(self, statements, touched: set[str]) -> None:
+        for sql, params in statements:
+            cur = self.conn.execute(sql, tuple(params))
+            table = write_table(sql)
+            if table and cur.rowcount != 0:
+                touched.add(table)
 
     def transaction_if(self, guard: str, guard_params: Iterable[Any],
                        statements: list[tuple[str, Iterable[Any]]]) -> bool:
@@ -439,29 +475,37 @@ class Database:
         The guard is the write's own precondition (e.g. `UPDATE segments … WHERE … AND text=?`), checked inside
         the same transaction as the rest: two callers cannot both pass a check they read before the other wrote.
         Returns False (and commits nothing) when the guard matched no row."""
+        touched: set[str] = set()
         with self._lock:
             self.conn.execute("BEGIN")
             try:
-                if self.conn.execute(guard, tuple(guard_params)).rowcount == 0:
+                cur = self.conn.execute(guard, tuple(guard_params))
+                if cur.rowcount == 0:
                     self.conn.execute("ROLLBACK")
                     return False
-                for sql, params in statements:
-                    self.conn.execute(sql, tuple(params))
+                table = write_table(guard)
+                if table:
+                    touched.add(table)
+                self._run(statements, touched)
                 self.conn.execute("COMMIT")
-                return True
             except BaseException:
                 self.conn.execute("ROLLBACK")
                 raise
+        self._notify(sorted(touched))
+        return True
 
     def executemany(self, sql: str, rows: list[tuple]) -> None:
         with self._lock:
             self.conn.execute("BEGIN")
             try:
-                self.conn.executemany(sql, rows)
+                cur = self.conn.executemany(sql, rows)
                 self.conn.execute("COMMIT")
             except BaseException:
                 self.conn.execute("ROLLBACK")
                 raise
+        table = write_table(sql)
+        if table and cur.rowcount != 0:
+            self._notify((table,))
 
     # --- settings (JSON values) ---
     def get_setting(self, key: str, default: Any = None) -> Any:
@@ -472,5 +516,12 @@ class Database:
         return self.one("SELECT 1 FROM settings WHERE key=?", (key,)) is not None
 
     def set_setting(self, key: str, value: Any) -> None:
-        self.execute("INSERT INTO settings(key, value) VALUES(?, ?) "
-                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+        """Store a value. Writing what is already stored changes nothing and tells nobody (#69)."""
+        text = json.dumps(value)
+        with self._lock:
+            old = self.conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            if old is not None and old["value"] == text:
+                return
+            self.conn.execute("INSERT INTO settings(key, value) VALUES(?, ?) "
+                              "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, text))
+        self._notify(("settings",), key)

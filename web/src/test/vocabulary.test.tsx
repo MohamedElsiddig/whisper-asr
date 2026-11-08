@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { emitChange } from "./changeFeed";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -514,5 +515,54 @@ describe("Dictionary tab (change 33, split out by change 51)", () => {
     const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
     expect(css).toMatch(/\.sttabs \[role=tab\]\[aria-selected=true\] \.stcnt \{ color: var\(--on-primary\); \}/);
     expect(css).not.toContain("color-mix(in srgb, var(--on-primary) 80%");
+  });
+});
+
+describe("#69 live updates", () => {
+  it("a vocabulary change re-reads the list (no Loading flash) and the Dictionary tab count follows from another tab", async () => {
+    let terms = [A, B];
+    stub({ "GET /api/vocabulary": () => list(terms)() });
+    window.history.replaceState(null, "", "#/system");
+    render(<SystemPage />);
+    // The Dictionary panel is hidden (Machines & models is open) — its count still follows.
+    expect(await screen.findByRole("tab", { name: "Dictionary, 2" })).toHaveAttribute("aria-selected", "false");
+    terms = [A, B, C];
+    emitChange("vocabulary");
+    expect(await screen.findByRole("tab", { name: "Dictionary, 3" })).toBeInTheDocument();
+  });
+
+  it("a term added elsewhere shows in the open card", async () => {
+    let terms = [A];
+    stub({ "GET /api/vocabulary": () => list(terms)() });
+    render(<VocabularyCard />);
+    await screen.findByText("Nawaf Al-Harbi");
+    terms = [A, C];
+    emitChange("vocabulary");
+    expect(await screen.findByText("Hala")).toBeInTheDocument();
+    expect(screen.queryByText(/Loading/)).toBeNull();
+  });
+});
+
+describe("#69 review W1", () => {
+  it("an event during an add is read once the add settles (no second event)", async () => {
+    let terms: VocabularyTerm[] = [];
+    let release!: () => void;
+    const f = stub({
+      "GET /api/vocabulary": () => list(terms)(),
+      "POST /api/vocabulary": () => new Promise<Response>((r) => (release = () => r(json(term("new", "Qimam Platform"), 201)))),
+    });
+    render(<VocabularyCard />);
+    await screen.findByText("No terms yet");
+    fireEvent.change(screen.getByLabelText("New term"), { target: { value: "Qimam Platform" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const gets = () => f.mock.calls.filter(([u, i]) => String(u) === "/api/vocabulary" && !(i as RequestInit)?.method).length;
+    const n = gets();
+    terms = [term("new", "Qimam Platform"), C]; // another tab added Hala meanwhile
+    emitChange("vocabulary");
+    await new Promise((r) => setTimeout(r, 700));
+    expect(gets()).toBe(n);
+    release();
+    expect(await screen.findByText("Hala")).toBeInTheDocument();
+    expect(gets()).toBe(n + 1);
   });
 });

@@ -669,6 +669,7 @@ class WyomingManager:
         self._slots: dict[str, _Slot] = {}
         self._lock = asyncio.Lock()
         self._stopped = False
+        self.change_fn: Callable[[str], None] | None = None     # #69: (topic) -> the console's change feed
 
     # --- lifecycle ---
     async def start(self) -> None:
@@ -708,8 +709,10 @@ class WyomingManager:
                     await self._stop_slot(slot)
                 return
             slot = self._slots.setdefault(lid, _Slot())
+            slot.ring.on_change = self._changed             # #69: Recent requests and counters, memory only
             await self._stop_slot(slot)
             await self._start_slot(slot, row)
+            self._changed()                              # #69: listening, off or an error (a bind that failed)
 
     async def worker_models(self, worker_id: str, listed, default_worker_id: str | None) -> list[str]:
         """#68: a probe of `worker_id` listed its models. When the dialect Turbo is listed there (downloaded or not: 68b4 A),
@@ -727,6 +730,11 @@ class WyomingManager:
             slot = self._slots.pop(lid, None)
             if slot is not None:
                 await self._stop_slot(slot)
+                self._changed()
+
+    def _changed(self) -> None:
+        if self.change_fn is not None:
+            self.change_fn("wyoming")
 
     async def _stop_slot(self, slot: _Slot) -> None:
         srv = slot.server

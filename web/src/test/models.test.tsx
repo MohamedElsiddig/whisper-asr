@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { emitChange } from "./changeFeed";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
@@ -631,5 +632,19 @@ describe("26 Oct: Unload and Remove from disk on the model rows", () => {
     expect(screen.queryByRole("button", { name: /^Unload / })).toBeNull();
     expect(screen.queryByRole("button", { name: /Remove .* from disk/ })).toBeNull();
     expect(screen.getByText("Managed by LM Studio — remove it there.")).toBeInTheDocument();
+  });
+});
+
+describe("#69 live updates: Models", () => {
+  it("a models change (downloaded on another device) re-reads health + workers and the row turns installed", async () => {
+    act(() => setStateForTests({ host: hostInfo({ platform: "darwin", os: "macOS", gpu: null }), workers: [wk()], health: health(), settings: settings() }));
+    const h = vi.spyOn(api, "health").mockResolvedValue(health({ models: models({ installed: true }) }));
+    const w = vi.spyOn(api, "workers").mockResolvedValue({ workers: [wk()], routing: { fallback: "next_ready" } });
+    render(<ModelsSection />);
+    expect(within(screen.getByRole("group", { name: "Final transcripts:" })).getByRole("radio", { name: "Large-v3" })).toBeDisabled();
+    emitChange("models");
+    await waitFor(() => expect(within(screen.getByRole("group", { name: "Final transcripts:" })).getByRole("radio", { name: "Large-v3" })).not.toBeDisabled());
+    expect(h).toHaveBeenCalled();
+    expect(w).toHaveBeenCalled();
   });
 });

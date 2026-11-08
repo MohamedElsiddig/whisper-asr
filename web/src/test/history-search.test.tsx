@@ -1,4 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { CHANGE_DEBOUNCE_MS } from "../api/changes";
+import { emitChange } from "./changeFeed";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -840,7 +842,7 @@ describe("The Local index strip, drawer and callout (change 41c/41d)", () => {
     }
   });
 
-  it("with a ready index the poll is slow (15 s), so a build started elsewhere is still noticed", async () => {
+  it("#69: with a ready index there is no timer poll; a build started elsewhere arrives as a search_index change", async () => {
     vi.useFakeTimers();
     try {
       const fetchMock = stub(() => json(indexStatus()));
@@ -859,7 +861,12 @@ describe("The Local index strip, drawer and callout (change 41c/41d)", () => {
       });
       expect(statusCalls()).toBe(1);
       await act(async () => {
-        vi.advanceTimersByTime(INDEX_SLOW_POLL_MS - INDEX_POLL_MS);
+        vi.advanceTimersByTime(INDEX_SLOW_POLL_MS * 4);
+      });
+      expect(statusCalls()).toBe(1);
+      emitChange("search_index");
+      await act(async () => {
+        vi.advanceTimersByTime(CHANGE_DEBOUNCE_MS);
       });
       expect(statusCalls()).toBe(2);
       unmount();

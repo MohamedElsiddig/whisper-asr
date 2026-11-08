@@ -15,6 +15,7 @@ from . import (__version__, api, cleanup, dictate_api, edits, gpu_share_api, hos
                workers_api, wyoming_api)
 from .auth import AccessAuthMiddleware, is_loopback
 from .config import Settings
+from .events import ClientIdMiddleware
 from .mcp_tools import LocalBackend, build_mcp
 from .providers import ProviderClients
 from .services import Services
@@ -107,6 +108,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     # Optional access password (raw ASGI so SSE and audio streaming are never buffered).
     app.add_middleware(AccessAuthMiddleware, guard=services.auth,
                        trust_loopback=settings.auth_trust_loopback, api_key=settings.api_key)
+    app.add_middleware(ClientIdMiddleware)      # #69: X-Client-Id -> the origin of a change event
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):

@@ -11,6 +11,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProxyState, ProxyTest } from "../api/types";
 import { LmProxyCard } from "../components/LmProxy";
+import { CHANGE_DEBOUNCE_MS } from "../api/changes";
+import { emitChange, setTabHidden } from "./changeFeed";
 import { haUrl, proxyLocalOnly } from "../lib/lmproxy";
 
 const KEY = "lmp_Q7dK2xV9pLm4Rt8Nc1Wz5Hs0Jy3Ab6UeFgTi4Ro3f9a"; // [sample] lmp_ + 43
@@ -242,24 +244,27 @@ describe("the key is never persisted or leaked", () => {
 });
 
 describe("polling", () => {
-  it("every 10 s while active; paused while the browser tab is hidden; stops after unmount", async () => {
+  it("#69: reads on an lm_proxy change while active (no timer poll); a hidden tab waits; nothing after unmount", async () => {
     vi.useFakeTimers();
     mockApi({ "GET /api/lm-proxy": () => json(state()) });
     const { unmount } = render(<LmProxyCard active />);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(gets().length).toBe(1);
-    await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
-    expect(gets().length).toBe(1);
-    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(gets().length).toBe(1); // the 10 s poll is gone
+    emitChange("lm_proxy");
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHANGE_DEBOUNCE_MS); });
     expect(gets().length).toBe(2);
-    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    const restore = setTabHidden(true);
+    emitChange("lm_proxy");
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(gets().length).toBe(2);
-    hidden.mockRestore();
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    restore(); // visible again: the stale card reads once
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHANGE_DEBOUNCE_MS); });
     expect(gets().length).toBe(3);
     unmount();
-    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    emitChange("lm_proxy");
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(gets().length).toBe(3);
   });
 
@@ -274,7 +279,7 @@ describe("polling", () => {
     expect(gets().length).toBe(2);
   });
 
-  it("no poll while a write is in flight", async () => {
+  it("no read while a write is in flight; the event is read once it settles (W1)", async () => {
     vi.useFakeTimers();
     const d = deferred<Response>();
     mockApi({ "GET /api/lm-proxy": () => json(state()), "PATCH /api/lm-proxy": () => d.p });
@@ -282,11 +287,15 @@ describe("polling", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     fireEvent.click(screen.getByRole("checkbox", { name: "MCP servers" }));
     const n = gets().length;
+    emitChange("lm_proxy"); // #69: a change event while the write is in flight reads nothing
     await act(async () => { await vi.advanceTimersByTimeAsync(35_000); });
     expect(gets().length).toBe(n);
     await act(async () => { d.resolve(json(state({ allow_mcp: true }))); await vi.advanceTimersByTimeAsync(0); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    // W1: the event that arrived during the write is read once it settles — no second event needed.
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHANGE_DEBOUNCE_MS); });
     expect(gets().length).toBe(n + 1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(gets().length).toBe(n + 1); // and only once
   });
 
   it("a slow poll answer that lands after a toggle never undoes it", async () => {

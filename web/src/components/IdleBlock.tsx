@@ -1,9 +1,10 @@
 /**
  * MI · S3 (design #64n option A + #64o, approved 2026-10-30): "Unload when idle" — one select per kind of model
  * (Whisper · Text model · Voice model) for one worker. Saved on change (an inline "Saved"; on an error the select
- * rolls back and says why). The countdown runs locally from `unloads_in_s` and the timers are re-read every 15 s
- * while the page is visible. Used by the Worker card (System) and the Edit panel of a worker (WorkerForm).
+ * rolls back and says why). The countdown runs locally from `unloads_in_s`; the timers are re-read on a `workers` /
+ * `models` change event (#69) and when the page becomes visible. Used by the Worker card (System) and the Edit panel of a worker (WorkerForm).
  */
+import { DEFER, useChange } from "../api/changes";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { useStore } from "../api/store";
@@ -62,20 +63,20 @@ export function useWorkerIdle(id: string | null | undefined, poll: boolean, hold
     setSt({ data: null, readAt: 0, error: null, loading: !!id });
     void read();
     if (!poll || !id) return abort;
-    const t = setInterval(() => {
-      if (visible()) void read();
-    }, IDLE_POLL_MS);
     const onVis = () => {
       if (visible()) void read();
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
-      clearInterval(t);
       document.removeEventListener("visibilitychange", onVis);
       seq.current++;
       abort();
     };
   }, [id, poll, read]);
+  // #69: the 15 s re-read became events — a timer saved elsewhere (`workers`), or a model loaded / unloaded
+  // (`models`, which restarts the countdown). The countdown itself still runs locally between reads.
+  // W1: a save in flight holds the read (its answer would be dropped): DEFER until it settles.
+  useChange(["workers", "models"], () => (holdRef.current?.() ? DEFER : read()), { enabled: poll && !!id });
 
   /** A PUT answer is a fresh read too. */
   const apply = useCallback((d: WorkerIdle) => {

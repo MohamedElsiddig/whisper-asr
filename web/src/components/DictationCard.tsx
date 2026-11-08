@@ -12,6 +12,7 @@
  * top-right, never on the card's bottom edge), app rows in the shared `.kv` shape, and a `.hint`
  * footer as the last element.
  */
+import { useChange } from "../api/changes";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { useStore } from "../api/store";
@@ -419,6 +420,7 @@ export function DictationCard() {
 
   // #58f: the Clean up row names the app's text model — read it once, only when the row has something to say.
   const cleanupOn = !!info?.cleanup && info.cleanup.mode !== "off";
+  const [tmTick, setTmTick] = useState(0);
   useEffect(() => {
     if (!cleanupOn) return;
     let live = true;
@@ -429,7 +431,11 @@ export function DictationCard() {
     return () => {
       live = false;
     };
-  }, [cleanupOn]);
+  }, [cleanupOn, tmTick]);
+  // #69: a dictation action or a new dictate.json (another tab, the tray app, the terminal) and a text model change
+  // show without a reload.
+  useChange("dictate", load, { enabled: linux });
+  useChange("textmodel", () => setTmTick((n) => n + 1), { enabled: cleanupOn });
 
   const action = info?.action ?? null;
   // A click flips the card before the request is answered: `starting` is the kind being queued, `pending` the

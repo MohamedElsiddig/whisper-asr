@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DEFER, useChange } from "../api/changes";
 import { api, urls } from "../api/client";
 import type { VocabularyTerm } from "../api/types";
 import { Icon } from "./Icons";
@@ -112,29 +113,40 @@ export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
   const [added, setAdded] = useState<AddedSuggestions | null>(null);
   const menuRef = useRef<HTMLSpanElement>(null);
 
+  const loadSeq = useRef(0);
+  const busyNow = useRef(false);
+  busyNow.current = busy;
+  /** One read of the list. `quiet` (a #69 change event): no Loading state, the menu stays, a failure keeps the list. */
+  const read = useCallback(async (quiet: boolean) => {
+    const my = ++loadSeq.current;
+    if (!quiet) {
+      setStatus("loading");
+      setMenu(false);
+    }
+    try {
+      const raw = await api.vocabulary();
+      // A newer read, or a write of this card in flight (its answer is ahead of this snapshot).
+      if (my !== loadSeq.current || (quiet && busyNow.current)) return;
+      const v = normalizeVocabulary(raw);
+      setTerms(v.terms);
+      setBudget(v.budget);
+      setOn(v.on);
+      setChars(v.chars_used);
+      setOmitted(new Set(v.omitted));
+      setStatus("ready");
+    } catch {
+      if (my === loadSeq.current && !quiet) setStatus("error");
+    }
+  }, []);
   useEffect(() => {
-    let alive = true;
-    setStatus("loading");
-    setMenu(false);
-    api
-      .vocabulary()
-      .then((raw) => {
-        if (!alive) return;
-        const v = normalizeVocabulary(raw);
-        setTerms(v.terms);
-        setBudget(v.budget);
-        setOn(v.on);
-        setChars(v.chars_used);
-        setOmitted(new Set(v.omitted));
-        setStatus("ready");
-      })
-      .catch(() => {
-        if (alive) setStatus("error");
-      });
+    void read(false);
     return () => {
-      alive = false;
+      loadSeq.current++;
     };
-  }, [reload]);
+  }, [reload, read]);
+  // #69: a term added, edited or removed elsewhere (another tab, the API, MCP). The count chip on the Dictionary
+  // tab follows too, so this card reads even while its panel is hidden (a hidden browser tab still waits).
+  useChange("vocabulary", () => (busyNow.current ? DEFER : read(true)), { anyPanel: true, skipOwn: true });
 
   // The System page's count chip: every saved term (enabled or not); 0 hides it.
   useEffect(() => {

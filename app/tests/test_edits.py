@@ -127,10 +127,12 @@ async def test_edit_publishes_the_job_and_the_segments(h):
     try:
         assert (await edit(h, jid, 0, FIXED)).status_code == 200
         events = {}
-        for _ in range(2):
+        while not {"job", "segments"} <= events.keys():  # #69 `change` events (e.g. a vocabulary candidate) may interleave
             msg = await asyncio.wait_for(q.get(), 1.0)
             name, data = msg.split("\n", 1)
-            events[name.replace("event: ", "")] = json.loads(data.replace("data: ", "").strip())
+            name = name.replace("event: ", "")
+            if name != "change":
+                events[name] = json.loads(data.replace("data: ", "").strip())
         assert events["job"]["id"] == jid and events["job"]["segment_count"] == 2
         assert events["segments"]["job_id"] == jid
         assert events["segments"]["segments"][0]["text"] == FIXED

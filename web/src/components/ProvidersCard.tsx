@@ -6,6 +6,11 @@ import { relTime } from "../lib/format";
 import { initials, KIND_INFO, kindLabel, usable } from "../lib/providers";
 import { clearProviderModels, fetchProviderModels, ModelPicker } from "./ModelPicker";
 import { AddButton, SaveButton } from "./Buttons";
+import { ChangedElsewhere } from "./ChangedElsewhere";
+import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
+
+/** #69a: the provider editor's fields, named in the "Changed elsewhere" note. */
+const P_FIELDS = { label: "Label", base_url: "Base URL", key_hint: "API key" } as const;
 
 const BUILTIN: ProviderKind[] = ["anthropic", "openai", "opencode_zen", "opencode_go"];
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -65,6 +70,30 @@ function ProviderRow({ row }: { row: Row }) {
   const [ms, setMs] = useState<number | null>(null);
   const custom = p.kind === "openai_compatible";
   const tag = KIND_INFO[p.kind]?.tag;
+  const [note, setNote] = useState<string | null>(null);
+  /** What you changed in the editor, against the provider it started from. */
+  const editedOf = (b: Provider) => {
+    const out: string[] = [];
+    if (custom && label.trim() !== b.label) out.push("label");
+    if (custom && baseUrl.trim() !== (b.base_url ?? "")) out.push("base_url");
+    if (key.trim()) out.push("key_hint");
+    return out;
+  };
+  // #69a: the editor keeps your typing when the provider changes elsewhere, and names what moved. A saved built-in
+  // row that turns back into its unsaved placeholder (or a custom row's id gone) was removed elsewhere.
+  const rd = useRemoteDraft(virtual ? null : p, (b) => editing && !!b && editedOf(b).length > 0, {
+    fields: P_FIELDS,
+    edited: (b: Provider) => editedOf(b),
+    removable: true,
+  });
+  useEffect(() => {
+    const b = rd.base;
+    if (!b) return;
+    setLabel(b.label);
+    setBaseUrl(b.base_url ?? "");
+    if (rd.reloaded) setKey("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rd.base]);
 
   const replace = (n: Provider) => setProviders((list) => (list.some((x) => x.id === n.id) ? list.map((x) => (x.id === n.id ? n : x)) : [...list, n]));
 
@@ -112,12 +141,15 @@ function ProviderRow({ row }: { row: Row }) {
     if (custom && !/^https?:\/\/\S+$/.test(baseUrl.trim())) return setErr("Base URL must start with http:// or https://");
     const n = await run("save", async () => {
       const target = creating.current ? await creating.current : virtual ? undefined : p;
+      // Only what you changed (#69a): a label or URL changed elsewhere that you didn't touch survives Save.
+      const mine = new Set(rd.base ? editedOf(rd.base) : ["label", "base_url"]);
       return target
-        ? api.updateProvider(target.id, { ...(key.trim() ? { api_key: key.trim() } : {}), ...(custom ? { label: label.trim(), base_url: baseUrl.trim() } : {}) })
+        ? api.updateProvider(target.id, { ...(key.trim() ? { api_key: key.trim() } : {}), ...(custom && mine.has("label") ? { label: label.trim() } : {}), ...(custom && mine.has("base_url") ? { base_url: baseUrl.trim() } : {}) })
         : api.addProvider({ kind: p.kind, ...(p.model ? { model: p.model } : {}), api_key: key.trim(), base_url: p.base_url ?? undefined });
     });
     if (n) {
       replace(n);
+      rd.adopt(n);
       setKey("");
       setEditing(false);
       refreshAfterKey(n);
@@ -152,7 +184,11 @@ function ProviderRow({ row }: { row: Row }) {
   async function remove() {
     if (!confirm(`Remove ${p.label}? Its saved key is deleted.`)) return;
     const ok = await run("remove", () => api.removeProvider(p.id).then(() => true));
-    if (ok) setProviders((list) => list.filter((x) => x.id !== p.id));
+    if (ok) {
+      setEditing(false); // W4: removed here, not elsewhere — the editor just closes
+      setKey("");
+      setProviders((list) => list.filter((x) => x.id !== p.id));
+    }
   }
 
   async function clearKey() {
@@ -201,6 +237,26 @@ function ProviderRow({ row }: { row: Row }) {
           {!virtual && <button type="button" className="btn sm ghost danger" disabled={busy === "remove"} onClick={remove}>Remove</button>}
         </div>
       </div>
+      <ChangedElsewhere
+        show={editing && (rd.removed || rd.changed.length > 0)}
+          changed={rd.changed}
+          overlap={rd.overlap}
+          removed={rd.removed}
+          removedText={`${p.label} was removed, so its key can't be saved.`}
+          onReload={() => {
+            rd.reload();
+            setErr(null);
+            setNote(RELOADED_TEXT);
+          }}
+          onClose={() => {
+            setEditing(false);
+            setKey("");
+            setErr(null);
+          }}
+          what={p.label}
+          noun="fields"
+          thing="provider"
+        />
       {editing && (
         <div className="pedit">
           {custom && !virtual && (
@@ -210,18 +266,23 @@ function ProviderRow({ row }: { row: Row }) {
             </>
           )}
           <span className="lab">{p.has_key ? "New key" : "API key"}</span>
-          <KeyField id={`${uid}-key`} label={`${p.label} API key`} value={key} onChange={setKey} autoFocus />
-          <SaveButton
-            dirty={!!key.trim() || (custom && !virtual && (label.trim() !== p.label || baseUrl.trim() !== (p.base_url ?? "")))}
-            busy={busy === "save"}
-            cleanLabel={p.has_key ? "✓ Saved" : "Save"}
-            onClick={saveKey}
-          />
+          <KeyField id={`${uid}-key`} label={`${p.label} API key`} value={key} onChange={(v) => { setKey(v); setNote(null); }} autoFocus />
+          {rd.removed && editing ? (
+            <button type="button" className="btn sm" disabled>Save</button>
+          ) : (
+            <SaveButton
+              dirty={!!key.trim() || (custom && !virtual && (label.trim() !== (rd.base ?? p).label || baseUrl.trim() !== ((rd.base ?? p).base_url ?? "")))}
+              busy={busy === "save"}
+              cleanLabel={p.has_key ? "✓ Saved" : "Save"}
+              onClick={saveKey}
+            />
+          )}
           <button type="button" className="btn sm" onClick={() => { setEditing(false); setKey(""); setErr(null); }}>Cancel</button>
           {p.has_key && !virtual && <button type="button" className="btn sm ghost danger" onClick={clearKey}>Clear key</button>}
         </div>
       )}
       {err && <div className="perr" role="alert">{err}</div>}
+      {editing && note && !err && <div className="wtest" role="status">{note}</div>}
     </li>
   );
 }

@@ -706,6 +706,8 @@ class Swap:
 
 # ---------------------------------------------------------------- the service
 class GpuShare:
+    change_fn = None          # #69: (topic) -> the console's change feed; set by Services
+
     def __init__(self, *, read_setting, write_setting, workers, pool, http_transport=None,
                  clock=time.monotonic, sleep=asyncio.sleep, events_max: int = EVENTS_MAX, whisper_in_use=None,
                  host_info=None, resolve=None):
@@ -1592,6 +1594,8 @@ class GpuShare:
     def _record(self, event: dict) -> None:
         event["line"] = event_line(event)
         self._events.appendleft(event)
+        if event.get("actions") and self.change_fn is not None:     # #69: something was evicted or unloaded
+            self.change_fn("gpu_share")
         log.info("gpu share: %s %s → %s (%s)", event["task"], event["need"]["model"], event["outcome"],
                  event["line"] or event["reason"])
 

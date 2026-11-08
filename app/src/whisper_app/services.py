@@ -19,7 +19,7 @@ from .docs_gen.prompt_store import PromptStore
 from .docs_gen.service import DocumentService
 from .edits import EditService
 from .embeddings import DEFAULT_MODEL as EMBED_MODEL, EmbeddingIndex
-from .events import Broker
+from .events import Broker, ChangeFeed
 from .gpu_share import GpuShare
 from .health import HealthMonitor
 from .history import CLEARING_MESSAGE, HistoryClear
@@ -112,6 +112,10 @@ class Services:
         self._stopping = False
         self.vocabulary = Vocabulary(VocabularyStore(self.db), self.runtime_settings)
         self.broker = Broker()
+        # #69: live screen updates — every committed write to a console topic becomes one `change` event
+        self.changes = ChangeFeed(self.broker)
+        self.db.on_write = self.changes.on_db_write
+        self.auth.on_change = self._auth_changed
         self.workers = WorkerStore(self.db)
         # P7: the builtin "This Mac" is a native MLX worker, so it exists on macOS only. The host
         # helper's detection (host.json) is the app's only view of the platform; unknown keeps the
@@ -260,6 +264,30 @@ class Services:
                                        platform=lambda: self.host.host_file().get("platform"),
                                        transport=lm_proxy_transport)
         self._tasks: list[asyncio.Task] = []
+        self._wire_changes()
+
+    def _wire_changes(self) -> None:
+        """#69 S2: the runtime sources (not DB rows) that tell the console something changed."""
+        bump = self.changes.bump_runtime
+        self.pool.change_fn = bump                           # a worker's probe fingerprint moved: workers, models
+        self.pool.fast_fn = lambda: self.broker.subscriber_count > 0     # a console is open
+        self.health.change_fn = bump                         # the built-in text model's download / residency
+        self.health.fast_fn = self.pool.fast_active          # 2 s only for a console + an enabled GPU worker
+        self.health.gpu_fn = lambda: self.pool.gpu_row(self.workers.default())
+        self.host.change_fn = bump                           # dictation setup actions and the helper's dictate.json
+        self.voice_models.change_fn = bump                   # a voice model's download / removal
+        self.voice_models.downloader.change_fn = bump
+        self.wyoming.change_fn = bump                        # a listener started, stopped or failed to bind
+        self.gpu_share.change_fn = bump                      # a model was evicted
+        self.embeddings.change_fn = bump                     # the meaning index build started / ended
+        self.lm_proxy.proxy.ring.on_change = lambda: bump("lm_proxy")   # Recent requests and counters
+
+    def _auth_changed(self) -> None:
+        """A password set or cleared: other open consoles must sign in (or out) at once. The `auth` event goes
+        out first, then every stream closes and the console reconnects through the new gate."""
+        self.changes.bump_runtime("auth")          # also for a change made out of process (reset_password), seen on reload
+        self.changes.flush("auth")
+        self.changes.close_all()
 
     def _turbo_ar_possible(self) -> bool:
         """#68: the default worker is a model-managing GPU worker (not a native Mac, not a cloud worker): the dialect
@@ -269,6 +297,7 @@ class Services:
 
     # --- lifecycle ---
     async def start(self) -> None:
+        self.changes.attach_loop()
         n = self.store.recover_running()
         if n:
             log.info("restart recovery: %d running job(s) re-queued", n)
@@ -315,6 +344,7 @@ class Services:
 
     async def stop(self) -> None:
         self._stopping = True
+        self.changes.close_all()                            # #69: end the SSE streams; the console reconnects
         await self.lm_proxy.stop()                          # P10 MP: first — no new LM Studio turn starts
         # P10 MW2: first — no new utterance may start (or write History) while the rest shuts down.
         await self.wyoming.stop()

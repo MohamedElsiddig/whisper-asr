@@ -6,6 +6,7 @@
 import { useSyncExternalStore } from "react";
 import type { QuietReason, WorkerInfo } from "../api/types";
 import { getState } from "../api/store";
+import { CLIENT_ID, CLIENT_ID_HEADER } from "../api/client";
 import { mergeLive, type LiveSeg, type LiveWindow } from "./liveWindow";
 
 export type LiveStatus = "off" | "starting" | "live" | "paused" | "offline" | "error" | "ended";
@@ -126,20 +127,20 @@ export class LiveSession {
         const body: Record<string, unknown> = { channels: this.opts.channels, language: this.opts.language || "auto", prompt: this.opts.prompt };
         if (this.opts.workerId) body.worker_id = liveWorkerId(this.opts.workerId);
         if (this.opts.model) body.model = this.opts.model;
-        let r = await this.fetchFn("/api/live/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        let r = await this.fetchFn("/api/live/sessions", { method: "POST", headers: { "Content-Type": "application/json", [CLIENT_ID_HEADER]: CLIENT_ID }, body: JSON.stringify(body) });
         if (this.ended) return;
         // Review nit: the worker list wasn't loaded, so a cloud id could not be told apart — the server refuses it
         // (422 cloud_not_allowed) and Live goes to the local default instead, as with a known cloud id.
         if (r.status === 422 && body.worker_id && (await refusedCloud(r))) {
           body.worker_id = null;
-          r = await this.fetchFn("/api/live/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          r = await this.fetchFn("/api/live/sessions", { method: "POST", headers: { "Content-Type": "application/json", [CLIENT_ID_HEADER]: CLIENT_ID }, body: JSON.stringify(body) });
           if (this.ended) return;
         }
         if (r.ok) {
           const body = (await r.json()) as { session_id: string };
           const { session_id } = body;
           if (this.ended) {
-            void this.fetchFn(`/api/live/sessions/${encodeURIComponent(session_id)}`, { method: "DELETE" });
+            void this.fetchFn(`/api/live/sessions/${encodeURIComponent(session_id)}`, { method: "DELETE", headers: { [CLIENT_ID_HEADER]: CLIENT_ID } });
             return;
           }
           this.set({ sessionId: session_id, status: "live", reason: null, ...readLiveQuiet(body) });
@@ -179,7 +180,7 @@ export class LiveSession {
         for (let c = 0; c < chans.length; c++) {
           const r = await this.fetchFn(`/api/live/sessions/${encodeURIComponent(id)}/audio?channel=${chans[c]}&t0=${w.t0.toFixed(3)}`, {
             method: "POST",
-            headers: { "Content-Type": "application/octet-stream" },
+            headers: { "Content-Type": "application/octet-stream", [CLIENT_ID_HEADER]: CLIENT_ID },
             body: f32le(w.channels[c]),
           }).catch(() => null);
           if (this.ended) return;
@@ -234,7 +235,7 @@ export class LiveSession {
     this.lagTimer = null;
     const id = this.state.sessionId;
     this.set({ status: "ended" });
-    if (id) await this.fetchFn(`/api/live/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => null);
+    if (id) await this.fetchFn(`/api/live/sessions/${encodeURIComponent(id)}`, { method: "DELETE", headers: { [CLIENT_ID_HEADER]: CLIENT_ID } }).catch(() => null);
   }
 }
 

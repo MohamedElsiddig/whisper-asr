@@ -5,6 +5,9 @@ import { CopyButton } from "../components/ExportBar";
 import { ProvidersCard } from "../components/ProvidersCard";
 import { SaveButton } from "../components/Buttons";
 import { PromptsCard } from "../components/PromptsCard";
+import { ChangedElsewhere, ElsewhereChip } from "../components/ChangedElsewhere";
+import { PanelActive } from "../api/changes";
+import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
 import { SectionTabs, type SectionTab } from "../components/SectionTabs";
 import { WorkersCard } from "../components/Workers";
 import { ModelsSection, SetupBanner } from "../components/Models";
@@ -169,6 +172,37 @@ const fromDraft = (d: Draft): number | null => (d.never ? null : Number(d.days))
 const badDays = (d: Draft) => !d.never && (d.days === "" || !Number.isInteger(Number(d.days)) || Number(d.days) < 0 || Number(d.days) > 36500);
 /** A window shrinks when Never becomes a number, or the number goes down. */
 export const lowers = (oldV: number | null, newV: number | null) => newV != null && (oldV == null || newV < oldV);
+
+/** #69a: the Settings card's fields, named in the "Changed elsewhere" note (RET_ROWS labels + the row labels). */
+const SET_FIELDS = {
+  audio_retention_days: "Audio",
+  transcript_retention_days: "Transcripts",
+  document_retention_days: "Documents",
+  filler_filter: "Filler filter",
+  quiet_boost: "Quiet speech",
+  import_enabled: "Link import",
+  live_default: "Live transcript",
+  live_latency: "Live latency",
+} as const;
+
+/** The other value, as the row would show it (`Elsewhere: 30 days`). */
+function settingValueText(k: keyof typeof SET_FIELDS, v: unknown): string {
+  switch (k) {
+    case "audio_retention_days":
+    case "transcript_retention_days":
+    case "document_retention_days":
+      return v == null ? "Never" : `${v} days`;
+    case "quiet_boost":
+      return ({ auto: "Auto", off: "Off", always: "Always" } as Record<string, string>)[String(v ?? "auto")] ?? String(v);
+    case "live_latency":
+      return ({ faster: "Faster", balanced: "Balanced", accurate: "Accurate" } as Record<string, string>)[String(v ?? "balanced")] ?? String(v);
+    case "filler_filter":
+    case "import_enabled":
+      return v === false ? "Off" : "On";
+    case "live_default":
+      return v === true ? "On" : "Off";
+  }
+}
 
 /** Mirrors the backend's rules for a new access password; the message never repeats the secret. */
 export function passwordError(pw: string, repeat: string): string | null {
@@ -353,44 +387,68 @@ export function SettingsCard({ active = true }: { active?: boolean }) {
   const [msg, setMsg] = useState<{ tone: "ok" | "err" | ""; text: string }>({ tone: "", text: "" });
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<{ text: string; patch: Partial<Settings> } | null>(null);
+  /** Your changes, measured against the snapshot the form started from (not the live value: see #69a). */
+  const patchFrom = (b: Settings | null): Partial<Settings> => {
+    const p: Partial<Settings> = {};
+    if (!b) return p;
+    for (const r of RET_ROWS) {
+      const v = fromDraft(ret[r.key]);
+      if (v !== (b[r.key] ?? null)) p[r.key] = v;
+    }
+    if (filler !== (b.filler_filter ?? true)) p.filler_filter = filler;
+    if (liveDef !== (b.live_default ?? false)) p.live_default = liveDef;
+    if (liveLat !== (b.live_latency ?? "balanced")) p.live_latency = liveLat;
+    if (quietBoost !== (b.quiet_boost ?? "auto")) p.quiet_boost = quietBoost;
+    if (linkImport !== (b.import_enabled ?? true)) p.import_enabled = linkImport;
+    return p;
+  };
+  // #69a: a clean form takes a change made elsewhere silently; a dirty one keeps your draft and says what moved.
+  const rd = useRemoteDraft(s, (b) => Object.keys(patchFrom(b)).length > 0, { fields: SET_FIELDS, edited: (b: Settings) => Object.keys(patchFrom(b)) });
+  const base = rd.base;
+  /** S7: our own Save's answer becomes the base without refilling the form (text typed during the save stays). */
+  const adopting = useRef(false);
+  // Fills the form from the base (it used to follow every settings answer, which wiped a draft).
   useEffect(() => {
-    if (!s) return;
+    if (!base) return;
+    if (adopting.current) {
+      adopting.current = false;
+      return;
+    }
     setRet({
-      audio_retention_days: toDraft(s.audio_retention_days),
-      transcript_retention_days: toDraft(s.transcript_retention_days ?? null),
-      document_retention_days: toDraft(s.document_retention_days ?? null),
+      audio_retention_days: toDraft(base.audio_retention_days),
+      transcript_retention_days: toDraft(base.transcript_retention_days ?? null),
+      document_retention_days: toDraft(base.document_retention_days ?? null),
     });
-    setFiller(s.filler_filter ?? true);
-    setLiveDef(s.live_default ?? false);
-    setLiveLat(s.live_latency ?? "balanced");
-    setQuietBoost(s.quiet_boost ?? "auto");
-    setLinkImport(s.import_enabled ?? true);
-  }, [s]);
+    setFiller(base.filler_filter ?? true);
+    setLiveDef(base.live_default ?? false);
+    setLiveLat(base.live_latency ?? "balanced");
+    setQuietBoost(base.quiet_boost ?? "auto");
+    setLinkImport(base.import_enabled ?? true);
+  }, [base]);
   const anyBad = RET_ROWS.some((r) => badDays(ret[r.key]));
   const qnums = quietNumbers(s);
   // The hint names the caps the backend enforces (change 36f); the defaults are the approved 3 h / 1 GB.
   const linkHours = hoursLabel(s?.import_max_minutes ?? 180);
   const linkSize = sizeLabel(s?.import_max_mb ?? 1024);
 
-  const patch: Partial<Settings> = {};
-  if (s) {
-    for (const r of RET_ROWS) {
-      const v = fromDraft(ret[r.key]);
-      if (v !== (s[r.key] ?? null)) patch[r.key] = v;
-    }
-    if (filler !== (s.filler_filter ?? true)) patch.filler_filter = filler;
-    if (liveDef !== (s.live_default ?? false)) patch.live_default = liveDef;
-    if (liveLat !== (s.live_latency ?? "balanced")) patch.live_latency = liveLat;
-    if (quietBoost !== (s.quiet_boost ?? "auto")) patch.quiet_boost = quietBoost;
-    if (linkImport !== (s.import_enabled ?? true)) patch.import_enabled = linkImport;
-  }
+  // Save sends only the fields you changed: a setting changed elsewhere that you didn't touch survives it.
+  const patch = patchFrom(base);
   const dirty = Object.keys(patch).length > 0;
+  const reload = () => {
+    rd.reload();
+    setConfirm(null);
+    setMsg({ tone: "ok", text: RELOADED_TEXT });
+  };
+  const elsewhere = (k: keyof typeof SET_FIELDS) => (rd.overlapKeys.includes(k) ? <ElsewhereChip value={settingValueText(k, rd.theirs(k))} /> : null);
   const clearMsg = () => setMsg({ tone: "", text: "" });
 
   async function commit(p: Partial<Settings>) {
     setBusy(true);
     try {
-      setSettings(await api.saveSettings(p));
+      const saved = await api.saveSettings(p);
+      setSettings(saved);
+      adopting.current = true;
+      rd.adopt(saved);
       setMsg({ tone: "ok", text: "Saved" });
       setConfirm(null);
     } catch (err) {
@@ -404,7 +462,7 @@ export function SettingsCard({ active = true }: { active?: boolean }) {
     e.preventDefault();
     if (!s || anyBad || !dirty) return;
     clearMsg();
-    const shrinking = RET_ROWS.some((r) => r.key in patch && lowers(s[r.key] ?? null, patch[r.key] ?? null));
+    const shrinking = RET_ROWS.some((r) => r.key in patch && lowers((base ?? s)[r.key] ?? null, patch[r.key] ?? null));
     if (shrinking) {
       setBusy(true);
       try {
@@ -439,6 +497,7 @@ export function SettingsCard({ active = true }: { active?: boolean }) {
             <SaveButton type="submit" dirty={!!s && dirty} busy={busy} invalid={anyBad || !!confirm} />
           </span>
         </div>
+        <ChangedElsewhere show={!!s && rd.changed.length > 0} changed={rd.changed} overlap={rd.overlap} onReload={reload} what="settings" />
         {!s ? (
           <div className="hint" aria-busy="true">Loading settings…</div>
         ) : (
@@ -459,7 +518,7 @@ export function SettingsCard({ active = true }: { active?: boolean }) {
                         <input type="checkbox" checked={d.never} onChange={(e) => setRow(r.key, { never: e.target.checked, days: e.target.checked ? d.days : d.days || (r.key === "audio_retention_days" ? "7" : "30") })} />
                         Never
                       </label>
-                      {r.note && <span id={`${id}-h`} className="sub">({r.note})</span>}
+                      {elsewhere(r.key) ?? (r.note && <span id={`${id}-h`} className="sub">({r.note})</span>)}
                     </dd>
                   </Fragment>
                 );
@@ -477,6 +536,7 @@ export function SettingsCard({ active = true }: { active?: boolean }) {
                   <input id="set-filler" type="checkbox" checked={filler} aria-describedby="set-filler-h" onChange={(e) => { setFiller(e.target.checked); clearMsg(); }} />
                   <span aria-hidden="true">{filler ? "On" : "Off"}</span>
                 </span>
+                {elsewhere("filler_filter")}
                 <span id="set-filler-h" className="sub">drops the made-up lines Whisper adds on silence (“Thanks for watching”, “اشتركوا في القناة”…)</span>
               </dd>
               {/* P3.8 · S2 (change 34a): quiet speech boost — Auto / Off / Always, with the numbers behind it */}
@@ -489,6 +549,7 @@ export function SettingsCard({ active = true }: { active?: boolean }) {
                     </button>
                   ))}
                 </div>
+                {elsewhere("quiet_boost")}
                 <span className="sub">{QUIET_HINT[quietBoost]}</span>
                 <button
                   type="button"
@@ -519,6 +580,7 @@ export function SettingsCard({ active = true }: { active?: boolean }) {
                   <input id="set-link" type="checkbox" checked={linkImport} aria-describedby="set-link-h" onChange={(e) => { setLinkImport(e.target.checked); clearMsg(); }} />
                   <span aria-hidden="true">{linkImport ? "On" : "Off"}</span>
                 </span>
+                {elsewhere("import_enabled")}
                 <span id="set-link-h" className="sub">Fetch the audio from a link on this machine with yt-dlp · up to {linkHours} / {linkSize}. Off hides “From a link”.</span>
               </dd>
               {/* P3.5 Live transcription defaults (the recorder remembers per-browser overrides) */}
@@ -528,6 +590,7 @@ export function SettingsCard({ active = true }: { active?: boolean }) {
                   <button type="button" aria-pressed={liveDef} onClick={() => { setLiveDef(true); clearMsg(); }}>On</button>
                   <button type="button" aria-pressed={!liveDef} onClick={() => { setLiveDef(false); clearMsg(); }}>Off</button>
                 </div>
+                {elsewhere("live_default")}
               </dd>
               <dt id="set-lat-l">Live latency</dt>
               <dd>
@@ -538,6 +601,7 @@ export function SettingsCard({ active = true }: { active?: boolean }) {
                     </button>
                   ))}
                 </div>
+                {elsewhere("live_latency")}
                 <span className="sub">the model stays loaded while recording</span>
               </dd>
             </dl>
@@ -685,6 +749,7 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
       {!helperOnline && <SetupBanner />}
       <SectionTabs tabs={tabs} value={active} onChange={select} label="System sections" />
       <div className="stpanel" role="tabpanel" id="stpanel-machine" aria-labelledby="sttab-machine" tabIndex={0} hidden={active !== "machine"}>
+        <PanelActive.Provider value={active === "machine"}>
         <h2 className="syssec" id="sec-machine">This machine</h2>
         <div className="stsec sysgrid">
           {/* Design change 27a (approved): detect / set up / start this machine's worker via the host helper */}
@@ -699,12 +764,16 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
           <WorkersCard />
           <WorkerCard />
         </div>
+        </PanelActive.Provider>
       </div>
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-dictionary" aria-labelledby="sttab-dictionary" tabIndex={0} hidden={active !== "dictionary"}>
+        <PanelActive.Provider value={active === "dictionary"}>
         {/* Design change 33 (approved): the owner's Dictionary card, incl. change 40's suggestions from their edits */}
         <VocabularyCard onCount={setVocabCount} />
+        </PanelActive.Provider>
       </div>
       <div className="stpanel" role="tabpanel" id="stpanel-text" aria-labelledby="sttab-text" tabIndex={0} hidden={active !== "text"}>
+        <PanelActive.Provider value={active === "text"}>
         <h2 className="syssec" id="sec-text">Wording</h2>
         <div className="stsec sysgrid">
           {/* Design change 37 (approved): the Text model card; change 51: it shares the Wording section with Clean up,
@@ -719,13 +788,18 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
           {/* Design change 10b (approved): editable document prompts */}
           <PromptsCard />
         </div>
+        </PanelActive.Provider>
       </div>
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-storage" aria-labelledby="sttab-storage" tabIndex={0} hidden={active !== "storage"}>
+        <PanelActive.Provider value={active === "storage"}>
         <SettingsCard active={active === "storage"} />
+        </PanelActive.Provider>
       </div>
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-connections" aria-labelledby="sttab-connections" tabIndex={0} hidden={active !== "connections"}>
+        <PanelActive.Provider value={active === "connections"}>
         {/* #56 + #60 (MU56): Home Assistant (Wyoming) listeners + network access; #56n/#64 the LM Studio conversation proxy (LmProxyCard, rendered by HomeAssistantCard) */}
         <HomeAssistantCard active={active === "connections"} />
+        </PanelActive.Provider>
       </div>
     </main>
   );

@@ -16,8 +16,10 @@ from .worker_client import (MODEL_REMOVE_FIELDS, TranscriptionWorker, WorkerAuth
 
 log = logging.getLogger(__name__)
 POLL_SEC = 10.0
+FAST_POLL_SEC = 2.0     # #69: while a console is open the worker's changes show within 2 s
 DOWNLOAD_POLL_SEC = 1.0
 METRICS_KEEP_DAYS = 7
+METRICS_EVERY_SEC = 10.0   # #69: one metrics row per 10 s however often the loop ticks
 
 
 class HealthMonitor:
@@ -35,6 +37,12 @@ class HealthMonitor:
         self.live_delay_fn = None            # model key -> measured live delay seconds (LiveManager)
         self.ytdlp_version_fn = None         # -> the cached `yt-dlp --version` (P3.8 S4 link import)
         self.features_fn = None              # -> {builtin_text_model, cloud_text_model, ...} (P3.8 S5)
+        self.change_fn = None                # #69: (topic, keys) -> the console's change feed
+        self.fast_fn = None                  # #69: -> True while at least one console is connected
+        self.gpu_fn = None                   # #69: -> True when the default worker is an enabled GPU worker
+        self._text_fp = None
+        self._last_metrics = 0.0
+        self._last_refresh = 0.0
         self.db = db
         self.broker = broker
         self.settings_fn = settings_fn  # -> dict with model_idle_unload_min
@@ -55,6 +63,7 @@ class HealthMonitor:
         self.online, self.auth_error, self.error = False, auth, error
 
     async def refresh(self) -> bool:
+        self._last_refresh = time.monotonic()
         try:
             self.last = await self.worker.health()
             self.online, self.auth_error, self.error = True, False, None
@@ -62,11 +71,40 @@ class HealthMonitor:
                 self.db.set_setting("worker_ever_seen", True)
             if self.process_fn is not None:
                 self.process_fn(self.last)
+            self._note_text_model()
         except WorkerAuthError as e:
             self.mark_offline(str(e), auth=True)
         except WorkerError as e:
             self.mark_offline(str(e))
         return self.online
+
+    @staticmethod
+    def _text_fingerprint(block) -> tuple | None:
+        """What a console shows of the built-in text model that is not progress: the band, the chosen and the
+        resident model, and each row's installed / download state. Never free memory or bytes (they move all the time)."""
+        if not isinstance(block, dict):
+            return None
+        rows = tuple((m.get("id"), bool(m.get("installed")), (m.get("download") or {}).get("status"))
+                     for m in block.get("models") or [] if isinstance(m, dict))
+        return (block.get("band"), block.get("model"), block.get("loaded"), block.get("n_ctx"),
+                bool(block.get("evicted_whisper")), (block.get("download") or {}).get("status"), rows)
+
+    def _note_text_model(self) -> None:
+        fp = self._text_fingerprint(self.last.get("text_model"))
+        prev, self._text_fp = self._text_fp, fp
+        if prev is not None and fp is not None and fp != prev and self.change_fn is not None:
+            self.change_fn("textmodel")
+
+    def _default_probe_due(self) -> bool:
+        """At the 2 s cadence only a GPU default worker is probed each tick; any other default keeps 10 s."""
+        if self.poll_sec >= POLL_SEC or (self.gpu_fn is not None and self.gpu_fn()):
+            return True
+        return time.monotonic() - self._last_refresh >= POLL_SEC
+
+    @property
+    def poll_sec(self) -> float:
+        """The full-tick interval: 2 s while a console is connected, else the old 10 s."""
+        return FAST_POLL_SEC if self.fast_fn is not None and self.fast_fn() else POLL_SEC
 
     @property
     def model_missing(self) -> bool:
@@ -258,8 +296,9 @@ class HealthMonitor:
         }
 
     def _sample_metrics(self) -> None:
-        if not self.online:
+        if not self.online or time.monotonic() - self._last_metrics < METRICS_EVERY_SEC:
             return
+        self._last_metrics = time.monotonic()
         self.db.execute("INSERT INTO metrics(ts, active_mem_bytes, peak_mem_bytes, model_loaded) VALUES(?,?,?,?)",
                         (now_iso(), self.last.get("active_mem_bytes"), self.last.get("peak_mem_bytes"),
                          int(bool(self.last.get("model_loaded")))))
@@ -287,8 +326,9 @@ class HealthMonitor:
 
     async def tick(self) -> None:
         was = self.online
-        await self.refresh()
-        await self.sync_idle_setting()
+        if self._default_probe_due():
+            await self.refresh()
+            await self.sync_idle_setting()
         if self.ready_fn is not None:
             self.workers_ready = await self.ready_fn()
         self._sample_metrics()
@@ -300,7 +340,7 @@ class HealthMonitor:
         last_full = 0.0
         while True:
             try:
-                if time.monotonic() - last_full >= POLL_SEC:
+                if time.monotonic() - last_full >= self.poll_sec:
                     await self.tick()
                     last_full = time.monotonic()
                 elif self.downloading:            # download progress over SSE health, once a second

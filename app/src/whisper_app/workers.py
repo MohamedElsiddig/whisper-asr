@@ -26,6 +26,8 @@ log = logging.getLogger(__name__)
 KINDS = ("native", "openai_compatible", "cloud")
 FALLBACKS = ("wait", "next_ready")
 BUILTIN_NAME = "This Mac"
+SLOW_TTL = 10.0         # #69: the cache for every other worker while a console is connected
+FAST_TTL = 1.0         # #69: the probe cache while a console is connected (ticks come every 2 s)
 # The app's own CUDA worker (worker/cuda, started by the host helper's `start_gpu`): an openai_compatible row the
 # app registers for itself at GPU_WORKER_URL. It is not `builtin` in the DB (that flag is the native "This Mac"),
 # so its address is what tells it apart from a row the owner added for another machine.
@@ -461,6 +463,11 @@ class WorkerPool:
         self._gates: dict[str, "WorkerGate"] = {}
         self._probes: dict[str, tuple[float, dict]] = {}
         self.models_hook = None          # async (worker_id, listed): what a good probe listed (#68)
+        # #69: (topic, keys) -> the console's change feed; fast_fn() is True while a console is connected, and
+        # the probe cache then lasts at most FAST_TTL so a worker-side change shows within 2 s
+        self.change_fn = None
+        self.fast_fn = None
+        self._fps: dict[str, tuple] = {}
 
     def gate(self, wid: str) -> "WorkerGate":
         if wid not in self._gates:
@@ -510,11 +517,75 @@ class WorkerPool:
         if is_cloud(row):                   # in-memory status only (no network): nothing to cache
             return await self._probe(row)
         hit = self._probes.get(row["id"])
-        if hit and not force and time.monotonic() - hit[0] < self.ttl:
+        if hit and not force and time.monotonic() - hit[0] < self._ttl(row):
             return hit[1]
         info = await self._probe(row)
         self._probes[row["id"]] = (time.monotonic(), info)
+        self._note_change(row["id"], info)
         return info
+
+    @staticmethod
+    def gpu_row(row) -> bool:
+        """An enabled model-managing GPU worker (the openai_compatible kind our CUDA worker registers as). Only
+        these are probed every 2 s while a console is open; a native Mac, a plain server and a cloud one are not."""
+        return bool(row and row["enabled"] and row["kind"] == "openai_compatible" and row.get("models_capable"))
+
+    def connected(self) -> bool:
+        return bool(self.fast_fn is not None and self.fast_fn())
+
+    def fast_active(self) -> bool:
+        """A console is connected and there is a GPU worker to watch: the health loop ticks every 2 s."""
+        return self.connected() and any(self.gpu_row(r) for r in self.store.rows())
+
+    def _ttl(self, row=None) -> float:
+        if not self.connected():
+            return self.ttl
+        # a console is open: a GPU worker's cache is cut to FAST_TTL, everything else is held at the 10 s cadence
+        # even though the loop ticks every 2 s
+        return min(self.ttl, FAST_TTL) if self.gpu_row(row) else max(self.ttl, SLOW_TTL)
+
+    @staticmethod
+    def _fingerprints(info: dict, prev_idle=None) -> tuple[tuple, tuple]:
+        """(models part, everything the Workers cards show that is not a measurement). Never latency, last_seen_at,
+        an error's wording or a byte count: those move on every probe and would make an event per tick."""
+        models = tuple((m.get("id"), bool(m.get("present")), bool(m.get("loaded")))
+                       for m in info.get("models") or [] if isinstance(m, dict))
+        h = info.get("health") or {}
+        loaded = h.get("loaded_model") if "loaded_model" in h else (h.get("model") if h.get("model_loaded") else None)
+        dl = info.get("download") or {}
+        idle, busy = WorkerPool._idle_fp(info, h)
+        if busy and prev_idle is not None:
+            idle = prev_idle          # a job is touching the timer: the one change is at its end, not start or chunks
+        part = (models, loaded, dl.get("status"), dl.get("model_id"), idle)
+        status = "ready" if info.get("status") == "busy" else info.get("status")   # busy = a job, not a change
+        return part, (status, info.get("device"), info.get("backend"), info.get("model"),
+                      info.get("idle_mode"), part)
+
+    @staticmethod
+    def _idle_fp(info: dict, h: dict) -> tuple[tuple, bool]:
+        """Where each model's idle countdown stands: per kind loaded / last-used / minutes, never the seconds left
+        (they move every second). Returns (fingerprint, a kind is busy)."""
+        block = info.get("idle") if isinstance(info.get("idle"), dict) else h.get("idle")
+        kinds = block.get("kinds") if isinstance(block, dict) else None
+        if isinstance(kinds, dict):
+            items = [(k, v) for k, v in sorted(kinds.items()) if isinstance(v, dict)]
+            return (tuple((k, bool(v.get("loaded")), v.get("last_used_at"), v.get("minutes")) for k, v in items),
+                    any(v.get("busy") for _, v in items))
+        return ((h.get("last_used_at"), bool(h.get("model_loaded")), h.get("idle_unload_min")),
+                bool(h.get("busy")))
+
+    def _note_change(self, wid: str, info: dict) -> None:
+        """Compare this probe with the last one: a changed fingerprint is one `workers` event (and `models` when
+        the model part moved). The first probe of a worker is a baseline, not a change."""
+        prev = self._fps.get(wid)
+        part, whole = self._fingerprints(info, prev[0][4] if prev else None)
+        self._fps[wid] = (part, whole)
+        if prev is None or self.change_fn is None:
+            return
+        if prev[1] != whole:
+            self.change_fn("workers")
+        if prev[0] != part:
+            self.change_fn("models")
 
     async def _probe(self, row) -> dict:
         base = {"status": "offline", "device": None, "model_line": None, "latency_ms": None, "error": None,
@@ -544,6 +615,7 @@ class WorkerPool:
                 info = {"status": "ready", "device": p.get("device"), "backend": "openai_compatible",
                         "model": p.get("default_model") or row["model"], "models": listed,
                         "models_capable": bool(p.get("models_capable")), "download": p.get("download"),
+                        "idle": p.get("idle"),
                         "model_line": " · ".join(x for x in (p.get("device"), row["model"] or p.get("default_model"),
                                                              "OpenAI-compatible") if x),
                         "idle_mode": idle_mode(p)}   # MI: Live's keep-warm when /health fails (`cached_idle_mode`)
@@ -620,6 +692,8 @@ class WorkerPool:
         """Remember a failure seen during a job (so routing skips the worker until the next probe)."""
         prev = self._probes.get(wid, (0, {}))[1]
         self._probes[wid] = (time.monotonic(), {**prev, "status": status, "error": error})
+        if prev:
+            self._note_change(wid, self._probes[wid][1])
         if status in ("offline", "busy"):
             self.store.forget_models_list(wid)      # a stale model list must not outlive a failure
 
@@ -630,9 +704,11 @@ class WorkerPool:
 
     def forget_probe(self, wid: str) -> None:
         self._probes.pop(wid, None)
+        self._fps.pop(wid, None)
 
     def forget(self, wid: str) -> None:
         self._probes.pop(wid, None)
+        self._fps.pop(wid, None)
         self.store.forget_capability(wid)
         forget_status(wid)
         c = self._clients.pop(wid, None)

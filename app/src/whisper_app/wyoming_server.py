@@ -179,9 +179,18 @@ class RecentRing:
 
     def __init__(self, maxlen: int = RECENT_MAX):
         self._items: deque[dict] = deque(maxlen=maxlen)
+        self.on_change: Callable[[], None] | None = None     # #69: a Recent entry or a counter moved
+
+    def touch(self) -> None:
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception:                                # noqa: BLE001 - a feed problem never fails a request
+                log.exception("recent-ring change hook failed")
 
     def add(self, entry: dict) -> None:
         self._items.append(dict(entry))
+        self.touch()
 
     def list(self) -> list[dict]:
         return [dict(e) for e in reversed(self._items)]
@@ -316,6 +325,7 @@ class BaseListenerServer:
             peer = None
         if not peer_allowed(peer, [*self.cfg.allow, *self.extra_allowed], self.cfg.allow_any):
             self.denied += 1
+            self.recent.touch()
             self.last_denied = {"at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "peer": peer}
             suppressed = self._log_limit.allow(("deny", peer))
             if suppressed is not None:
@@ -328,6 +338,7 @@ class BaseListenerServer:
             scope = "global"
         if scope is not None:                                # over a cap: closed before reading a byte
             self.refused_cap += 1
+            self.recent.touch()
             suppressed = self._log_limit.allow(("cap", peer))
             if suppressed is not None:
                 log.info("wyoming cap listener=%s port=%s peer=%s scope=%s suppressed=%d", self.cfg.id, port, peer,
@@ -399,6 +410,7 @@ class BaseListenerServer:
         """The connection reached max_conn_sec (e.g. a peer keeping it open with pings): counted, logged per peer
         at most once per DENY_LOG_SEC; the caller returns and the connection is closed (its budget released)."""
         self.closed_lifetime += 1
+        self.recent.touch()
         suppressed = self._log_limit.allow(("close", peer))
         if suppressed is not None:
             log.info("wyoming close listener=%s peer=%s reason=lifetime suppressed=%d", self.cfg.id, peer,

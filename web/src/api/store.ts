@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { api, ApiError, AuthRequiredError, setAuthListener, urls } from "./client";
+import { api, ApiError, AuthRequiredError, CLIENT_ID, setAuthListener, urls } from "./client";
 import type { Health, HostInfo, Job, JobDetail, Provider, Routing, Segment, Settings, Stats, WorkerInfo } from "./types";
 import { normaliseBuiltin, type BuiltinState } from "../lib/vram";
 
@@ -31,6 +31,15 @@ export interface State {
    * answer (or on a backend that does not publish the block), which simply means "no clean-up pill".
    */
   builtinText: BuiltinState | null;
+  /**
+   * #69b: when the page stopped being live (the first drop since the last open, or the page load before the
+   * first open). `null` while live. The chip shows Reconnecting… 3 s after this and Offline after ~30 s.
+   */
+  liveDownSince: number | null;
+  /** #69b: the stream has been open at least once (before that the chip says Connecting…). */
+  liveEverOpen: boolean;
+  /** #69b: when the next reconnect attempt is due (`null` when none is scheduled). */
+  nextRetryAt: number | null;
 }
 
 const RECENT = 50;
@@ -55,6 +64,9 @@ let state: State = {
   hostStatus: "loading",
   hostError: null,
   builtinText: null,
+  liveDownSince: null,
+  liveEverOpen: false,
+  nextRetryAt: null,
 };
 
 const subs = new Set<() => void>();
@@ -80,7 +92,7 @@ function pauseStream() {
   es?.close();
   es = null;
   clearTimeout(retryTimer);
-  if (state.live !== "down") set({ live: "down" });
+  set((s) => ({ live: "down", liveDownSince: s.liveDownSince ?? Date.now(), nextRetryAt: null }));
 }
 
 /**
@@ -365,6 +377,148 @@ let es: EventSource | null = null;
 let retry = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
+let safetyTimer: ReturnType<typeof setInterval> | undefined;
+/** When the last event of any kind arrived (the chip's details say "last update 14:05:12"). */
+let lastEventAt: number | null = null;
+export const getLastEventAt = () => lastEventAt;
+
+// ---------- #69 change feed ----------
+/** Every topic the app publishes a `change` event for (docs/API-CONTRACT.md "SSE events"). */
+export const TOPICS = [
+  "settings", "workers", "models", "voices", "wyoming", "lm_proxy", "gpu_share", "textmodel",
+  "vocabulary", "prompts", "providers", "search_index", "dictate", "auth",
+] as const;
+export type Topic = (typeof TOPICS)[number];
+
+/** #69: one minute between safety refetches, only while the stream is down (events replace the old polls). */
+export const SAFETY_POLL_MS = 60_000;
+
+/** The app process the versions belong to (`hello.boot`); `null` until the first hello. */
+let boot: string | null = null;
+/** The last version seen per topic (in this boot). */
+let versions: Record<string, number> = {};
+
+/** `own`: this tab's request made the change (only the writing card skips it). */
+type TopicListener = (topic: string, own: boolean) => void;
+const topicListeners = new Set<TopicListener>();
+/** Cards subscribe here (through `useChange`, api/changes.ts). Returns the unsubscribe. */
+export function onTopic(fn: TopicListener) {
+  topicListeners.add(fn);
+  return () => {
+    topicListeners.delete(fn);
+  };
+}
+
+/** Store-level topics deferred while the browser tab is hidden; read when it becomes visible. */
+const storeStale = new Set<string>();
+const tabHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+
+function storeRefetch(topic: string) {
+  switch (topic) {
+    case "settings":
+      return void loadSettings();
+    case "workers":
+      return void loadWorkers(true);
+    case "models":
+      // Installed / loaded / download status live in both `/api/workers` and the default worker's `/api/health`.
+      void loadHealth();
+      return void loadWorkers(true);
+    case "providers":
+      return void loadProviders();
+    case "textmodel":
+      return void loadBuiltinText(true);
+    case "auth":
+      // The password was set or cleared elsewhere: a request tells this tab whether it is still signed in (a 401
+      // raises Signed out), and the Access block reads its own on/off from settings.
+      return void loadSettings();
+  }
+}
+
+/** Fan a set of changed topics out: the store's own loaders (unless `cardsOnly`) and every card listener. */
+function dispatchTopics(topics: readonly string[], cardsOnly = false, own = false) {
+  for (const t of topics) {
+    if (!cardsOnly) {
+      if (tabHidden()) storeStale.add(t);
+      else storeRefetch(t);
+    }
+    topicListeners.forEach((f) => f(t, own));
+  }
+}
+
+const ALL_TOPICS: readonly string[] = TOPICS.filter((t) => t !== "auth");
+
+/** `event: hello` — the first event on every connect. */
+export function applyHello(d: { boot: string; versions?: Record<string, number> }) {
+  const prev = boot;
+  const fresh = { ...(d.versions ?? {}) };
+  boot = d.boot;
+  if (prev === null) {
+    // First connect: the page has just read everything itself.
+    versions = fresh;
+    return;
+  }
+  // A reconnect: `onopen` already ran `resync()` (the store's own topics), so only the cards are told.
+  if (prev !== d.boot) {
+    versions = fresh;
+    dispatchTopics(ALL_TOPICS, true);
+    return;
+  }
+  const stale = Object.keys(fresh).filter((t) => t !== "auth" && fresh[t] > (versions[t] ?? 0));
+  versions = { ...versions, ...fresh };
+  if (stale.length) dispatchTopics(stale, true);
+}
+
+/** `event: change` — one topic moved. Carries no data: the store or the card refetches the topic's own route. */
+export function applyChange(d: { topic: string; v: number; boot?: string; origin?: string | null }) {
+  if (!d || typeof d.topic !== "string") return;
+  if (boot !== null && d.boot && d.boot !== boot) {
+    // The app restarted under us (the hello for it was missed): every topic is unknown again.
+    boot = d.boot;
+    versions = { [d.topic]: d.v };
+    dispatchTopics(ALL_TOPICS);
+    return;
+  }
+  if (typeof d.v === "number" && d.v <= (versions[d.topic] ?? 0)) return;
+  if (typeof d.v === "number") versions = { ...versions, [d.topic]: d.v };
+  // W2: this tab made the change. The writing card skips it (`skipOwn`); the store and every other card still read
+  // (e.g. the top bar's clean-up pill after a Text model save, the Dictation card after a text model change).
+  dispatchTopics([d.topic], false, !!d.origin && d.origin === CLIENT_ID);
+}
+
+/** W3: a stream that is "open" but silent this long is half-open (health arrives at least every 10 s). */
+export const WATCHDOG_MS = 35_000;
+const WATCHDOG_TICK_MS = 5_000;
+let watchTimer: ReturnType<typeof setInterval> | undefined;
+/** Reconnect (and resync) when the stream says open but nothing has arrived for WATCHDOG_MS. */
+export function checkStream(now = Date.now()): boolean {
+  if (!started || state.live !== "open" || state.authRequired) return false;
+  if (lastEventAt == null || now - lastEventAt <= WATCHDOG_MS) return false;
+  retryNow();
+  return true;
+}
+
+function onVisibility() {
+  if (tabHidden()) return;
+  if (checkStream()) return;
+  const stale = [...storeStale];
+  storeStale.clear();
+  stale.forEach(storeRefetch);
+  // iOS Safari kills a background EventSource: coming back, reconnect at once instead of waiting out the backoff.
+  if (started && state.live !== "open" && !state.authRequired) retryNow();
+}
+
+/** Reconnect now (the chip's Retry now, and a tab coming back): clears the backoff. */
+export function retryNow() {
+  clearTimeout(retryTimer);
+  retry = 0;
+  set({ nextRetryAt: null });
+  connect();
+}
+
+const parse = (e: Event) => {
+  lastEventAt = Date.now();
+  return JSON.parse((e as MessageEvent).data);
+};
 
 function connect() {
   if (typeof EventSource === "undefined") return;
@@ -374,38 +528,54 @@ function connect() {
     return;
   }
   es?.close();
-  set({ live: "connecting" });
+  set((s) => ({ live: "connecting", nextRetryAt: null, liveDownSince: s.live === "open" ? Date.now() : s.liveDownSince ?? Date.now() }));
   const src = new EventSource(urls.events);
   es = src;
   src.onopen = () => {
-    const wasDown = state.live === "down" || retry > 0;
+    if (es !== src) return;
+    const wasDown = state.liveEverOpen || retry > 0;
     retry = 0;
-    set({ live: "open" });
+    lastEventAt = Date.now();
+    set({ live: "open", liveEverOpen: true, liveDownSince: null, nextRetryAt: null });
     if (wasDown) resync();
   };
-  src.addEventListener("job", (e) => applyJobEvent(JSON.parse((e as MessageEvent).data)));
+  src.addEventListener("hello", (e) => {
+    try {
+      applyHello(parse(e));
+    } catch {
+      /* ignore a malformed event */
+    }
+  });
+  src.addEventListener("change", (e) => {
+    try {
+      applyChange(parse(e));
+    } catch {
+      /* ignore a malformed event */
+    }
+  });
+  src.addEventListener("job", (e) => applyJobEvent(parse(e)));
   src.addEventListener("segments", (e) => {
-    const d = JSON.parse((e as MessageEvent).data) as { job_id: string; segments: Segment[]; chunks_done?: number; chunks_total?: number | null };
+    const d = parse(e) as { job_id: string; segments: Segment[]; chunks_done?: number; chunks_total?: number | null };
     const chunks = d.chunks_done != null ? { chunks_done: d.chunks_done, chunks_total: d.chunks_total ?? null } : undefined;
     replaceSegments(d.job_id, d.segments, chunks);
     jobEventListeners.forEach((f) => f("segments", d.job_id));
   });
   src.addEventListener("job_deleted", (e) => {
-    const { id } = JSON.parse((e as MessageEvent).data) as { id: string };
+    const { id } = parse(e) as { id: string };
     removeJob(id);
     deletedListeners.forEach((f) => f(id));
   });
   // Change 27a: the helper's online state or an action's status changed.
   src.addEventListener("host", (e) => {
     try {
-      const h = JSON.parse((e as MessageEvent).data) as HostInfo;
+      const h = parse(e) as HostInfo;
       if (h && h.helper && h.worker) set({ host: h, hostStatus: "ok", hostError: null });
     } catch {
       /* ignore a malformed event */
     }
   });
   src.addEventListener("health", (e) => {
-    set({ health: JSON.parse((e as MessageEvent).data), healthError: null });
+    set({ health: parse(e), healthError: null });
     loadWorkers(); // live worker status rides on the health tick (throttled)
     // The clean-up model shares the card with Whisper but not this snapshot: refresh its residency on every tick
     // (throttled to 4 s) so the top bar never shows a model that was evicted for a transcription. Only a machine
@@ -414,23 +584,35 @@ function connect() {
     if (state.host?.platform !== "darwin") void loadBuiltinText();
   });
   src.onerror = () => {
+    if (es !== src) return;
     if (src.readyState === EventSource.CLOSED || src.readyState === EventSource.CONNECTING) {
       // Close and reconnect ourselves with backoff so a dead server doesn't spin.
       src.close();
-      if (es === src) es = null;
-      set({ live: "down" });
-      if (state.authRequired) return; // a 401 stream: wait for the banner's Reload
+      es = null;
+      if (state.authRequired) {
+        set((s) => ({ live: "down", liveDownSince: s.liveDownSince ?? Date.now(), nextRetryAt: null }));
+        return; // a 401 stream: wait for the banner's Reload
+      }
       clearTimeout(retryTimer);
       const delay = Math.min(15000, 1000 * 2 ** retry++);
+      set((s) => ({ live: "down", liveDownSince: s.liveDownSince ?? Date.now(), nextRetryAt: Date.now() + delay }));
       retryTimer = setTimeout(connect, delay);
+      // #69: an EventSource can't see the status code. A password set elsewhere closes the stream and the
+      // reconnect gets a 401: one plain request tells (a 401 raises Signed out and pauses the loop).
+      void loadHealth();
     }
   };
 }
 
+/** Everything the page shows from the store, read again (after a reconnect: events may have been missed). */
 function resync() {
   loadHealth();
   loadStats();
   loadJobs();
+  loadSettings();
+  loadProviders();
+  loadWorkers(true);
+  loadHost();
   Object.keys(state.details).forEach((id) => loadDetail(id));
 }
 
@@ -439,13 +621,11 @@ export function start() {
   if (started) return;
   started = true;
   resync();
-  loadSettings();
-  loadProviders();
-  loadWorkers(true);
-  loadHost(); // platform (macOS/Linux) is needed by the models + setup UI on every page
   // The clean-up model's residency for the top bar; on a Mac this is one cheap request and the pill ignores it.
   void loadBuiltinText(true);
+  set((s) => ({ liveDownSince: s.liveEverOpen ? s.liveDownSince : Date.now() }));
   connect();
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
   // Fallback poll while the event stream is down.
   pollTimer = setInterval(() => {
     if (state.live !== "open" && !state.authRequired) {
@@ -454,15 +634,32 @@ export function start() {
       if (state.host?.platform !== "darwin") void loadBuiltinText();
     }
   }, 10000);
+  watchTimer = setInterval(() => checkStream(), WATCHDOG_TICK_MS);
+  // #69: the cards no longer poll; while the stream is down they get one safety refetch a minute.
+  safetyTimer = setInterval(() => {
+    if (state.live !== "open" && !state.authRequired) dispatchTopics(ALL_TOPICS);
+  }, SAFETY_POLL_MS);
 }
 
 export function stopForTests() {
   es?.close();
+  es = null;
   clearInterval(pollTimer);
+  clearInterval(safetyTimer);
+  clearInterval(watchTimer);
   clearTimeout(retryTimer);
   stopResidencyPoll();
+  if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
   started = false;
+  retry = 0;
+  boot = null;
+  versions = {};
+  storeStale.clear();
+  lastEventAt = null;
 }
+
+/** Test hook: the version map the store holds. */
+export const getVersionsForTests = () => ({ boot, versions: { ...versions } });
 
 export function setStateForTests(p: Partial<State>) {
   set(p);

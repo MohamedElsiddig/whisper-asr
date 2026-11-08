@@ -7,11 +7,12 @@
  * — the page never dead-ends). The hook polls `/api/index/status` only while a build runs and only
  * while the mode is on (turning the mode off hides the strip but never cancels the build).
  */
+import { useChange } from "../api/changes";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { IndexState, IndexStatus } from "../api/types";
 import { fmtBytes, fmtDate, fmtLeft, plural, relTime } from "../lib/format";
-import { INDEX_POLL_MS, INDEX_SLOW_POLL_MS, estimateEta, modelSize, normaliseIndexStatus, progressPct } from "../lib/localIndex";
+import { INDEX_POLL_MS, estimateEta, modelSize, normaliseIndexStatus, progressPct } from "../lib/localIndex";
 import { Icon } from "./Icons";
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -85,17 +86,18 @@ export function useLocalIndex(enabled: boolean): LocalIndexApi {
     reload();
   }, [enabled, reload]);
 
-  // 2 s only while this page sees a build (its own or one it was told about); 15 s otherwise, so a build
-  // started in another tab is picked up without a request every two seconds. Hidden tabs do not poll.
+  // 2 s only while this page sees a build (its own or one it was told about): the progress poll stays. #69: the
+  // old 15 s idle poll became the `search_index` event (a build started or ended, here or in another tab).
+  // Hidden tabs do not poll.
   useEffect(() => {
-    if (!enabled) return;
-    const every = status?.state === "building" ? INDEX_POLL_MS : INDEX_SLOW_POLL_MS;
+    if (!enabled || status?.state !== "building") return;
     const t = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       reload();
-    }, every);
+    }, INDEX_POLL_MS);
     return () => clearInterval(t);
   }, [enabled, status?.state, reload]);
+  useChange("search_index", reload, { enabled });
 
   // Coming back to the tab asks once, so the strip is never stale after a background build.
   useEffect(() => {

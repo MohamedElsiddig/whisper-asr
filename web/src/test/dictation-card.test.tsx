@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { emitChange } from "./changeFeed";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
@@ -1853,5 +1854,16 @@ describe("Linux single-key shortcut (L12, 31 Oct 2026)", () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith({ action: "enable" }));
     // the installer reads the visible entry: nothing to send, and never the single key spelled as a chord
     expect(JSON.stringify(post.mock.calls)).not.toContain("RightCtrl");
+  });
+});
+
+describe("#69 live updates", () => {
+  it("a dictate change (another tab, the tray app) re-reads the card and shows the new state", async () => {
+    const { get } = mount({ seq: [info(), info({ version: "1.3" })] });
+    await screen.findByText(/Whisper Dictate 1\.2/);
+    expect(get).toHaveBeenCalledTimes(1);
+    emitChange("dictate");
+    expect(await screen.findByText(/Whisper Dictate 1\.3/)).toBeInTheDocument();
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });

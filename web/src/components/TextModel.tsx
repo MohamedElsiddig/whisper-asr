@@ -3,6 +3,9 @@ import { api, ApiError } from "../api/client";
 import { getState, loadSettings, onResidency, pollResidency, setSettings, useStore } from "../api/store";
 import type { CustomAddInput, TextModelPatch, TextModelProbe, TextModelSource, TextModelState, TextModelTest } from "../api/types";
 import { Icon } from "./Icons";
+import { ChangedElsewhere } from "./ChangedElsewhere";
+import { DEFER, useChange } from "../api/changes";
+import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
 import { AddModelDialog } from "./AddModelDialog";
 import { GpuSharing } from "./GpuSharing";
 import { ModelCombo, type ComboData } from "./ModelPicker";
@@ -148,6 +151,9 @@ function syncSettings(s: TextModelState) {
   }
 }
 
+/** #69a: the Text model fields a draft can clash on. */
+const TM_FIELDS = { base_url: "Base URL" } as const;
+
 export function TextModelCard() {
   const settings = useStore((s) => s.settings);
   const providers = useStore((s) => s.providers);
@@ -161,6 +167,8 @@ export function TextModelCard() {
   const [probing, setProbing] = useState<Partial<Record<TextModelSource, boolean>>>({});
   const [probeErr, setProbeErr] = useState<Partial<Record<TextModelSource, string>>>({});
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
   const [testing, setTesting] = useState(false);
   const [tested, setTested] = useState<TextModelTest | null>(null);
   /** Change 37 follow-up: a cloud Test sends a line to the provider, so it asks first. */
@@ -186,6 +194,8 @@ export function TextModelCard() {
   const [saveErr, setSaveErr] = useState<{ patch: TextModelPatch; text: string } | null>(null);
   /** #56n4: the LM Studio token being typed. Never pre-filled: the API only says whether one is saved. */
   const [tokenDraft, setTokenDraft] = useState("");
+  /** #69a: "Reloaded · new values shown" after the Base URL note's Reload. */
+  const [baseReloaded, setBaseReloaded] = useState(false);
   const [tokenSaving, setTokenSaving] = useState(false);
   /** Review S2: why the last token save was refused, on the field itself (never the token). */
   const [tokenErr, setTokenErr] = useState("");
@@ -368,6 +378,10 @@ export function TextModelCard() {
     [refreshState],
   );
 
+  // #69: the text model changed elsewhere (source, model, URL, the built-in model's download or residency). One read,
+  // never over a save in flight (its answer is the fresher one); a Base URL being typed is kept (see `tmDraft`).
+  useChange("textmodel", () => (busyRef.current ? DEFER : refreshState()), { skipOwn: true });
+
   /**
    * Download / cancel: the route answers with the state or the block; otherwise the card re-reads. A failure
    * resolves its sentence (the panel shows it on its own line, never a generic banner).
@@ -426,6 +440,18 @@ export function TextModelCard() {
   }
 
   const baseValue = baseDraft?.source === source ? baseDraft.value : (state?.base_url ?? probeNow?.base_url ?? "");
+  // #69a: the Base URL being typed while the saved one changed elsewhere. Your draft stays; Enter saves it, Reload
+  // drops it (a blur no longer saves over the other value while the note is up).
+  const tmServer = state ? { source: state.source, base_url: state.base_url ?? "" } : null;
+  const tmDraft = useRemoteDraft(tmServer, baseDraft?.source === source, { fields: TM_FIELDS, edited: ["base_url"] });
+  // This card's own save (optimistic, then its answer) is not "elsewhere": no note while one is queued or running.
+  const baseClash = !busy && committingValue.current === null && tmDraft.changed.length > 0;
+  const reloadBase = () => {
+    committingValue.current = null;
+    tmDraft.reload();
+    setBaseDraft(null);
+    setBaseReloaded(true);
+  };
 
   /**
    * Save an edited Base URL, drop the probe that belonged to the old one, and detect the new address.
@@ -466,6 +492,8 @@ export function TextModelCard() {
         committingValue.current = null;
         return;
       }
+      // The saved value is the new snapshot (#69a): your own save is never "changed elsewhere".
+      tmDraft.adopt({ source: src, base_url: value });
       // A newer edit may have replaced the draft while this one was saving: only clear the one just saved.
       setBaseDraft((d) => (d && d.value.trim() === value ? null : d));
       if (src !== "cloud") void probe(src, true);
@@ -736,6 +764,9 @@ export function TextModelCard() {
           {/* LM Studio / Ollama */}
           {(source === "lmstudio" || source === "ollama") && (
             <>
+              <ChangedElsewhere
+                show={baseClash} changed={tmDraft.changed} overlap={tmDraft.overlap} onReload={reloadBase} what="the Base URL" />
+              {baseReloaded && !baseDraft && <span className="smsg ok tmrel" role="status">{RELOADED_TEXT}</span>}
               <dl className="kv tm">
                 <dt><label htmlFor="tm-base">Base URL</label></dt>
                 <dd>
@@ -748,11 +779,17 @@ export function TextModelCard() {
                       aria-invalid={!!saveErr?.patch.base_url || undefined}
                       title={baseValue}
                       spellCheck={false}
-                      onChange={(e) => setBaseDraft({ source, value: e.target.value })}
-                      onBlur={() => void commitBase()}
+                      onChange={(e) => {
+                        setBaseDraft({ source, value: e.target.value });
+                        setBaseReloaded(false);
+                      }}
+                      onBlur={() => {
+                        if (!baseClash) void commitBase();
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") {
                           e.preventDefault();
+                          if (baseClash) void commitBase();
                           e.currentTarget.blur();
                         } else if (e.key === "Escape") {
                           setBaseDraft(null);

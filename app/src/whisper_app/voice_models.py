@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 
 import httpx
 
+from .events import current_origin
 from .tts import SAMPLE
 from .tts_paradee import MODEL_ID as PARADEE_ID
 from .tts_supertonic import MODEL_ID as SUPERTONIC_ID
@@ -145,6 +146,7 @@ class VoiceDownloader:
         self.state = {"status": "idle", "model_id": None, "bytes": 0, "total": 0, "error": None,
                       "started_at": None, "finished_at": None}
         self._task: asyncio.Task | None = None
+        self.change_fn = None                          # #69: (topic) -> the console's change feed
 
     @property
     def running(self) -> bool:
@@ -212,6 +214,7 @@ class VoiceDownloader:
         self.state = {"status": "downloading", "model_id": model.id, "bytes": 0, "total": model.total,
                       "error": None, "started_at": _now(), "finished_at": None}
         self._task = asyncio.create_task(self._run(model), name=f"tts-download-{model.id}")
+        self._changed()
         return dict(self.state)
 
     async def cancel(self) -> dict:
@@ -236,8 +239,14 @@ class VoiceDownloader:
 
     def _finish(self, status: str, error: str | None = None) -> None:
         self.state.update(status=status, error=error, finished_at=_now())
+        self._changed()
+
+    def _changed(self) -> None:
+        if self.change_fn is not None:
+            self.change_fn("voices")
 
     async def _run(self, model: VoiceModel) -> None:
+        current_origin.set(None)                       # #69: this task started inside a request; its changes are nobody's
         folder = self.folder(model)
         parts: list[str] = []
         try:
@@ -338,6 +347,7 @@ class VoiceModels:
         self.manager = None
         self.downloader = VoiceDownloader(root, transport=transport, base_url=hf_base,
                                           on_verified=self._verified)
+        self.change_fn = None                         # #69: (topic) -> the change feed; Services also sets the downloader's
         paradee.load_spec = self.paradee_load_spec
         self.supertonic.load_spec = self.supertonic_load_spec
 
@@ -359,7 +369,11 @@ class VoiceModels:
         return self.supertonic if model.engine == "supertonic" else self.paradee
 
     async def _verified(self, model: VoiceModel) -> None:
-        await self._companion_engine(model).load()
+        try:
+            await self._companion_engine(model).load()
+        finally:
+            if self.change_fn is not None:          # the row's `loaded` / engine state moved
+                self.change_fn("voices")
 
     async def start(self) -> None:
         await asyncio.to_thread(self.downloader.sweep)
@@ -456,6 +470,8 @@ class VoiceModels:
             raise VoiceError(500, "write_failed", "The voice model could not be removed.") from None
         if self.downloader.state["model_id"] == m.id and not self.downloader.running:
             self.downloader.state.update(status="idle", error=None)
+        if self.change_fn is not None:
+            self.change_fn("voices")
         return {"removed": removed, "stopped": stopped}
 
     async def _restart(self, stopped: list[dict], model_id: str) -> None:

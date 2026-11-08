@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setStateForTests } from "../api/store";
 import type { VoiceModelRow, WyListener, WyNetwork, WyOverview } from "../api/types";
 import { HomeAssistantCard } from "../components/HomeAssistant";
+import { CHANGE_DEBOUNCE_MS } from "../api/changes";
+import { emitChange } from "./changeFeed";
 import { VoiceModelsGroup } from "../components/VoiceModels";
 import {
   headerPill,
@@ -635,7 +637,7 @@ describe("MU56 fix round (review W1–W6, S1–S10, QA-3)", () => {
 });
 
 describe("MU56 delta review (W-a, W-b, W-d, W1, W3)", () => {
-  it("W-a + W1: a toggle during a pending poll neither stops the poll nor lets the stale answer win", async () => {
+  it("W-a + W1: a toggle during a pending read neither stops later reads nor lets the stale answer win", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       let release: (() => void) | null = null;
@@ -654,11 +656,12 @@ describe("MU56 delta review (W-a, W-b, W-d, W1, W3)", () => {
       render(<HomeAssistantCard active />);
       const sw = await screen.findByRole("checkbox", { name: "Assist EN on" });
       hang = true;
+      emitChange("wyoming"); // #69: a change event starts the read, which hangs
       await act(async () => {
-        vi.advanceTimersByTime(5000); // the poll starts and hangs
+        vi.advanceTimersByTime(CHANGE_DEBOUNCE_MS);
       });
       const before = gets;
-      fireEvent.click(sw); // write while the poll is in flight
+      fireEvent.click(sw); // write while the read is in flight
       await waitFor(() => expect(screen.getByRole("checkbox", { name: "Assist EN on" })).not.toBeChecked());
       hang = false;
       await act(async () => {
@@ -666,9 +669,10 @@ describe("MU56 delta review (W-a, W-b, W-d, W1, W3)", () => {
       });
       // W1: the older answer (enabled) is dropped
       expect(screen.getByRole("checkbox", { name: "Assist EN on" })).not.toBeChecked();
-      // W-a: the poll keeps going
+      // W-a: the next change is still read
+      emitChange("wyoming");
       await act(async () => {
-        vi.advanceTimersByTime(5000);
+        vi.advanceTimersByTime(CHANGE_DEBOUNCE_MS);
       });
       await waitFor(() => expect(gets).toBeGreaterThan(before));
     } finally {
@@ -819,7 +823,7 @@ describe("MU56 final review (W1, W2, S1, S4, S5, S6, S11)", () => {
     expect(await screen.findByText(/Assist EN and Speak EN use ports outside the new range/)).toBeInTheDocument();
   });
 
-  it("S1: a hung poll GET is aborted after ~15 s and the 5 s poll carries on", async () => {
+  it("S1: a hung GET is aborted after ~15 s and the next change event reads again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       let hang = false;
@@ -844,8 +848,9 @@ describe("MU56 final review (W1, W2, S1, S4, S5, S6, S11)", () => {
       render(<HomeAssistantCard active />);
       await screen.findByRole("checkbox", { name: "Assist EN on" });
       hang = true;
+      emitChange("wyoming"); // #69: the read starts and hangs
       await act(async () => {
-        vi.advanceTimersByTime(5000); // the poll starts and hangs
+        vi.advanceTimersByTime(CHANGE_DEBOUNCE_MS);
       });
       const hung = gets;
       expect(signals).toHaveLength(1);
@@ -854,8 +859,9 @@ describe("MU56 final review (W1, W2, S1, S4, S5, S6, S11)", () => {
       });
       expect(signals[0].aborted).toBe(true);
       hang = false;
+      emitChange("wyoming");
       await act(async () => {
-        vi.advanceTimersByTime(5000);
+        vi.advanceTimersByTime(CHANGE_DEBOUNCE_MS);
       });
       await waitFor(() => expect(gets).toBeGreaterThan(hung));
       // the card kept its last state
@@ -881,17 +887,26 @@ describe("MU56 final review (W1, W2, S1, S4, S5, S6, S11)", () => {
       render(<HomeAssistantCard active />);
       await screen.findByRole("checkbox", { name: "Assist EN on" });
       hang = true;
+      emitChange("wyoming");
       await act(async () => {
-        vi.advanceTimersByTime(5000);
+        vi.advanceTimersByTime(CHANGE_DEBOUNCE_MS);
       });
       const hung = gets;
       await act(async () => {
-        vi.advanceTimersByTime(10_000); // still young: the poll waits
+        vi.advanceTimersByTime(10_000);
+      });
+      emitChange("wyoming"); // still young: this change waits behind it
+      await act(async () => {
+        vi.advanceTimersByTime(CHANGE_DEBOUNCE_MS);
       });
       expect(gets).toBe(hung);
       hang = false;
       await act(async () => {
         vi.advanceTimersByTime(15_000);
+      });
+      emitChange("wyoming"); // past ~20 s: the stuck read no longer holds the next one back
+      await act(async () => {
+        vi.advanceTimersByTime(CHANGE_DEBOUNCE_MS);
       });
       await waitFor(() => expect(gets).toBeGreaterThan(hung));
     } finally {
@@ -1089,5 +1104,102 @@ describe("MU56 final review (W1, W2, S1, S4, S5, S6, S11)", () => {
       expect(t).not.toContain(c);
       expect(t).toMatch(/\.$/);
     }
+  });
+});
+
+describe("#69 live updates: the Home Assistant card", () => {
+  const twoListeners = () => overview({ listeners: [listener(), listener({ id: "l2", name: "Assist AR", port: 10312, language: "ar", model: "large-v3" })] });
+
+  it("a wyoming change re-reads the listeners and shows the new one (no 5 s poll)", async () => {
+    let ov = overview({ listeners: [listener()] });
+    mockApi({ "GET /api/wyoming": () => json(ov), "GET /api/tts/models": () => json({ models: [], sample: { en: "", ar: "" } }) });
+    render(<HomeAssistantCard active />);
+    await screen.findByRole("button", { name: "Edit Assist EN" });
+    expect(screen.queryByText("Assist AR")).toBeNull();
+    ov = twoListeners();
+    emitChange("wyoming");
+    expect(await screen.findByRole("button", { name: "Edit Assist AR" })).toBeInTheDocument();
+  });
+
+  it("the owner's case: a voices change re-reads the voices (downloaded on another device)", async () => {
+    mockApi({ "GET /api/wyoming": () => json(overview({ listeners: [speak()] })), "GET /api/tts/models": () => json({ models: [PARADEE], sample: { en: "", ar: "" } }) });
+    render(<HomeAssistantCard active />);
+    await screen.findByRole("button", { name: "Edit Speak EN" });
+    const n = calls.filter((c) => c.url === "/api/tts/models").length;
+    emitChange("voices");
+    await waitFor(() => expect(calls.filter((c) => c.url === "/api/tts/models").length).toBe(n + 1));
+  });
+
+  it("69a: a dirty listener form keeps your edits and names what changed; Reload shows theirs; removed → Close", async () => {
+    let ov = overview({ listeners: [listener()] });
+    mockApi({ "GET /api/wyoming": () => json(ov), "GET /api/tts/models": () => json({ models: [], sample: { en: "", ar: "" } }) });
+    render(<HomeAssistantCard active />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Assist EN" }));
+    let form = screen.getByRole("form", { name: "Edit listener" });
+    fireEvent.change(within(form).getByRole("textbox", { name: /^Name/ }), { target: { value: "Kitchen" } });
+    ov = overview({ listeners: [listener({ port: 10311 })] });
+    emitChange("wyoming");
+    const note = await screen.findByText(/Port has a new value\. Your edits are kept\./);
+    expect(note.closest("[role=status]")).toBeInTheDocument();
+    expect(within(form).getByRole("textbox", { name: /^Name/ })).toHaveValue("Kitchen");
+    fireEvent.click(screen.getByRole("button", { name: /^Reload this listener/ }));
+    form = await screen.findByRole("form", { name: "Edit listener" });
+    await waitFor(() => expect(within(form).getByRole("textbox", { name: /^Name/ })).toHaveValue("Assist EN"));
+    expect(within(form).getByText("Reloaded · new values shown")).toBeInTheDocument();
+    // Removed elsewhere while the form is open (and dirty): amber note, Save off, Close closes it.
+    fireEvent.change(within(form).getByRole("textbox", { name: /^Name/ }), { target: { value: "Kitchen" } });
+    ov = overview({ listeners: [] });
+    emitChange("wyoming");
+    expect(await screen.findByText(/This listener was removed, so it can't be saved\./)).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Close the form" }));
+    await waitFor(() => expect(screen.queryByRole("form", { name: "Edit listener" })).toBeNull());
+  });
+
+  it("69a: a clean listener form takes the new values silently (no note)", async () => {
+    let ov = overview({ listeners: [listener()] });
+    mockApi({ "GET /api/wyoming": () => json(ov), "GET /api/tts/models": () => json({ models: [], sample: { en: "", ar: "" } }) });
+    render(<HomeAssistantCard active />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Assist EN" }));
+    ov = overview({ listeners: [listener({ name: "Assist EN 2" })] });
+    emitChange("wyoming");
+    await waitFor(() => expect(within(screen.getByRole("form", { name: "Edit listener" })).getByRole("textbox", { name: /^Name/ })).toHaveValue("Assist EN 2"));
+    expect(screen.queryByText(/Changed elsewhere/)).toBeNull();
+  });
+});
+
+describe("#69 live updates: the Voices group", () => {
+  it("a voices change re-reads the list: a voice downloaded elsewhere turns installed", async () => {
+    let row: VoiceModelRow = { ...PARADEE, state: "absent" };
+    mockApi({ "GET /api/tts/models": () => json({ models: [row], sample: { en: "", ar: "" } }) });
+    render(<VoiceModelsGroup />);
+    expect(await screen.findByRole("button", { name: "Download · 8.46 MB" })).toBeInTheDocument();
+    row = { ...PARADEE };
+    emitChange("voices");
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Download · 8.46 MB" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Remove Paradee from disk" })).toBeInTheDocument();
+  });
+});
+
+describe("#69 review W1: Home Assistant", () => {
+  it("an event during a listener write is read once the write settles (no second event)", async () => {
+    let release!: () => void;
+    let ov = overview({ listeners: [listener()] });
+    mockApi({
+      "GET /api/wyoming": () => json(ov),
+      "GET /api/tts/models": () => json({ models: [], sample: { en: "", ar: "" } }),
+      "POST /api/wyoming/listeners/l1/stop": () => new Promise<Response>((r) => (release = () => r(json(listener({ enabled: false, state: "off" }))))),
+    });
+    render(<HomeAssistantCard active />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Assist EN on" }));
+    const gets = () => calls.filter((c) => c.method === "GET" && c.url === "/api/wyoming").length;
+    const n = gets();
+    ov = overview({ listeners: [listener({ enabled: false, state: "off" }), listener({ id: "l2", name: "Assist AR", port: 10312, language: "ar" })] });
+    emitChange("wyoming");
+    await new Promise((r) => setTimeout(r, 700));
+    expect(gets()).toBe(n);
+    await act(async () => { release(); });
+    expect(await screen.findByRole("button", { name: "Edit Assist AR" })).toBeInTheDocument();
+    expect(gets()).toBe(n + 1);
   });
 });

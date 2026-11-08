@@ -454,7 +454,7 @@ describe("#67b the Workers row", () => {
     expect(within(group).getByText("custom · set before")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Groq x" } });
     fireEvent.click(screen.getByRole("button", { name: /Save/ }));
-    await waitFor(() => expect(upd).toHaveBeenCalledWith("wk_groq", { name: "Groq x", model: "distil-whisper-sample" }));
+    await waitFor(() => expect(upd).toHaveBeenCalledWith("wk_groq", { name: "Groq x" })); // #69a: only the fields you changed
   });
   it("Edit opens the cloud form, with the service fixed and the key kept unless typed", async () => {
     state();
@@ -467,7 +467,7 @@ describe("#67b the Workers row", () => {
     expect(within(form).getByText("saved ••••7Qa1 · leave empty to keep")).toBeInTheDocument();
     fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Groq turbo" } });
     fireEvent.click(within(form).getByRole("button", { name: /Save/ }));
-    await waitFor(() => expect(upd).toHaveBeenCalledWith("wk_groq", { name: "Groq turbo", model: "whisper-large-v3-turbo" }));
+    await waitFor(() => expect(upd).toHaveBeenCalledWith("wk_groq", { name: "Groq turbo" })); // #69a: only the fields you changed
   });
   it("Test on the row uses the saved key and shows the result in words", async () => {
     state();
@@ -713,4 +713,21 @@ describe("#67 chips: text contrast ≥ 4.5:1 on their own fill", () => {
       expect(ratio(token(sel, "--text-2"), token(sel, "--amber-soft"))).toBeGreaterThanOrEqual(4.5);
     });
   }
+});
+
+describe("#69 live updates: the cloud Edit form (69a)", () => {
+  it("a name you are typing is kept when the model changes elsewhere; removed elsewhere turns Save off", async () => {
+    state();
+    render(<WorkersCard />);
+    const row = screen.getByText("api.groq.com · whisper-large-v3-turbo").closest("li")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    const form = await within(row).findByRole("form", { name: "Edit Groq" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Groq mine" } });
+    act(() => setStateForTests({ workers: [mac(), groq({ model: "whisper-large-v3" })] }));
+    expect(await within(form).findByText(/Model has a new value\. Your edits are kept\./)).toBeInTheDocument();
+    expect(within(form).getByLabelText("Name")).toHaveValue("Groq mine");
+    act(() => setStateForTests({ workers: [mac()] }));
+    expect(await within(form).findByText(/This worker was removed, so it can't be saved\./)).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Save" })).toBeDisabled();
+  });
 });

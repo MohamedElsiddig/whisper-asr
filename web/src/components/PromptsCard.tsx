@@ -4,6 +4,9 @@ import type { DocPrompt, PromptKind, PromptVersion } from "../api/types";
 import { fmtDate } from "../lib/format";
 import { SaveButton } from "./Buttons";
 import { lineDiff } from "../lib/lineDiff";
+import { useChange } from "../api/changes";
+import { ChangedElsewhere } from "./ChangedElsewhere";
+import { RELOADED_TEXT } from "../lib/remoteDraft";
 
 export const PROMPT_TABS: { kind: PromptKind; label: string }[] = [
   { kind: "srs", label: "Requirements / Meeting notes" },
@@ -104,22 +107,49 @@ export function PromptsCard() {
   const [showDiff, setShowDiff] = useState(false);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
+  /** #69a: the saved text each draft was started from (a draft keeps it; Reload or Save drops it). */
+  const [bases, setBases] = useState<Partial<Record<PromptKind, string>>>({});
   const load = () => {
     setLoadErr(null);
-    api.prompts().then(
+    return api.prompts().then(
       (list) => setPrompts(Object.fromEntries(list.map((p) => [p.kind, p])) as Record<PromptKind, DocPrompt>),
       (e) => setLoadErr(errText(e)),
     );
   };
-  useEffect(load, []);
+  useEffect(() => void load(), []);
+  // #69: instructions saved, reset or restored elsewhere. A clean tab shows the new text; a draft is kept (69a).
+  useChange("prompts", () =>
+    api.prompts().then(
+      (list) => setPrompts(Object.fromEntries(list.map((p) => [p.kind, p])) as Record<PromptKind, DocPrompt>),
+      () => undefined,
+    ),
+    { skipOwn: true },
+  );
 
   const cur = prompts?.[tab];
   const draft = drafts[tab] ?? cur?.text ?? "";
   const dirty = !!cur && draft !== cur.text;
+  // S7: the server now holds exactly your draft (saved elsewhere with the same text): it is no longer a draft.
+  useEffect(() => {
+    if (!prompts) return;
+    const same = PROMPT_TABS.filter((t) => drafts[t.kind] !== undefined && drafts[t.kind] === prompts[t.kind]?.text).map((t) => t.kind);
+    if (!same.length) return;
+    setDrafts((d) => ({ ...d, ...Object.fromEntries(same.map((k) => [k, undefined])) }));
+    setBases((b) => ({ ...b, ...Object.fromEntries(same.map((k) => [k, undefined])) }));
+  }, [prompts, drafts]);
+  const tabLabel = (k: PromptKind) => PROMPT_TABS.find((t) => t.kind === k)?.label ?? k;
+  const clash = !!cur && dirty && bases[tab] !== undefined && bases[tab] !== cur.text;
+  const reloadTab = () => {
+    setDrafts((d) => ({ ...d, [tab]: undefined }));
+    setBases((b) => ({ ...b, [tab]: undefined }));
+    setConfirmReset(false);
+    setMsg({ tone: "ok", text: RELOADED_TEXT });
+  };
 
   const applySaved = (p: DocPrompt, text: string) => {
     setPrompts((x) => (x ? { ...x, [p.kind]: p } : x));
     setDrafts((d) => ({ ...d, [p.kind]: undefined }));
+    setBases((b) => ({ ...b, [p.kind]: undefined }));
     setMsg({ tone: "ok", text });
     setConfirmReset(false);
   };
@@ -155,6 +185,8 @@ export function PromptsCard() {
       ) : !prompts || !cur ? (
         <div className="hint" aria-busy="true">Loading prompts…</div>
       ) : (
+        <>
+        <ChangedElsewhere show={clash} changed={[tabLabel(tab)]} overlap={[tabLabel(tab)]} onReload={reloadTab} what={`the ${tabLabel(tab)} instructions`} />
         <div className="prompts">
           <div className="pbar-top">
             <div className="tabs" role="tablist" aria-label="Document">
@@ -217,6 +249,8 @@ export function PromptsCard() {
               value={draft}
               dir="auto"
               onChange={(e) => {
+                const from = cur.text;
+                setBases((b) => (b[tab] === undefined ? { ...b, [tab]: from } : b));
                 setDrafts((d) => ({ ...d, [tab]: e.target.value }));
                 setMsg({ tone: "", text: "" });
               }}
@@ -240,12 +274,13 @@ export function PromptsCard() {
               <span className="pacts2">
                 <VersionsMenu kind={tab} onRestored={(p) => applySaved(p, "Version restored")} />
                 <button type="button" className="btn sm" disabled={cur.is_default || busy} onClick={() => setConfirmReset(true)}>Reset to default</button>
-                {dirty && <button type="button" className="btn sm ghost" onClick={() => setDrafts((d) => ({ ...d, [tab]: undefined }))}>Discard</button>}
+                {dirty && <button type="button" className="btn sm ghost" onClick={() => { setDrafts((d) => ({ ...d, [tab]: undefined })); setBases((b) => ({ ...b, [tab]: undefined })); }}>Discard</button>}
                 <SaveButton dirty={dirty} busy={busy} invalid={!draft.trim()} onClick={() => run(() => api.savePrompt(tab, draft), "Saved")} />
               </span>
             </div>
           </div>
         </div>
+        </>
       )}
     </section>
   );

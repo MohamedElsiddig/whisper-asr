@@ -4,6 +4,7 @@
  * Design: `design/whisper-ui/mockups/p38-editing.md` §3 — panel only (no dot outside the Wording tab),
  * evidence `3 edits`, cap 20, nothing added automatically.
  */
+import { emitChange } from "./changeFeed";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setStateForTests, jobEventListeners } from "../api/store";
@@ -221,4 +222,16 @@ describe("change 40: suggested from your edits", () => {
     expect(await screen.findByRole("button", { name: "Add “Hala Nasser”" }, { timeout: 4000 })).toBeInTheDocument();
     expect(gets()).toBe(3);
   }, 15000);
+});
+
+describe("#69 live updates", () => {
+  it("a vocabulary change re-reads the suggestions (learned or dismissed elsewhere)", async () => {
+    let items: VocabCandidate[] = [];
+    stub({ "GET /api/vocabulary": VOCAB, "GET /api/vocabulary/candidates": () => CANDIDATES(...items) });
+    render(<VocabularyCard />);
+    await screen.findByText(/Nothing yet/);
+    items = [cand("c1", "Nawaf Al-Harbi")];
+    emitChange("vocabulary");
+    expect(await within(await screen.findByRole("region", { name: /Suggested from your edits/ })).findByText("Nawaf Al-Harbi")).toBeInTheDocument();
+  });
 });

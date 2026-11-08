@@ -9,6 +9,24 @@ import { api } from "../api/client";
 import type { VoiceInfo, VoiceModelRow, WorkerInfo, WyKind, WyListener, WyListenerBody, WyOverview } from "../api/types";
 import { diskSize, errInfo, freePort, isIpOrCidr, isLan, isParakeetModel, languageDefault, nameError, PARAKEET_MODEL, parakeetCardWhy, portError, portHint, serverFieldError, ttsDefaultEngine, ttsEngineFor, TTS_ENGINE_LABEL, UTMOS, voiceAccent, voicesFor, voiceShort } from "../lib/wyoming";
 import { isTurboAr, TURBO_AR, TURBO_AR_NAME, TURBO_AR_SHORT, turboArRow } from "../lib/turboAr";
+import { ChangedElsewhere } from "./ChangedElsewhere";
+import { RELOADED_TEXT } from "../lib/remoteDraft";
+
+/** #69a: the listener fields a form can clash on, by the API's own key. */
+const LF_LABELS: Record<string, string> = {
+  name: "Name",
+  port: "Port",
+  language: "Language",
+  model: "Engine",
+  engine: "Engine",
+  fallback_model: "Fallback",
+  voice: "Voice",
+  allow: "Allowed addresses",
+  allow_any: "Allow any address",
+  vocabulary: "Dictionary",
+  keep_in_history: "Keep in History",
+  worker_id: "Worker",
+};
 
 export interface FormSeed {
   type: WyKind;
@@ -222,7 +240,13 @@ export function ListenerForm({
   onRemoved,
   focus,
   openModels,
+  onFollow,
+  reloaded = false,
 }: {
+  /** #69a: the live listener moved (clean form: follow silently; `reload`: the note's Reload). */
+  onFollow?: (live: WyListener, reload: boolean) => void;
+  /** #69a: this form was just reloaded ("Reloaded · new values shown"). */
+  reloaded?: boolean;
   editing: WyListener | null;
   seed: FormSeed | null;
   ov: WyOverview;
@@ -231,7 +255,7 @@ export function ListenerForm({
   onCancel: () => void;
   onSaved: (l: WyListener) => void;
   onRemoved: (id: string) => void;
-  focus?: "port" | "allow" | null;
+  focus?: "port" | "allow" | "none" | null;
   openModels: () => void;
 }) {
   const uid = useId();
@@ -284,6 +308,7 @@ export function ListenerForm({
   const nameRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (focus === "none") return; // #69a: a form that followed a change made elsewhere keeps the page's focus
     (focus === "port" ? portRef : focus === "allow" ? allowRef : nameRef).current?.focus();
   }, [focus]);
 
@@ -483,8 +508,73 @@ export function ListenerForm({
     : vstate ? <span className="wsdot off"><span className="dot" />not downloaded</span>
     : null;
 
+  // #69a: the listener changed (or was removed) elsewhere while this form is open. The form's starting values are
+  // the snapshot; "yours" is what differs from it, "theirs" is what the live listener changed since.
+  const formVals: Record<string, unknown> = { name, port, language: lang, model, voice, allow, allow_any: any, vocabulary: vocab, keep_in_history: hist, worker_id: worker, engine: ttsEngine, fallback_model: fallback };
+  const startVals = useRef(formVals);
+  // S5: a new `editing` (the live listener this form follows, or Reload) is applied in place — the same form, focus
+  // and scroll stay; only the field values move. The next render's values become the new starting point.
+  const seenEditing = useRef(editing);
+  const restart = useRef(false);
+  if (restart.current) {
+    restart.current = false;
+    startVals.current = formVals;
+  }
+  useEffect(() => {
+    if (!editing || seenEditing.current === editing) return;
+    seenEditing.current = editing;
+    const l = editing;
+    setName(l.name);
+    setPort(String(l.port));
+    setLang(l.language);
+    setModel(l.type === "stt" ? l.model : null);
+    setFallback(l.fallback_model === "large-v3" ? "large-v3" : "turbo");
+    setWorker(l.worker_id && workers.some((w) => w.id === l.worker_id && w.kind === "cloud") ? "" : l.worker_id ?? "");
+    setVoice(l.voice ?? null);
+    setTtsEngine(ttsEngineFor(l.type === "tts" ? l.engine : null, l.language));
+    setAllow(l.allow ?? []);
+    setAny(l.allow_any ?? false);
+    setVocab(l.vocabulary ?? true);
+    setHist(l.keep_in_history ?? false);
+    if (reloaded) {
+      setAllowIn("");
+      setErrs({});
+    }
+    restart.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing]);
+  const live = editing ? ov.listeners.find((l) => l.id === editing.id) ?? null : null;
+  const sameV = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const mine = editing ? Object.keys(LF_LABELS).filter((k) => !sameV(formVals[k], startVals.current[k]) || (k === "allow" && !!allowIn.trim())) : [];
+  const theirs = editing && live ? Object.keys(LF_LABELS).filter((k) => !sameV((live as unknown as Record<string, unknown>)[k], (editing as unknown as Record<string, unknown>)[k])) : [];
+  const removedHere = !!editing && !live;
+  const formDirty = mine.length > 0;
+  const followRef = useRef(onFollow);
+  followRef.current = onFollow;
+  const theirsKey = theirs.join();
+  useEffect(() => {
+    // A clean form takes the new values silently (owner: no highlight).
+    if (live && theirsKey && !formDirty && !busy) followRef.current?.(live, false);
+  }, [live, theirsKey, formDirty, busy]);
+  const uniq = (a: string[]) => [...new Set(a)];
+  const theirNames = uniq(theirs.map((k) => LF_LABELS[k]));
+  const overlapNames = uniq(theirs.filter((k) => mine.includes(k)).map((k) => LF_LABELS[k]));
+
   return (
     <form className="wform ha-form" aria-labelledby={`${uid}-h`} noValidate onSubmit={submit}>
+      <ChangedElsewhere
+        show={!!editing && (removedHere || (formDirty && theirs.length > 0))}
+          changed={theirNames}
+          overlap={overlapNames}
+          removed={removedHere}
+          removedText="This listener was removed, so it can't be saved."
+          onReload={() => live && onFollow?.(live, true)}
+          onClose={onCancel}
+          what="this listener"
+          noun="fields"
+          thing="listener"
+        />
+      {reloaded && !formDirty && <span className="smsg ok ha-wide" role="status">{RELOADED_TEXT}</span>}
       <div className="ha-h">
         <h3 id={`${uid}-h`}>{editing ? "Edit listener" : "New listener"}</h3>
         <span className="note left" style={{ fontSize: 12, color: "var(--muted)" }}>one listener per Assist pipeline</span>
@@ -731,7 +821,11 @@ export function ListenerForm({
           {errs.form ?? (nBad ? `Fix the ${nBad === 1 ? "field" : `${nBad} fields`} marked in red.` : editing ? "Only this listener restarts when you save." : "Starts listening as soon as you save.")}
         </span>
         <button type="button" className="btn sm ghost" onClick={onCancel}>Cancel</button>
-        <button type="submit" className="btn sm primary" disabled={busy}>{busy ? "Saving…" : editing ? "Save" : "Add listener"}</button>
+        {removedHere ? (
+          <button type="button" className="btn sm" disabled>Save</button>
+        ) : (
+          <button type="submit" className="btn sm primary" disabled={busy}>{busy ? "Saving…" : editing ? "Save" : "Add listener"}</button>
+        )}
       </div>
     </form>
   );
