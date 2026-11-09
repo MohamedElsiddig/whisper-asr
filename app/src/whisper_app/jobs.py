@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from .db import JOB_COUNTS_SQL, Database
 from .ids import now_iso, ulid
+from .models import TURBO_AR_TIMING_NOTE
 
 TERMINAL = ("done", "failed", "cancelled")
 # P8: what the worker is asked to do with each chunk. 'transcribe' = write down what is said (every job before
@@ -74,24 +75,26 @@ class JobStore:
                job_id: str | None = None, worker_req: str | None = None, channels: int = 1,
                marks: list[dict] | None = None, model_req: str | None = None, parent_id: str | None = None,
                vocabulary: bool = True, status: str = "queued", source_url: str | None = None,
-               fetch_status: str | None = None, task: str = "transcribe", created_at: str | None = None) -> str:
+               fetch_status: str | None = None, task: str = "transcribe", created_at: str | None = None,
+               language_source: str | None = None) -> str:
         """`parent_id`: an A/B compare run (hidden from lists; its result becomes a variant of the parent).
         `vocabulary`: 0 = an external API call (/v1, /openai/v1), which keeps its own prompt (P3.8 D5).
         `status="fetching"` (P3.8 S4): a link job that has no audio yet — the queue never picks it.
         `task` (P8): 'transcribe' (everything the console/API did before) or 'translate' (-> English).
         `audio_available` follows `audio_path`, so a fetching job cannot be played or retried as a file.
         `created_at`: the queue order (oldest first); a dictation translation's Large-v3 backup inherits its take's,
-        so it runs next instead of waiting behind uploads that arrived meanwhile."""
+        so it runs next instead of waiting behind uploads that arrived meanwhile.
+        `language_source`: 'model' when Auto was turned into Arabic by the dialect Turbo (#68); else set by the runner."""
         job_id = job_id or ulid()
         self.db.execute(
             "INSERT INTO jobs(id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at,"
             " recorded_at, audio_path, audio_mime, worker_req, channels, marks, model_req, parent_id, vocabulary,"
-            " audio_available, source_url, fetch_status, task)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " audio_available, source_url, fetch_status, task, language_source)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at or now_iso(),
              recorded_at, audio_path, audio_mime, worker_req, channels, json.dumps(marks or [], ensure_ascii=False),
              model_req, parent_id, int(bool(vocabulary)), int(bool(audio_path)), source_url, fetch_status,
-             TASK_TRANSLATE if task == TASK_TRANSLATE else TASK_TRANSCRIBE))
+             TASK_TRANSLATE if task == TASK_TRANSLATE else TASK_TRANSCRIBE, language_source))
         return job_id
 
     def create_finished(self, *, job_id: str, filename: str, source: str, size_bytes: int, audio_sec: float,
@@ -299,6 +302,8 @@ class JobStore:
             "model": r["model"], "model_requested": r["model_req"], "transcribed_by": r["transcribed_by"],
             # why `model` differs from `model_requested` (a Turbo translation runs on Large-v3); null = it doesn't
             "model_note": r["model_note"] if "model_note" in r.keys() else None,
+            # #68: true only for a job the runner split (model_note carries the timing note); an HA utterance is never split
+            "timestamps_approximate": r["model_note"] == TURBO_AR_TIMING_NOTE if "model_note" in r.keys() else False,
             # P11 MR: Parakeet routing. Null on every job that never asked for Parakeet (and on rows older than this).
             "fallback_reason": r["fallback_reason"] if "fallback_reason" in r.keys() else None,
             "vocab_skipped": r["vocab_skipped"] if "vocab_skipped" in r.keys() else None,

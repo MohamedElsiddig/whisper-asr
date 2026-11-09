@@ -3,6 +3,7 @@ import { uploadJob, ApiError } from "../api/client";
 import { loadDetail, upsertJob } from "../api/store";
 import type { Job, Lang } from "../api/types";
 import { hrefFor, navigate } from "./router";
+import { turboArErrorText } from "./turboAr";
 
 /** The one in-flight upload (shown as a card in the job area). */
 export interface UploadState {
@@ -68,7 +69,7 @@ export async function startUpload(blob: Blob, name: string, opts: { language: La
   } catch (e) {
     if (ctrl !== c || c.signal.aborted) return null;
     ctrl = null;
-    set({ ...(cur as UploadState), error: e instanceof ApiError || e instanceof Error ? e.message : String(e) });
+    set({ ...(cur as UploadState), error: e instanceof ApiError || e instanceof Error ? turboArErrorText(e, opts.model) : String(e) });
     return null;
   }
 }

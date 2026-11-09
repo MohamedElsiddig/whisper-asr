@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 from .audio import EXT_MIME, DecodeError, pick_extension, probe_channels, probe_duration
+from .api_keys import ApiKeys
 from .auth import AccessGuard
 from .cleanup import CleanupService
 from .cloud_stt import status_for
@@ -29,8 +30,9 @@ from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
 from .jobs import (SOURCE_HOMEASSISTANT, JobStore, MarksInvalid, TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, parse_marks,
                    remove_file)
 from .live import LiveManager
-from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, ENGINE, PARAKEET, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, ModelInvalid,
-                     check_fallback, check_model, for_task, models_capable, translate_missing, worker_id_for)
+from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, ENGINE, PARAKEET, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, TURBO_AR,
+                     ModelInvalid, arabic_only_message, check_fallback, check_model, for_task, models_capable, supports,
+                     translate_missing, turbo_ar_translate_message, worker_id_for)
 from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
@@ -95,6 +97,8 @@ class Services:
         # The optional access password (2026-10-23). Created before _seed_settings, which may hash APP_PASSWORD.
         self.auth = AccessGuard(self.db, iterations=settings.auth_pbkdf2_iterations,
                                 max_failures=settings.auth_max_failures)
+        # API keys per client (api_keys.py): seeds the legacy `API_KEY` row; the LM Studio proxy's key is synced below.
+        self.api_keys = ApiKeys(self.db, env_api_key=settings.api_key)
         self.uploads = settings.sub("uploads")
         self.tmp = settings.sub("tmp")
         settings.sub("docs")
@@ -264,7 +268,7 @@ class Services:
                                        limits=ProxyLimits.from_settings(settings), text_models=self.text_models,
                                        in_flight=self.gpu_share.in_flight,
                                        platform=lambda: self.host.host_file().get("platform"),
-                                       transport=lm_proxy_transport)
+                                       transport=lm_proxy_transport, keys=self.api_keys)
         self._tasks: list[asyncio.Task] = []
         self._wire_changes()
 
@@ -333,6 +337,7 @@ class Services:
             asyncio.create_task(retention.run_forever(self.sweep_now), name="retention"),
             asyncio.create_task(self.live.run_forever(), name="live-expiry"),
             asyncio.create_task(self.host.run_forever(), name="host-helper"),
+            asyncio.create_task(self.api_keys.run_forever(), name="api-key-usage"),
             backfill,
         ]
         # Stage MT: partial voice-model downloads from a previous run are removed (never raises).
@@ -376,6 +381,10 @@ class Services:
         await self.fetch.close_all()
         await self.live.close_all()
         await self.pool.aclose()
+        try:
+            self.api_keys.flush()                           # the usage buffered since the last flush
+        except Exception as e:                              # noqa: BLE001 - shutdown goes on
+            log.warning("api keys: final usage flush failed (%s)", type(e).__name__)
         self.db.close()
 
     # --- search index hooks ---
@@ -708,12 +717,28 @@ class Services:
         except ModelInvalid:
             return DEFAULT_FALLBACK
 
-    def check_model(self, model) -> str:
-        """A per-job model (422 if unknown); none = the final_model setting."""
+    def check_model(self, model, source: str | None = None) -> str:
+        """A per-job model (422 if unknown); none = the final_model setting. A console job (upload / record / link)
+        may also name the Arabic-dialect Turbo (#68); /v1, MCP and the other sources may not."""
         try:
-            return check_model(model, self.runtime_settings()["final_model"])
+            return check_model(model, self.runtime_settings()["final_model"], allow_ar=source in CLOUD_SOURCES)
         except ModelInvalid as e:
             raise IngestError(422, str(e)) from e
+
+    @staticmethod
+    def check_arabic_model(model: str, language: str, task: str) -> tuple[str, str | None]:
+        """#68: the dialect Turbo reads Arabic only and does not translate. Returns the language the job stores and its
+        `language_source` hint: Auto becomes `ar` with source `model` (owner 8 Nov, no detection); `en` -> 422
+        `language_unsupported`; a translation -> 422 `task_unsupported` (never a silent swap to Large-v3)."""
+        if model != TURBO_AR:
+            return language, None
+        if task == TASK_TRANSLATE:
+            raise IngestError(422, turbo_ar_translate_message(), "task_unsupported")
+        if language == "auto":
+            return "ar", "model"
+        if language != "ar":
+            raise IngestError(422, arabic_only_message(), "language_unsupported")
+        return language, None
 
     async def check_installed(self, model: str, worker_id: str | None, task: str = TASK_TRANSCRIBE,
                               language: str | None = None) -> None:
@@ -726,6 +751,10 @@ class Services:
             return
         await self.pool.probe(row)                    # discovers whether this worker manages models
         row = self.workers.row(row["id"]) or row
+        if run_model == TURBO_AR and not supports(row, TURBO_AR):
+            # #68: only the CUDA worker (once it lists the row) has it; a native Mac worker never does
+            raise IngestError(422, f"{DISPLAY[TURBO_AR]} isn't available on {row['name']}: it runs on the GPU (CUDA) "
+                                   "worker only; pick that worker or another model", "model_unsupported")
         if run_model == PARAKEET and language not in (None, "auto", "en"):
             # Review W2: a chosen non-English language runs on the fallback Whisper, so that one must be there too
             # (Auto / English do not need it: Auto then runs Parakeet unchecked, with a note on the job)
@@ -771,6 +800,9 @@ class Services:
         if model == PARAKEET and model_explicit:
             raise IngestError(422, f"{DISPLAY[PARAKEET]} runs locally: pick a local worker, or Whisper for the cloud",
                               "cloud_not_allowed")
+        if model == TURBO_AR:
+            raise IngestError(422, f"{DISPLAY[TURBO_AR]} runs locally: pick a local worker, or Whisper for the cloud",
+                              "cloud_not_allowed")
         if task == TASK_TRANSLATE:
             raise IngestError(422, "translate runs locally: pick a local worker", "cloud_not_allowed")
         if not r.get("token"):
@@ -787,7 +819,7 @@ class Services:
         r = self.workers.row(wid)
         if r is None or not r["enabled"]:
             return None
-        if is_cloud(r) and ((model == PARAKEET and model_explicit) or task == TASK_TRANSLATE):
+        if is_cloud(r) and ((model == PARAKEET and model_explicit) or model == TURBO_AR or task == TASK_TRANSLATE):
             return None
         self._check_cloud(r, source, model, task, model_explicit)
         return wid
@@ -795,7 +827,7 @@ class Services:
     async def _register(self, *, job_id: str, dest: str, ext: str, filename: str, source: str, size: int,
                         language: str, prompt: str, recorded_at: str | None, worker_id: str | None = None,
                         channels: int = 1, marks: list[dict] | None = None, model: str | None = None,
-                        vocabulary: bool = True, task: str = TASK_TRANSCRIBE) -> dict:
+                        vocabulary: bool = True, task: str = TASK_TRANSCRIBE, language_source: str | None = None) -> dict:
         try:
             duration = await probe_duration(dest)
         except DecodeError as e:
@@ -810,7 +842,7 @@ class Services:
                           audio_path=dest, audio_mime=EXT_MIME.get(ext, "application/octet-stream"),
                           recorded_at=recorded_at, worker_req=worker_id, marks=marks,
                           model_req=model or self.runtime_settings()["final_model"], vocabulary=vocabulary,
-                          task=task)
+                          task=task, language_source=language_source)
         self.runner.notify()
         return self.runner.publish(job_id)
 
@@ -831,7 +863,8 @@ class Services:
             language, prompt = self._validate(language, prompt)
             task = self._task(task)
             asked = bool(model)               # P6: a cloud worker with no model asked for never gets `final_model`
-            model = self.check_model(model)
+            model = self.check_model(model, source)
+            language, lang_source = self.check_arabic_model(model, language, task)     # #68
             try:
                 marks = parse_marks(marks)
             except MarksInvalid as e:
@@ -855,7 +888,7 @@ class Services:
         return await self._register(job_id=job_id, dest=dest, ext=ext, filename=filename, source=source,
                                     size=up.size, language=language, prompt=prompt, recorded_at=None,
                                     worker_id=worker_id, channels=channels, marks=marks, model=model,
-                                    vocabulary=vocabulary, task=task)
+                                    vocabulary=vocabulary, task=task, language_source=lang_source)
 
     async def ingest_path(self, real_path: str, *, language: str | None, prompt: str | None,
                           source: str = "mcp", worker_id: str | None = None, model: str | None = None,
@@ -899,13 +932,15 @@ class Services:
             raise LinkError(403, "disabled", DISABLED_MESSAGE)
         language, prompt = self._validate(language, prompt)
         asked = bool(model)
-        model = self.check_model(model)
+        model = self.check_model(model, "link")
+        language, lang_source = self.check_arabic_model(model, language, TASK_TRANSCRIBE)     # #68
         worker_id = self.check_worker(worker_id, source="link", model=model, apply_default=apply_default,
                                       model_explicit=asked)
         model = self._cloud_model(worker_id, asked) or model
         await self.check_installed(model, worker_id, language=language)      # don't fetch 1 GB for a model that isn't there
         url = await self.fetch.check_url(url)             # SSRF guard (scheme, addresses, redirects)
-        return self.fetch.start(url=url, language=language, prompt=prompt, model=model, worker_id=worker_id)
+        return self.fetch.start(url=url, language=language, prompt=prompt, model=model, worker_id=worker_id,
+                                language_source=lang_source)
 
     async def import_fetched(self, job_id: str, path: str, filename: str, size: int, duration: float) -> dict | None:
         """FetchManager handoff: move the download into uploads and queue it like a dropped file."""
@@ -992,13 +1027,18 @@ class Services:
             os.link(r["audio_path"], dest)
         except OSError:
             shutil.copyfile(r["audio_path"], dest)
+        new_lang, lang_source = language or r["language_req"], None
+        if self._retry_model(r) == TURBO_AR:             # #68: still Arabic only; Auto means Arabic by the model
+            new_lang, lang_source = self.check_arabic_model(TURBO_AR, new_lang, r["task"] or TASK_TRANSCRIBE)
+            if not language and r["language_source"] == "model":
+                lang_source = "model"
         self.store.create(job_id=new_id, filename=r["filename"], source=r["source"], size_bytes=r["size_bytes"],
-                          audio_sec=r["audio_sec"], language_req=language or r["language_req"], prompt=r["prompt"],
+                          audio_sec=r["audio_sec"], language_req=new_lang, prompt=r["prompt"],
                           audio_path=dest, audio_mime=r["audio_mime"], recorded_at=r["recorded_at"],
                           worker_req=target,
                           channels=r["channels"] or 1, marks=self.store.marks(job_id),
                           model_req=self._retry_model(r), vocabulary=bool(r["vocabulary"]),
-                          task=r["task"] or TASK_TRANSCRIBE)
+                          task=r["task"] or TASK_TRANSCRIBE, language_source=lang_source)
         if replaces:
             self.runner.cancel(job_id)                  # the cloud job stops waiting (its kept answers are dropped)
             self.runner.drop_pcm(job_id, r["channels"] or 1)

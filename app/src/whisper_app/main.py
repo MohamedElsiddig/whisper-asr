@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import (__version__, api, cleanup, dictate_api, edits, gpu_share_api, host_api, imports, lm_proxy_api,
+from . import (__version__, api, api_keys_api, cleanup, dictate_api, edits, gpu_share_api, host_api, imports, lm_proxy_api,
                openai_api, search_api, textmodel_api, tts_api, vocabulary_api, worker_dashboard, worker_setup,
                workers_api, wyoming_api)
 from .auth import AccessAuthMiddleware, is_loopback
@@ -96,6 +96,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.include_router(gpu_share_api.build_router())   # GS-1: /api/gpu-share (Smart GPU sharing)
     app.include_router(wyoming_api.build_router())     # P10 MW2: /api/wyoming (Home Assistant listeners)
     app.include_router(lm_proxy_api.build_router())    # P10 MP: /api/lm-proxy (LM Studio conversation proxy)
+    app.include_router(api_keys_api.build_router())    # API keys per client: /api/keys
     app.include_router(tts_api.build_router())         # stage MT: /api/tts (voice models, sample)
     for router in tts_api.build_speech_routers():      # stage MT: /v1/audio/speech (+ /openai/v1)
         app.include_router(router)
@@ -107,7 +108,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.router.routes.extend(mcp_app.routes)  # POST/GET/DELETE /mcp
     # Optional access password (raw ASGI so SSE and audio streaming are never buffered).
     app.add_middleware(AccessAuthMiddleware, guard=services.auth,
-                       trust_loopback=settings.auth_trust_loopback, api_key=settings.api_key)
+                       trust_loopback=settings.auth_trust_loopback, keys=services.api_keys)
     app.add_middleware(ClientIdMiddleware)      # #69: X-Client-Id -> the origin of a change event
 
     @app.exception_handler(StarletteHTTPException)

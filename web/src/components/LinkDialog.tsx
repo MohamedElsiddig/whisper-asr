@@ -4,6 +4,7 @@ import { api, LinkError } from "../api/client";
 import { loadDetail, upsertJob, useStore } from "../api/store";
 import type { Lang, LinkErrorCode, LinkJobInput, LinkPreview } from "../api/types";
 import { errorCopy, isRetryable, looksLikeUrl, measuredFromMessage, previewMeta, siteLabel } from "../lib/link";
+import { turboArErrorText } from "../lib/turboAr";
 import { hrefFor, navigate } from "../lib/router";
 import { Icon } from "./Icons";
 
@@ -62,9 +63,7 @@ export function LinkDialog({ language, prompt, workerId, model, onClose }: LinkD
       code,
       message:
         code === "unknown"
-          ? e instanceof Error
-            ? e.message
-            : String(e)
+          ? turboArErrorText(e, model)
           : errorCopy(code, {
               durationSec: measured.durationSec,
               durationText: said.durationText,

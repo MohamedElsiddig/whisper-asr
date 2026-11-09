@@ -3931,6 +3931,8 @@ table.dt td.muted { color: var(--muted); }
    striped conversion bar). 68b: the listener's info / amber strips, the engine-cell line, the form hint, the disabled
    Dictionary box. 68c: the neutral language-hint line in Last requests. Existing tokens only. */
 .ktag.p68-ar { font-weight: 500; }
+/* #68 (jobs): the chip beside the per-job Model select (the .wsel gap already spaces it) */
+.wsel .p68-mchip { margin-left: 0; flex: none; }
 .mrow.p68-row .mid { flex-wrap: wrap; row-gap: 3px; }
 .mrow.p68-row .mid code { flex-basis: 100%; overflow: visible; }
 .mrow.p68-row .mnm { white-space: nowrap; }
@@ -4012,6 +4014,62 @@ table.dt td.muted { color: var(--muted); }
   .livepop .r .btn { min-height: 44px; }
 }
 
+/* ===================== API KEYS per client (owner, 8 Nov; mockup waived) =====================
+   System → Storage & access. Card actions top right (header, form header, row); nothing flush to the bottom edge. */
+.ak { padding-bottom: 13px; }
+.ak-doc { padding-top: 0; }
+.ak-lead { margin: 10px 13px 0; font-size: 12px; color: var(--muted); }
+.ak-warn, .ak-amber { color: var(--amber); font-size: 12px; font-weight: 500; }
+.ak-warn { margin: 8px 13px 0; }
+.ak-err { margin: 8px 13px 0; color: var(--red); font-size: 12px; font-weight: 500; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ak-row .ak-err, .ak-form .ak-err { margin: 6px 0 0; }
+.ak-new { margin: 12px 13px 0; padding: 10px 12px; border: 1px solid var(--primary-soft-border); background: var(--primary-soft); border-radius: var(--r-ctl); min-width: 0; }
+.ak-new:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.ak-newh, .ak-formh { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ak-newh b, .ak-formh b { font-size: 12.5px; min-width: 0; overflow-wrap: anywhere; }
+.ak-newh .end, .ak-formh .end { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+/* The full key: selectable (one click selects it all), wraps at any character so 390 px never scrolls sideways. */
+.ak-secret { display: block; margin: 8px 0 0; padding: 7px 9px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-chip); font: 12px var(--mono); color: var(--text); word-break: break-all; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; font-feature-settings: normal; }
+.ak-once { margin: 6px 0 0; font-size: 12px; color: var(--text-2); font-weight: 500; }
+.ak-form { margin: 12px 13px 0; padding: 10px 12px 12px; border: 1px solid var(--border); background: var(--inset); border-radius: var(--r-ctl); display: grid; gap: 6px; min-width: 0; }
+.ak-form .field { max-width: 360px; }
+.ak-lab { font-size: 12px; color: var(--faint); font-weight: 600; padding: 0; }
+.ak-scopes { border: 0; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; min-width: 0; }
+.ak-chk { margin-left: 0; align-items: flex-start; }
+.ak-chk input { margin-top: 2px; flex: none; }
+.ak-chk .sub { color: var(--faint); } /* the form sits on --inset: --muted is 4.43:1 there */
+.ak-scopes:disabled .ak-chk { cursor: default; opacity: .7; }
+.ak-req { margin: 12px 13px 0; padding-bottom: 10px; border-bottom: 1px solid var(--row); display: grid; gap: 6px; }
+.ak-sw { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ak-sw .lswitch { align-self: flex-start; text-align: left; max-width: 100%; }
+.ak-sw .lswitch:disabled { cursor: progress; opacity: .7; }
+.ak-swl { min-width: 0; overflow-wrap: anywhere; }
+.ak-swd { display: flex; flex-direction: column; gap: 2px; padding-left: 40px; font-size: 12px; }
+.ak-swd .sub { color: var(--muted); }
+.ak-reqh { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.ak-nopw { color: var(--text-2); }
+.ak-empty { padding: 12px 13px 0; }
+.ak-list { list-style: none; margin: 0; padding: 0; }
+.ak-row { padding: 10px 13px; border-bottom: 1px solid var(--row); min-width: 0; }
+.ak-row:last-child { border-bottom: 0; }
+.ak-top { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.ak-main { flex: 1 1 220px; min-width: 0; display: grid; gap: 3px; }
+.ak-l1, .ak-l2 { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.ak-name { font-size: 13px; overflow-wrap: anywhere; min-width: 0; }
+.ak-prefix { font: 11.5px var(--mono); color: var(--muted); user-select: all; -webkit-user-select: all; font-feature-settings: normal; }
+.ak-scope, .ak-legacy { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: var(--r-pill); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.ak-scope { background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary-soft-border); }
+.ak-legacy { background: var(--amber-soft); color: var(--amber); border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border)); }
+.ak-l3 { font-size: 12px; color: var(--muted); }
+.ak-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.ak-note { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.ak-form .ak-note { color: var(--faint); }
+.ak-row .confirm.ak-conf, .ak-row .ak-form { margin: 8px 0 0; }
+/* Revoked: greyed, still readable (≥ 4.5:1: --muted on surface, --faint on inset); Delete keeps full contrast. */
+.ak-row.revoked .ak-name { color: var(--muted); font-weight: 600; }
+.ak-row.revoked .ak-scope { background: var(--inset); color: var(--faint); border-color: var(--border); }
+.ak-row.revoked .ak-legacy { background: var(--inset); color: var(--faint); border-color: var(--border); }
+
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the
    same controls sit at 30–33 px on a desktop. This block raises the measured ones to ≥44 px (40 px for a
@@ -4065,4 +4123,11 @@ table.dt td.muted { color: var(--muted); }
   .mdef .p57-fb .sel { height: 44px; }
   .ha .ha-form .ha-i { min-height: 44px; }
   .p57-note .p57-a { display: inline-flex; align-items: center; min-height: 44px; }
+
+  /* API keys: the header / row / form buttons, the two switches and the scope boxes. */
+  .ak .btn { height: 40px; }
+  .ak .lswitch { min-height: 44px; }
+  .ak .ak-chk { min-height: 44px; align-items: center; }
+  .ak .ak-chk input { margin-top: 0; }
+  .ak .field { height: 44px; }
 }

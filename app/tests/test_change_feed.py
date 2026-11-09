@@ -253,7 +253,7 @@ async def test_no_values_or_secret_names_ever_appear(h):
         await asyncio.sleep(QUIET)
         text = sse.everything
         assert secret not in text
-        for name in ("lmstudio_token", "key_hash", "key_hint", "api_key", "provider_secret", "access_password"):
+        for name in ("lmstudio_token", "key_hash", "key_hint", "some_api_key", "provider_secret", "access_password"):   # (the `api_keys` topic name is public)
             assert name not in text
         keys = {k for c in sse.named("change") for k in c["keys"]}
         assert keys == {"default_language", "text_model_name"}

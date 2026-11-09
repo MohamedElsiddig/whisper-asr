@@ -16,8 +16,9 @@ PARAKEET_ALIASES = ("parakeet", "parakeet-tdt-0.6b-v2", PARAKEET_REPO)
 # #68: the Arabic-dialect Whisper Turbo (oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2, Apache-2.0), served by the
 # CUDA worker only (it converts the checkpoint itself; worker/worker.py, the Mac's, never lists it). Like Parakeet it is
 # outside MODELS. It is a Whisper engine that reads Arabic only, takes no vocabulary prompt and does not translate.
-# Only a Home Assistant listener can pick it for now (`check_model(..., listener=True)`): jobs, Live and /v1 stay on
-# Turbo / Large-v3 until the owner has compared it (decisions #68).
+# A Home Assistant listener, a console job (upload / record / link) and an A/B Compare can pick it
+# (`check_model(..., allow_ar=True)`, #68 S1 jobs); `final_model`, the Parakeet fallback, Live and /v1 stay on
+# Turbo / Large-v3 (they call `check_model` without `allow_ar`). Large-v3 remains the default.
 TURBO_AR = "turbo-ar"
 TURBO_AR_REPO = "oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2"
 TURBO_AR_ALIASES = ("large-v3-turbo-ar", TURBO_AR_REPO)
@@ -36,7 +37,8 @@ TURBO_AR_DOWNLOAD_BYTES = 3_235_581_408
 DEFAULT_MODEL = "turbo"
 FALLBACK_MODELS = ("large-v3", "turbo")      # what runs when a Parakeet job's audio is not English
 DEFAULT_FALLBACK = "large-v3"
-NAMES = (*MODELS, PARAKEET)          # what a job / Live / the API may name (turbo-ar: listeners only, see above)
+NAMES = (*MODELS, PARAKEET)          # what Live / the API / final_model may name (turbo-ar: see `JOB_NAMES`)
+JOB_NAMES = (*NAMES, TURBO_AR)       # what a console job, a Compare or a listener may name (`allow_ar=True`)
 ENGINE = {"turbo": "whisper", "large-v3": "whisper", PARAKEET: "parakeet", TURBO_AR: "whisper"}
 LANGUAGES = {"turbo": None, "large-v3": None, PARAKEET: ("en",), TURBO_AR: ("ar",)}     # None = every language
 PROMPTABLE = {"turbo": True, "large-v3": True, PARAKEET: False, TURBO_AR: False}      # takes a word list / prompt
@@ -51,14 +53,30 @@ TRANSLATES = {"turbo": False, "large-v3": True, PARAKEET: False, TURBO_AR: False
 TRANSLATE_MODEL = "large-v3"
 
 
+# #68 jobs: `jobs.vocab_skipped` when the dialect Turbo dropped a prompt / word list the job had; `jobs.model_note`
+# (and `timestamps_approximate` on the job) say its line timings are estimated.
+TURBO_AR_VOCAB_SKIPPED = "turbo_ar_no_prompt"
+TURBO_AR_TIMING_NOTE = (f"{DISPLAY[TURBO_AR]} returns blocks of about 30 seconds, so the line timings are estimated "
+                        "from the punctuation inside each block")
+
+
+def arabic_only_message() -> str:
+    return f"{DISPLAY[TURBO_AR]} only reads Arabic: set the language to Arabic or Auto, or pick another model"
+
+
+def turbo_ar_translate_message() -> str:
+    return (f"{DISPLAY[TURBO_AR]} can't translate: translating into English needs {DISPLAY[TRANSLATE_MODEL]}; "
+            "pick it for this job")
+
+
 class ModelInvalid(ValueError):
     pass
 
 
-def check_model(value, default: str | None = None, *, listener: bool = False) -> str:
+def check_model(value, default: str | None = None, *, allow_ar: bool = False) -> str:
     """A key (`turbo`, `large-v3`), the model's name (`large-v3-turbo`) or its repo id -> the key.
-    Empty -> `default`. Unknown -> ModelInvalid. `listener=True` (a Home Assistant listener) also takes `turbo-ar`
-    (#68), its worker id and its repo id; everywhere else it is unknown for now."""
+    Empty -> `default`. Unknown -> ModelInvalid. `allow_ar=True` (a Home Assistant listener, a console job, Compare)
+    also takes `turbo-ar` (#68), its worker id and its repo id; `final_model`, Live and /v1 never pass it."""
     v = (value or "").strip() if isinstance(value, str) else value
     if not v:
         if default is None:
@@ -69,9 +87,9 @@ def check_model(value, default: str | None = None, *, listener: bool = False) ->
             return key
     if isinstance(v, str) and v.lower() in (PARAKEET, DISPLAY[PARAKEET], *PARAKEET_ALIASES):
         return PARAKEET
-    if listener and isinstance(v, str) and v.lower() in (TURBO_AR, *TURBO_AR_ALIASES, DISPLAY[TURBO_AR].lower()):
+    if allow_ar and isinstance(v, str) and v.lower() in (TURBO_AR, *TURBO_AR_ALIASES, DISPLAY[TURBO_AR].lower()):
         return TURBO_AR
-    raise ModelInvalid(f"model must be one of {', '.join(NAMES)}")
+    raise ModelInvalid(f"model must be one of {', '.join(JOB_NAMES if allow_ar else NAMES)}")
 
 
 def for_task(key: str, task: str) -> tuple[str, str | None]:

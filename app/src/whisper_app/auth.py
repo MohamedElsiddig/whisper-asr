@@ -10,6 +10,12 @@ Exempt: OPTIONS, `GET`/`HEAD /v1/models` (the container healthcheck target), the
 paths (`GET /api/worker/install.sh`, `POST /api/worker/pair` — the pairing code is that call's own credential)
 and requests from loopback (the healthcheck and the stdio MCP proxy run inside the container). The middleware
 is a raw ASGI app, not `BaseHTTPMiddleware`: SSE (`/api/events`) and audio streaming must not be buffered.
+
+API keys (api_keys.py): a `wak_…` key (or the legacy `API_KEY`) with the path's scope is accepted next to the
+password on `/v1`, `/openai/v1` (scope `v1`) and `/mcp` (scope `mcp`), never on `/api`. With no password set the gate
+only applies to a scope whose "Require a key" switch is on (`ApiKeys.required`). Loopback stays trusted. A bad
+credential counts toward the per-address lockout like a bad password. Every request the middleware lets through
+carries `state["auth_ok"] = True`; the route helper `request_authorized` reads it.
 """
 import asyncio
 import base64
@@ -248,14 +254,42 @@ def is_openai_path(path: str) -> bool:
     return any(path == p or path.startswith(p + "/") for p in OAI_PREFIXES)
 
 
+def scope_for_path(path: str) -> str | None:
+    """The API-key scope a path belongs to (`/api` and everything else: None, no key opens it)."""
+    if is_openai_path(path):
+        return "v1"
+    if path == "/mcp" or path.startswith("/mcp/"):
+        return "mcp"
+    return None
+
+
+def request_authorized(request, scope_name: str = "v1") -> bool:
+    """The one route-level check for /v1 handlers (audio, translate, TTS, clean-up): did the gate let this request
+    in? The middleware decides and says so in `state["auth_ok"]`; when it did not run (a bare router in a test),
+    the key rules are evaluated here (switch, loopback trust, key)."""
+    state = request.scope.get("state") or {}
+    flag = state.get("auth_ok")
+    if flag is not None:
+        return bool(flag)
+    svc = request.app.state.services
+    if not svc.api_keys.required(scope_name):
+        return True
+    host = (request.scope.get("client") or ("", 0))[0]
+    strict = not svc.auth.password_set and svc.api_keys.env_gated(scope_name)
+    if is_loopback(host) and svc.settings.auth_trust_loopback and not strict:
+        return True
+    secret = secret_from_headers(request.scope.get("headers", ()))
+    return bool(secret and svc.api_keys.verify(secret, scope_name))
+
+
 class AccessAuthMiddleware:
     """Raw ASGI gate (no buffering): 401 with a Basic challenge, or 429 once an address is locked out."""
 
-    def __init__(self, app, guard: AccessGuard, trust_loopback: bool = True, api_key: str = ""):
+    def __init__(self, app, guard: AccessGuard, trust_loopback: bool = True, keys=None):
         self.app = app
         self.guard = guard
         self.trust_loopback = trust_loopback
-        self.api_key = api_key
+        self.keys = keys           # ApiKeys (None: the password is the only credential)
 
     @staticmethod
     def _exempt(method: str, path: str) -> bool:
@@ -271,51 +305,70 @@ class AccessAuthMiddleware:
             return True
         return method == "POST" and path == "/api/worker/pair"
 
+    @staticmethod
+    def _mark(scope, authed: bool) -> None:
+        state = scope.get("state")
+        if not isinstance(state, dict):
+            scope["state"] = state = {}
+        state["auth_ok"] = True
+        if authed:
+            state["access_authed"] = True
+
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http":
             return await self.app(scope, receive, send)
         method = scope.get("method", "GET")
         path = scope.get("path", "")
-        if (method == "OPTIONS" or self._exempt(method, path) or not self.guard.password_set):
+        if method == "OPTIONS" or self._exempt(method, path):
+            return await self.app(scope, receive, send)
+        key_scope = scope_for_path(path) if self.keys is not None else None
+        password = self.guard.password_set
+        if not password and not (key_scope and self.keys.required(key_scope)):
+            if key_scope:
+                self._note_key(scope, key_scope)       # an open gate still counts a key's use
+            self._mark(scope, False)
             return await self.app(scope, receive, send)
         host = (scope.get("client") or ("", 0))[0]
         loopback = is_loopback(host)
-        if loopback and self.trust_loopback:
+        env_strict = not password and bool(key_scope) and self.keys.env_gated(key_scope)
+        if loopback and self.trust_loopback and not env_strict:
+            self._mark(scope, False)
             return await self.app(scope, receive, send)
         if not loopback and self.guard.locked(host):
-            return await self._deny(scope, send, 429)
+            return await self._deny(scope, send, 429, password)
         secret = secret_from_headers(scope.get("headers", ()))
         if secret:
-            # PBKDF2 (210k rounds) is CPU-bound: run it off the event loop so one login cannot stall SSE,
-            # audio streaming and the queue for every other client.
-            verified = await asyncio.to_thread(self.guard.verify, secret)
-            if verified or self._legacy_api_key(path, secret):
+            verified = bool(key_scope and self.keys.verify(secret, key_scope))
+            if not verified and password:
+                # PBKDF2 (210k rounds) is CPU-bound: run it off the event loop so one login cannot stall SSE,
+                # audio streaming and the queue for every other client.
+                verified = await asyncio.to_thread(self.guard.verify, secret)
+            if verified:
                 if not loopback:
                     self.guard.note_success(host)
-                state = scope.get("state")
-                if not isinstance(state, dict):
-                    scope["state"] = state = {}
-                state["access_authed"] = True
+                self._mark(scope, True)
                 return await self.app(scope, receive, send)
         if not loopback:
             self.guard.record_failure(host)
-        return await self._deny(scope, send, 401)
+        return await self._deny(scope, send, 401, password)
 
-    def _legacy_api_key(self, path: str, secret: str) -> bool:
-        """`API_KEY` stays accepted on the OpenAI paths only (union with the access password)."""
-        return bool(self.api_key) and is_openai_path(path) and hmac.compare_digest(
-            secret.encode(), self.api_key.encode())
+    def _note_key(self, scope, key_scope: str) -> None:
+        secret = secret_from_headers(scope.get("headers", ()))
+        if secret:
+            self.keys.verify(secret, key_scope)
 
-    async def _deny(self, scope, send, status: int) -> None:
+    async def _deny(self, scope, send, status: int, password: bool = True) -> None:
         path = scope.get("path", "")
         if is_openai_path(path):
-            message = ("invalid or missing access password" if status == 401
+            what = "access password" if password else "API key"
+            message = (f"invalid or missing {what}" if status == 401
                        else f"too many failed attempts, retry in {LOCK_RETRY_AFTER_SEC} s")
             body = {"error": {"message": message, "type": "authentication_error", "param": None,
                               "code": "invalid_api_key" if status == 401 else "rate_limited"}}
         else:
             error = "authentication required" if status == 401 else "too many failed attempts"
-            detail = ("send HTTP Basic credentials: any username and the access password"
+            detail = (("send HTTP Basic credentials: any username and the access password" if password
+                       else "send Authorization: Bearer <API key>")
                       if status == 401 else f"retry in {LOCK_RETRY_AFTER_SEC} s")
             body = {"error": error, "detail": detail}
         payload = json.dumps(body).encode()

@@ -11,7 +11,8 @@ import { Icon } from "../components/Icons";
 import { textDir } from "../components/Transcript";
 import { alignRows, summarize, type Tok } from "../lib/compare";
 import { fmtAudio, fmtChip, fmtLeft, fmtSpeed } from "../lib/format";
-import { compareChoices, defaultCompare, isInstalled, MODELS, modelKeyOf, useWorkerModels, type CompareChoice } from "../lib/models";
+import { compareChoices, defaultCompare, isInstalled, MODELS, modelKeyOf, turboArJobUsable, useWorkerModels, type CompareChoice } from "../lib/models";
+import { TURBO_AR, turboArErrorText } from "../lib/turboAr";
 import { hrefFor, navigate } from "../lib/router";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -53,14 +54,21 @@ export function ComparePanel({ jobId }: { jobId: string }) {
    *  The retired toolbar menu hid itself for that worker; the tab says why instead. */
   const w = workers?.find((x) => x.id === job?.worker_id);
   const canCompare = !w || w.kind === "native" || !!w.models_capable;
+  // #68: Turbo · Arabic dialects only where the job's worker (else the default) lists it and has it downloaded.
+  const arUsable = turboArJobUsable(w ?? workers?.find((x) => x.is_default));
+  const has = (k: ModelKey) => (k === TURBO_AR ? arUsable : isInstalled(models, k));
   const a: ModelKey = modelKeyOf(job?.model) ?? settings?.final_model ?? "turbo";
   // #57e: B is a choice once there are three models. A variant that already ran (or runs) keeps its model;
   // otherwise Parakeet for an English recording when it can run, else the other Whisper model.
-  const choices = useMemo(() => compareChoices(a, models, { language: job?.language ?? null }), [a, models, job?.language]);
+  const choices = useMemo(
+    () => compareChoices(a, models, { language: job?.language ?? null, language_req: job?.language_req, task: job?.task }, arUsable),
+    [a, models, job?.language, job?.language_req, job?.task, arUsable],
+  );
   const [pick, setPick] = useState<ModelKey | null>(null);
   const started = variants?.find((x) => x.model !== a && (x.status === "queued" || x.status === "running"))
     ?? variants?.find((x) => x.model !== a && x.status === "done");
-  const b: ModelKey = pick ?? started?.model ?? defaultCompare(a, choices);
+  // A pick that left the list (#68: the worker stopped offering Turbo · Arabic dialects) falls back to the default.
+  const b: ModelKey = (pick && choices.some((c) => c.key === pick) ? pick : null) ?? started?.model ?? defaultCompare(a, choices);
   const bWhy = choices.find((c) => c.key === b)?.why ?? null;
   const v = variants?.find((x) => x.model === b) ?? null;
   const running = v && (v.status === "queued" || v.status === "running");
@@ -96,7 +104,7 @@ export function ComparePanel({ jobId }: { jobId: string }) {
       const nv = await api.startVariant(jobId, b);
       setVariants((cur) => [...(cur ?? []).filter((x) => x.model !== b), nv]);
     } catch (e) {
-      setErr(errText(e));
+      setErr(turboArErrorText(e, b, "compare"));
     } finally {
       setBusy("");
     }
@@ -104,7 +112,7 @@ export function ComparePanel({ jobId }: { jobId: string }) {
   // Started from the toolbar menu ("Compare models ▾"): run once on arrival.
   const [autoRan, setAutoRan] = useState(false);
   useEffect(() => {
-    if (autoRan || !variants || !job || v || !wantsRun() || !isInstalled(models, b) || !job.audio_available) return;
+    if (autoRan || !variants || !job || v || !wantsRun() || !has(b) || !job.audio_available) return;
     setAutoRan(true);
     // The `run=1` flag is one-shot (it came from the retired toolbar menu): drop it before starting, so a
     // remount, a reload or a shared link never starts a second comparison of the same recording.
@@ -210,7 +218,7 @@ export function ComparePanel({ jobId }: { jobId: string }) {
                 <ComparePick choices={choices} value={b} onChange={setPick} />
                 <p>{MODELS[b].label} can't be compared on this recording: {bWhy}.</p>
               </>
-            ) : !isInstalled(models, b) ? (
+            ) : !has(b) ? (
               <>
                 <ComparePick choices={choices} value={b} onChange={setPick} />
                 <p>

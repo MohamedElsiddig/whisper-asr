@@ -7,6 +7,7 @@ import { useRef } from "react";
 import { useStore } from "../api/store";
 import type { DownloadState, Health, Job, Lang, ModelKey, Settings, WorkerInfo, WorkerModel, WorkerModelRow } from "../api/types";
 import { fmtBytes } from "./format";
+import { TURBO_AR, TURBO_AR_NAME, TURBO_AR_REPO, TURBO_AR_ROW_NAME, TURBO_AR_SHORT, TURBO_AR_SIZE, TURBO_AR_SPEED, turboArComparable, turboArUsable } from "./turboAr";
 
 export interface ModelMeta {
   key: ModelKey;
@@ -23,6 +24,8 @@ export interface ModelMeta {
   promptable: boolean;
   /** P11 (#57a): the credit line under the speed (Parakeet's CC-BY-4.0 asks for attribution). */
   licence?: string;
+  /** #68: false = refuses `task: translate` (Turbo · Arabic dialects). Absent = it can. */
+  translates?: boolean;
 }
 
 export const PARAKEET: ModelKey = "parakeet-v2";
@@ -33,7 +36,12 @@ export const MODELS: Record<ModelKey, ModelMeta> = {
   turbo: { key: "turbo", label: "Turbo", name: "whisper-large-v3-turbo", repo: "mlx-community/whisper-large-v3-turbo", size: 1_610_000_000, speed: "fast · ~35–45× realtime", short: "turbo", languages: null, promptable: true },
   "large-v3": { key: "large-v3", label: "Large-v3", name: "whisper-large-v3", repo: "mlx-community/whisper-large-v3-mlx", size: 3_090_000_000, speed: "more accurate, slower · ~10–15×", short: "large-v3", languages: null, promptable: true },
   "parakeet-v2": { key: "parakeet-v2", label: "Parakeet v2", name: PARAKEET_ID, repo: PARAKEET_ID, size: 2_500_000_000, speed: "fastest · English recordings", short: "parakeet-v2", languages: ["en"], promptable: false, licence: "NVIDIA Parakeet TDT 0.6B v2 · CC-BY-4.0" },
+  // #68 (owner, 8 Nov): per job and in Compare only — never in ALL_MODEL_KEYS, so the Final / Live radios, the Live
+  // switch and the Models rows (TurboArRow draws its own) never list it. Arabic only, no word list, no translate.
+  "turbo-ar": { key: "turbo-ar", label: TURBO_AR_NAME, name: TURBO_AR_ROW_NAME, repo: TURBO_AR_REPO, size: TURBO_AR_SIZE, speed: TURBO_AR_SPEED, short: TURBO_AR_SHORT, languages: ["ar"], promptable: false, translates: false, licence: "oddadmix · Apache-2.0" },
 };
+/** #68: the console key of Whisper Turbo · Arabic dialects. */
+export const TURBO_AR_KEY: ModelKey = TURBO_AR;
 /** The two Whisper models (every language). The Mac banner, the missing-model banner and `otherModel` use only these. */
 export const MODEL_KEYS: ModelKey[] = ["turbo", "large-v3"];
 /** P11: every speech model the console knows, in row order (Parakeet only shows when the worker offers it). */
@@ -41,7 +49,7 @@ export const ALL_MODEL_KEYS: ModelKey[] = ["turbo", "large-v3", "parakeet-v2"];
 /** P11: the fallback Whisper model for a recording that asked for Parakeet and isn't English. */
 export const FALLBACK_KEYS = ["large-v3", "turbo"] as const;
 export type FallbackKey = (typeof FALLBACK_KEYS)[number];
-export const otherModel = (k: ModelKey): ModelKey => (k === "turbo" ? "large-v3" : "turbo");
+export const otherModel = (k: ModelKey): ModelKey => (k === "turbo" || k === TURBO_AR ? "large-v3" : "turbo");
 
 export const isEnglishOnly = (k: ModelKey | null | undefined): boolean => !!k && MODELS[k].languages?.length === 1 && MODELS[k].languages![0] === "en";
 export const isWhisper = (k: ModelKey | null | undefined): boolean => k === "turbo" || k === "large-v3";
@@ -50,8 +58,8 @@ export const isWhisper = (k: ModelKey | null | undefined): boolean => k === "tur
 export function modelKeyOf(s: string | null | undefined): ModelKey | null {
   if (!s) return null;
   const v = s.toLowerCase();
-  // #68: the Arabic-dialect Turbo (`large-v3-turbo-ar`) is not Turbo; it has no console key yet (listeners only).
-  if (v === "turbo-ar" || v.endsWith("turbo-ar") || v.includes("arabic-dialectal")) return null;
+  // #68: the Arabic-dialect Turbo (`turbo-ar`, `large-v3-turbo-ar`, the repo id) is its own key, never Turbo.
+  if (v === "turbo-ar" || v.endsWith("turbo-ar") || v.includes("arabic-dialectal")) return "turbo-ar";
   if (v.includes("parakeet")) return "parakeet-v2";
   if (v.includes("turbo")) return "turbo";
   if (v.includes("large-v3")) return "large-v3";
@@ -240,6 +248,15 @@ export function fallbackFrom(j: Pick<Job, "model_requested" | "fallback_reason" 
   return `fallback from ${MODELS[asked].label}`;
 }
 
+/** #68: Arabic only (Turbo · Arabic dialects). */
+export const isArabicOnly = (k: ModelKey | null | undefined): boolean => !!k && MODELS[k].languages?.length === 1 && MODELS[k].languages![0] === "ar";
+
+/**
+ * #68 (owner, 8 Nov): Turbo · Arabic dialects can run a job on `w` — the worker (never Mac, never cloud) lists the row
+ * and it is downloaded. Everything else hides it from the per-job picker and from Compare.
+ */
+export const turboArJobUsable = (w: WorkerInfo | null | undefined): boolean => turboArUsable(w);
+
 /** P11 (#57e): one entry of Compare's `Compare with` picker; `why` = the reason it is greyed out. */
 export interface CompareChoice {
   key: ModelKey;
@@ -250,15 +267,24 @@ export interface CompareChoice {
  * P11 (#57e): every model the recording can be compared with — the offered models except A, each greyed with the
  * reason: not downloaded, or English only on a recording that isn't known to be English (the backend 409s it).
  */
-export function compareChoices(a: ModelKey, models: ModelView[], job: Pick<Job, "language">): CompareChoice[] {
-  return ALL_MODEL_KEYS.filter((k) => k !== a && isOffered(models, k)).map((k) => {
+export function compareChoices(
+  a: ModelKey,
+  models: ModelView[],
+  job: Pick<Job, "language"> & Partial<Pick<Job, "language_req" | "task">>,
+  /** #68: the job's worker can run Turbo · Arabic dialects (`turboArJobUsable`). */
+  turboAr = false,
+): CompareChoice[] {
+  // #68: offered (never greyed) only for an Arabic recording that was not a translation; the backend 409s the rest.
+  const ar = turboAr && a !== TURBO_AR && turboArComparable(job);
+  const arChoice: CompareChoice[] = ar ? [{ key: TURBO_AR, why: null }] : [];
+  return [...ALL_MODEL_KEYS.filter((k) => k !== a && isOffered(models, k)).map((k) => {
     if (isEnglishOnly(k) && job.language !== "en") {
       const lang = langName(job.language);
       return { key: k, why: lang ? `English only — this recording is ${lang}` : "English only — this recording's language isn't known" };
     }
     if (!isInstalled(models, k)) return { key: k, why: "not downloaded" };
     return { key: k, why: null };
-  });
+  }), ...arChoice];
 }
 
 /** #57e default pick: Parakeet for an English job when it can run, else the other Whisper model. */

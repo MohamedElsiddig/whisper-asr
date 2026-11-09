@@ -4,19 +4,20 @@ Served at /v1 (OpenAI layout, `base_url=http://localhost:9000/v1`) and /openai/v
 `GROQ_BASE_URL=http://localhost:9000/openai/v1`, e.g. for Hermes Agent). `model` large-v3-turbo / large-v3 picks
 that local model (`parakeet` / `parakeet-tdt-0.6b-v2`: English only, P11, Whisper answers the rest with
 `served_by_note` + `fallback_reason`); any other name ("whisper-1", ...) uses the final_model setting. Any bearer token is accepted
-unless API_KEY is set (the app-wide access password is also accepted). Uploads stream to disk.
+unless a key is required (the "Require a key on /v1" switch, or the API_KEY env) — then a `v1` API key or the
+app-wide access password is needed (see api_keys.py). Uploads stream to disk.
 
 `POST …/audio/translations` (P8): speech in any language -> English. Owner, 29 Oct: Whisper transcribes, an
 English take is returned as is, anything else is translated by the System → Wording text model, and Whisper
 Large-v3's translate task is the backup (audio_translate.py). json / verbose_json add `served_by_note` saying
 which path served it; a worker without Large-v3 is a 409 when the backup is needed.
 """
-import hmac
 import logging
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from .auth import request_authorized
 from .exports import to_flat_text, to_srt, to_vtt
 from .jobs import TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, remove_file
 from .models import DISPLAY, PARAKEET, lenient
@@ -51,16 +52,10 @@ def is_openai_path(path: str) -> bool:
     return any(path == p or path.startswith(p + "/") for p in PREFIXES)
 
 
-def _authorized(request: Request, api_key: str) -> bool:
-    if not api_key:
-        return True  # any (or no) bearer token is accepted
-    auth = request.headers.get("authorization", "")
-    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-    if token and hmac.compare_digest(token.encode(), api_key.encode()):
-        return True
-    # Union: the optional app-wide access password (Basic or Bearer) already passed the ASGI guard.
-    state = request.scope.get("state") or {}
-    return bool(state.get("access_authed"))
+def _authorized(request: Request) -> bool:
+    """One check for every /v1 handler: the gate (auth.AccessAuthMiddleware: access password, API key with scope
+    v1, the "Require a key" switch, loopback trust) already decided; see auth.request_authorized."""
+    return request_authorized(request, "v1")
 
 
 def _language(value: str | None) -> str | None:
@@ -96,7 +91,7 @@ def _not_done(job: dict | None, task: str) -> JSONResponse | None:
 async def _audio(request: Request, task: str):
     """POST …/audio/transcriptions and …/audio/translations: one handler, one difference (the task)."""
     svc: Services = request.app.state.services
-    if not _authorized(request, svc.settings.api_key):
+    if not _authorized(request):
         return oai_error(401, "invalid API key", code="invalid_api_key")
     if not await svc.worker_online():
         return oai_error(503, "transcription worker is offline (run `make up` on the Mac)", code="worker_offline")
@@ -187,7 +182,7 @@ def build_router(prefix: str) -> APIRouter:
         owner's provider key on a cloud text model whenever `API_KEY` (and no access password) gates /v1.
         """
         svc = request.app.state.services
-        if not _authorized(request, svc.settings.api_key):
+        if not _authorized(request):
             return oai_error(401, "invalid API key", code="invalid_api_key")
         return await translate(request, body)
 
@@ -197,7 +192,7 @@ def build_router(prefix: str) -> APIRouter:
 
         Same auth as `/text/translate`: the password middleware plus the `API_KEY` check, before any model call."""
         svc = request.app.state.services
-        if not _authorized(request, svc.settings.api_key):
+        if not _authorized(request):
             return oai_error(401, "invalid API key", code="invalid_api_key")
         return await cleanup(request, body)
 

@@ -368,7 +368,8 @@ class FetchManager:
     async def check_url(self, url: str, *, transport=None) -> str:
         return await validate_url(url, transport=transport)
 
-    def start(self, *, url: str, language: str, prompt: str, model: str, worker_id: str | None) -> dict:
+    def start(self, *, url: str, language: str, prompt: str, model: str, worker_id: str | None,
+              language_source: str | None = None) -> dict:
         """Create the `fetching` job and spawn its fetch. The URL must already be validated."""
         if len(self._active) >= self.max_concurrent:
             raise LinkError(429, "too_many", f"{self.max_concurrent} downloads are already running. Wait for one to "
@@ -377,7 +378,7 @@ class FetchManager:
         self.store.create(job_id=job_id, filename=url_filename(url), source="link", size_bytes=0, audio_sec=None,
                           language_req=language, prompt=prompt, audio_path=None, audio_mime=None,
                           worker_req=worker_id, model_req=model, status="fetching", source_url=url,
-                          fetch_status="pending")
+                          fetch_status="pending", language_source=language_source)
         entry = _Entry(job_id=job_id, url=url)
         self._active[job_id] = entry
         entry.task = asyncio.create_task(self._run(entry), name=f"fetch-{job_id}")

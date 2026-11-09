@@ -192,6 +192,97 @@ ignored). An invalid `APP_PASSWORD` (after stripping, shorter than 8 or longer t
 reset-password` clears it for lockout recovery. The worker ports (native 9001, CUDA 9000) are **not**
 covered.
 
+## API keys per client (built 2026-11-08; card = System -> Storage & access, built next)
+
+Each app gets its own revocable key instead of sharing one `API_KEY`. Code: `app/src/whisper_app/api_keys.py`
+(service), `api_keys_api.py` (`/api/keys`), the gate in `auth.py`.
+
+**Key.** `wak_<8-char id>_<32 random bytes, base64url>` (e.g. `wak_k3x9q0ab_...`, 56 characters). Shown **once**, at
+create and rotate. Only its sha256 and the lookup prefix `wak_<id>` are stored (table `api_keys`; usage in
+`api_key_usage`, one counter per key and UTC day, kept 90 days). Checked with `hmac.compare_digest`; an unknown prefix
+costs a dummy compare. The active keys are cached in memory and reloaded after every write, so a request does no
+DB I/O. Keys, tokens and headers are never logged: key ids and names only.
+
+**Scopes (a key has one or more).**
+
+| scope | opens |
+|---|---|
+| `v1` | `/v1` and `/openai/v1`: transcription, translation, `text/translate`, `text/cleanup`, `audio/speech` (TTS) |
+| `mcp` | `/mcp` |
+| `lm_proxy` | the LM Studio conversation proxy (its own port, see below) |
+
+**No key ever opens `/api`** (the console, including `/api/keys`): only the access password does.
+
+**Who is let in, and when (the switches).** Two settings rows, `api_require_key_v1` and `api_require_key_mcp`
+(booleans; `PUT /api/keys/require`). `GET /api/keys` reports each as `{on, source}`.
+
+| situation | `/v1` and `/openai/v1` | `/mcp` |
+|---|---|---|
+| no password, switch off (default) | open, any or no bearer (as before) | open |
+| no password, switch on | needs a valid `v1` key | needs a valid `mcp` key |
+| password set (any switch) | needs the password **or** a valid scoped key | same |
+| loopback client (`AUTH_TRUST_LOOPBACK` on) | trusted (exception: required only by the env `API_KEY`, no password: needs the key, as before) | trusted |
+
+The password always still works and is the only credential for `/api`. `GET`/`HEAD /v1/models` stays exempt. A key
+may be sent as `Authorization: Bearer wak_...` or pasted into the password field of HTTP Basic (so the dictation apps,
+which send the password as Bearer, work unchanged with either). A wrong credential from a LAN address counts toward
+the existing lockout (429 after `AUTH_MAX_FAILURES`), whether it is a bad password or a bad `wak_` key. A valid key
+used while the switch is off is still counted (last used, uses).
+
+**The env `API_KEY` and the switch.** A non-empty `API_KEY` in `.env` is seeded as a legacy row "Legacy API_KEY
+(.env)" (`legacy: true`, scope `v1`, prefix `legacy-env`, matched by full hash) and, while the switch has never been
+stored, counts as the switch **on** (`require.v1 = {on: true, source: "env"}`): `/v1` needs it (or another `v1` key, or
+the password), exactly today's rule. An explicit `PUT /api/keys/require {"v1": false}` beats the env (the owner turned
+it off). Revoking the legacy row ends the env value for good (it stays revoked across restarts). A **changed** env
+value re-seeds the row (and lifts the revoke: a new value is a new key). Removing `API_KEY` from `.env` leaves the row
+in place: revoke it on the card. A legacy row cannot be rotated, have its scopes changed or be deleted (409
+`legacy_key`); create a new key and revoke it. Today's rule is kept exactly while the requirement comes from the env alone and no access password is set: then
+even a loopback caller needs the key (as before). Once the owner stores the switch (either way) or a password is
+set, loopback is trusted as in the table above.
+
+**Keys only protect the API when a console password is set (owner decision, accepted as is).** `/api/keys` is part
+of `/api`, which with no access password is open to anyone who can reach the app (as all of `/api` always was). So
+with no password, any host on the LAN can create keys, revoke them or switch "Require a key" off. The switches and
+keys are a real gate only together with an access password; on a LAN, set one first.
+
+**Loopback with both set (intended).** With `API_KEY` in `.env` **and** an access password, a loopback caller is
+trusted (the env-only strictness above applies only while no password is set).
+
+### `/api/keys` (behind the access password; writes refuse cross-site, `check_origin` 403)
+
+Responses carry `Cache-Control: no-store`. Errors: `{error, detail, code}`, never repeating the input.
+
+- `GET /api/keys` ->
+  `{keys: [Key], require: {v1: {on, source}, mcp: {on, source}}, scopes: ["v1","mcp","lm_proxy"], limits: {max_keys: 50, max_name: 64}}`
+  with `Key = {id (ULID), name, prefix, scopes, created_at, last_used_at, revoked_at, legacy, uses_24h, uses_7d}`.
+  `uses_24h` = uses today (UTC day), `uses_7d` = the last 7 UTC days; both include uses not yet written, and
+  `last_used_at` too. `source` is `setting` (stored), `env` (v1 only: `API_KEY` set) or `default`. Never a hash or key.
+  Revoked rows stay listed (`revoked_at` set) until deleted. The LM Studio proxy's key is a normal row (below).
+- `POST /api/keys {name, scopes}` -> **201** `{key, item: Key}`; `key` is the only time the secret is shown.
+  422 `bad_name` (empty, > 64 characters), `bad_scopes` (empty/unknown); 409 `too_many_keys` (50 rows including
+  revoked ones; delete revoked keys to make room).
+- `POST /api/keys/{id}/rotate` -> `{key, item}`; the old secret stops at once. 409 `legacy_key` / `revoked`; 404.
+- `PATCH /api/keys/{id} {name?, scopes?}` -> Key (422 `unknown_field`, `empty_patch`).
+- `DELETE /api/keys/{id}` revokes (idempotent) -> Key. `DELETE /api/keys/{id}?purge=1` deletes an already revoked,
+  non-legacy key and its usage -> `{id, deleted: true}`; 409 `not_revoked` / `legacy_key`.
+- `PUT /api/keys/require {v1?: bool, mcp?: bool}` -> the `GET` body. 422 for anything else.
+
+**#69 live updates.** Topic `api_keys`: bumped by any write to `api_keys` and by the two switch settings. The usage
+buffer is written by one transaction every 60 s and at shutdown, only when something was used (an empty flush writes
+and bumps nothing; one flush bumps once). `api_key_usage` maps to no topic. Usage is counted in memory per request:
+no DB write on the request path.
+
+**LM Studio proxy keys.** `lm_proxy` is a third scope of the same store: the proxy (same process, own port) verifies
+the caller through the shared in-memory cache (`Authorization: Bearer ...` or `x-api-key`), counts the use per key,
+and still needs a key on every request: any active `lm_proxy` key opens it; with none, every request is `401` and the
+listener stays off (`reason: no_key`). The proxy's original single key (`lm_proxy_key_hash`) is a legacy row on first
+boot ("LM Studio proxy (original key)", prefix `legacy-lmproxy`, scope `lm_proxy`, `legacy: true`, `created_at` kept):
+Home Assistant keeps working untouched. `POST /api/lm-proxy/key` still works and rotates **that row** (settings and
+row change together, the old key stops at once, a revoked row comes back with the new key); `PATCH /api/lm-proxy`
+enabling the proxy with no active key creates one the same way (shown once). `GET /api/lm-proxy` `key.set` is true
+when any active `lm_proxy` key exists; `key.hint`/`created_at` describe the original key. Keys created in the API
+keys card with scope `lm_proxy` are separate rows; the Recent requests ring holds no key and no key name.
+
 ## HTTPS (optional secure context, added 2026-10-23)
 
 Browsers only allow the microphone (`getUserMedia`) and the call recorder in a **secure context**
@@ -273,7 +364,7 @@ Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq la
   - **Answer:** `json` → `{text, served_by_note}`; `verbose_json` → `{task:"translate", …, served_by_note}`; `text`/`srt`/`vtt` carry only the text. No transcript or translation is logged (reasons, languages and lengths only).
   - **Errors** (OpenAI shape, `error.code`): `409 model_not_installed` — "Translating into English needs large-v3 (large-v3-turbo can't translate), and it isn't downloaded on <worker>; download Large-v3 in System → Workers & models" (never Turbo's translate task, which answers in the original language); `409 model_not_switchable` — the backup is needed but the worker is a plain OpenAI-compatible server that serves its own model (pick a local text model); `409 audio_gone` — the take's audio vanished; `502 not_english` — "Couldn't translate — Whisper's translation isn't English"; `504 timeout` — "translation still running"; `500` with the backup job's status as the code when it failed; plus the transcription's own errors (413, 415, 422, 503, 507).
 - Synchronous: waits in the same queue. 503 `worker_offline` if the worker is down at submit time.
-- Auth: any `Authorization: Bearer <x>` is accepted. If `API_KEY` is set in `.env`, the bearer must match (401 otherwise). If the app-wide access password is set, the password (Basic or Bearer) is accepted too; `GET …/models` stays public. See "Authentication".
+- Auth: any `Authorization: Bearer <x>` is accepted, unless a key is required (the "Require a key on /v1" switch, or `API_KEY` set in `.env`): then a `v1` API key (`wak_...`) or the access password is needed (401 otherwise). If the app-wide access password is set, the password (Basic or Bearer) is accepted too; `GET …/models` stays public. See "Authentication" and "API keys per client".
 - Errors use the OpenAI shape `{"error": {"message", "type", "param", "code"}}` (413 `file_too_large`, 415, 422, 503, 507, 500).
 - `GET …/models` → `{object:"list", data:[{id:"large-v3-turbo", object:"model", owned_by:"local"}]}`.
 
@@ -1280,10 +1371,46 @@ CTranslate2 float16 (1.6 GB) and deletes the source **only after a successful co
 ### App registry (`models.py`)
 Key **`turbo-ar`**, worker id `large-v3-turbo-ar`, display "Whisper Turbo · Arabic dialects"; `ENGINE whisper`, `LANGUAGES
 ("ar",)`, `PROMPTABLE false`, `TRANSLATES false` (a translation runs on Large-v3), `SIZES` = 1,617,884,929 (on disk;
-`TURBO_AR_DOWNLOAD_BYTES` = 3,235,581,408), `TURBO_AR_FALLBACK = "large-v3"`. Outside `MODELS` and `NAMES`, like Parakeet,
-and **only a Home Assistant listener may name it for now**: a job, Live or a setting with it is refused (422; `/v1` serves
-the default as ever) until the owner has compared it. `supports(row, "turbo-ar")` is true only for a model-managing worker
+`TURBO_AR_DOWNLOAD_BYTES` = 3,235,581,408), `TURBO_AR_FALLBACK = "large-v3"`. Outside `MODELS` and `NAMES`, like Parakeet
+(`JOB_NAMES` = `NAMES` + it). A Home Assistant listener, a **console job** (upload / record / link) and **Compare** may name it
+(`check_model(..., allow_ar=True)`, see "Arabic-dialect Turbo for jobs and Compare" below); `final_model`, `live_model`, Live,
+`/v1`, MCP and the Parakeet fallback never do (422 for settings / Live; `/v1` serves the default as ever). `supports(row, "turbo-ar")` is true only for a model-managing worker
 whose model list has the row (listed, downloaded or not); native Mac workers never list it, so it is false there.
+
+### Arabic-dialect Turbo for jobs and Compare (#68 S1, app side)
+Large-v3 stays the default; nothing changes for `turbo` / `large-v3` jobs. `POST /api/jobs`, `POST /api/jobs/from-url` and
+`POST /api/jobs/{id}/compare|variants` accept `model: "turbo-ar"` (aliases `large-v3-turbo-ar`, the repo id); the same value
+is valid in `DELETE /api/jobs/{id}/variants/{model}` and `POST .../variants/{model}/use`. `/v1`, MCP (`source` is not
+upload / record / link) and the settings keep refusing it.
+
+**Job creation checks** (all 422 `{error, detail?, code}` unless noted):
+| case | status | `code` |
+|---|---|---|
+| `language: "auto"` (or omitted) | accepted: stored as `language_req: "ar"`, `language_source: "model"`, **no detection** | |
+| `language: "ar"` | accepted, `language_source: "chosen"` | |
+| `language: "en"` (any non-Arabic) | 422, "only reads Arabic" | `language_unsupported` |
+| `task: "translate"` | 422, says translating needs Large-v3; **never a silent swap** | `task_unsupported` |
+| a cloud `worker_id` | 422 (a cloud `job_default_worker` stays local, as Parakeet) | `cloud_not_allowed` |
+| a native Mac worker, or a CUDA worker whose list lacks the row | 422, "runs on the GPU (CUDA) worker only" | `model_unsupported` |
+| listed but not downloaded | **409** (existing) | `model_not_installed` |
+`retry` keeps the model (an `en` override is 422 `language_unsupported`; Auto stays Arabic by the model). There is no
+listener-style fallback to Large-v3 for jobs.
+
+**Compare:** allowed only when the original's language is `ar` (requested or detected). Otherwise **409**
+`language_unsupported`; a translation original -> **409** `task_unsupported`. The variant is created without a prompt and gets
+the same timestamp treatment.
+
+**What the job records:** `model: "turbo-ar"`, `model_requested: "turbo-ar"`, `transcribed_by` "Whisper Turbo · Arabic
+dialects · <machine>", `vocab_used: []`, **`vocab_skipped: "turbo_ar_no_prompt"`** when the job had a prompt or dictionary terms
+(else null), `model_note` = the sentence "Whisper Turbo · Arabic dialects returns blocks of about 30 seconds, so the line
+timings are estimated from the punctuation inside each block", and a new derived boolean **`timestamps_approximate`** on every
+job (`true` iff `model == "turbo-ar"`, so it follows the main transcript when a variant is used). The worker receives
+`prompt=""` and `language=ar`; word timestamps are never requested.
+
+**Line timings.** The model returns contiguous blocks of about 30 s (valid times, several sentences each). The app cuts each
+block on `. ؟ ? ! ، :` (only before whitespace, so `3.5` and `12:30` stay whole) and newlines, spreads the block's
+`[start, end]` over the pieces in proportion to their characters (outer bounds exact, pieces contiguous), merges pieces
+shorter than 0.5 s into a neighbour and keeps `end > start`. Implemented in `ar_timing.py`; the chunking (900 s) is unchanged.
 
 ### Models card (what the app proxies)
 - `GET /api/workers` rows: `models[]` carry the worker's `languages`, `licence`, `promptable`, `converted`, `convertible`

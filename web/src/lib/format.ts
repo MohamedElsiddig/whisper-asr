@@ -195,13 +195,15 @@ export function deletionSummary(w: { audio: number; transcripts: number; documen
 }
 
 /** Language for job meta and History (decision 2a): "Arabic (auto-detected)", "Arabic (ar)", "detecting language…". */
-export function jobLanguage(j: { language: string | null; language_source?: "detected" | "chosen" | null; language_confidence?: "unsure" | null; language_req: string; status: string; segment_count?: number }): string {
+export function jobLanguage(j: { language: string | null; language_source?: "detected" | "chosen" | "model" | null; language_confidence?: "unsure" | null; language_req: string; status: string; segment_count?: number }): string {
   // Phone pass (2 Nov): a finished job with no speech has no language worth naming.
   if (j.status === "done" && j.segment_count === 0) return "No speech";
   // Change 36: a link still downloading shows the language that was requested ("Auto"), not "—".
   if (j.status === "fetching" && !j.language) return j.language_req === "auto" ? "Auto" : langName(j.language_req);
   if (j.language) {
     // Bug batch: the backend marks an Auto vote that fell back (default language / ar-en lean) as "unsure".
+    // #68: Auto on Turbo · Arabic dialects is Arabic by the model (nothing was detected).
+    if (j.language_source === "model") return `${langLabel(j.language)} (set by the model)`;
     if (j.language_source === "detected") return `${langLabel(j.language)} (auto-detected)${j.language_confidence === "unsure" ? " · unsure" : ""}`;
     return langName(j.language);
   }

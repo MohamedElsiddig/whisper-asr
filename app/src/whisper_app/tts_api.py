@@ -196,7 +196,7 @@ def build_speech_router(prefix: str) -> APIRouter:
     @r.post("/audio/speech")
     async def speech(request: Request, body: SpeechBody):
         svc = request.app.state.services
-        if not _authorized(request, svc.settings.api_key):
+        if not _authorized(request):
             return oai_error(401, "invalid API key", code="invalid_api_key")
         model = _model_for(body.model)
         if model is None:

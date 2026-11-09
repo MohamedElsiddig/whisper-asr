@@ -90,6 +90,8 @@ export function ApiDocsPage() {
         <section className="card" aria-labelledby="h-base">
           <div className="ch"><h2 id="h-base">Base URL</h2><span className="note left">OpenAI-compatible · no key needed on this machine</span></div>
           <div className="urlrow"><span className="path">{base}</span><CopyButton text={base} label="Copy" /></div>
+          {/* API keys per client: one line on how to send a key (made in System → Storage & access → API keys). */}
+          <p className="hint ak-doc">Send <code>Authorization: Bearer wak_…</code> when a key is required (keys: System → Storage &amp; access → API keys).</p>
         </section>
 
         <section className="card" aria-labelledby="h-post">

@@ -28,7 +28,9 @@ from .cloud_stt import (PROVIDERS, _redact, CloudAuthError, CloudNoKey, CloudQuo
                         status_for)
 from .chunking import SPEECH_RMS_MIN, plan_chunks, speech_window, speech_windows
 from .fillers import apply_filters
-from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, NAMES, PARAKEET, PARAKEET_MIN_EN_PROB,
+from .ar_timing import split_blocks
+from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, JOB_NAMES, PARAKEET, PARAKEET_MIN_EN_PROB, TURBO_AR,
+                     TURBO_AR_TIMING_NOTE, TURBO_AR_VOCAB_SKIPPED, arabic_only_message, supports,
                      VOCAB_SKIPPED_NO_PROMPT, check_fallback, fallback_note, unchecked_note, for_task, translate_missing, used_name,
                      worker_id_for)
 from .workers import cloud_provider, is_cloud, machine_label
@@ -556,13 +558,22 @@ class JobRunner:
         probe = await self.pool.probe(wrow)
         wrow = self.pool.store.row(wrow["id"]) or wrow      # picks up the model-management capability from the probe
         cloud = is_cloud(wrow)                              # P6: audio goes to a provider; the guards below key on it
-        name = row["model_req"] if row["model_req"] in NAMES else DEFAULT_MODEL
+        name = row["model_req"] if row["model_req"] in JOB_NAMES else DEFAULT_MODEL
+        if cloud and name == TURBO_AR:
+            # the worker became a cloud one after the job was queued: never a silent swap to another model
+            return self._fail(job_id, f"{DISPLAY[TURBO_AR]} runs locally: pick a local worker, then retry",
+                              "cloud_not_allowed")
         if cloud and name == PARAKEET:
             name = DEFAULT_MODEL                            # Parakeet never runs on the cloud (refused at ingest)
         # Owner 29 Oct: Turbo can't translate, so a translate job runs on Large-v3 (and says so). A worker that
         # serves its own configured model (plain OpenAI-compatible server) can't be switched: no note there.
         # Parakeet can't translate either, so it never reaches the routing below on a translation.
         name, note = for_task(name, row["task"] or TASK_TRANSCRIBE)
+        if name == TURBO_AR and not supports(wrow, TURBO_AR):
+            # #68: never silently run another model: a worker that doesn't list the row can't serve this job
+            return self._fail(job_id, f"{DISPLAY[TURBO_AR]} isn't available on {wrow['name']}; pick another model "
+                                      "or worker, then retry", "model_unsupported")
+        ar_model = name == TURBO_AR
         route = None if cloud else self._route_for(wrow, name)   # P11: a job that asked for Parakeet, else None
         if route is not None:
             # Detection (and every non-English chunk) runs on the fallback Whisper; Parakeet only ever gets a chunk
@@ -579,6 +590,8 @@ class JobRunner:
                           error_code=None, cloud_wait_until=None,
                           worker_id=wrow["id"], worker_label=wrow["name"], model_note=note if model else None,
                           **shown)
+        if ar_model:
+            self.store.update(job_id, model_note=TURBO_AR_TIMING_NOTE)    # its line timings are estimated
         self.publish(job_id)
         unnoted: list[dict] = []       # P6: `cloud` blocks of billed requests not yet written to the job (see finally)
         try:
@@ -627,6 +640,12 @@ class JobRunner:
                     log.warning("gpu share: the speech-side decision failed — transcribing anyway", exc_info=True)
             r = self.store.row(job_id)
             lang_req = r["language_req"]
+            if ar_model and lang_req == "auto":              # #68: this model reads Arabic only (a row from a path
+                lang_req = "ar"                              # that did not normalise it): the model fixes the language
+                self.store.update(job_id, language_req="ar", language_source="model")
+                r = self.store.row(job_id)
+            elif ar_model and lang_req != "ar":
+                return self._fail(job_id, arabic_only_message(), "language_unsupported")
             # P8: every chunk goes out with the job's task ('transcribe', or 'translate' -> English).
             job_task = r["task"] or TASK_TRANSCRIBE
             lean = "en"                                    # the unsure + Auto case's fallback: ar/en, never id/de
@@ -643,7 +662,8 @@ class JobRunner:
                     self.store.update(job_id, model_note=unchecked_note(route.fallback_key, wrow["name"]))
             if lang_req != "auto":
                 language = lang_req
-                self.store.update(job_id, language_source="chosen", language_detected=lang_req)
+                self.store.update(job_id, language_detected=lang_req,
+                                  language_source="model" if r["language_source"] == "model" else "chosen")
             elif cloud:
                 # P6 (plan 3.5): no app-side detection (it would be extra paid calls with no probabilities): the
                 # provider detects per request, and `_settle_language` takes the duration-weighted majority below.
@@ -674,6 +694,9 @@ class JobRunner:
             prompt, vocab_used = self.prompt_fn(language or lang_req, r["prompt"], r)
             terms = list(vocab_used)                     # what a Whisper chunk sends (a Parakeet chunk sends none)
             has_prompt = bool(terms or (r["prompt"] or "").strip())
+            if ar_model:                                 # #68: no prompt, no word list (mirrors Parakeet)
+                prompt, vocab_used = "", []
+                self.store.update(job_id, vocab_skipped=TURBO_AR_VOCAB_SKIPPED if has_prompt else None)
             if route is not None:
                 self._sync_parts(job_id, wrow, probe, route, terms, has_prompt)    # a resumed job: re-derive the fields
                 vocab_used = json.loads(self.store.row(job_id)["vocab_used"] or "[]")
@@ -771,7 +794,10 @@ class JobRunner:
                 # first work item's guess (often a one-second island of the quiet lane). Unsure + Auto means every
                 # chunk detects for itself.
                 count = self.store.next_idx(job_id)
-                segs = clean_segments(result.get("segments") or [], offset=start / SAMPLE_RATE, start_idx=count,
+                raw_segs = result.get("segments") or []
+                if ar_model:
+                    raw_segs = split_blocks(raw_segs)        # #68: sentence-level lines inside the ~30 s blocks
+                segs = clean_segments(raw_segs, offset=start / SAMPLE_RATE, start_idx=count,
                                       max_end=end / SAMPLE_RATE)
                 if stereo:
                     segs = [dict(sg, speaker=speaker) for sg in segs]

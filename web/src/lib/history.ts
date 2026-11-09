@@ -12,7 +12,7 @@ import { parseSearchFilters, type SearchLang, type SearchRange } from "./search"
  */
 export type SourceFilter = "" | "upload" | "record" | "call" | "link" | "api";
 /** P11 (#57i): `parakeet-v2` = some audio ran on Parakeet; `fallback` = asked for Parakeet, Whisper ran (some of) it. */
-export type ModelFilter = "" | "turbo" | "large-v3" | "parakeet-v2" | "fallback" | "other";
+export type ModelFilter = "" | "turbo" | "large-v3" | "parakeet-v2" | "turbo-ar" | "fallback" | "other";
 
 export const SOURCE_OPTIONS: readonly { value: SourceFilter; label: string }[] = [
   { value: "", label: "Any source" },
@@ -28,6 +28,7 @@ export const MODEL_OPTIONS: readonly { value: ModelFilter; label: string }[] = [
   { value: "turbo", label: "Turbo" },
   { value: "large-v3", label: "Large-v3" },
   { value: "parakeet-v2", label: "Parakeet v2" },
+  { value: "turbo-ar", label: "Turbo · Arabic dialects" },
   { value: "fallback", label: "Fell back to Whisper" },
   { value: "other", label: "Other model" },
 ];
@@ -36,7 +37,7 @@ export const isSourceFilter = (v: string | null | undefined): v is Exclude<Sourc
   v === "upload" || v === "record" || v === "call" || v === "link" || v === "api";
 
 export const isModelFilter = (v: string | null | undefined): v is Exclude<ModelFilter, ""> =>
-  v === "turbo" || v === "large-v3" || v === "parakeet-v2" || v === "fallback" || v === "other";
+  v === "turbo" || v === "large-v3" || v === "parakeet-v2" || v === "turbo-ar" || v === "fallback" || v === "other";
 
 export const isJobStatusFilter = (v: string | null | undefined): v is JobStatus =>
   v === "queued" || v === "running" || v === "fetching" || v === "done" || v === "failed" || v === "cancelled";

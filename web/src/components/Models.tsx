@@ -7,7 +7,7 @@ import { api } from "../api/client";
 import { pollResidency, setSettings, useStore } from "../api/store";
 import type { Lang, ModelKey, Settings, WorkerInfo } from "../api/types";
 import { fmtLeft, fmtProgressBytes } from "../lib/format";
-import { ALL_MODEL_KEYS, fallbackOf, FALLBACK_KEYS, isEnglishOnly, isInstalled, isOffered, liveModelFor, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, managedWorker, PARAKEET, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type FallbackKey, type ModelView } from "../lib/models";
+import { ALL_MODEL_KEYS, turboArJobUsable, fallbackOf, FALLBACK_KEYS, isEnglishOnly, isInstalled, isOffered, liveModelFor, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, managedWorker, PARAKEET, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type FallbackKey, type ModelView } from "../lib/models";
 import { useRecorderCtx } from "../lib/RecorderContext";
 import { CopyButton } from "./ExportBar";
 import { Icon } from "./Icons";
@@ -15,7 +15,7 @@ import { VoiceModelsGroup } from "./VoiceModels";
 import { CloudIcon } from "./Cloud";
 import { hrefFor } from "../lib/router";
 import { TurboArRow, useTurboAr } from "./TurboArRow";
-import { TURBO_AR_SHORT } from "../lib/turboAr";
+import { TURBO_AR, TURBO_AR_SHORT, turboArPick } from "../lib/turboAr";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -364,7 +364,7 @@ export function ModelsSection() {
             : "Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
           : "Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record."}
       </p>
-      {ar.row && <p className="mnote">{`${TURBO_AR_SHORT} answers Home Assistant's Arabic listeners only for now — it isn't offered for Final or Live yet.`}</p>}
+      {ar.row && <p className="mnote">{`${TURBO_AR_SHORT} is Arabic only: pick it per transcription (Model) or for Home Assistant's Arabic listeners — it isn't offered for Final or Live.`}</p>}
       {isOffered(models, PARAKEET) && (finalM === PARAKEET || liveM === PARAKEET) && (
         <p className="mnote">
           {`Parakeet v2 is English only: Arabic, and anything Auto doesn't hear as English, uses the model you pick here. Live uses Parakeet only when you set the language to English.`}
@@ -429,17 +429,42 @@ function FallbackPick({ value, models, disabled, onChange }: { value: FallbackKe
 }
 
 /** Transcribe header: Model select after Worker. "" = the default for final transcripts. */
-export function ModelSelect({ value, onChange, disabled, wide }: { value: string; onChange: (v: string) => void; disabled?: boolean; wide?: boolean }) {
+export function ModelSelect({
+  value,
+  onChange,
+  disabled,
+  wide,
+  worker,
+  language = "auto",
+  translate = false,
+  describedBy,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  disabled?: boolean;
+  wide?: boolean;
+  /** #68: the worker the job goes to; Turbo · Arabic dialects is offered only when it lists the row and has it. */
+  worker?: WorkerInfo | null;
+  /** #68: the job's language (Auto = Arabic on this model, with a hint) and task (it can't translate). */
+  language?: Lang | string;
+  translate?: boolean;
+  /** The id of the note the parent shows under the controls (the Auto hint or the reason it can't run). */
+  describedBy?: string;
+}) {
   const settings = useStore((s) => s.settings);
   const models = useWorkerModels();
   const uid = useId();
   const def = MODELS[settings?.final_model ?? "turbo"] ?? MODELS.turbo;
+  const arOn = turboArJobUsable(worker);
+  const ar = turboArPick(language, translate);
+  const arPicked = arOn && value === TURBO_AR;
   const whisperOptions = (
     <>
       <option value="turbo" disabled={!isInstalled(models, "turbo")}>Turbo (fast){isInstalled(models, "turbo") ? "" : " · not downloaded"}</option>
       <option value="large-v3" disabled={!isInstalled(models, "large-v3")}>Large-v3 (more accurate){isInstalled(models, "large-v3") ? "" : " · not downloaded"}</option>
     </>
   );
+  const pk = isOffered(models, PARAKEET);
   return (
     <label className={`wsel${wide ? " wide" : ""}`} htmlFor={`${uid}-m`}>
       <span className="lab">Model</span>
@@ -449,23 +474,36 @@ export function ModelSelect({ value, onChange, disabled, wide }: { value: string
         value={value}
         disabled={disabled}
         title="This model runs the job; a switch reloads the GPU model (a few seconds)."
+        aria-describedby={describedBy}
         onChange={(e) => onChange(e.target.value)}
       >
         <option value="">Default · {def.label}</option>
-        {isOffered(models, PARAKEET) ? (
+        {pk || arOn ? (
           <>
-            {/* #57c: grouped by what each model can read; greyed options keep their reason in words */}
+            {/* #57c / #68: grouped by what each model can read; greyed options keep their reason in words */}
             <optgroup label="Any language">{whisperOptions}</optgroup>
-            <optgroup label="English only">
-              <option value={PARAKEET} disabled={!isInstalled(models, PARAKEET)}>
-                Parakeet v2 (English only){isInstalled(models, PARAKEET) ? "" : " · not downloaded"}
-              </option>
-            </optgroup>
+            {pk && (
+              <optgroup label="English only">
+                <option value={PARAKEET} disabled={!isInstalled(models, PARAKEET)}>
+                  Parakeet v2 (English only){isInstalled(models, PARAKEET) ? "" : " · not downloaded"}
+                </option>
+              </optgroup>
+            )}
+            {arOn && (
+              <optgroup label="Arabic only">
+                {/* a picked option stays selectable so the reason under it stays visible */}
+                <option value={TURBO_AR} disabled={!!ar.off && value !== TURBO_AR}>
+                  {TURBO_AR_SHORT} (Arabic only){ar.off ? ` · ${ar.off}` : ""}
+                </option>
+              </optgroup>
+            )}
           </>
         ) : (
           whisperOptions
         )}
       </select>
+      {/* the option already says "(Arabic only)" to a screen reader; the chip is the visual cue */}
+      {arPicked && <span className="ktag p68-ar p68-mchip" aria-hidden="true">Arabic only</span>}
     </label>
   );
 }

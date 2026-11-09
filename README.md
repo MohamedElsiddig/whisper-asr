@@ -10,6 +10,7 @@ A self-hosted transcription app for meetings, calls and voice notes. It runs **W
 - **Safe recording:** recording survives page switches, partial audio is never discarded, and a crash backup brings it back after a reload.
 - **Clean transcripts:** a repetition-loop collapse and a filter for Whisper's typical hallucinated lines. Filtering never deletes: hidden lines can be restored.
 - **Parakeet v2 for fast English (optional):** on the laptop's CUDA worker, and on the Mac with `make setup-parakeet` (a hashed, wheel-only add-on in `.worker-env/parakeet`; the model is read from LM Studio's `mlx-community/parakeet-tdt-0.6b-v2` folder). English goes to Parakeet and every other language to Large-v3. Without the add-on, Parakeet simply isn't offered. `make uninstall-parakeet` removes it.
+- **Arabic dialects (optional, CUDA worker):** pick *Whisper Turbo · Arabic dialects* (`turbo-ar`) for a console job or an A/B Compare when the recording is Arabic. It reads Arabic only (Auto means Arabic), does not translate, ignores the vocabulary/prompt, never runs on the cloud or the Mac worker, and its line times are estimated from punctuation (the job says so). Large-v3 stays the default.
 - **Cloud transcription (optional, off by default):** add **Groq** or **OpenAI** as a worker in System → Workers → Add worker → *Use a cloud service* (your own API key; Test is free). Pick it per job, or make it the *default for new transcriptions* (uploads, recordings, links). Live, dictation, Home Assistant, MCP and the `/v1` API always stay local. Audio leaves the machine only when you choose a cloud worker. Each job shows an estimated cost. If the key is rejected, the account has no credit or the provider is down, the job fails clearly and offers **Run on This Mac**. Plan and limits: `docs/CLOUD-PLAN.md`.
 
 ## Architecture
@@ -93,6 +94,17 @@ To use the console from a phone or another computer, set `APP_BIND=0.0.0.0` in `
 - OpenAI-compatible clients use the same password as the API key: `Authorization: Bearer <password>`, or `curl -u <password>: …`. `GET`/`HEAD /v1/models` stays public so healthchecks work.
 - Requests from inside the container (loopback) are exempt: the Docker healthcheck and the stdio MCP proxy. Set `AUTH_TRUST_LOOPBACK=0` to turn that off, and also when the container shares the host's network namespace (`network_mode: host`) — then every local request looks like loopback and the bypass protects nothing. The same applies to anything that reaches the gateway address, e.g. LM Studio or Claude Code on the host using `http://localhost:9000/mcp`: they must send the header too (see "Use it from other tools").
 - `APP_PASSWORD` in `.env` seeds the password on first boot only. Setting or clearing it in Settings then wins on later boots. `make reset-password` clears it if you are locked out; after 10 failed attempts from one address in 5 minutes that address gets `429 Too Many Requests` for a while.
+### API keys per client
+
+Give each app its own key instead of sharing the password or one `API_KEY`, so you can see what each one uses and revoke it alone. A key is shown once when you create it (`wak_<id>_<secret>`), scoped to `v1` (`/v1` and `/openai/v1`: transcription, translation, TTS, dictation clean-up), `mcp` (`/mcp`) and/or `lm_proxy` (the LM Studio proxy). Create, rename, rotate and revoke them with `POST/PATCH/DELETE /api/keys` (or the **API keys** card in System → Storage & access), then put the key where the client expects an API key:
+
+```sh
+curl http://localhost:9000/v1/audio/transcriptions -H "Authorization: Bearer wak_xxxxxxxx_..." -F file=@a.wav
+claude mcp add --transport http whisper-asr http://localhost:9000/mcp --header "Authorization: Bearer wak_xxxxxxxx_..."
+```
+
+By default `/v1` and `/mcp` stay open exactly as before. Turn on **Require a key** (`PUT /api/keys/require {"v1": true}`, and `"mcp"` likewise) and a request must carry a valid key of that scope, or the access password (which always works, so the dictation apps need no change); from the container itself (loopback) no key is needed. If you already set `API_KEY` in `.env`, it is imported as a "Legacy API_KEY" key and `/v1` keeps requiring it, until you switch the requirement off or revoke that key. The LM Studio proxy's existing key is imported the same way, so Home Assistant keeps working. No key ever opens the console (`/api`): only the access password does. **Keys only protect the API when an access password is set:** with no password the console API (`/api`, including `/api/keys`) is open to anyone on the network, so they could create keys or switch the requirement off. Set a password before exposing the app on a LAN. With `API_KEY` and a password both set, loopback callers are trusted. Details: `docs/API-CONTRACT.md` -> "API keys per client".
+
 - This protects the **app**. The worker ports (native `127.0.0.1:9001`, CUDA `9000`) are not covered. Traffic is plain HTTP — the Basic header is base64, not encryption — so use it on a trusted LAN, or put the app behind HTTPS (see `docs/ARCHITECTURE.md` §8).
 
 ### Record from your phone or another machine (optional HTTPS)

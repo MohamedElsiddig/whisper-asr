@@ -125,7 +125,7 @@ describe("#68 lib", () => {
   });
 
   it("names, the fallback tag, the status and the 68c line", () => {
-    expect(modelKeyOf(AR_ID)).toBeNull();
+    expect(modelKeyOf(AR_ID)).toBe("turbo-ar"); // #68 jobs: its own key, never Turbo
     expect(modelKeyOf("large-v3-turbo")).toBe("turbo");
     expect(engineLabel(listener())).toBe("Whisper Turbo · Arabic dialects");
     expect(modelShort("turbo-ar")).toBe("Turbo · Arabic dialects");
@@ -175,7 +175,7 @@ describe("68a1/68a2 · the Models row", () => {
     expect(within(row).getByText(/13 Arabic dialects incl\. Sudanese · no word list · oddadmix · Apache-2\.0/)).toBeInTheDocument();
     expect(within(row).getByText("not downloaded")).toBeInTheDocument();
     expect(screen.queryByRole("radio", { name: /Arabic dialects/ })).toBeNull();
-    expect(screen.getByText("Turbo · Arabic dialects answers Home Assistant's Arabic listeners only for now — it isn't offered for Final or Live yet.")).toBeInTheDocument();
+    expect(screen.getByText("Turbo · Arabic dialects is Arabic only: pick it per transcription (Model) or for Home Assistant's Arabic listeners — it isn't offered for Final or Live.")).toBeInTheDocument();
     fireEvent.click(within(row).getByRole("button", { name: /^Download$/ }));
     await waitFor(() => expect(start).toHaveBeenCalledWith("w1", AR_ID));
   });

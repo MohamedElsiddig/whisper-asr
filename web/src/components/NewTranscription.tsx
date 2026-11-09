@@ -15,7 +15,8 @@ import { defaultWorker, jobDefaultCloud, WorkerSelect } from "./Workers";
 import { PrivacyNote } from "./Cloud";
 import { cloudOptionNote, cloudUsable, fmtUsdHour, isCloud, providerLabel, providerOf, useCloudCatalogue } from "../lib/cloud";
 import { LiveModelSeg, liveModelHint, ModelSelect, parakeetLiveHint } from "./Models";
-import { fallbackOf, isEnglishOnly, isInstalled, isOffered, MODELS, setupMissing, useWorkerModels } from "../lib/models";
+import { fallbackOf, isEnglishOnly, isInstalled, isOffered, MODELS, setupMissing, turboArJobUsable, useWorkerModels } from "../lib/models";
+import { TURBO_AR, TURBO_AR_NAME, TURBO_AR_NO_WORDS, turboArPick, turboArRefusalText } from "../lib/turboAr";
 import { hrefFor } from "../lib/router";
 import { isLinux, useHostPlatform } from "../lib/platform";
 import { isQuietTake } from "../lib/quiet";
@@ -76,7 +77,18 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const mlId = useId();
   const cloudPrice = cloud ? fmtUsdHour(cloud.cloud?.usd_per_hour) : null;
   const showModel = !cloud && (!target || target.kind === "native" || !!target.models_capable);
-  const modelOut = showModel && model && isInstalled(models, model as ModelKey) ? model : null;
+  // #68 (owner, 8 Nov): Turbo · Arabic dialects per job — only when the job's worker lists it and has it downloaded.
+  // Auto is Arabic on it (a hint says so); any other language greys it out. The console has no Translate option.
+  const arOn = showModel && turboArJobUsable(target);
+  const arPicked = arOn && model === TURBO_AR;
+  const arState = turboArPick(lang, false);
+  /** A pick the language rules out is never swapped for another model: the job is not sent, and this says why. */
+  const arBlock = arPicked && arState.off ? turboArRefusalText("language_unsupported") : null;
+  const modelOut = showModel && model && (model === TURBO_AR ? arOn : isInstalled(models, model as ModelKey)) ? model : null;
+  // The worker changed (or stopped listing / lost the download): the pick goes back to the default, visibly.
+  useEffect(() => {
+    if (model === TURBO_AR && workers && !arOn) setModel("");
+  }, [model, arOn, workers]);
   const [over, setOver] = useState(false);
   const upload = useUpload();
   const uploading = !!upload && !upload.error;
@@ -102,7 +114,8 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
     saveRecMode(m);
   };
   const startRec = (m: RecMode) => {
-    setError(null);
+    setError(arBlock);
+    if (arBlock) return;
     setRecMenu(false);
     setOptions(false);
     recCtx.start(m === "call" && CALL_OK ? "call" : "mic", { language: lang, prompt: prompt.trim(), workerId: workerId || null, model: modelOut });
@@ -173,6 +186,10 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
 
   function send(blob: Blob, name: string, source: "upload" | "record", channels: 1 | 2 = 1) {
     setError(null);
+    if (arBlock) {
+      setError(arBlock);
+      return;
+    }
     if (blob.size > maxMb * 1024 * 1024) {
       setError(`${name} is ${fmtBytes(blob.size)}; the limit is ${fmtLimit(maxMb)}. Trim it or split it into parts.`);
       return;
@@ -228,7 +245,9 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const routed = (k: ModelKey) => (!pk ? MODELS[k].label : lang === "en" ? MODELS[k].label : lang === "auto" ? `${MODELS[k].label}, else ${fb}` : fb);
   const modelLabel = cloud ? cloud.model ?? "Worker's model" : showModel ? (modelOut && MODELS[modelOut as ModelKey] ? routed(modelOut as ModelKey) : `Default · ${routed(finalKey)}`) : "Worker's model";
   // #57g: with English + Parakeet no chunk takes a word list, so the names field says so instead of pretending.
-  const namesOff = pk && lang === "en";
+  const namesOff = (pk && lang === "en") || arPicked;
+  /** #68: the model has no word list (owner, 7 Nov: Dictionary prompt off for it). */
+  const namesWhy = arPicked ? `${TURBO_AR_NAME} can't take a word list` : pk ? `${MODELS[asked!].label} can't take a word list` : "";
   const sourceLabel = mode === "call" && CALL_OK ? "Mic + call audio" : "Mic only";
   const pkLive = parakeetLiveHint(models, lang, recCtx.liveModel);
   const liveLabel = recCtx.liveOn ? "Live on" : "Live off";
@@ -247,19 +266,29 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
         </div>
         <WorkerSelect value={workerId} onChange={setWorkerId} disabled={noSetup} />
         {/* 31c: wide only on Linux — the Mac header layout stays exactly as reviewed in change 26. */}
-        {showModel && <ModelSelect value={model} onChange={setModel} disabled={noSetup} wide={linux} />}
+        {showModel && (
+          <ModelSelect
+            value={model}
+            onChange={setModel}
+            disabled={noSetup}
+            wide={linux}
+            worker={target}
+            language={lang}
+            describedBy={arPicked && (arState.hint || arState.off) ? "p68-mh" : undefined}
+          />
+        )}
         {cloud && (
           <span className="wsel cl-mfix">
             <span className="lab" id={mlId}>Model</span>
             <output className="cl-ro" aria-labelledby={mlId} title={`Set on the ${cloud.name} worker (System → Workers)`}>{cloud.model}</output>
           </span>
         )}
-        <label className={`field${namesOff ? " p57-off" : ""}`} title={namesOff ? "Parakeet v2 can't take a word list. Pick a Whisper model to use names and terms." : undefined}>
+        <label className={`field${namesOff ? " p57-off" : ""}`} title={namesOff ? (arPicked ? `Dictionary off: ${TURBO_AR_NO_WORDS}. Pick Large-v3 or Turbo to use names and terms.` : "Parakeet v2 can't take a word list. Pick a Whisper model to use names and terms.") : undefined}>
           <Icon name="tag" />
           <span className="sr">Names and terms</span>
           <input
             type="text"
-            placeholder={namesOff ? "Names & terms — Parakeet v2 doesn't use them" : "Names & terms (helps spelling)"}
+            placeholder={namesOff ? (arPicked ? `Names & terms — ${TURBO_AR_NO_WORDS}` : "Names & terms — Parakeet v2 doesn't use them") : "Names & terms (helps spelling)"}
             value={prompt}
             readOnly={namesOff}
             aria-describedby={namesOff ? "p57-nn" : undefined}
@@ -305,10 +334,24 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
           <span><b>Arabic uses {fb}</b> — {MODELS[asked!].label} is English only.</span>
         </p>
       )}
+      {arPicked && arState.hint && (
+        <p className="p57-note" role="note">
+          <Icon name="alert" />
+          <span id="p68-mh"><b>Auto:</b> {arState.hint}</span>
+        </p>
+      )}
+      {arPicked && arState.off && (
+        <p className="p57-note p68-off" role="alert">
+          <Icon name="alert" />
+          <span id="p68-mh"><b>{TURBO_AR_NAME}:</b> {arState.off}.</span>
+        </p>
+      )}
       {namesOff && (
         <p className="p57-note" role="note">
           <Icon name="alert" />
-          <span id="p57-nn"><b>Dictionary not used</b> — {MODELS[asked!].label} can't take a word list. Pick a Whisper model if names matter.</span>
+          <span id="p57-nn">
+            <b>Dictionary not used</b> — {arPicked ? `${TURBO_AR_NO_WORDS}. Pick Large-v3 or Turbo if names matter.` : `${namesWhy}. Pick a Whisper model if names matter.`}
+          </span>
         </p>
       )}
       <div className="ropts" role="group" aria-label="Recording options">

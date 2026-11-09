@@ -63,18 +63,20 @@ class Broker:
 # One `change` event per topic on the same stream: a version and the setting NAMES that changed, never a value
 # (the console refetches the topic's own endpoint). A new `boot` id means "refetch everything".
 TOPICS = ("settings", "workers", "models", "voices", "wyoming", "lm_proxy", "gpu_share", "textmodel", "vocabulary",
-          "prompts", "providers", "search_index", "dictate", "auth")
+          "prompts", "providers", "search_index", "dictate", "auth", "api_keys")
 COALESCE_SEC = 0.25
 
 TABLE_TOPIC = {"workers": "workers", "providers": "providers", "vocabulary": "vocabulary",
                "vocab_candidates": "vocabulary", "wyoming_listeners": "wyoming", "prompts": "prompts",
-               "prompt_versions": "prompts", "embeddings": "search_index"}
+               "prompt_versions": "prompts", "embeddings": "search_index", "api_keys": "api_keys"}
+# api_key_usage is deliberately not mapped: a counter moving is not a change the card needs to hear of.
 # jobs, segments, segment_edits, metrics, cleanups, cleanup_runs and variants are not in the map: jobs keep their
 # own events, and a job's lines are not a console topic.
 
 SETTING_PREFIX = (("gpu_share_", "gpu_share"), ("lm_proxy_", "lm_proxy"), ("text_model_", "textmodel"),
                   ("builtin_", "textmodel"), ("lmstudio_", "textmodel"), ("wyoming_", "wyoming"))
-SETTING_EXACT = {"unload_whisper": "textmodel", "worker_fallback": "workers", "access_password": "auth"}
+SETTING_EXACT = {"unload_whisper": "textmodel", "worker_fallback": "workers", "access_password": "auth",
+                 "api_require_key_v1": "api_keys", "api_require_key_mcp": "api_keys"}
 # Bookkeeping the console never shows: writing them is not a change.
 QUIET_SETTINGS = frozenset({"worker_ever_seen", "worker_restarts", "providers_seeded", "host_applied_actions",
                             "wyoming_network_pending", "wyoming_network_applied", "gpu_share_footprints"})

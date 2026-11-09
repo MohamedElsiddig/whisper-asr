@@ -233,6 +233,27 @@ CREATE TABLE IF NOT EXISTS wyoming_listeners (
   updated_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS wyoming_listeners_port ON wyoming_listeners(port);
+
+-- API keys per client (api_keys.py). Only the sha256 of a key is stored (`key_hash`), plus its lookup `prefix`
+-- (`wak_<id>`; a legacy row has a synthetic one). `scopes` = CSV of v1 | mcp | lm_proxy. `api_key_usage` = one
+-- counter row per key and UTC day. Reverse: DROP TABLE api_key_usage; DROP TABLE api_keys.
+CREATE TABLE IF NOT EXISTS api_keys (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  prefix TEXT NOT NULL UNIQUE,
+  key_hash TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT,
+  revoked_at TEXT,
+  legacy INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS api_key_usage (
+  key_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (key_id, day)
+) WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS wyoming_listeners_name ON wyoming_listeners(name_key);
 """
 

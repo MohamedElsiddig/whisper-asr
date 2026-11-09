@@ -1,5 +1,6 @@
-import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut } from "./types";
+import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
+import { isTurboArRefusal } from "../lib/turboAr";
 
 export class ApiError extends Error {
   constructor(
@@ -180,6 +181,12 @@ async function linkReq<T>(path: string, init?: RequestInit): Promise<T> {
       body = await res.json();
     } catch {
       /* not json */
+    }
+    // #68: a model refusal (`language_unsupported`, `model_not_installed`…) is not a link problem: keep its body so the
+    // dialog words it (lib/turboAr `turboArErrorText`) instead of reading a 422 as "that isn't a link".
+    if (isTurboArRefusal(body?.code)) {
+      const e = { message: messageOf(body), detail: typeof body?.detail === "string" ? body.detail : typeof body?.error === "string" ? body.error : null };
+      throw new ApiError(res.status, e.message ?? `${res.status} ${res.statusText || "request failed"}`, e.detail, body);
     }
     const p = parseLinkError(body);
     // A body without a code (403 import off, 429 too many, 507 no space, FastAPI's 422) still gets copy.
@@ -474,6 +481,14 @@ export const api = {
   },
   rotateLmProxyKey: () => req<ProxyNewKey>("/api/lm-proxy/key", { method: "POST", cache: "no-store" }),
   testLmProxy: () => req<ProxyTest>("/api/lm-proxy/test", { method: "POST", cache: "no-store" }),
+  // API keys per client: answers that carry a key are `no-store`; the key lives only in the card's state.
+  apiKeys: () => req<ApiKeysState>("/api/keys", { cache: "no-store" }),
+  setKeyRequire: (b: { v1?: boolean; mcp?: boolean }) => req<ApiKeysState>("/api/keys/require", { ...json("PUT", b), cache: "no-store" }),
+  createApiKey: (b: { name: string; scopes: ApiKeyScope[] }) => req<ApiKeyNew>("/api/keys", { ...json("POST", b), cache: "no-store" }),
+  rotateApiKey: (id: string) => req<ApiKeyNew>(`/api/keys/${encodeURIComponent(id)}/rotate`, { method: "POST", cache: "no-store" }),
+  patchApiKey: (id: string, b: { name?: string; scopes?: ApiKeyScope[] }) => req<ApiKey>(`/api/keys/${encodeURIComponent(id)}`, json("PATCH", b)),
+  revokeApiKey: (id: string) => req<ApiKey>(`/api/keys/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  purgeApiKey: (id: string) => req<{ id: string; deleted: true }>(`/api/keys/${encodeURIComponent(id)}?purge=1`, { method: "DELETE" }),
   voiceModels: () => req<VoiceModels>("/api/tts/models"),
   downloadVoiceModel: (id: string) => req<VoiceModelRow>(`/api/tts/models/${encodeURIComponent(id)}/download`, { method: "POST" }),
   cancelVoiceDownload: (id: string) => req<VoiceModelRow>(`/api/tts/models/${encodeURIComponent(id)}/download/cancel`, { method: "POST" }),
@@ -551,7 +566,8 @@ export function uploadJob(file: Blob, filename: string, o: UploadOpts): Promise<
       }
       if (x.status >= 200 && x.status < 300) return resolve(body as Job);
       if (x.status === 401) authListener?.(true);
-      reject(new ApiError(x.status, uploadErrorMessage(x.status, body)));
+      // the parsed body rides along (#68: its `code` picks the words for a refused model)
+      reject(new ApiError(x.status, uploadErrorMessage(x.status, body), null, body));
     };
     x.onerror = () => reject(new ApiError(0, "Network error: the app is not reachable."));
     x.onabort = () => reject(new ApiError(0, "Upload cancelled."));

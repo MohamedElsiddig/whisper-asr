@@ -262,7 +262,8 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
   }, [active, load]);
   // #69: the 10 s poll became events — the proxy switched, its model, key or allowed addresses changed elsewhere.
   // W1: a write in flight → DEFER: the event is read once the write settles (never dropped).
-  useChange("lm_proxy", () => (inflight.current === 0 ? load() : DEFER), { enabled: active, skipOwn: true });
+  // API keys per client: a proxy key made or revoked on the API keys card changes `key.set` here too.
+  useChange(["lm_proxy", "api_keys"], () => (inflight.current === 0 ? load() : DEFER), { enabled: active, skipOwn: true });
 
   /** The field a write's own errors belong to (a write clears only those). */
   const fieldOf = (what: string): FieldErr["field"] => (what === "model" || what === "allow" ? what : null);
@@ -782,6 +783,16 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
         <dt>API key</dt>
         <dd>
           {keyRow}
+          {/* API keys per client: the proxy takes any active key with the LM Studio proxy scope; Rotate here keeps
+              rotating the original key. */}
+          <a
+            className="link lmp-keys"
+            href="#/system?tab=storage"
+            // After the hash change has shown the Storage & access tab (the page switches tabs on `hashchange`).
+            onClick={() => setTimeout(() => document.getElementById("api-keys")?.scrollIntoView?.({ block: "start" }), 120)}
+          >
+            Manage proxy keys in System → Storage &amp; access → API keys
+          </a>
           {confirmRotate && (
             <div
               className="confirm lmp-conf"

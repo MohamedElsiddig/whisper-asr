@@ -529,7 +529,7 @@ class ListenerStore:
         model = r.get("model")
         if typ == "stt":
             try:
-                model = check_model(model, PARAKEET if engine == "parakeet" else "turbo", listener=True)
+                model = check_model(model, PARAKEET if engine == "parakeet" else "turbo", allow_ar=True)
             except ModelInvalid as e:
                 raise ListenerInvalid("bad_model", "model", str(e)) from None
             if model == TURBO_AR and language != "ar":      # #68: the dialect Turbo reads Arabic only

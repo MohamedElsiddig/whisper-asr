@@ -21,6 +21,7 @@ import { useRecorderCtxOptional } from "../lib/RecorderContext";
 import { liveBlocksEditing, useLiveState } from "../lib/liveSession";
 import { useLineEditor } from "./LineEdit";
 import { fallbackNote, modelKeyOf, MODELS } from "../lib/models";
+import { isTurboAr, TURBO_AR_NAME, TURBO_AR_TIMINGS, turboArErrorText } from "../lib/turboAr";
 import { quietChip } from "../lib/quiet";
 import { QuietChip } from "./Quiet";
 import { CloudJobChips } from "./Cloud";
@@ -108,7 +109,9 @@ function JobHeader({ job, children }: { job: JobDetail; children?: React.ReactNo
 export function ModelNotes({ job }: { job: Job }) {
   const fb = fallbackNote(job);
   const skipped = job.vocab_skipped === "parakeet_no_prompt";
-  if (!fb && !skipped) return null;
+  // #68: Turbo · Arabic dialects takes no prompt (owner, 7 Nov), so a job with names/terms says it skipped them.
+  const arSkipped = job.vocab_skipped === "turbo_ar_no_prompt";
+  if (!fb && !skipped && !arSkipped) return null;
   return (
     <>
       {fb && (
@@ -123,6 +126,12 @@ export function ModelNotes({ job }: { job: Job }) {
         <div className="p57-strip" role="note">
           <Icon name="alert" />
           <span><b>Dictionary not used</b> — {MODELS["parakeet-v2"].label} can't take a word list.</span>
+        </div>
+      )}
+      {arSkipped && (
+        <div className="p57-strip" role="note">
+          <Icon name="alert" />
+          <span><b>Dictionary not used</b> — {TURBO_AR_NAME} can't take a word list.</span>
         </div>
       )}
     </>
@@ -417,7 +426,9 @@ export function RerunButton({ job }: { job: Job }) {
   const [err, setErr] = useState<string | null>(null);
   // Phone pass (2 Nov): a recording with no speech has no language to correct, so no re-run button.
   if (!canRerun(job) || job.segment_count === 0) return null;
-  const [first, second] = rerunOrder(job, defaultLang);
+  // #68: a re-run keeps the model, and Turbo · Arabic dialects reads Arabic only — Arabic first, English greyed.
+  const arOnly = isTurboAr(job.model);
+  const [first, second] = arOnly ? (["ar", "en"] as const) : rerunOrder(job, defaultLang);
   const run = async (l: RerunLang) => {
     m.setOpen(false);
     setBusy(l);
@@ -427,7 +438,7 @@ export function RerunButton({ job }: { job: Job }) {
       upsertJob(n);
       navigate(hrefFor.job(n.id));
     } catch (e) {
-      setErr(`Couldn't start the re-run. ${e instanceof Error ? e.message : String(e)}`);
+      setErr(`Couldn't start the re-run. ${turboArErrorText(e, job.model)}`);
     } finally {
       setBusy(null);
     }
@@ -462,8 +473,14 @@ export function RerunButton({ job }: { job: Job }) {
         {m.open && (
           <PortalMenu anchor={m.toggle} onClose={() => m.setOpen(false)}>
             <div className="menu pmenu rrmenu" role="menu" ref={m.menu} onKeyDown={m.onMenuKey} aria-label="Re-run in another language">
-              <button type="button" role="menuitem" onClick={() => void run(second)}>
-                <Icon name="restart" />{rerunLabel(second)}<span className="sub">new job</span>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={arOnly && second === "en"}
+                title={arOnly && second === "en" ? `${TURBO_AR_NAME} reads Arabic only — compare with another model instead` : undefined}
+                onClick={() => void run(second)}
+              >
+                <Icon name="restart" />{rerunLabel(second)}<span className="sub">{arOnly && second === "en" ? "Arabic-only model" : "new job"}</span>
               </button>
             </div>
           </PortalMenu>
@@ -828,6 +845,13 @@ function DoneCard({
       )}
       {shown.length ? (
         <>
+          {/* #68: this model returns ~30 s blocks; the app spreads each block's time over its sentences */}
+          {job.timestamps_approximate && (
+            <p className="ednote p68-tnote">
+              <Icon name="note" />
+              {TURBO_AR_TIMINGS}
+            </p>
+          )}
           {cl.mode === "cleaned" && (
             <p className="ednote">
               <Icon name="note" />

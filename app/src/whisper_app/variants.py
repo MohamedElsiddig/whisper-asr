@@ -22,9 +22,9 @@ from .workers import is_cloud
 from .db import Database
 from .fillers import normalise
 from .ids import now_iso, ulid
-from .jobs import TASK_TRANSCRIBE
+from .jobs import TASK_TRANSCRIBE, TASK_TRANSLATE
 from .models import (DEFAULT_MODEL, DISPLAY, LANGUAGES, ModelInvalid, check_model, english_only_message, english_only_unknown_message,
-                     for_task, supports, worker_id_for)
+                     TURBO_AR, TURBO_AR_TIMING_NOTE, arabic_only_message, for_task, supports, turbo_ar_translate_message, worker_id_for)
 
 log = logging.getLogger(__name__)
 MAX_CHANGES = 500
@@ -138,7 +138,7 @@ class VariantService:
     async def compare(self, job_id: str, model, pool=None) -> dict:
         r = self._row(job_id)
         try:
-            model = check_model(model)
+            model = check_model(model, allow_ar=True)       # #68: the dialect Turbo may be a variant
         except ModelInvalid as e:
             raise VariantError(422, str(e)) from e
         if r["status"] != "done":
@@ -147,6 +147,8 @@ class VariantService:
             raise VariantError(409, "audio is no longer available (deleted by retention)")
         if model == self.main_model(r):
             raise VariantError(409, f"the main transcript already uses {model}")
+        if model == TURBO_AR and (r["task"] or TASK_TRANSCRIBE) == TASK_TRANSLATE:
+            raise VariantError(409, turbo_ar_translate_message(), "task_unsupported")
         if for_task(model, r["task"] or TASK_TRANSCRIBE)[1]:
             # Owner 29 Oct: Turbo can't translate; a Large-v3 stand-in would only duplicate the main transcript.
             raise VariantError(409, f"{DISPLAY[model]} can't translate; this transcript is an English translation")
@@ -155,6 +157,8 @@ class VariantService:
         if langs and parent_lang not in (langs or ()):
             # P11: an English-only model needs a recording known to be English — unknown counts as not (review W3: it
             # could otherwise run on Whisper and be stored as the Parakeet variant)
+            if model == TURBO_AR:             # #68: Arabic only; unknown counts as not Arabic
+                raise VariantError(409, arabic_only_message(), "language_unsupported")
             raise VariantError(409, english_only_message() if parent_lang else english_only_unknown_message(),
                                "english_only")
         # P6 (decision 7A): a compare of a cloud job runs on the local default, so it is a local-vs-cloud A/B and the
@@ -264,7 +268,7 @@ class VariantService:
     async def use(self, job_id: str, model) -> dict:
         r = self._row(job_id)
         try:
-            model = check_model(model)
+            model = check_model(model, allow_ar=True)       # #68: the dialect Turbo may be a variant
         except ModelInvalid as e:
             raise VariantError(422, str(e)) from e
         if r["status"] != "done":
@@ -289,9 +293,12 @@ class VariantService:
                    int(main_is_original), now_iso())),
                  ("DELETE FROM segments WHERE job_id=?", (job_id,))]
         stmts += [(self.store._INSERT_SEG, self.store._seg_row(job_id, i, s)) for i, s in enumerate(new)]
+        # #68: the timing note follows the main transcript (only the dialect Turbo's lines are estimated)
+        note = TURBO_AR_TIMING_NOTE if model == TURBO_AR else (
+            None if r["model_note"] == TURBO_AR_TIMING_NOTE else r["model_note"])
         stmts.append(("UPDATE jobs SET model=?, transcribed_by=?, speed_x=?, processing_sec=?,"
-                      " language_detected=COALESCE(?, language_detected) WHERE id=?",
-                      (model, v["transcribed_by"], v["speed_x"], v["processing_sec"], v["language"], job_id)))
+                      " language_detected=COALESCE(?, language_detected), model_note=? WHERE id=?",
+                      (model, v["transcribed_by"], v["speed_x"], v["processing_sec"], v["language"], note, job_id)))
         stmts.append((self.store._COUNTS, (job_id,)))
         self.db.transaction(stmts)
         log.info("job %s: %s is now the main transcript (%s kept as a variant)", job_id, model, main_model)
@@ -307,7 +314,7 @@ class VariantService:
         """Remove a variant (or cancel its run). The original transcript is never deleted (409)."""
         self._row(job_id)
         try:
-            model = check_model(model)
+            model = check_model(model, allow_ar=True)       # #68: the dialect Turbo may be a variant
         except ModelInvalid as e:
             raise VariantError(422, str(e)) from e
         runs = [x for x in self.runs(job_id) if x["model_req"] == model]

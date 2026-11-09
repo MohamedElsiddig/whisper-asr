@@ -63,6 +63,7 @@ import uvicorn
 
 from . import __version__
 from .gpu_share import MARGIN_DEFAULT_MB, TEXT_FACTOR, estimate_text_mb
+from .api_keys import PROXY_NAME, PROXY_PREFIX
 from .ids import now_iso
 from .lmstudio import TOKEN_NEEDED, TOKEN_REFUSED, api_root, current_token, loaded_instances, netloc
 from .wyoming_listeners import RESERVED_PORTS, ListenerInvalid, NetConfig, check_allow, default_gateway
@@ -830,7 +831,8 @@ class LmProxy:
                  base_url_fn: Callable[[], str], in_flight: Callable | None = None,
                  extra_allowed_fn: Callable[[], list[str]] = lambda: [], transport=None,
                  handover: "Handover | None" = None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, keys=None):
+        self.keys = keys                  # ApiKeys: any active `lm_proxy` key opens the proxy (None = the one key in settings)
         self.settings_fn, self.limits, self.base_url_fn = settings_fn, limits, base_url_fn
         self.in_flight, self.extra_allowed_fn, self.transport, self.clock = in_flight, extra_allowed_fn, transport, clock
         self.handover = handover          # DR-3: None = no worker to hand the card to (the proxy alone)
@@ -975,12 +977,15 @@ class LmProxy:
         if suppressed is not None:
             log.info("lmproxy %s peer=%s suppressed=%d", kind, peer, suppressed)
 
-    @staticmethod
-    def _key_ok(cfg: ProxySettings, headers: dict[str, str]) -> bool:
+    def _key_ok(self, cfg: ProxySettings, headers: dict[str, str]) -> bool:
         auth = headers.get("authorization", "")
         key = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
         key = key or headers.get("x-api-key", "").strip()
-        if not key or not cfg.key_hash:
+        if not key:
+            return False
+        if self.keys is not None:                           # shared key store: the caller is counted, never logged
+            return self.keys.verify(key, "lm_proxy") is not None
+        if not cfg.key_hash:
             return False
         return hmac.compare_digest(key_hash(key), cfg.key_hash)
 
@@ -1763,8 +1768,10 @@ class LmProxyManager:
 
     def __init__(self, *, read_setting: Callable, write_setting: Callable, net: NetConfig, limits: ProxyLimits,
                  text_models, in_flight: Callable | None = None, platform: Callable[[], str | None] | None = None,
-                 gateway_fn: Callable[[], str | None] = default_gateway, transport=None, gpu_share=None):
+                 gateway_fn: Callable[[], str | None] = default_gateway, transport=None, gpu_share=None,
+                 keys=None):
         self.read_setting, self.write_setting = read_setting, write_setting
+        self.keys = keys             # ApiKeys: the proxy's keys live there (scope lm_proxy); None = settings only
         self.net, self.limits, self.text_models = net, limits, text_models
         self._platform, self.gateway_fn = platform, gateway_fn
         # DR-3: the worker the handover talks to is the one GPU sharing already knows (its memory domain), so
@@ -1772,7 +1779,9 @@ class LmProxyManager:
         gpu = gpu_share if gpu_share is not None else getattr(text_models, "gpu_share", None)
         self.proxy = LmProxy(settings_fn=self.settings, limits=limits, base_url_fn=self.base_url,
                              in_flight=in_flight, extra_allowed_fn=self._extra_allowed, transport=transport,
-                             handover=Handover.from_gpu_share(gpu, self.base_url) if gpu is not None else None)
+                             handover=Handover.from_gpu_share(gpu, self.base_url) if gpu is not None else None,
+                             keys=keys)
+        self._sync_legacy_key()
         self._server: ProxyServer | None = None
         self._task: asyncio.Task | None = None
         self._sock: socket.socket | None = None
@@ -1822,8 +1831,25 @@ class LmProxyManager:
             return "port_is_lmstudio"
         return None
 
+    def has_key(self, cfg: ProxySettings | None = None) -> bool:
+        """Is there at least one active key for the proxy? (It always needs one.)"""
+        if self.keys is not None:
+            return self.keys.has_active("lm_proxy")
+        return bool((cfg or self.settings()).key_hash)
+
+    def _sync_legacy_key(self) -> None:
+        """The proxy's original single key (`lm_proxy_key_hash`) is a legacy row of the shared key store (scope
+        lm_proxy), so a client holding it keeps working. Settings stay the source of that one row's hash: a rotate
+        (`POST /api/lm-proxy/key`) writes both. Matching is by full hash (it is `lmp_…`, not `wak_…`)."""
+        if self.keys is None:
+            return
+        cfg = self.settings()
+        if cfg.key_hash:
+            self.keys.upsert_legacy(PROXY_PREFIX, PROXY_NAME, ["lm_proxy"], cfg.key_hash,
+                                    cfg.key_created_at or now_iso())
+
     def _refusal(self, cfg: ProxySettings) -> str | None:
-        if not cfg.key_hash:
+        if not self.has_key(cfg):
             return "no_key"
         reason = self.port_reason()
         if reason:
@@ -1959,7 +1985,7 @@ class LmProxyManager:
         if mode == "fixed" and not model:
             raise ProxyInvalid("model_required", "model", "pick the model to always use")
         created = None
-        if new.get("enabled") and not cur.key_hash:
+        if new.get("enabled") and not self.has_key(cur):
             created = self._write_key()
         for k, v in new.items():
             self.write_setting(SETTING_KEYS[k], v)
@@ -1970,6 +1996,7 @@ class LmProxyManager:
         self.write_setting(SETTING_KEYS["key_hash"], key_hash(key))
         self.write_setting(SETTING_KEYS["key_hint"], key[-4:])
         self.write_setting(SETTING_KEYS["key_created_at"], now_iso())
+        self._sync_legacy_key()
         return key
 
     async def rotate_key(self) -> dict:
@@ -2026,7 +2053,7 @@ class LmProxyManager:
             "upstream": upstream, "allow_mcp": cfg.allow_mcp, "allow_load": cfg.allow_load,
             "handover": cfg.handover,
             "model_mode": cfg.model_mode, "model": cfg.model, "allow": cfg.allow, "allow_any": cfg.allow_any,
-            "key": {"set": cfg.key_hash is not None, "hint": cfg.key_hint, "created_at": cfg.key_created_at},
+            "key": {"set": self.has_key(cfg), "hint": cfg.key_hint, "created_at": cfg.key_created_at},
             "routes": {"always": [*(r.label for r in ROUTES if r.kind != "load"),
                                   "GET /api/v0/… and /api/v1/… (any read)"],
                        "switch_load": [r.label for r in ROUTES if r.kind == "load"], "blocked": list(BLOCKED),

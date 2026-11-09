@@ -184,8 +184,8 @@ export interface Job {
   audio_sec: number | null;
   language_req: Lang;
   language: string | null;
-  /** 2a: whether `language` was auto-detected or chosen by the user. */
-  language_source?: "detected" | "chosen" | null;
+  /** 2a: whether `language` was auto-detected or chosen by the user. #68: `model` = Auto on Turbo · Arabic dialects (Arabic). */
+  language_source?: "detected" | "chosen" | "model" | null;
   /** Bug batch: "unsure" when the Auto vote fell back (default language / ar-en lean); else null. */
   language_confidence?: "unsure" | null;
   prompt: string;
@@ -239,7 +239,11 @@ export interface Job {
   /** P11: Parakeet was asked for and some audio ran on the fallback Whisper model (`timeout` is Home Assistant's). */
   fallback_reason?: "not_english" | "timeout" | "unavailable" | null;
   /** P11 (#57g): a vocabulary/prompt existed and a Parakeet chunk could not take it. */
-  vocab_skipped?: "parakeet_no_prompt" | null;
+  vocab_skipped?: "parakeet_no_prompt" | "turbo_ar_no_prompt" | null;
+  /** #68: the line timings were spread over ~30 s blocks (true iff the transcript is Turbo · Arabic dialects'). */
+  timestamps_approximate?: boolean;
+  /** `translate` when the job translated to English (absent on an older backend = transcribe). */
+  task?: "transcribe" | "translate" | null;
   /** P11: what ran how much, in order of first use; only for a job that asked for Parakeet. `model` is a key. */
   model_parts?: ModelPart[] | null;
   /** P6 (#67d): null / false on a job that ran locally. */
@@ -308,8 +312,11 @@ export interface JobDetail extends Job {
 
 // ---- P3.7 (change 26): local model choice, A/B compare, fresh-Mac setup.
 // The backend is still landing; these mirror the planned shapes (see the mock) and degrade when absent.
-/** P11: `parakeet-v2` is the English-only Parakeet TDT 0.6B v2 (CUDA worker only). */
-export type ModelKey = "turbo" | "large-v3" | "parakeet-v2";
+/**
+ * P11: `parakeet-v2` is the English-only Parakeet TDT 0.6B v2 (CUDA worker only). #68: `turbo-ar` is Whisper Turbo ·
+ * Arabic dialects (CUDA worker only, Arabic only) — per job and in Compare, never in Final / Live (settings refuse it).
+ */
+export type ModelKey = "turbo" | "large-v3" | "parakeet-v2" | "turbo-ar";
 export interface DownloadState {
   status: "idle" | "running" | "done" | "failed" | "cancelled";
   bytes: number;
@@ -1792,3 +1799,37 @@ export interface WorkerIdle {
   read_at: string;
 }
 export type WorkerIdlePut = Partial<Record<IdleKind, IdleValue>>;
+
+// ---------- API keys per client (docs/API-CONTRACT.md "API keys per client") ----------
+export type ApiKeyScope = "v1" | "mcp" | "lm_proxy";
+export interface ApiKey {
+  id: string;
+  name: string;
+  /** `wak_<8-char id>`; a legacy row is `legacy-env` or `legacy-lmproxy`. */
+  prefix: string;
+  scopes: ApiKeyScope[];
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  legacy: boolean;
+  /** Uses today (UTC day). */
+  uses_24h: number;
+  /** Uses in the last 7 UTC days. */
+  uses_7d: number;
+}
+export interface ApiKeyRequire {
+  on: boolean;
+  /** setting = stored on the card; env = `API_KEY` set in .env (v1 only); default = never set. */
+  source: "setting" | "env" | "default";
+}
+export interface ApiKeysState {
+  keys: ApiKey[];
+  require: { v1: ApiKeyRequire; mcp: ApiKeyRequire };
+  scopes: ApiKeyScope[];
+  limits: { max_keys: number; max_name: number };
+}
+/** POST /api/keys and /rotate: `key` is the only time the secret is shown. */
+export interface ApiKeyNew {
+  key: string;
+  item: ApiKey;
+}

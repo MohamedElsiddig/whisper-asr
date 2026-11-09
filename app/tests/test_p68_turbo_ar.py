@@ -67,14 +67,14 @@ def test_registry_maps():
     assert TURBO_AR not in M.MODELS and TURBO_AR not in M.NAMES      # outside MODELS, like Parakeet
 
 
-def test_only_a_listener_may_name_it():
+def test_only_an_allow_ar_caller_may_name_it():
     for v in (TURBO_AR, AR, "large-v3-turbo-ar", M.TURBO_AR_REPO, "Turbo-AR"):
-        assert check_model(v, listener=True) == TURBO_AR, v
-    for v in (TURBO_AR, AR, M.TURBO_AR_REPO):                     # jobs, Live, /v1: not until the owner has compared it
+        assert check_model(v, allow_ar=True) == TURBO_AR, v
+    for v in (TURBO_AR, AR, M.TURBO_AR_REPO):                     # final_model, Live, /v1: never
         with pytest.raises(ModelInvalid):
             check_model(v)
     assert lenient("turbo-ar", "turbo") == "turbo"
-    assert check_model("turbo", listener=True) == "turbo" and check_model("large-v3", listener=True) == "large-v3"
+    assert check_model("turbo", allow_ar=True) == "turbo" and check_model("large-v3", allow_ar=True) == "large-v3"
 
 
 def test_supports_only_when_the_worker_lists_the_row():

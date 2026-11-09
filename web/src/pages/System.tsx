@@ -17,6 +17,7 @@ import { DictationCard } from "../components/DictationCard";
 import { VocabularyCard } from "../components/Vocabulary";
 import { CleanUpCard, TextModelCard } from "../components/TextModel";
 import { HomeAssistantCard } from "../components/HomeAssistant";
+import { ApiKeysCard } from "../components/ApiKeys";
 import { IdleBlock, useWorkerIdle } from "../components/IdleBlock";
 import { idlePlace, idleMem, pointerSummary } from "../lib/idle";
 import { setupMissing, shownWorkers } from "../lib/models";
@@ -793,6 +794,8 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-storage" aria-labelledby="sttab-storage" tabIndex={0} hidden={active !== "storage"}>
         <PanelActive.Provider value={active === "storage"}>
         <SettingsCard active={active === "storage"} />
+        {/* API keys per client (owner, 8 Nov; mockup waived): under the access password */}
+        <ApiKeysCard />
         </PanelActive.Provider>
       </div>
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-connections" aria-labelledby="sttab-connections" tabIndex={0} hidden={active !== "connections"}>
