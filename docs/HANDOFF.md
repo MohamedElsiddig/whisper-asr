@@ -63,6 +63,20 @@ The Mac built, QA'd and deployed the owner-approved #71 System tab overhaul (dec
 
 ## Laptop results
 
+### #71 System tab overhaul, live visual check (LAPTOP-B, 9 Nov, read-only, uncommitted)
+Checked the live app (commit 78a517f) with Playwright in the tools image at 2560x1440 and 390x844, light and dark; every non-GET request was aborted (none were attempted) and the provider models/test calls were stubbed. All five tabs and every tile were opened; screenshots are kept outside the repo. Result: PASS on every item.
+- Tiles on the left with one section open beside them (desktop); crumb reads "System / <tab> · <section>" for every tile: pass.
+- This machine shows the Linux/NVIDIA host with the GPU and RAM; the "GPU memory (VRAM)" label appears in the Workers row details (not on the This machine card itself); no Mac/unified-memory wording: pass.
+- One Workers tile and one GPU worker row (Default, Details/Test/Edit/Remove): pass.
+- Connections: Home Assistant lists the four real listeners, the LM Studio proxy tile and table render; table widths equal their containers, no clipping, no page-level horizontal scroll: pass. The LM proxy tables sit in an inner scroll wrapper that did not overflow.
+- API keys card renders in Storage & access with the two Require switches and the original proxy key row: pass.
+- Models: the Arabic dialects Turbo row shows installed (Assist AR): pass.
+- Phone: one section picker button opening a list of the five sections, tiles stacked under it, no page overflow: pass.
+
+## Bugs for the Mac
+None found in this pass.
+
+
 ### L13 — built-in text model on a llama-server child, worker image 7.25 → 5.49 GB — COMMITTED (LAPTOP-B, 2 Nov)
 The worker's built-in text model runs as a supervised `llama-server` child (port 10481; TTS keeps 10480) with
 `--reasoning off --reasoning-format none -b 2048 -ub 512`; an empty think block is stripped; llama-cpp-python removed.
