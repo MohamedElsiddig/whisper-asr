@@ -8,7 +8,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 ## Now
 
 - **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
-- **Waiting for your test:** the far-field boost (speak to the voice device from across the room; Recent requests shows the level); cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); Parakeet English on the Mac; #50 remote worker setup.
+- **Waiting for your test:** the far-field boost (speak to the voice device from across the room; Recent requests shows the level); cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); #50 remote worker setup.
 - **Just finished:** #71 System tab overhaul — tested by you on the Mac (9 Nov, "perfect"); pushed to GitHub, the laptop pulls and redeploys next (8c80ca6, 9 Nov): tiles + one open section per tab, one Workers tile, one status chip, switches, Storage and Text as tiles, phone picker. QA walked 60 views (desktop/phone, light/dark, Linux and offline variants); the laptop gets it after your test and the push. The Mac also has the laptop's 7–9 Nov work live and its Wyoming ports back.
 - **Next:** your test of P6 + Mac Parakeet, then one ≤ 30 s real call per provider with your keys. BUG-13 on the laptop. Then P8.1 (Linux first) → live screen updates → P4 → P9 → P5.
 
@@ -16,9 +16,9 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 61 |
+| Done & tested | Live, and your test is recorded | 64 |
 | Done (live) | Live and checked by QA, no owner test recorded | 22 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 9 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 6 |
 | In progress | Being built, designed or investigated now | 0 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 8 |
@@ -48,7 +48,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | P9 Notes & Collaboration | Notes workspace, AI Summary, ask your note, follow-up email, Share, consent notice | After P4 | ⬜ |
 | P10 Home Assistant | Wyoming speech-to-text and text-to-speech, LM Studio proxy, GPU hand-over | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (laptop) | Parakeet v2 for English on the laptop, in jobs and Home Assistant | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
-| P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker | Built and live on the Mac 6 Nov | 🟡 |
+| P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker | Built and live on the Mac 6 Nov; you tested 9 Nov | ✅ |
 | P12 Desktop app | Console in its own native window on the Mac and Linux | Parked 30 Oct | ⬜ |
 
 ## 1. Transcription & jobs
@@ -70,7 +70,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Transcribe from a link | — | Paste a YouTube or audio link, preview, then queue (with safety checks) | P3.8 S4 | Done & tested |
 | Quiet or whispered speech | — | Boost: auto / off / always, shown on the job | P3.8 S2 | Done & tested |
 | Parakeet v2 on the laptop | English ran on Whisper | English → Parakeet (Home Assistant commands about 0.3 s on the processor); other languages → Large-v3, chunk by chunk | P11 S1a–S5 | Done & tested |
-| Parakeet on the Mac | Parakeet on the laptop only | English → Parakeet on the Mac worker too (`make setup-parakeet`, about 94× realtime); Arabic → Large-v3; without the add-on it simply isn't offered | P11 S1b | Built – awaiting owner test |
+| Parakeet on the Mac | Parakeet on the laptop only | English → Parakeet on the Mac worker too (`make setup-parakeet`, about 94× realtime); Arabic → Large-v3; without the add-on it simply isn't offered | P11 S1b; you tested 9 Nov | Done & tested |
 | Full card no longer fails a job | Same call failed 3× with "not enough GPU memory" | Frees idle models, then waits and retries for up to about 5 min | BUG-11 (bug batch, 1 Nov) | Done (live) |
 
 ## 2. Transcript editing, vocabulary, search, clean-up
@@ -149,11 +149,11 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | "Model is unloaded." error | Home Assistant's follow-up call failed | Chat model kept 5 s after an answer, plus one retry | BUG-8 | Done & tested |
 | One GPU for the whole voice loop | LM Studio's model was never freed for a transcription | Speech, chat and voice models free the card for each other | DR-3, BUG-7 | Done & tested |
 | Proxy serves as LM Studio | OpenAI-style chat only | LM Studio's own chat, embeddings, stored responses (read + stop; delete blocked) and every read; MCP stripped unless allowed; downloads only with Manage models; the screen lists every route and names each request | #66 (66a–66f, Q1–Q3); you tested 7 Nov | Done & tested |
-| API keys per client | One shared API_KEY and one proxy key | A named key per app (shown once, rotate, revoke, last used), for the transcription API, MCP and the LM Studio proxy (several proxy keys); "Require a key" switches; card in System → Storage & access | owner 8–9 Nov | Built – awaiting owner test |
+| API keys per client | One shared API_KEY and one proxy key | A named key per app (shown once, rotate, revoke, last used), for the transcription API, MCP and the LM Studio proxy (several proxy keys); "Require a key" switches; card in System → Storage & access | owner 8–9 Nov; you tested 9 Nov | Done & tested |
 | Arabic dialect model for Assist AR | Assist AR on Whisper Large-v3 (dialect words dropped or turned into standard Arabic) | Whisper Turbo · Arabic dialects (13 dialects incl. Sudanese): one Download on the Models card (3.2 GB, converted to 1.6 GB, original deleted); Assist AR switched automatically with a one-time note, Large-v3 answers until it's downloaded; Arabic only, no word list; each listener has a fixed language | #68 (owner 7 Nov; you tested 8 Nov) | Done & tested |
 | Hearing you from across the room | Quiet far-away commands were thrown away as silence (about 30% in testing) | Every Home Assistant command is cleaned and boosted before transcription; noise, knocks and TV are not turned into words; each request shows its level ("quiet input · +N dB", "level ok"…) | #70 (owner 8 Nov) | Built – awaiting owner test |
 | Home Assistant voice test | Tested by hand | `make ha-test`: one command checks English and Arabic commands (clear, quiet, far away), noise, both voices, refusals, speed and the proxy on a throwaway copy (42 checks, ~30 s); `--live` for a read-only check from an allowed device | L11 (built 9 Nov) | Done (live) |
-| Arabic dialect model for recordings | Dialect model only for Home Assistant | Pick "Turbo · Arabic dialects" per transcription and in Compare (Arabic only, about 3× faster than Large-v3); line timings estimated from punctuation, with a note; Large-v3 stays the default | #68, owner 8 Nov | Built – awaiting owner test |
+| Arabic dialect model for recordings | Dialect model only for Home Assistant | Pick "Turbo · Arabic dialects" per transcription and in Compare (Arabic only, about 3× faster than Large-v3); line timings estimated from punctuation, with a note; Large-v3 stays the default | #68, owner 8 Nov; you tested 9 Nov | Done & tested |
 
 ## 8. Console UI & settings
 
@@ -195,7 +195,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 ## Requirements coverage
 
-Score: 69 done · 0 partly · 21 not yet (90 requests)
+Score: 70 done · 0 partly · 20 not yet (90 requests)
 
 | Ref | What was asked | Covered by | Coverage |
 |---|---|---|---|
@@ -265,7 +265,7 @@ Score: 69 done · 0 partly · 21 not yet (90 requests)
 | A60 | "This is me" and several people around one mic | not yet: P4 | ⬜ |
 | A61 | Resume recording into the same transcript after a break | not yet: P9 | ⬜ |
 | A62 | Connectors: Slack, Linear/GitHub issues, after my approval | not yet: P9 | ⬜ |
-| A63 | API keys per client, revocable one by one | not yet: small item | ⬜ |
+| A63 | API keys per client, revocable one by one | 7 › API keys per client | ✅ |
 | A64 | A "thinking" level per task | not yet: small item | ⬜ |
 | A65 | Provider keys checked as I type | not yet: small item | ⬜ |
 | A66 | Personal vocabulary, learning from my corrections | 2 › Personal vocabulary | ✅ |
