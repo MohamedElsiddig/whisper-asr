@@ -63,7 +63,8 @@ describe("G2-S2: the Mac card", () => {
   it("ready: the 55e rows in order, Apple glyphs, no KDE copy, Open Privacy & Security", async () => {
     const { post } = mount([mac()]);
     await flush();
-    expect(screen.getByText("Ready")).toHaveClass("pill", "ok");
+    // #71-3: the header word is the one System chip
+    expect(screen.getByText("Ready")).toHaveClass("schip", "ok", "hd");
     expect(screen.getByRole("button", { name: "Open app" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Turn off" })).toBeEnabled();
     expect([...document.querySelectorAll(".dict .kv:not(.dict-rm) dt")].map((d) => d.textContent)).toEqual([
@@ -92,7 +93,9 @@ describe("G2-S2: the Mac card", () => {
       "AccessibilityNot allowedtext is copied — press ⌘V to paste",
       "Input MonitoringNot neededonly for a single-key shortcut",
     ]);
-    expect(dd("Permissions")!.querySelectorAll(".pill.ok svg, .pill.warn svg, .pill.neutral svg")).toHaveLength(3);
+    // #71-3: Allowed is the System chip (dot + word); the others keep their glyph — never colour alone
+    expect(dd("Permissions")!.querySelector(".schip.ok")).toHaveTextContent("Allowed");
+    expect(dd("Permissions")!.querySelectorAll(".pill.warn svg, .pill.neutral svg")).toHaveLength(2);
   });
 
   it("no permissions published (the app is not running): Unknown, and how to find out", async () => {

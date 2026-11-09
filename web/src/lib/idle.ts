@@ -223,16 +223,6 @@ export function idleReadText(e: unknown): string | null {
   return "couldn't read the timers";
 }
 
-/** 64p: "This Mac: Whisper 5 min, text model 5 min" — the settable kinds of the default worker. */
-export function pointerSummary(idle: WorkerIdle): string {
-  if (idleUnusable(idle)) return "";
-  const parts = IDLE_KINDS.filter((k) => idle.kinds[k]?.supported && idle.kinds[k].minutes != null).map((k) => {
-    const name = k === "whisper" ? "Whisper" : KIND_LABEL[k].toLowerCase();
-    return `${name} ${idleShort(idle.kinds[k].minutes as IdleValue)}`;
-  });
-  return parts.length ? `${idle.worker_name}: ${parts.join(", ")}` : "";
-}
-
 /**
  * Where the room is, for #64o and the amber Never line: Apple unified memory or a graphics card. The worker's kind
  * says nothing about it (the CUDA worker is native/models-capable too, and the app's own "GPU worker (this machine)"

@@ -23,6 +23,13 @@
 > **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
+## LAPTOP-B next (9 Nov): pull #71 System tab overhaul and redeploy
+The Mac built, QA'd and deployed the owner-approved #71 System tab overhaul (decisions.md #71; Mac commit 8c80ca6, live and verify-live PASS; web 83 files / 1850 tests). Web UI only — no backend, worker or compose change.
+1. `git pull --ff-only`
+2. `make redeploy-app` then `make verify-live` (must PASS; never `docker compose -f …`).
+3. Open System at https://<laptop app> and check: tiles on the left with one section open beside it; crumb "System / <tab> · <section>"; This machine shows the Linux/NVIDIA host and "GPU memory (VRAM)"; one Workers tile with the GPU worker row; Connections shows Home Assistant and LM Studio proxy with the real listeners (wide tables not clipped); phone width shows one section picker.
+4. Report under "## Laptop results" (screenshots welcome; no real IPs/host names in the repo). Bugs → "## Bugs for the Mac".
+
 ## Deploy guard (8 Nov): `make redeploy-app` + `make verify-live`
 
 - **Incident (7-8 Nov):** the app was redeployed with `docker compose -f <scratch copy> up -d --no-build app`. That bypassed

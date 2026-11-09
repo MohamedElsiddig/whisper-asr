@@ -52,6 +52,7 @@ describe("PromptsCard", () => {
     const save = vi.spyOn(api, "savePrompt").mockResolvedValue({ ...p("srs", false), text: "new" });
     const reset = vi.spyOn(api, "resetPrompt").mockResolvedValue(p("srs", true));
     render(<PromptsCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Requirements / Meeting notes" }));
     expect(await screen.findByRole("tab", { name: "Requirements / Meeting notes" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("modified")).toBeInTheDocument();
     expect(screen.getByText("Always appended (locked): output format + template")).toBeInTheDocument();

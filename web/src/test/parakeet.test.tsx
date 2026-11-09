@@ -247,7 +247,7 @@ describe("Transcribe → Options (57c, 57g, 57f)", () => {
     linux({ settings: { final_model: "parakeet-v2" } });
     open();
     expect(screen.getByRole("note")).toHaveTextContent("Auto: English → Parakeet v2 · anything else → Large-v3. Change");
-    expect(screen.getByRole("link", { name: "Change" })).toHaveAttribute("href", "#/system?tab=workers");
+    expect(screen.getByRole("link", { name: "Change" })).toHaveAttribute("href", "#/system?tab=models");
     expect(document.querySelector(".sum")).toHaveTextContent("Default · Parakeet v2, else Large-v3");
     fireEvent.click(screen.getByRole("button", { name: "Arabic" }));
     expect(screen.getByRole("note")).toHaveTextContent("Arabic uses Large-v3 — Parakeet v2 is English only.");

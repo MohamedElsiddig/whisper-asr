@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#71 System overhaul · mockup (proposed)</title>
+<!--
+  #71 System overhaul — self-contained mockup (design only; not imported by the app).
+  URL: ?opt=A|B|C (IA option, default A) &tab=machine|dictionary|text|storage|connections &theme=light|dark &phone=1 (390 frame)
+       &c=1,2,...  (only these changes on; default all)   &state=ready|notset|offline|empty|loading|error
+  Tokens copied from web/src/styles.css (light + change-8 dark). Every value marked [sample] is sample data.
+-->
+<style>
+:root{--bg:#f6f7f9;--surface:#fff;--inset:#f1f3f6;--border:#e3e6ec;--row:#e3e6ec;--border-strong:#d3d8e2;--text:#0e1626;--text-2:#131b2b;--muted:#667085;--faint:#5f6b7e;--primary:#2563eb;--primary-hover:#1d4ed8;--on-primary:#fff;--primary-soft:#eef4ff;--primary-soft-border:#c7dbff;--green:#12855b;--green-soft:#e7f7f0;--green-ink:#0b7a53;--red:#c4320a;--red-soft:#fef3f2;--amber:#b54708;--amber-soft:#fffaeb;--shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045);--r-card:10px;--r-ctl:8px;--r-chip:6px;--btn-border:#838b9b;--btn-text:#1f2937;--btn-shadow:0 1px 2px rgba(16,24,40,.06);--seg-track:#e9ecf1;--seg-text:#3b4556;--sans:"Inter","Noto Sans Arabic",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace}
+[data-theme=dark]{--bg:#0d1117;--surface:#121722;--inset:#171d2a;--border:#232a38;--row:#1b212e;--border-strong:#2e3647;--text:#e8edf6;--text-2:#d5dbe6;--muted:#a3adbf;--faint:#8b95a7;--primary:#7aa7ff;--primary-hover:#9bbcff;--on-primary:#0b1220;--primary-soft:#16233c;--primary-soft-border:#24395f;--green:#34d399;--green-soft:#10261f;--green-ink:#34d399;--red:#f87171;--red-soft:#2a1518;--amber:#fbbf24;--amber-soft:#2a2112;--shadow:none;--btn-border:#646e83;--btn-text:#e5e9f0;--btn-shadow:0 1px 2px rgba(0,0,0,.35);--seg-track:#1b2230;--seg-text:#c3cbd8}
+*{box-sizing:border-box}html,body{margin:0}body{background:var(--bg);color:var(--text);font:400 13px/1.45 var(--sans);-webkit-font-smoothing:antialiased;font-feature-settings:"tnum" 1}
+button,input,select{font:inherit;color:inherit}.mono{font-family:var(--mono)}a{color:var(--primary);text-decoration:none;font-weight:600}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:4px}
+svg.i{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+/* shell */
+.shell{display:grid;grid-template-columns:232px 1fr;min-height:100vh}
+.side{background:var(--surface);border-right:1px solid var(--border);padding:14px 10px;display:flex;flex-direction:column;gap:2px}
+.brand{display:flex;gap:10px;align-items:center;padding:4px 8px 16px}.logo{width:30px;height:30px;border-radius:8px;background:#4f46e5;display:grid;place-items:center;color:#fff}
+.brand b{display:block;font-size:13.5px}.brand small{color:var(--muted);font-size:11px}
+.nav a{display:flex;gap:10px;align-items:center;height:33px;padding:0 10px;border-radius:8px;color:var(--text-2);font-weight:500}.nav a.on{background:var(--primary-soft);color:var(--primary);font-weight:600}
+.navh{font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding:14px 10px 6px}
+.main{min-width:0}
+.top{height:60px;display:flex;align-items:center;gap:10px;padding:0 22px;border-bottom:1px solid var(--border);background:var(--surface)}
+.top h1{font-size:15px;margin:0;font-weight:600}.crumb{color:var(--muted);font-size:12px}
+.top .end{margin-left:auto;display:flex;gap:8px;align-items:center}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;font-size:12px;white-space:nowrap}
+.pill.model{background:var(--inset);border:1px solid var(--border);font:11px var(--mono);color:var(--text-2)}
+.page{padding:0 22px 40px}
+/* tabs */
+.stbar{position:sticky;top:0;z-index:3;margin:0 -22px 14px;padding:12px 22px 10px;background:var(--bg);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px}
+.sttabs{display:inline-flex;gap:4px;padding:4px;background:var(--seg-track);border:1px solid var(--border);border-radius:10px}
+.sttabs button{display:inline-flex;align-items:center;gap:7px;height:36px;padding:0 16px;border:0;border-radius:8px;background:none;font-size:14px;font-weight:600;color:var(--seg-text);cursor:pointer}
+.sttabs button[aria-selected=true]{background:var(--primary);color:var(--on-primary)}
+.stcnt{font:600 10.5px var(--mono);color:var(--faint)}.sttabs [aria-selected=true] .stcnt{color:var(--on-primary)}
+.jump{display:flex;gap:4px;flex-wrap:wrap}.jump a{font-size:12px;padding:4px 8px;border-radius:6px;background:var(--surface);border:1px solid var(--border);color:var(--text-2);font-weight:500}
+.picker{display:none}
+/* section + grid */
+.syssec{grid-column:1/-1;display:flex;align-items:center;gap:10px;margin:8px 0 -2px;font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint)}
+.syssec:after{content:"";flex:1;height:1px;background:var(--border)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
+.full{grid-column:1/-1}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow);min-width:0}
+.ch{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 13px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.ch h3{margin:0;font-size:13px;font-weight:600}.ch .note{font-size:12px;color:var(--muted)}.ch .end{margin-left:auto;display:flex;gap:8px;align-items:center}
+.kv{display:grid;grid-template-columns:150px minmax(0,1fr);font-size:12.5px;margin:0}
+.kv dt,.kv dd{margin:0;padding:9px 13px;border-bottom:1px solid var(--row)}.kv dt{color:var(--muted)}
+.kv dd{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}.kv>:nth-last-child(-n+2){border-bottom:0}
+.sub{color:var(--muted);font-size:12px}.faint{color:var(--faint)}
+.foot{font-size:12px;color:var(--muted);padding:10px 13px;border-top:1px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:31px;padding:0 13px;border-radius:8px;border:1px solid var(--btn-border);background:var(--surface);font-size:13px;font-weight:600;color:var(--btn-text);box-shadow:var(--btn-shadow);cursor:pointer;white-space:nowrap}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}.btn.primary{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.btn.danger{color:var(--red);border-color:color-mix(in srgb,var(--red) 70%,var(--btn-border))}.btn.add{border-style:dashed;color:var(--primary);box-shadow:none}
+.btn.link{border:0;background:none;box-shadow:none;color:var(--primary);padding:0 4px}
+.bar{height:6px;border-radius:99px;background:var(--inset);border:1px solid var(--border);overflow:hidden;width:220px}.bar i{display:block;height:100%;background:var(--primary)}
+.sample{font:600 9.5px var(--mono);color:var(--amber);border:1px solid color-mix(in srgb,var(--amber) 45%,transparent);border-radius:4px;padding:0 4px;letter-spacing:.03em;white-space:nowrap}
+/* change 3: one status chip */
+.st{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;white-space:nowrap}
+.st:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.st.ok{color:var(--green-ink)}.st.busy{color:var(--amber)}.st.warn{color:var(--amber)}.st.bad{color:var(--red)}.st.off{color:var(--muted)}.st.off:before{background:none;border:1.5px solid currentColor;width:5px;height:5px}
+.ch .st{height:24px;padding:0 10px;border-radius:999px}.ch .st.ok{background:var(--green-soft)}.ch .st.warn,.ch .st.busy{background:var(--amber-soft)}.ch .st.bad{background:var(--red-soft)}.ch .st.off{background:var(--inset)}
+.st small{font:500 11px var(--mono);opacity:.9}
+/* change 7: one switch */
+.sw{display:inline-flex;align-items:center;gap:8px;border:0;background:none;padding:4px 2px;cursor:pointer;font-size:12.5px;font-weight:600;color:var(--text)}
+.sw .tr{position:relative;width:30px;height:18px;border-radius:99px;background:var(--seg-track);border:1px solid var(--btn-border)}
+.sw .tr i{position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--surface);box-shadow:0 1px 2px rgba(16,24,40,.3)}
+.sw[aria-checked=true] .tr{background:var(--primary);border-color:var(--primary)}.sw[aria-checked=true] .tr i{left:14px;background:var(--on-primary)}
+.sw .w{color:var(--muted);font-weight:500}
+.seg{display:inline-flex;gap:4px;padding:4px;background:var(--seg-track);border:1px solid var(--border);border-radius:10px}
+.seg button{height:26px;padding:0 11px;border:0;border-radius:7px;background:none;font-size:12px;font-weight:600;color:var(--seg-text)}.seg button[aria-pressed=true]{background:var(--primary);color:var(--on-primary)}
+.setin{width:64px;height:28px;border:1px solid var(--btn-border);border-radius:6px;background:var(--surface);padding:0 8px;font:12.5px var(--mono);text-align:right}
+.field{height:30px;padding:0 10px;border:1px solid var(--btn-border);border-radius:8px;background:var(--surface);width:280px;max-width:100%}
+.radio{display:inline-flex;gap:6px;align-items:center;font-size:12.5px;margin-right:12px}.radio input{accent-color:var(--primary);margin:0}.radio.dis{color:var(--faint)}
+/* this machine chips */
+.hm{display:flex;flex-wrap:wrap;gap:8px;padding:12px 13px}.hmc{display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 10px;border:1px solid var(--border);border-radius:6px;background:var(--inset);font-size:12.5px}
+.hmc .k{font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint)}
+/* rows */
+.rows{list-style:none;margin:0;padding:0}.rows>li{border-bottom:1px solid var(--row)}.rows>li:last-child{border-bottom:0}
+.wrow{display:grid;grid-template-columns:minmax(220px,1.4fr) 150px minmax(160px,1fr) 110px auto;gap:14px;align-items:center;padding:10px 13px;max-width:1400px}
+.wname b{font-size:13px}.wname code{display:block;font:11.5px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;margin-left:6px;border-radius:99px;background:var(--inset);border:1px solid var(--border);color:var(--text-2);font-size:10.5px;font-weight:600}
+.tag.cloud{background:var(--primary-soft);border-color:var(--primary-soft-border);color:var(--primary)}
+.acts{display:flex;gap:6px;justify-content:flex-end}
+.mrow{display:grid;grid-template-columns:minmax(0,1.5fr) 60px minmax(0,1.6fr) auto;gap:12px;align-items:center;padding:10px 13px}
+.mrow b{font:600 12px var(--mono)}.mrow .size{font:12px var(--mono);color:var(--muted);text-align:right}
+.krow{display:grid;grid-template-columns:minmax(200px,1.2fr) minmax(200px,1.2fr) minmax(160px,1fr) auto;gap:14px;align-items:center;padding:10px 13px}
+.scope{display:inline-flex;height:20px;align-items:center;padding:0 7px;border-radius:99px;background:var(--inset);border:1px solid var(--border);font-size:11px;font-weight:600;margin-right:4px;color:var(--text-2)}
+.sumrow{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:11px 13px;border-bottom:1px solid var(--row)}.sumrow:last-child{border-bottom:0}.sumrow .end{margin-left:auto;display:flex;gap:8px;align-items:center}
+.danger-row{display:flex;align-items:center;gap:10px;padding:11px 13px;border-top:1px solid var(--border);background:color-mix(in srgb,var(--red-soft) 60%,transparent);border-radius:0 0 var(--r-card) var(--r-card)}
+.sempty{display:grid;justify-items:center;text-align:center;gap:6px;padding:22px 13px}.sempty .ic{width:32px;height:32px;border-radius:50%;background:var(--inset);border:1px solid var(--border);display:grid;place-items:center;color:var(--muted)}
+.sempty b{font-size:14px}
+.serr{display:flex;align-items:center;gap:10px;margin:10px 13px;padding:8px 10px;border-radius:8px;background:var(--red-soft);color:var(--red);font-size:12px;font-weight:600}.serr .btn{margin-left:auto}
+.sk{height:12px;border-radius:6px;background:linear-gradient(90deg,var(--inset),var(--border),var(--inset));margin:14px 13px}
+.disc{border:0;background:none;color:var(--primary);font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;gap:4px;align-items:center;padding:0}
+.lst{display:grid;grid-template-columns:minmax(150px,1fr) 70px minmax(150px,1.2fr) 120px auto;gap:12px;align-items:center;padding:10px 13px}
+.lst.prv{grid-template-columns:minmax(160px,1fr) 120px minmax(200px,1.3fr) 90px auto}
+/* option B: sidebar */
+.optB .stbar{display:none}.optB .bwrap{display:grid;grid-template-columns:220px minmax(0,1fr);gap:18px;align-items:start;padding-top:14px}
+.bnav{position:sticky;top:12px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:6px}
+.bnav button{display:flex;width:100%;align-items:center;gap:8px;height:34px;padding:0 10px;border:0;background:none;border-radius:7px;font-weight:600;color:var(--text-2);cursor:pointer;font-size:13px}
+.bnav button.on{background:var(--primary-soft);color:var(--primary)}.bnav .subl{display:block;padding:0 10px 0 26px;font-size:12px;color:var(--muted);line-height:26px}
+.bnav .stcnt{margin-left:auto}
+.optnote{margin:0 0 12px;font-size:12px;color:var(--muted)}
+/* review controls (not part of the design) */
+.rv{position:fixed;right:10px;bottom:10px;z-index:50;background:#0f172a;color:#fff;border-radius:10px;padding:8px 10px;font:12px system-ui;display:flex;gap:6px;flex-wrap:wrap;max-width:560px;box-shadow:0 4px 18px rgba(0,0,0,.3)}
+.rv button{background:#1e293b;color:#fff;border:1px solid #334155;border-radius:6px;padding:3px 8px;font:12px system-ui;cursor:pointer}.rv button.on{background:#2563eb}
+.frame{display:grid;place-items:start center;padding:20px;background:#0f172a;min-height:100vh}.frame iframe{width:390px;height:844px;border:0;border-radius:24px;background:var(--bg)}
+/* phone */
+@media (max-width:700px){
+ .shell{grid-template-columns:1fr}.side{display:none}
+ .top{height:56px;padding:0 16px;position:sticky;top:0;z-index:4}.top h1{font-size:17px;font-weight:700}.crumb,.top .pill.model{display:none}
+ .mtabs{display:flex;background:var(--surface);border-bottom:1px solid var(--border);padding:6px 8px;gap:4px}.mtabs a{flex:1;text-align:center;height:44px;display:grid;place-items:center;border-radius:8px;color:var(--text-2);font-weight:600}.mtabs a.on{background:var(--primary);color:var(--on-primary)}
+ .page{padding:0 16px 40px}.stbar{position:static;margin:0 0 12px;padding:12px 0 0;border:0}
+ .sttabs{display:flex;flex-wrap:wrap;width:100%}.sttabs button{flex:1 1 calc(50% - 4px);height:40px;justify-content:center;font-size:13.5px;padding:0 10px}
+ .c10 .sttabs{display:none}.c10 .picker{display:flex;width:100%;height:44px;align-items:center;gap:8px;padding:0 14px;border:1px solid var(--btn-border);border-radius:10px;background:var(--surface);font-size:14px;font-weight:600;box-shadow:var(--btn-shadow)}
+ .c10 .picker .stcnt{font-size:11px}.c10 .picker svg{margin-left:auto}
+ .grid{grid-template-columns:1fr}.kv{grid-template-columns:1fr}.kv dt{padding-bottom:0;border-bottom:0}
+ .wrow,.mrow,.krow,.lst,.lst.prv{grid-template-columns:1fr;gap:6px}.pill.model{white-space:normal;height:auto;min-height:24px}.acts{justify-content:flex-start;flex-wrap:wrap}
+ .btn,.btn.sm{height:44px;padding:0 14px;font-size:13.5px}.sw{min-height:44px}.seg button{height:36px}.field{height:44px;width:100%;font-size:16px}.setin{height:40px;font-size:16px}
+ .ch{padding:8px 13px}.bar{width:100%}
+ .seg{display:flex;width:100%}.seg button{flex:1;padding:0 6px;white-space:nowrap;font-size:12px}.mrow .size{text-align:left}
+ .optB .bwrap{grid-template-columns:1fr}.optB .bnav{display:none}.optB .stbar{display:flex}
+}
+@media (min-width:701px){.mtabs{display:none}}
+.sheet{position:fixed;inset:0;background:rgba(2,6,23,.45);display:none;align-items:flex-end;z-index:20}.sheet.open{display:flex}
+.sheet .in{width:100%;background:var(--surface);border-radius:16px 16px 0 0;padding:8px 8px 18px;border-top:1px solid var(--border)}
+.sheet .in h4{margin:8px 10px 6px;font-size:12px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
+.sheet .in button{display:flex;width:100%;align-items:center;gap:8px;height:48px;padding:0 12px;border:0;background:none;border-radius:8px;font-size:15px;font-weight:600;color:var(--text)}
+.sheet .in button.on{background:var(--primary-soft);color:var(--primary)}.sheet .in .stcnt{margin-left:4px}.sheet .in .ck{margin-left:auto}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-h"><div class="in"><h4 id="sheet-h">System sections</h4><div id="sheet-list" role="listbox" aria-labelledby="sheet-h"></div><button class="btn" style="margin:8px 4px 0;width:calc(100% - 8px);justify-content:center" onclick="sheet(false)">Close</button></div></div>
+<script>
+const Q=new URLSearchParams(location.search);
+const S={opt:Q.get("opt")||"A",tab:Q.get("tab")||"machine",theme:Q.get("theme")||"light",phone:Q.get("phone")==="1",state:Q.get("state")||"ready",c:(Q.get("c")||"1,2,3,4,5,6,7,8,9,10,11").split(",").map(Number)};
+const on=(n)=>S.c.includes(n);
+document.documentElement.dataset.theme=S.theme;
+const TABS=[["machine","Machines & models",3],["dictionary","Dictionary",12],["text","Text & documents"],["storage","Storage & access"],["connections","Connections"]];
+const I={chev:'<svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>',key:'<svg class="i" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M16 7l3 3"/></svg>',copy:'<svg class="i" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',dots:'<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>',plus:'<svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',dl:'<svg class="i" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg>',warn:'<svg class="i" viewBox="0 0 24 24"><path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',home:'<svg class="i" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V21H3z"/></svg>'};
+const sw=(label,checked,word=true)=>`<button type="button" class="sw" role="switch" aria-checked="${checked}"><span class="tr" aria-hidden="true"><i></i></span>${label?`<span>${label}</span>`:""}${word?`<span class="w">${checked?"On":"Off"}</span>`:""}</button>`;
+const chk=(checked)=>on(7)?sw("",checked):`<label style="display:inline-flex;gap:6px;align-items:center"><input type="checkbox" ${checked?"checked":""}> On</label>`;
+/* one worker truth (change 3) */
+const W={ready:["ok","Ready"],notset:["warn","Not set up"],offline:["bad","Offline"]}[S.state]||["ok","Ready"];
+const st=(t,w,extra="")=>`<span class="st ${t}">${w}${extra}</span>`;
+
+function thisMachine(){
+  const app=on(4)?`<div class="foot"><b style="color:var(--text)">App</b> 0.1.0 ${st("ok","Running")} <span>up 1 h 04 m · web UI + API on :9000</span><span class="faint">· history in the <code class="mono">whisper-data</code> volume</span></div>`:"";
+  const act=S.state==="notset"?`<button class="btn sm primary">Set up this Mac</button>`:`<button class="btn sm">Restart worker</button>`;
+  return `<section class="card ${on(4)?"full":"full"}" aria-labelledby="h-tm"><div class="ch"><h3 id="h-tm">This machine</h3><span class="note">detected by the host helper</span><span class="end">${st(W[0],W[1])}${act}</span></div>
+  <div class="hm"><span class="hmc"><span class="k">System</span>macOS 27.2 · Apple M5 Max · 36 GB</span><span class="hmc"><span class="k">LM Studio</span>found ✓</span><span class="hmc"><span class="k">In LM Studio</span>Turbo ✓ · Large-v3 ✓</span><span class="hmc"><span class="k">Worker</span>${st(W[0],W[1])}</span></div>${app}</section>`;
+}
+function containers(){return on(4)?"":`<section class="card"><div class="ch"><h3>Containers</h3><span class="note">docker compose</span></div><dl class="kv"><dt>app</dt><dd>web UI + API on :9000 · ${st("ok","running")} · 0.1.0 · 1 h 04 m</dd></dl></section>`}
+function worker(){
+  const rows=on(5)?`<dt>Model</dt><dd><span class="pill model">large-v3-turbo · mlx · fp16</span>${st("ok","Loaded")}</dd>
+  <dt>Memory</dt><dd style="display:block">1.6 / 36 GB unified · peak 2.1 GB<div class="bar" style="margin-top:6px"><i style="width:4.4%"></i></div></dd>
+  <dt>Queue</dt><dd>0 waiting</dd><dt>Unload when idle</dt><dd><select class="field" style="width:auto"><option>Whisper · after 5 min</option></select><span class="sub">unloads in 3 m 12 s</span></dd>
+  <dt>Uptime</dt><dd>1 h 04 m</dd><dt>Host</dt><dd>this Mac · Apple M5 Max · 36 GB unified</dd>`:
+  `<dt>Host</dt><dd>this Mac · Apple M5 Max · 36 GB unified</dd><dt>Runtime</dt><dd>metal · mlx</dd><dt>Model</dt><dd><span class="pill model">large-v3-turbo · mlx · fp16</span></dd><dt>Model path</dt><dd class="mono" style="font-size:12px">~/.lmstudio/models/mlx-community/whisper-large-v3-turbo</dd><dt>Model memory</dt><dd>1.6 / 36 GB unified</dd><dt>Decoding</dt><dd>greedy decode · anti-loop on</dd><dt>Limits</dt><dd>5 GB max per upload · one job at a time on the GPU</dd><dt>Queue</dt><dd>0 waiting</dd><dt>Unload when idle</dt><dd>Whisper · after 5 min</dd><dt>Uptime</dt><dd>1 h 04 m</dd>`;
+  const more=on(5)?`<div class="foot"><button class="disc" aria-expanded="false">Details ${I.chev}</button><span class="faint">runtime · decoding · limits · model path</span></div>`:models(true)+voices(true);
+  return `<section class="card" aria-labelledby="h-wk1"><div class="ch"><h3 id="h-wk1">Worker</h3><span class="note">native MLX on this Mac</span><span class="end">${on(3)?st(W[0],S.state==="ready"?"Running":W[1]):'<span class="pill" style="background:var(--green-soft);color:var(--green-ink);font-weight:600">● Running · model loaded</span>'}</span></div><dl class="kv">${rows}</dl>${more}</section>`;
+}
+function modelRows(){return `<ul class="rows"><li class="mrow"><span><b>whisper-large-v3-turbo</b> <span class="sub">Turbo</span></span><span class="size">1.6 GB</span><span class="sub">fast · ~35–45× realtime</span>${st("ok","Installed")}</li>
+<li class="mrow"><span><b>whisper-large-v3</b> <span class="sub">Large-v3</span></span><span class="size">3.1 GB</span><span class="sub">more accurate, slower · ~10–15×</span>${st("ok","Installed")}</li>
+<li class="mrow"><span><b>whisper-large-v3-turbo-ar</b> <span class="sub">Turbo · Arabic dialects</span></span><span class="size">1.6 GB</span><span class="sub">Arabic only</span><button class="btn sm">${I.dl} Download</button></li></ul>`}
+function models(inline){
+  const pick=`<dl class="kv" style="border-top:1px solid var(--border)"><dt>Final transcripts</dt><dd><label class="radio"><input type="radio" name="f"> Turbo</label><label class="radio"><input type="radio" name="f" checked> Large-v3</label></dd><dt>Live</dt><dd><label class="radio"><input type="radio" name="l" checked> Turbo</label><label class="radio ${on(7)?"dis":""}" style="${on(7)?"":"opacity:.55"}"><input type="radio" name="l" disabled> Large-v3</label><span class="sub">Turbo keeps Live fastest</span></dd></dl>`;
+  if(inline) return `<div style="border-top:1px solid var(--border);padding:10px 13px 0" class="sub"><b class="faint" style="font-size:11px;letter-spacing:.05em">MODELS</b> Saved to ~/.lmstudio/models/mlx-community/</div>${modelRows()}${pick}<p class="sub" style="padding:0 13px">Managed by LM Studio — remove it there.</p><p class="sub" style="padding:0 13px">Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record.</p><p class="sub" style="padding:0 13px 10px">Cloud services aren't listed here: nothing is downloaded, and each cloud worker's model is set on its row in Workers.</p>`;
+  return `<section class="card" id="sec-models-card" aria-labelledby="h-mod"><div class="ch"><h3 id="h-mod">Models</h3><span class="note">saved to ~/.lmstudio/models/mlx-community/</span></div>${modelRows()}${pick}<div class="foot">Managed by LM Studio · cloud models are set on their worker row. <button class="disc">How this works ${I.chev}</button></div></section>`;
+}
+function voiceRows(){return `<ul class="rows"><li class="mrow"><span><b>paradee-8m-v1.2</b> <span class="sub">Paradee · English</span></span><span class="size">8.46 MB</span><span class="sub">CPU · ~14× realtime · voices Heart, Puck, Fable, Isabella</span>${st("ok","Installed")}</li><li class="mrow"><span><b>supertonic-3</b> <span class="sub">Supertonic 3 · Arabic</span></span><span class="size">401 MB</span><span class="sub">this machine's processor · voice Female</span><button class="btn sm">${I.dl} Download · 401 MB</button></li></ul>`}
+function voices(inline){
+  if(inline) return `<div style="border-top:1px solid var(--border);padding:10px 13px 0" class="sub"><b class="faint" style="font-size:11px;letter-spacing:.05em">VOICES · TEXT-TO-SPEECH</b> Paradee (English) and Supertonic 3 (Arabic)</div>${voiceRows()}<p class="sub" style="padding:0 13px 10px">Checked against the pinned file after every download. Used by Speak listeners (System → Connections) and the API.</p>`;
+  return `<section class="card" aria-labelledby="h-voi"><div class="ch"><h3 id="h-voi">Voices · text-to-speech</h3><span class="note">used by <a href="#">Speak listeners</a></span></div>${voiceRows()}</section>`;
+}
+function workers(){
+  const g=on(6);const row=(n,tag,url,stt,dev,def,acts)=>g?`<li class="wrow"><span class="wname"><b>${n}</b>${tag}<code>${url}</code></span><span>${stt}</span><span class="sub">${dev}</span><span>${def}</span><span class="acts">${acts}</span></li>`:
+   `<li style="display:flex;gap:14px;align-items:center;padding:10px 13px"><span class="wname" style="width:28%"><b>${n}</b>${tag}<code>${url}</code></span><span style="width:16%">${stt}</span><span class="sub" style="width:22%">${dev}</span><span style="margin-left:auto;width:9%">${def}</span><span class="acts">${acts}</span></li>`;
+  const stF=(t,w,lat)=>(on(3)?st(t,w):`<span>${t==="ok"?"●":"○"} ${w.toLowerCase()}</span>`)+(lat?` <span class="sub mono" style="font-size:11px">${lat}</span>`:"");
+  const acts=(dash)=>g?`<button class="btn sm">Test</button><button class="btn sm">Edit</button><button class="btn sm" aria-label="More actions${dash?": Dashboard, Remove":""}">${I.dots}</button>`:`<button class="btn sm">Test</button><button class="btn sm" style="color:var(--faint);background:var(--inset);border-color:var(--border)">Dashboard</button><button class="btn sm">Edit</button>`;
+  const empty=S.state==="empty"&&on(11);
+  return `<section class="card full" id="workers" aria-labelledby="h-wks"><div class="ch"><h3 id="h-wks">Workers</h3><span class="note">which machine transcribes</span><span class="end"><button class="btn sm">${I.plus} Add worker</button></span></div><ul class="rows">
+  ${row("This Mac",'<span class="tag">native MLX</span>',"http://127.0.0.1:9001",stF(W[0],W[1],"4 ms"),"Apple M5 Max · large-v3-turbo",`<label class="radio"><input type="radio" checked> Default</label>`,acts(false))}
+  ${empty?`<li class="sempty" style="border:1px dashed var(--border-strong);border-radius:8px;margin:10px 13px;padding:14px"><b style="font-size:13px">Add another machine or a cloud service</b><span class="sub">A second worker takes jobs when this Mac is busy or offline.</span><button class="btn sm">${I.plus} Add worker</button></li>`:
+  row("gpu-laptop <span class='sample'>SAMPLE</span>",'<span class="tag">native CUDA</span>',"http://192.168.1.50:9001",stF("ok","Ready","11 ms"),"RTX 4070 Laptop · large-v3",`<label class="radio"><input type="radio"> Default</label>`,acts(true))+
+  row("Groq <span class='sample'>SAMPLE</span>",'<span class="tag cloud">☁ cloud</span>',"api.groq.com · key ••••a1b2",stF("ok","Ready"),"whisper-large-v3-turbo · $0.04 / h audio",`<span class="sub">never default</span>`,acts(false))}
+  </ul><div class="foot">If the default is offline: <label class="radio"><input type="radio" name="r"> wait</label><label class="radio"><input type="radio" name="r" checked> use the next ready worker</label></div></section>`;
+}
+function transcription(){
+  return `<section class="card" id="sec-transcription-card" aria-labelledby="h-tr"><div class="ch"><h3 id="h-tr">Transcription</h3><span class="note">how every new recording is handled</span><span class="end"><button class="btn sm" disabled style="color:var(--faint);background:var(--inset);border-color:var(--border)">✓ Saved</button></span></div><dl class="kv">
+  <dt>Live transcript by default</dt><dd>${on(7)?sw("",false):'<span class="seg"><button>On</button><button aria-pressed="true">Off</button></span>'}</dd>
+  <dt>Live latency</dt><dd><span class="seg"><button>Faster (~3 s)</button><button aria-pressed="true">Balanced (~5 s)</button><button>Accurate (~8 s)</button></span></dd>
+  <dt>Quiet speech</dt><dd><span class="seg"><button aria-pressed="true">Auto</button><button>Off</button><button>Always</button></span><button class="disc">How this works ${I.chev}</button></dd>
+  <dt>Filter filler lines</dt><dd>${chk(true)}<span class="sub">drops “Thanks for watching”, “اشتركوا في القناة”…</span></dd>
+  <dt>Link import</dt><dd>${chk(true)}<span class="sub">up to 3 h / 1 GB with yt-dlp · Off hides “From a link”</span></dd></dl></section>`;
+}
+function dictation(){
+  return `<section class="card full" aria-labelledby="h-dict"><div class="ch"><h3 id="h-dict">Dictation</h3><span class="note">Whisper Dictate 0.1.0 · menu-bar app on this Mac</span><span class="end">${st("ok","Ready")}<button class="btn sm primary">Open app</button><button class="btn sm danger">Turn off</button></span></div><dl class="kv">
+  <dt>Dictate</dt><dd><span class="pill model">Right ⌥</span><button class="btn sm">Change</button></dd><dt>Translate → English</dt><dd><span class="pill model">⌃⌥T</span><button class="btn sm">Change</button></dd>
+  <dt>Shortcut mode</dt><dd><select class="field" style="width:200px"><option>Hold to talk</option></select></dd><dt>Clean up</dt><dd>Off <span class="sub">change it in Whisper Dictate → Settings → Clean up</span></dd>
+  <dt>Permissions</dt><dd>${st("ok","Microphone")} ${st("ok","Accessibility")} ${st("ok","Input Monitoring")}</dd><dt>Launch at login</dt><dd>${chk(true)}</dd></dl>
+  <div class="foot">Removes the app, its login item and the two shortcuts. <button class="btn sm danger" style="margin-left:auto">Remove dictation…</button></div></section>`;
+}
+function dictionary(){return `<section class="card"><div class="ch"><h3>Dictionary</h3><span class="note">names and words Whisper gets wrong</span><span class="end"><button class="btn sm">Filter</button><button class="btn sm">Import</button><button class="btn sm">Export ${I.chev}</button></span></div><div style="padding:10px 13px;display:flex;gap:8px"><input class="field" placeholder="Add a term"><button class="btn sm primary">Add</button></div><ul class="rows">${["Nemat Al-Harbi","Gatekeeper","Paradee","Supertonic","Hermes"].map(t=>`<li class="sumrow">${t} <span class="sample">SAMPLE</span></li>`).join("")}</ul><div class="foot">412 / 550 characters used in the prompt</div></section>`}
+function textmodel(){
+  const nothing=S.state==="empty"&&on(11);
+  const body=nothing?`<div class="sempty"><span class="ic">${I.warn}</span><b>No text model running</b><span class="sub">Start LM Studio or Ollama, or use the built-in model.</span><button class="btn sm">Use built-in</button></div>`:
+  `<div style="padding:10px 13px"><span class="seg"><button aria-pressed="true">LM Studio</button><button>Ollama</button><button>Built-in</button><button>Cloud</button></span></div><dl class="kv"><dt>Base URL</dt><dd><span class="mono" style="font-size:12px">http://localhost:1234/v1</span>${st("ok","Running")}</dd><dt>Model</dt><dd><span class="pill model">qwen3.8-4b-instruct</span><span class="sample">SAMPLE</span></dd><dt>GPU sharing</dt><dd><span class="seg"><button>Off</button><button aria-pressed="true">Smart</button><button>Always swap</button></span></dd></dl>`;
+  const cu=on(9)?`<div class="foot">Clean up a finished recording from its <b style="color:var(--text)">Clean up</b> tab · the original is kept.</div>`:"";
+  return `<section class="card" aria-labelledby="h-tm2"><div class="ch"><h3 id="h-tm2">Text model</h3><span class="note">cleans up and translates a transcript</span><span class="end">${nothing?st("off","Not set up"):st("ok","Ready")}<button class="btn sm">Test</button></span></div>${body}${cu}</section>`+(on(9)?"":`<section class="card"><div class="ch"><h3>Clean up</h3></div><div class="sub" style="padding:10px 13px">Open a finished recording → Clean up tab. The original is kept — switch Original / Cleaned in the Transcript toolbar to compare.</div></section>`);
+}
+function providers(){
+  const r=(pic,n,id,key,model,def)=>`<li class="lst prv"><span style="display:flex;gap:10px;align-items:center"><span class="pill model" style="width:28px;padding:0;justify-content:center">${pic}</span><span><b>${n}</b><br><span class="sub mono" style="font-size:11px">${id}</span></span></span><span>${key}</span><span class="pill model" style="justify-content:flex-start">${model}</span><span>${def}</span><span class="acts"><button class="btn sm">Test</button><button class="btn sm">Edit</button></span></li>`;
+  return `<section class="card full"><div class="ch"><h3>Document generation</h3><span class="note">writes the requirements doc + English translation</span><span class="end"><button class="btn sm">${I.plus} Add custom</button></span></div><ul class="rows">
+  ${r("AN","Claude","anthropic",st("ok","Key saved"),"claude-opus-5-5",'<label class="radio"><input type="radio" checked> Default</label>')}${r("OA","OpenAI","openai",st("off","No key"),"add a key to load models",'<label class="radio dis"><input type="radio" disabled> Default</label>')}${r("OG","OpenCode Go","opencode · subscription",st("off","No key"),"choose a model…",'<label class="radio dis"><input type="radio" disabled> Default</label>')}</ul><div class="foot">Keys stay in the app's volume. A transcript is sent only when you press Generate documents. <span class="sample">SAMPLE key state</span></div></section>`;
+}
+function prompts(){
+  if(!on(9)) return `<section class="card full"><div class="ch"><h3>Document prompts</h3><span class="note">task instructions the providers follow</span></div><div style="padding:10px 13px"><span class="seg"><button aria-pressed="true">Requirements / Meeting notes</button><button>Translation</button></span></div><pre style="margin:0 13px 13px;height:300px;overflow:hidden;background:var(--inset);border:1px solid var(--border);border-radius:8px;padding:10px;font:12px var(--mono);white-space:pre-wrap">You write documents from automatic speech-recognition (Whisper) transcripts of the owner's recorded meetings.\n\nSource language: the transcript may be in any language or a mix of languages…\n\nOutput language: write every document in English…\n\nASR artefacts: …\n\nUse only what was said: never invent content…</pre><div class="foot">Changes apply to the next generation. <span style="margin-left:auto;display:flex;gap:8px"><button class="btn sm">Versions</button><button class="btn sm">Reset to default</button><button class="btn sm">✓ Saved</button></span></div></section>`;
+  return `<section class="card full"><div class="ch"><h3>Document prompts</h3><span class="note">task instructions the providers follow</span><span class="end"><button class="btn sm">Versions ${I.chev}</button></span></div>
+  <div class="sumrow"><b>Requirements / Meeting notes</b><span class="sub">· default · 4 012 characters</span><span class="end"><button class="btn sm">Edit</button></span></div>
+  <div class="sumrow"><b>Translation</b><span class="sub">· edited 2 Nov <span class="sample">SAMPLE</span></span><span class="end"><button class="btn sm">Reset to default</button><button class="btn sm">Edit</button></span></div>
+  <div class="foot">Applies to the next generation, from every provider and from Claude Desktop via MCP. The output format block is always appended.</div></section>`;
+}
+function storage(){
+  if(!on(8)) return `<section class="card"><div class="ch"><h3>Settings</h3><span class="end"><button class="btn sm">✓ Saved</button></span></div><dl class="kv"><dt class="faint" style="grid-column:1/-1;font-size:11px;font-weight:600">RETENTION</dt><dt>Audio</dt><dd><input class="setin" value="7"> days</dd><dt>Transcripts</dt><dd><input class="setin" value="—" disabled> <label><input type="checkbox" checked> Never</label></dd><dt>Documents</dt><dd><input class="setin" value="90"> days</dd><dt>Filter Whisper filler lines</dt><dd>${chk(true)}</dd><dt>Quiet speech</dt><dd><span class="seg"><button aria-pressed="true">Auto</button><button>Off</button><button>Always</button></span></dd><dt>Link import</dt><dd>${chk(true)}</dd><dt>Live transcript by default</dt><dd><span class="seg"><button>On</button><button aria-pressed="true">Off</button></span></dd><dt>Live latency</dt><dd><span class="seg"><button aria-pressed="true">Balanced (~5 s)</button></span></dd><dt class="faint" style="grid-column:1/-1;font-size:11px;font-weight:600">ACCESS</dt><dt>Password</dt><dd><input class="field" type="password"></dd><dt>Repeat password</dt><dd><input class="field" type="password"><button class="btn sm primary">Set password</button></dd><dt class="faint" style="grid-column:1/-1;font-size:11px;font-weight:600">HISTORY</dt><dt>Clear all history</dt><dd><button class="btn sm danger">Clear history…</button></dd></dl></section>`+apikeys();
+  return `<section class="card" aria-labelledby="h-ret"><div class="ch"><h3 id="h-ret">Retention</h3><span class="note">then the files are deleted</span><span class="end"><button class="btn sm" disabled style="color:var(--faint);background:var(--inset);border-color:var(--border)">✓ Saved</button></span></div><dl class="kv">
+  <dt>Audio</dt><dd><input class="setin" value="7" aria-label="Audio days"> days ${on(7)?sw("Never",false,false):'<label><input type="checkbox"> Never</label>'}<span class="sub">0 = delete right after transcription</span></dd>
+  <dt>Transcripts</dt><dd><input class="setin" value="" disabled aria-label="Transcript days"> days ${on(7)?sw("Never",true,false):'<label><input type="checkbox" checked> Never</label>'}<span class="sub">deletes the whole job</span></dd>
+  <dt>Documents</dt><dd><input class="setin" value="90" aria-label="Document days"> days ${on(7)?sw("Never",false,false):'<label><input type="checkbox"> Never</label>'}<span class="sub">app copies only</span></dd></dl>
+  <div class="danger-row"><span><b style="color:var(--red)">Clear all history</b><br><span class="sub">Every recording, transcript and document, and both search indexes. Workers, settings and keys stay.</span></span><button class="btn sm danger" style="margin-left:auto">Clear history…</button></div></section>
+  <section class="card" aria-labelledby="h-acc"><div class="ch"><h3 id="h-acc">Access password</h3><span class="note">for the console and the API on the network</span><span class="end">${st("off","Off")}<button class="btn sm primary">Set password</button></span></div><dl class="kv"><dt><label for="pw1">Password</label></dt><dd><input id="pw1" class="field" type="password" autocomplete="new-password"></dd><dt><label for="pw2">Repeat password</label></dt><dd><input id="pw2" class="field" type="password" autocomplete="new-password"></dd></dl><div class="foot">Off — anyone who can reach this app can use it. This computer (loopback) is always trusted.</div></section>`+apikeys();
+}
+function apikeys(){
+  const empty=S.state==="empty";
+  const krow=(n,pre,scopes,used,legacy)=>`<li class="krow"><span><b>${n}</b> <span class="sample">SAMPLE</span>${legacy?' <span class="tag">original key</span>':""}<br><code class="mono sub" style="font-size:11.5px">${pre}</code></span><span>${scopes.map(s=>`<span class="scope">${s}</span>`).join("")}</span><span class="sub">${used}</span><span class="acts"><button class="btn sm">Edit</button>${legacy?"":'<button class="btn sm">Rotate</button>'}<button class="btn sm danger">Revoke</button></span></li>`;
+  const list=empty?(on(11)?`<div class="sempty"><span class="ic">${I.key}</span><b>No keys yet</b><span class="sub">Give each app that calls this machine its own key.</span><button class="btn sm primary">Create key</button></div>`:`<p class="sub" style="padding:10px 13px">No keys yet. Create one for each app that calls this machine (Home Assistant, a script, an MCP client).</p>`):
+   `<ul class="rows">${krow("Home Assistant","wak_7f3c…","Transcription API,LM Studio proxy".split(","),"used 2 min ago · 1 284 calls")}${krow("Hermes","wak_a1b2…",["Transcription API"],"used yesterday · 96 calls")}${krow("Claude Desktop (MCP)","wak_9e0d…",["MCP"],"never used")}${krow("LM Studio proxy key","lmp_…",["LM Studio proxy"],"used 1 h ago",true)}</ul>`;
+  const lead=on(8)?"":`<p class="sub" style="padding:10px 13px 0;margin:0">Give each app its own key, so you can revoke one without touching the others. The console itself never needs a key.</p>`;
+  const req=on(8)?`<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;padding:8px 13px;border-bottom:1px solid var(--border);background:var(--inset)">${sw("Require a key on /v1",true,false)}${sw("Require a key for MCP",false,false)}<span class="sub">The access password always still works, and this computer is trusted.</span></div>`:
+   `<div style="padding:10px 13px">${sw("Require a key on the transcription API (/v1)",true,false)}<br>${sw("Require a key for MCP",false,false)}<p class="sub" style="margin:4px 0">The access password always still works, and this computer (loopback) is trusted.</p></div>`;
+  return `<section class="card ${on(8)?"full":""}" aria-labelledby="h-ak"><div class="ch"><h3 id="h-ak">API keys</h3><span class="note">${empty?"0":"4"} active</span><span class="end"><button class="btn sm">${I.plus} Create key</button></span></div>${lead}${req}<p class="sub" style="padding:8px 13px 0;margin:0;color:var(--amber);font-weight:500">Keys only protect the API when a console password is set — without one, anyone on your network can open this page and manage keys.</p>${list}</section>`;
+}
+function ha(){
+  const L=(n,port,lang,eng,stt,last)=>`<li class="lst"><span><b>${n}</b> <span class="sample">SAMPLE</span></span><span class="mono sub">:${port}</span><span class="sub">${lang} · ${eng}</span><span>${stt}<br><span class="sub" style="font-size:11px">${last}</span></span><span class="acts">${sw("",true,false)}<button class="btn sm">Test</button><button class="btn sm">Edit</button></span></li>`;
+  return `<section class="card full" aria-labelledby="h-ha"><div class="ch"><h3 id="h-ha">Home Assistant (Wyoming)</h3><span class="note">speech-to-text and text-to-speech for Assist</span><span class="end">${st("ok","On · 3 listeners")}<button class="btn sm primary">${I.plus} Add listener</button></span></div>
+  <div class="sumrow" style="background:var(--inset)"><b>Network access</b><span class="sub">· reachable at 192.168.1.50 · ports 10310–10319</span><span class="end"><button class="btn sm">Change…</button></span></div>
+  <ul class="rows">${L("English","10310","English","Parakeet v2 · far-field boost",st("ok","Ready"),"last request 3 min ago")}${L("Arabic","10312","Arabic","Whisper Large-v3",st("ok","Ready"),"last request 1 h ago")}${L("Speak · English","10314","English","Paradee (Heart)",st("ok","Ready"),"last request 3 min ago")}</ul>
+  <div class="foot">Each listener is one Wyoming service. Text is never written to the logs.</div></section>`;
+}
+function proxy(){return `<section class="card full" aria-labelledby="h-px"><div class="ch"><h3 id="h-px">LM Studio proxy</h3><span class="note">Home Assistant's Local LLMs talk to LM Studio through this app</span><span class="end">${st("off","Off")}${sw("",false,false)}</span></div><div class="sub" style="padding:10px 13px">Speech and chat take turns on the GPU. Off: Home Assistant calls LM Studio directly.</div></section>`}
+
+function panel(tab){
+  const sec=(id,t)=>`<h2 class="syssec" id="sec-${id}">${t}</h2>`;
+  const A=on(1);
+  if(S.state==="loading"&&on(11)&&tab==="storage") return `<div class="grid"><section class="card" aria-busy="true"><div class="ch"><h3>Retention</h3></div><div class="sk" style="width:60%"></div><div class="sk" style="width:50%"></div><div class="sk" style="width:55%"></div></section><section class="card" aria-busy="true"><div class="ch"><h3>Access password</h3></div><div class="serr">Couldn't read the settings: the app didn't answer. <button class="btn sm">Try again</button></div></section></div>`;
+  switch(tab){
+    case "machine":
+      if(!A) return `<div class="grid">${sec("machine","This machine")}${thisMachine()}${dictation()}${containers()}${sec("workers","Workers & models")}${workers()}${worker()}</div>`;
+      return `<div class="grid">${sec("machine","Status")}${thisMachine()}${worker()}${on(5)?models(false):`<div></div>`}${containers()}${sec("workers","Workers")}${workers()}${sec("models","Models & transcription")}${transcription()}${on(5)?voices(false):""}</div>`;
+    case "dictionary": return `<div class="grid">${dictionary()}</div>`;
+    case "text": return `<div class="grid">${sec("text","Wording")}${textmodel()}${sec("docs","Documents")}${providers()}${prompts()}</div>`;
+    case "storage": return A?`<div class="grid">${storage()}</div>`:`<div class="grid">${storage()}</div>`;
+    case "connections": return `<div class="grid">${A?sec("dictation","Dictation")+dictation()+sec("ha","Home Assistant"):""}${ha()}${proxy()}</div>`;
+  }
+}
+function render(){
+  if(S.phone&&window.top===window){document.body.innerHTML=`<div class="frame"><iframe title="Phone 390" src="${location.pathname}?${new URLSearchParams({...Object.fromEntries(Q),phone:"0"})}"></iframe></div>${controls()}`;return;}
+  const label=TABS.find(t=>t[0]===S.tab);
+  const crumb=on(2)?`/ ${label[1]}`:"/ worker & containers";
+  const tabs=`<div class="sttabs" role="tablist" aria-label="System sections">${TABS.map(([id,l,n])=>`<button role="tab" aria-selected="${id===S.tab}" tabindex="${id===S.tab?0:-1}" onclick="go('${id}')">${l}${n?`<span class="stcnt">${n}</span>`:""}</button>`).join("")}</div>`;
+  const pick=`<button class="picker" aria-haspopup="listbox" onclick="sheet(true)">${label[1]}${label[2]?`<span class="stcnt">${label[2]}</span>`:""}${I.chev}</button>`;
+  const jump=S.opt==="C"&&S.tab==="machine"?`<nav class="jump" aria-label="On this tab"><span class="sub">On this tab:</span>${["This machine","Dictation","Containers","Workers","Worker","Models","Voices"].map(t=>`<a href="#">${t}</a>`).join("")}</nav>`:"";
+  const bnav=`<nav class="bnav" aria-label="System sections">${TABS.map(([id,l,n])=>`<button class="${id===S.tab?"on":""}" onclick="go('${id}')">${l}${n?`<span class="stcnt">${n}</span>`:""}</button>${id===S.tab&&id==="machine"?["Status","Workers","Models","Voices","Transcription"].map(s=>`<span class="subl">${s}</span>`).join(""):""}`).join("")}</nav>`;
+  const body=S.opt==="B"?`<div class="bwrap">${bnav}<div>${panel(S.tab)}</div></div>`:panel(S.tab);
+  const wtop='<span class="pill" style="background:var(--red-soft);color:var(--red);font-weight:600">● Worker offline <small class="mono">· run: make up</small></span>';
+  document.getElementById("app").innerHTML=`<div class="shell ${on(10)?"c10":""} ${S.opt==="B"?"optB":""}"><aside class="side"><div class="brand"><span class="logo">≋</span><span><b>Whisper ASR</b><small>this Mac · GPU</small></span></div><nav class="nav"><a href="#">Transcribe</a><a href="#">History</a><div class="navh">Settings</div><a class="on" href="#">System</a><a href="#">API</a></nav></aside>
+  <div class="main"><header class="top"><h1>System</h1><span class="crumb">${crumb}</span><span class="end"><span class="pill model">large-v3-turbo · mlx · fp16</span>${S.state==="ready"?'<span class="pill" style="background:var(--green-soft);color:var(--green-ink);font-weight:600">● Healthy</span>':wtop}</span></header>
+  <nav class="mtabs"><a href="#">Transcribe</a><a href="#">History</a><a class="on" href="#">System</a><a href="#">API</a></nav>
+  <main class="page" id="p-system"><div class="stbar">${tabs}${pick}${jump}</div>${S.opt!=="A"?`<p class="optnote">IA option ${S.opt} · ${S.opt==="B"?"settings sidebar":"today's cards + a jump row"} · sample data marked SAMPLE</p>`:""}${body}</main></div></div>${controls()}`;
+  document.getElementById("sheet-list").innerHTML=TABS.map(([id,l,n])=>`<button role="option" aria-selected="${id===S.tab}" class="${id===S.tab?"on":""}" onclick="go('${id}');sheet(false)">${l}${n?`<span class="stcnt">${n}</span>`:""}${id===S.tab?'<span class="ck">✓</span>':""}</button>`).join("");
+}
+function controls(){if(Q.get("rv")==="0")return "";const b=(k,v,t)=>`<button class="${String(S[k])===String(v)?"on":""}" onclick="set('${k}','${v}')">${t}</button>`;
+  return `<div class="rv" aria-label="Review controls (not part of the design)">${b("opt","A","A")}${b("opt","B","B")}${b("opt","C","C")} | ${TABS.map(t=>b("tab",t[0],t[1].split(" ")[0])).join("")} | ${b("theme","light","light")}${b("theme","dark","dark")} | ${b("phone",true,"phone 390")}${b("phone",false,"desktop")} | ${["ready","notset","offline","empty","loading"].map(s=>b("state",s,s)).join("")}</div>`}
+function set(k,v){Q.set(k,v);location.search=Q.toString()}
+function go(id){S.tab=id;Q.set("tab",id);history.replaceState(null,"","?"+Q);window.scrollTo(0,0);render()}
+function sheet(o){document.getElementById("sheet").classList.toggle("open",o)}
+render();
+</script>
+</body>
+</html>

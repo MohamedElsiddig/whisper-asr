@@ -25,7 +25,7 @@ const localCuda = wk({ id: "wk_cuda", name: "GPU worker (this machine)", url: "h
 const noToken = wk({ id: "wk_box", name: "GPU box", has_token: false, token_hint: null, is_default: false });
 
 const health = (): Health => ({ status: "healthy", error: null, worker: { model_loaded: false, model_path: "/m", model_id: "large-v3-turbo", model_present: true } }) as unknown as Health;
-const linuxHost = { platform: "linux", os: "Linux" } as unknown as HostInfo;
+const linuxHost = { platform: "linux", os: "Linux", helper: { online: true, last_seen: null }, mode: "full", gpu: null, worker: { state: "ready", detail: null, worker_id: null }, action: null } as unknown as HostInfo;
 
 /** `host` defaults to null (the Mac case, where the native "This Mac" row is listed). */
 const show = (workers: WorkerInfo[], host: HostInfo | null = null) =>
@@ -45,7 +45,14 @@ const rowOf = (name: string) => {
   if (!row) throw new Error(`no row for ${name}`);
   return row;
 };
-const dashButton = (name: string) => within(rowOf(name)).getByRole("button", { name: `Open worker dashboard for ${name}` });
+/**
+ * #71-6 (ruling 5): Dashboard and its reason live in the row's ⋯ menu (a portal menu). Opens the menu if needed and
+ * returns the Dashboard item.
+ */
+const dashButton = (name: string) => {
+  if (!screen.queryByRole("menu", { name: `More actions for ${name}` })) fireEvent.click(within(rowOf(name)).getByRole("button", { name: `More actions for ${name}` }));
+  return within(screen.getByRole("menu", { name: `More actions for ${name}` })).getByRole("menuitem", { name: /^Dashboard/ });
+};
 
 /** A stand-in for the tab `window.open` hands back (jsdom has no real one). */
 function fakeTab() {
@@ -80,11 +87,11 @@ describe("who gets the action", () => {
     render(<WorkersCard />);
     const btn = dashButton("This Mac");
     expect(btn).toBeDisabled();
-    expect(btn).toHaveAttribute("aria-disabled", "true");
-    const why = document.getElementById(btn.getAttribute("aria-describedby")!);
-    expect(why).toHaveTextContent("Not a web server, so it has no dashboard.");
-    // The option stays on screen (not hidden): the owner can see it exists and why it is unavailable.
-    expect(btn).toHaveTextContent("Dashboard");
+    // The reason sits with the item in the ⋯ menu (no line under the row any more).
+    expect(btn).toHaveTextContent("Not a web server, so it has no dashboard.");
+    expect(rowOf("This Mac").querySelector(".whint")).toBeNull();
+    // The option stays listed (not hidden): the owner can see it exists and why it is unavailable.
+    expect(btn).toHaveTextContent(/^Dashboard/);
   });
 
   it("is disabled with the reason when an OpenAI-compatible row has no token", () => {
@@ -92,9 +99,7 @@ describe("who gets the action", () => {
     render(<WorkersCard />);
     const btn = dashButton("GPU box");
     expect(btn).toBeDisabled();
-    const why = document.getElementById(btn.getAttribute("aria-describedby")!);
-    expect(why).toHaveTextContent("Add this worker's token first");
-    expect(btn).toHaveAttribute("title", "Add this worker's token first — the app needs it to sign the dashboard session.");
+    expect(btn).toHaveTextContent("Add this worker's token first — the app needs it to sign the dashboard session.");
   });
 
   it("only treats the app's own CUDA row as token-free (a localhost row of the owner's still needs its token)", () => {

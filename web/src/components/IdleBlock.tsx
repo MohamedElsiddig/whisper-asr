@@ -4,8 +4,8 @@
  * rolls back and says why). The countdown runs locally from `unloads_in_s`; the timers are re-read on a `workers` /
  * `models` change event (#69) and when the page becomes visible. Used by the Worker card (System) and the Edit panel of a worker (WorkerForm).
  */
-import { DEFER, useChange } from "../api/changes";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { DEFER, PanelActive, useChange } from "../api/changes";
+import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { useStore } from "../api/store";
 import type { IdleKind, IdleValue, WorkerIdle } from "../api/types";
@@ -33,6 +33,11 @@ export function useWorkerIdle(id: string | null | undefined, poll: boolean, hold
   const seq = useRef(0);
   const holdRef = useRef(hold);
   holdRef.current = hold;
+  // #71: a block inside a hidden System panel (the Workers row's Details, another tab open) reads nothing; the
+  // change events it missed are read once when the panel is shown again (`useChange` keeps them stale).
+  const panel = useContext(PanelActive);
+  const panelRef = useRef(panel);
+  panelRef.current = panel;
   // One read in flight: a newer read, a PUT answer, a worker change or unmount aborts the older one.
   const ctl = useRef<AbortController | null>(null);
   const abort = () => {
@@ -64,7 +69,7 @@ export function useWorkerIdle(id: string | null | undefined, poll: boolean, hold
     void read();
     if (!poll || !id) return abort;
     const onVis = () => {
-      if (visible()) void read();
+      if (visible() && panelRef.current) void read();
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
@@ -92,6 +97,7 @@ function useBeat(on: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!on) return;
+    setNow(Date.now()); // panel shown again: refresh at once
     const tick = () => {
       if (visible()) setNow(Date.now());
     };
@@ -126,7 +132,8 @@ function IdleBlockInner({ workerId, place = "the graphics card", mem = "GPU memo
   const uid = useId();
   const saving = useRef(0);
   const idle = useWorkerIdle(workerId, true, () => saving.current > 0);
-  const beat = useBeat(!!idle.data);
+  const shown = useContext(PanelActive);
+  const beat = useBeat(!!idle.data && shown);
   const [msg, setMsg] = useState<Partial<Record<IdleKind, RowMsg>>>({});
   const [pending, setPending] = useState<Partial<Record<IdleKind, IdleValue>>>({});
   const timers = useRef<Partial<Record<IdleKind, ReturnType<typeof setTimeout>>>>({});

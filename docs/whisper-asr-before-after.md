@@ -1,5 +1,5 @@
 # Whisper ASR tracker
-<!-- eyebrow: For the owner · status 8 Nov 2026 -->
+<!-- eyebrow: For the owner · status 9 Nov 2026 -->
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
@@ -9,7 +9,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 - **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
 - **Waiting for your test:** the far-field boost (speak to the voice device from across the room; Recent requests shows the level); cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); Parakeet English on the Mac; #50 remote worker setup.
-- **Being built:** nothing. Next is P8.1 when you say go.
+- **Ready for your test:** #71 System tab overhaul — built and live on the Mac (8c80ca6, 9 Nov): tiles + one open section per tab, one Workers tile, one status chip, switches, Storage and Text as tiles, phone picker. QA walked 60 views (desktop/phone, light/dark, Linux and offline variants); the laptop gets it after your test and the push. The Mac also has the laptop's 7–9 Nov work live and its Wyoming ports back.
 - **Next:** your test of P6 + Mac Parakeet, then one ≤ 30 s real call per provider with your keys. BUG-13 on the laptop. Then P8.1 (Linux first) → live screen updates → P4 → P9 → P5.
 
 ## Status legend
@@ -18,12 +18,12 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 60 |
 | Done (live) | Live and checked by QA, no owner test recorded | 22 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 9 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 10 |
 | In progress | Being built, designed or investigated now | 0 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 8 |
 | Dropped | Dropped or parked by your decision | 9 |
-| **Total** |  | **108** |
+| **Total** |  | **109** |
 
 ## Phase plan
 
@@ -163,6 +163,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Buttons and switches | Faint and hard to see | Visible buttons, contrast at least 3:1, clear switches and tabs | #12, #17, #19 | Done & tested |
 | Job page layout | Actions at the bottom; "New" button | Actions on top and sticky; Upload another; View · Transcript · Documents | #15, #16, #18 | Done & tested |
 | System page | One long page | Six tabs; always opens on This machine; every page opens at the top | #32, #51, 29 Oct | Done & tested |
+| System tab overhaul | One long page per tab, grown card by card; Worker vs Workers confusing; on/off shown three ways | Design approved (9 Nov): each tab is a list of tiles with one section open beside it (no long scrolling), one Workers tile with This Mac's details inside its row, Models and Voices tiles, one status chip, one switch, Storage and Text as tiles, phone picker. Built and live on the Mac (8c80ca6); QA 60 views + Linux/offline variants | #71 (1b d, 2–11), 9 Nov | Built – awaiting owner test |
 | One page per recording | Separate pages | Tabs: Transcript · Compare · Clean up · Summary; one Transcribe button | #52 | Done & tested |
 | Phone and tablet layout | History table wider than the phone screen; clipped cards on tablets | Two-line rows, 44 px targets, tab bar that fits, "No speech" state; proper 768–1180 px tablet layout | #52f, 28 Oct, 2 Nov fixes | Done (live) |
 | History ⋯ menu on the phone | Retry buttons drew over the menu | Menu sits above every row | phone menu fix, 1 Nov | Done & tested |

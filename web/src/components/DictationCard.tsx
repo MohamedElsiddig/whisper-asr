@@ -17,6 +17,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { useStore } from "../api/store";
 import { normaliseState } from "../lib/textmodel";
+import { StatusChip } from "./StatusChip";
+import { Switch } from "./Switch";
+import { useTileReport, type TileReport } from "./SystemLayout";
+import { SkeletonRows, SysError } from "./SysStates";
+import type { ChipTone } from "../lib/health";
 import {
   chordFromKey,
   isLinuxSingleKey,
@@ -349,6 +354,20 @@ export function cleanupDd(c: NonNullable<DictateInfo["cleanup"]>, tm: TextModelS
   );
 }
 
+/** The fields the card reads without a guard: anything else is treated as a failed read (never a crash). */
+function isDictateInfo(r: unknown): r is DictateInfo {
+  if (!r || typeof r !== "object" || Array.isArray(r)) return false;
+  const o = r as Record<string, unknown>;
+  const obj = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
+  return obj(o.helper) && obj(o.shortcuts);
+}
+
+/** #71: the Dictation tile mirrors the card header word plus "Dictate <first shortcut>". Renders nothing. */
+function DictTile({ report }: { report: TileReport }) {
+  useTileReport("dictation", report);
+  return null;
+}
+
 export function DictationCard() {
   const platform = useStore((s) => s.host?.platform);
   // `linux` below means "this card is drawn here": Linux, and since G2-S2 the Mac. `mac` picks the Mac variant.
@@ -406,7 +425,10 @@ export function DictationCard() {
 
   const load = useCallback(async () => {
     try {
-      setInfo(await api.dictate());
+      const r: unknown = await api.dictate();
+      // A proxy page or an older app can answer 200 with something else: say so instead of crashing on `info.helper`.
+      if (!isDictateInfo(r)) throw new Error("the host helper sent an answer this page can't read");
+      setInfo(r);
       setLoadErr("");
     } catch (e) {
       setLoadErr(e instanceof Error ? e.message : String(e));
@@ -705,14 +727,13 @@ export function DictationCard() {
   if (!info) {
     return (
       <section className="card dict" id="dict-card" aria-labelledby="h-dict">
+        <DictTile report={loadErr ? { tone: "bad", word: "Couldn't load" } : { loading: true }} />
         <div className="ch"><h2 id="h-dict">Dictation</h2></div>
+        {/* #71-11: the one error strip / skeleton pattern. */}
         {loadErr ? (
-          <div className="boot">
-            <span className="bad" role="alert">Couldn't read the dictation state: {loadErr}</span>
-            <button type="button" className="btn sm" onClick={() => void load()}>Try again</button>
-          </div>
+          <SysError onRetry={() => void load()}>Couldn't read the dictation state: {loadErr}</SysError>
         ) : (
-          <div className="hint" aria-busy="true">Checking dictation…</div>
+          <SkeletonRows rows={3} label="Checking dictation…" />
         )}
       </section>
     );
@@ -911,8 +932,7 @@ export function DictationCard() {
     setEdit({ key: edit.key, step: "apply", chord });
   };
 
-  const toggleAuto = async (ev: React.ChangeEvent<HTMLInputElement>) => {
-    const next = ev.target.checked;
+  const toggleAuto = async (next: boolean) => {
     setAutoDraft(next);
     if (!(await post({ action: "set_autostart", autostart: next }))) setAutoDraft(null);
   };
@@ -1123,14 +1143,15 @@ export function DictationCard() {
     );
   };
 
-  const chip =
-    view === "installing" ? { tone: "warn", text: "Installing…" }
-      : view === "removing" ? { tone: "warn", text: "Removing…" }
-        : view === "stopping" ? { tone: "warn", text: "Turning off…" }
+  // #71-3: the one System chip (busy while an action runs; Off and Not set up are quiet, hollow).
+  const chip: { tone: ChipTone; text: string } =
+    view === "installing" ? { tone: "busy", text: "Installing…" }
+      : view === "removing" ? { tone: "busy", text: "Removing…" }
+        : view === "stopping" ? { tone: "busy", text: "Turning off…" }
           : view === "ready" ? { tone: "ok", text: "Ready" }
-            : view === "off" ? { tone: "idle", text: "Off" }
+            : view === "off" ? { tone: "off", text: "Off" }
               : view === "error" ? { tone: "bad", text: "Error" }
-                : { tone: "neutral", text: "Not set up" };
+                : { tone: "off", text: "Not set up" };
 
   const enableBtn = (
     <button type="button" className="btn sm primary" ref={trigger} disabled={locked} onClick={() => void enable()}>
@@ -1179,10 +1200,15 @@ export function DictationCard() {
     return (
       <div className="pr">
         <span className="pn">{name}</span>
-        <span className={`pill ${tone}`}>
-          {state === "granted" ? <Tick /> : state === "denied" ? <Warn /> : <Dash />}
-          {word}
-        </span>
+        {/* #71-3: an allowed permission is the one System chip; the others keep their glyph (never colour alone). */}
+        {state === "granted" ? (
+          <StatusChip tone="ok" word={word} />
+        ) : (
+          <span className={`pill ${tone}`}>
+            {state === "denied" ? <Warn /> : <Dash />}
+            {word}
+          </span>
+        )}
         {why && <span className="pw">{why}</span>}
       </div>
     );
@@ -1213,10 +1239,11 @@ export function DictationCard() {
       aria-describedby={offline ? "dict-offline" : undefined}
       aria-busy={busy || undefined}
     >
+      <DictTile report={{ tone: chip.tone, word: chip.text, value: `Dictate ${dictateShown}` }} />
       <div className="ch">
         <h2 id="h-dict">Dictation</h2>
         <span className="end">
-          <span className={`pill ${chip.tone}`}>{chip.text}</span>
+          <StatusChip tone={chip.tone} word={chip.text} head />
           {headActions}
         </span>
       </div>
@@ -1355,12 +1382,10 @@ export function DictationCard() {
                 </dd>
               </>
             )}
-            <dt><label htmlFor="dict-auto">{mac ? "Launch at login" : "Autostart"}</label></dt>
+            <dt id="dict-auto-l">{mac ? "Launch at login" : "Autostart"}</dt>
             <dd>
-              <span className="chk">
-                <input id="dict-auto" type="checkbox" checked={autostart} disabled={locked} onChange={(e) => void toggleAuto(e)} />
-                <span aria-hidden="true">{autostart ? "On" : "Off"}</span>
-              </span>
+              {/* #71-7: the one on/off control; the payload is unchanged (set_autostart). */}
+              <Switch id="dict-auto" checked={autostart} disabled={locked} labelledBy="dict-auto-l" onChange={(next) => void toggleAuto(next)} />
               <span className="sub">{mac ? "starts with your Mac" : "starts with the session"}</span>
             </dd>
           </dl>

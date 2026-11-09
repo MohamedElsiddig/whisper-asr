@@ -8,6 +8,8 @@ export interface State {
   healthError: string | null;
   stats: Stats | null;
   settings: Settings | null;
+  /** #71-11: why the first settings read failed (the Storage sections show the error strip); null once read. */
+  settingsError: string | null;
   /** The app has an access password and this tab has not signed in yet (a request came back 401). */
   authRequired: boolean;
   jobs: Job[]; // recent jobs, newest first (request log, queue)
@@ -49,6 +51,7 @@ let state: State = {
   healthError: null,
   stats: null,
   settings: null,
+  settingsError: null,
   authRequired: false,
   jobs: [],
   jobsLoaded: false,
@@ -134,9 +137,10 @@ function loadStatsSoon() {
 }
 export async function loadSettings() {
   try {
-    set({ settings: await api.settings() });
-  } catch {
-    /* optional */
+    set({ settings: await api.settings(), settingsError: null });
+  } catch (e) {
+    // Optional for the rest of the app; the Storage sections say it (a sign-in prompt is not a load error).
+    set({ settingsError: authFailure(e) ? null : msg(e) });
   }
 }
 

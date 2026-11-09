@@ -456,9 +456,8 @@ describe("tablet band (768–1280): the shell, the System grid and the tab strip
   /** The tablet block, found by its first declaration (never by a comment: prose is not a contract). */
   const tabletStart = css.indexOf("@media (max-width: 1180px) {\n  .work {");
   const tablet = css.slice(tabletStart, css.indexOf("@media (max-width: 700px) {", tabletStart));
-  /** The 1280 block, up to the container queries that follow it. */
+  /** The 1280 block (#71 d: the open section's cards stack in one column below it). */
   const wideStart = css.indexOf("@media (max-width: 1280px) {");
-  const wide = css.slice(wideStart, css.indexOf("@container syscard", wideStart));
 
   it("narrows the sidebar so a 1024-px screen keeps ≥700 px of content, and follows the page gutter", () => {
     expect(tablet).toContain(".side { width: 208px;");
@@ -467,12 +466,12 @@ describe("tablet band (768–1280): the shell, the System grid and the tab strip
     expect(css).toMatch(/@media \(max-width: 1180px\) \{\n  \.stbar \{ margin: 0 -16px 12px; padding: 12px 16px 10px; \}/);
   });
 
-  it("stacks the System grid to one column at every iPad width (two columns only above 1280)", () => {
+  it("System's open section is one column of full-width cards (#71 layout d), each its own layout container", () => {
     expect(wideStart).toBeGreaterThan(-1);
-    expect(wide).toContain(".sysgrid { grid-template-columns: minmax(0, 1fr); }");
-    expect(wide).toContain(".sysgrid > section { grid-row: auto; }");
+    expect(css).toMatch(/\.sysd-main \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
+    expect(css).toMatch(/\.sysd-sec \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
     // card-internal rows reflow on the card's own width, not the window's
-    expect(css).toMatch(/\.sysgrid > section \{[^}]*container-type: inline-size; container-name: syscard;/);
+    expect(css).toMatch(/\.sysd-main > \.sysd-sec > section\.card \{[^}]*container-type: inline-size; container-name: syscard;/);
     expect(css).toMatch(/@container syscard \(max-width: 1050px\) \{[^}]*\.prow \{ grid-template-columns: minmax\(0, 1fr\) auto;/);
   });
 
@@ -489,7 +488,7 @@ describe("tablet band (768–1280): the shell, the System grid and the tab strip
     expect(css).toMatch(/\.main \{[^}]*min-width: 0/);
     expect(css).toMatch(/\.page \{[^}]*min-width: 0/);
     expect(css).toMatch(/\.stpanel \{[^}]*min-width: 0/);
-    expect(css).toMatch(/\.sysgrid > section \{[^}]*min-width: 0/);
+    expect(css).toMatch(/\.sysd-main > \.sysd-sec > section\.card \{[^}]*min-width: 0/);
   });
 
   it("makes the System tab strip full-width and wrapping, never a truncated label", () => {
@@ -514,10 +513,12 @@ describe("dock order: a card with an open popover never covers the System tab ba
   };
 
   it("raises the popover card only above its siblings (z-index 2), below the sticky bar (3)", () => {
-    expect(css).toMatch(/\.sysgrid > section:has\(\.menu\),\n\.sysgrid > section:has\(\.pkpop\) \{ z-index: 2; \}/);
+    expect(css).toMatch(/\.sysd-main > \.sysd-sec > section\.card:has\(\.menu\),\n\.sysd-main > \.sysd-sec > section\.card:has\(\.pkpop\) \{ z-index: 2; \}/);
     expect(zOf(".stbar {")).toBe(3);
-    expect(zOf(".sysgrid > section:has(.menu),")).toBe(2);
-    expect(zOf(".sysgrid > section:has(.menu),")).toBeLessThan(zOf(".stbar {"));
+    expect(zOf(".sysd-main > .sysd-sec > section.card:has(.menu),")).toBe(2);
+    expect(zOf(".sysd-main > .sysd-sec > section.card:has(.menu),")).toBeLessThan(zOf(".stbar {"));
+    // the retired two-column grid is gone, not left as dead CSS
+    expect(css).not.toContain(".sysgrid");
   });
 });
 

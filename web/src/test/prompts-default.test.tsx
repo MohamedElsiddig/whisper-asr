@@ -19,6 +19,9 @@ describe("new default available (prompts)", () => {
     ]);
     const reset = vi.spyOn(api, "resetPrompt").mockResolvedValue({ kind: "srs", text: "new rule\nkeep", is_default: true, updated_at: null, locked_suffix: "L" });
     render(<PromptsCard />);
+    // #71-9: the summary row carries the banner too; the editor opens on Edit
+    expect(await screen.findByText("A new default is available · Requirements / Meeting notes")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Requirements / Meeting notes" }));
     expect(await screen.findByText("A new default is available")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "View differences" }));
     const diff = screen.getByLabelText(/Differences/);
@@ -37,10 +40,12 @@ describe("#69 live updates: prompts", () => {
     { kind: "translation" as const, text: "t", is_default: true, updated_at: null, locked_suffix: "L", default_changed: false },
   ];
   const box = () => screen.getByLabelText(/Task instructions for Requirements/) as HTMLTextAreaElement;
+  const edit = async () => fireEvent.click(await screen.findByRole("button", { name: "Edit Requirements / Meeting notes" }));
 
   it("a clean tab shows instructions saved elsewhere", async () => {
     const get = vi.spyOn(api, "prompts").mockResolvedValueOnce(P("old rule")).mockResolvedValue(P("new rule"));
     render(<PromptsCard />);
+    await edit();
     await waitFor(() => expect(box().value).toBe("old rule"));
     emitChange("prompts");
     await waitFor(() => expect(box().value).toBe("new rule"));
@@ -51,6 +56,7 @@ describe("#69 live updates: prompts", () => {
   it("69a: a draft is kept with the note; Reload shows theirs", async () => {
     vi.spyOn(api, "prompts").mockResolvedValueOnce(P("old rule")).mockResolvedValue(P("new rule"));
     render(<PromptsCard />);
+    await edit();
     await waitFor(() => expect(box().value).toBe("old rule"));
     fireEvent.change(box(), { target: { value: "my rule" } });
     emitChange("prompts");
@@ -71,6 +77,7 @@ describe("#69 review S7: prompts", () => {
     const box = () => screen.getByLabelText(/Task instructions for Requirements/) as HTMLTextAreaElement;
     const get = vi.spyOn(api, "prompts").mockResolvedValueOnce(P("old")).mockResolvedValueOnce(P("same"));
     render(<PromptsCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Requirements / Meeting notes" }));
     await waitFor(() => expect(box().value).toBe("old"));
     fireEvent.change(box(), { target: { value: "same" } });
     emitChange("prompts");

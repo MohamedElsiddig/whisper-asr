@@ -75,7 +75,9 @@ describe("This machine card (27a)", () => {
     vi.spyOn(api, "hostActionStatus").mockResolvedValue(action({ id: "act9", action: "uninstall", status: "running", steps: [] }));
     mount(host());
     expect(screen.getByText("macOS · Apple M5 Max · 36 GB")).toBeInTheDocument();
-    expect(screen.getByText("This Mac · ready · default")).toBeInTheDocument();
+    // #71-3: the Worker line is the System chip + the worker it names
+    expect(screen.getByText("Ready", { selector: ".schip" })).toBeInTheDocument();
+    expect(screen.getByText("· This Mac · default")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Remove worker from this machine" }));
     expect(screen.getByRole("alertdialog")).toHaveTextContent(/~1.2 GB\). Models, recordings and jobs stay/);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -89,7 +91,7 @@ describe("This machine card (27a)", () => {
     const run = vi.spyOn(api, "hostAction").mockResolvedValue({ id: "act1" });
     vi.spyOn(api, "hostActionStatus").mockResolvedValue(action({}));
     mount(host({ existing_env: { path: "/Users/you/whisper-env", ok: true } }, { state: "not_set_up", worker_id: null }));
-    expect(screen.getByText("Worker not set up")).toBeInTheDocument();
+    expect(screen.getByText("Not set up", { selector: ".schip" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Use my existing ~/whisper-env" }));
     await waitFor(() => expect(run).toHaveBeenCalledWith("setup", true));
     // the running action shows its steps with Cancel

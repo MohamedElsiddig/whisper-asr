@@ -27,7 +27,7 @@ import {
   sizeLabel,
 } from "../lib/link";
 import { HistoryPage } from "../pages/History";
-import { SettingsCard } from "../pages/System";
+import { TranscriptionDefaultsCard } from "../components/StorageCards";
 
 const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 
@@ -616,24 +616,26 @@ describe("History with a fetching job", () => {
 });
 
 // ---------------------------------------------------------------- Settings (36f)
-describe("Settings → Link import", () => {
+describe("Transcription defaults → Link import", () => {
   it("shows On/Off with the hint and caps, and saves with the card's Save button", async () => {
     act(() => setStateForTests({ settings: { ...settingsBase, import_enabled: true } }));
     const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ...settingsBase, import_enabled: false } as Settings);
-    render(<SettingsCard />);
-    const box = screen.getByRole("checkbox", { name: "Link import" });
-    expect(box).toBeChecked();
+    render(<TranscriptionDefaultsCard />);
+    // #71-7: a switch (role=switch, aria-checked), described by the hint; the payload is unchanged
+    const box = screen.getByRole("switch", { name: "Link import" });
+    expect(box).toHaveAttribute("aria-checked", "true");
+    expect(box).toHaveAccessibleDescription(/Fetch the audio from a link on this machine with yt-dlp · up to 3 h \/ 1 GB\. Off hides “From a link”\./);
     expect(screen.getByText(/Fetch the audio from a link on this machine with yt-dlp · up to 3 h \/ 1 GB\. Off hides “From a link”\./)).toBeInTheDocument();
     fireEvent.click(box);
-    expect(box).not.toBeChecked();
-    expect(within(box.parentElement as HTMLElement).getByText("Off")).toBeInTheDocument();
+    expect(box).toHaveAttribute("aria-checked", "false");
+    expect(within(box).getByText("Off")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith({ import_enabled: false }));
   });
 
   it("names the caps the backend enforces when they are not the defaults", () => {
     act(() => setStateForTests({ settings: { ...settingsBase, import_enabled: true, import_max_minutes: 300, import_max_mb: 2048 } }));
-    render(<SettingsCard />);
+    render(<TranscriptionDefaultsCard />);
     expect(screen.getByText(/up to 5 h \/ 2 GB/)).toBeInTheDocument();
   });
 });

@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setStateForTests } from "../api/store";
 import type { HostInfo, WorkerInfo } from "../api/types";
 import { hrefFor, parseHash, SYSTEM_TABS } from "../lib/router";
-import { resolveSystemTab, SystemPage, systemSectionOf } from "../pages/System";
+import { parseSystemUrl } from "../lib/systemSections";
+import { SystemPage } from "../pages/System";
 
 const worker = (o: Partial<WorkerInfo> = {}): WorkerInfo => ({
   id: "wk_mac", name: "This Mac", kind: "native", url: "http://127.0.0.1:9001", has_token: true, token_hint: null,
@@ -27,8 +28,11 @@ const panel = () => screen.getByRole("tabpanel"); // hidden panels are not expos
 beforeEach(() => {
   localStorage.clear();
   go("#/");
-  // The cards load their own data on mount; nothing here should reach a real backend.
-  vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } })));
+  // The cards load their own data on mount; nothing here should reach a real backend. `/api/host` answers a host the
+  // helper hasn't named yet (#71: an app without the host API hides the This machine tile and lands on Workers).
+  const res = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  const unknownHost = { ...linuxHost, platform: "unknown", os: null, gpu: null, mode: "full" };
+  vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => (String(u).startsWith("/api/host") ? res(unknownHost) : res([]))));
 });
 
 afterEach(() => {
@@ -37,11 +41,13 @@ afterEach(() => {
   act(() => setStateForTests({ workers: null, host: null, hostStatus: "loading" }));
 });
 
-describe("router ?tab= (#56m option A: five tabs, two retired ids are sections)", () => {
-  it("parses the tab ids, maps workers/docs to their merged tab + section, ignores unknown values", () => {
+describe("router ?tab= (#56m option A: five tabs; #71: the retired ids are section aliases)", () => {
+  it("parses the tab ids, maps workers/docs/models to their tab + section, ignores unknown values", () => {
     expect(parseHash("#/system?tab=machine").tab).toBe("machine");
-    expect(parseHash("#/system?tab=workers")).toMatchObject({ page: "system", tab: "machine", section: "workers" });
-    expect(parseHash("#/system?tab=docs")).toMatchObject({ page: "system", jobId: null, tab: "text", section: "docs" });
+    expect(parseHash("#/system?tab=workers")).toMatchObject({ page: "system", tab: "machine", sec: "workers" });
+    expect(parseHash("#/system?tab=docs")).toMatchObject({ page: "system", jobId: null, tab: "text", sec: "documents" });
+    expect(parseHash("#/system?tab=models")).toMatchObject({ page: "system", tab: "machine", sec: "models" });
+    expect(parseHash("#/system?tab=storage&sec=api-keys")).toMatchObject({ tab: "storage", sec: "api-keys" });
     expect(parseHash("#/system?tab=storage").tab).toBe("storage");
     expect(parseHash("#/system?tab=dictionary").tab).toBe("dictionary");
     expect(parseHash("#/system?tab=text").tab).toBe("text");
@@ -49,7 +55,7 @@ describe("router ?tab= (#56m option A: five tabs, two retired ids are sections)"
     expect(parseHash("#/system?tab=nope").tab).toBeUndefined();
     expect(parseHash("#/system?tab=").tab).toBeUndefined();
     expect(parseHash("#/system").tab).toBeUndefined();
-    expect(parseHash("#/system?providers").tab).toBeUndefined();
+    expect(parseHash("#/system?providers")).toMatchObject({ tab: "text", sec: "documents" });
   });
 
   it("builds one deep link per tab and keeps the bare page link", () => {
@@ -65,28 +71,26 @@ describe("router ?tab= (#56m option A: five tabs, two retired ids are sections)"
   });
 });
 
-describe("System tab precedence", () => {
-  it("explicit ?tab= opens that tab; a retired id opens its merged tab", () => {
-    expect(resolveSystemTab(undefined, "#/system?tab=connections")).toBe("connections");
-    expect(resolveSystemTab(undefined, "#/system?tab=workers")).toBe("machine");
-    expect(resolveSystemTab(undefined, "#/system?tab=docs")).toBe("text");
-    expect(systemSectionOf("#/system?tab=workers")).toBe("workers");
-    expect(systemSectionOf("#/system?tab=machine")).toBeNull();
+describe("System tab precedence (#71: parseSystemUrl)", () => {
+  it("explicit ?tab= opens that tab; a retired id opens its section", () => {
+    expect(parseSystemUrl("#/system?tab=connections")).toEqual({ tab: "connections", sec: "home-assistant" });
+    expect(parseSystemUrl("#/system?tab=workers")).toEqual({ tab: "machine", sec: "workers" });
+    expect(parseSystemUrl("#/system?tab=docs")).toEqual({ tab: "text", sec: "documents" });
+    expect(parseSystemUrl("#/system?tab=machine")).toEqual({ tab: "machine", sec: "this-machine" });
   });
 
   it("legacy ?providers opens Text & documents at Documents", () => {
-    expect(resolveSystemTab(undefined, "#/system?providers")).toBe("text");
-    expect(systemSectionOf("#/system?providers")).toBe("docs");
-    expect(resolveSystemTab(undefined, "#/system?providers&tab=storage")).toBe("storage");
+    expect(parseSystemUrl("#/system?providers")).toEqual({ tab: "text", sec: "documents" });
+    expect(parseSystemUrl("#/system?providers&tab=storage")).toEqual({ tab: "storage", sec: "retention" });
   });
 
   it("bare #/system (the nav link) always opens the first tab — a stale system.tab is ignored", () => {
     localStorage.setItem("system.tab", "storage");
-    expect(resolveSystemTab(undefined, "#/system")).toBe("machine");
+    expect(parseSystemUrl("#/system")).toEqual({ tab: "machine", sec: "this-machine" });
   });
 
   it("an unknown explicit id falls back to the first tab", () => {
-    expect(resolveSystemTab(undefined, "#/system?tab=bogus")).toBe("machine");
+    expect(parseSystemUrl("#/system?tab=bogus")).toEqual({ tab: "machine", sec: "this-machine" });
   });
 });
 
@@ -111,28 +115,39 @@ describe("System page sections (#56m option A, five tabs)", () => {
     expect(screen.getAllByRole("tab").filter((t) => t.getAttribute("tabindex") === "0")).toHaveLength(1);
     expect(panel()).toHaveAttribute("id", "stpanel-machine");
     expect(panel()).toHaveAccessibleName("Machines & models");
-    // Machines & models = This machine + Workers & models, each under its heading
+    // #71 d: Machines & models = tiles This machine + Workers & models groups; every card stays mounted
     const m = document.getElementById("stpanel-machine")!;
-    expect([...m.querySelectorAll(".syssec")].map((h) => h.textContent)).toEqual(["This machine", "Workers & models"]);
+    expect(m.querySelectorAll(".syssec")).toHaveLength(0);
+    expect([...m.querySelectorAll(".sysd-g")].map((h) => h.textContent)).toEqual(["This machine", "Workers & models"]);
+    expect([...m.querySelectorAll(".sysd-t .sysd-tn")].map((t) => t.textContent)).toEqual(["This machine", "Workers", "Models", "Voices"]);
     expect(m).toContainElement(document.querySelector(".hmcard"));
-    expect(m).toContainElement(document.querySelector("#h-cont")!.closest("section"));
-    expect(m).toContainElement(document.querySelector("#workers"));
-    expect(document.querySelector("#stpanel-machine #h-worker")).not.toBeNull();
-    expect(document.getElementById("sec-workers")).not.toBeNull();
-    // Text & documents = Wording + Documents
+    // #71-4: no Containers card (one App line in This machine); #71-5: no Worker card
+    expect(document.querySelector("#h-cont")).toBeNull();
+    expect(document.querySelector(".hmcard .hmapp")).toHaveTextContent(/^App/);
+    expect(document.querySelector("#workers")!.closest(".sysd-sec")).toHaveAttribute("id", "sysd-workers");
+    expect(document.querySelector("#h-worker")).toBeNull();
+    expect(document.querySelector("#models")!.closest(".sysd-sec")).toHaveAttribute("id", "sysd-models");
+    expect(document.querySelector("#voices")!.closest(".sysd-sec")).toHaveAttribute("id", "sysd-voices");
+    expect(document.getElementById("sysd-workers")).toHaveAttribute("hidden");
+    expect(document.getElementById("sysd-this-machine")).not.toHaveAttribute("hidden");
+    // Text & documents = Wording (Text model) + Documents (Documents, Prompts)
     const t = document.getElementById("stpanel-text")!;
-    expect([...t.querySelectorAll(".syssec")].map((h) => h.textContent)).toEqual(["Wording", "Documents"]);
-    expect(t).toContainElement(document.querySelector("#providers"));
-    expect(t).toContainElement(document.querySelector("#prompts"));
-    expect(document.querySelector("#stpanel-text #h-tmodel")).not.toBeNull();
-    expect(document.querySelector("#stpanel-text #h-clean")).not.toBeNull();
-    expect(document.querySelector("#stpanel-storage #h-set")).not.toBeNull();
-    expect(document.querySelector("#stpanel-storage .access")).not.toBeNull();
+    expect([...t.querySelectorAll(".sysd-g")].map((h) => h.textContent)).toEqual(["Wording", "Documents"]);
+    expect(document.querySelector("#providers")!.closest(".sysd-sec")).toHaveAttribute("id", "sysd-documents");
+    expect(document.querySelector("#prompts")!.closest(".sysd-sec")).toHaveAttribute("id", "sysd-prompts");
+    expect(document.querySelector("#stpanel-text #sysd-text-model #h-tmodel")).not.toBeNull();
+    // #71-9: the Clean up card is the Text model's footer line now
+    expect(document.querySelector("#h-clean")).toBeNull();
+    // #71-8: Storage & access = Retention · Transcription defaults · Access password · API keys, one card each
+    expect(document.querySelector("#stpanel-storage #sysd-retention #h-set")).not.toBeNull();
+    expect(document.querySelector("#stpanel-storage #sysd-transcription #h-trans")).not.toBeNull();
+    expect(document.querySelector("#stpanel-storage #sysd-access .access #h-access")).not.toBeNull();
     expect(document.querySelector("#stpanel-dictionary #h-voc")).not.toBeNull();
     expect(document.querySelector("#stpanel-text #h-voc")).toBeNull();
-    // single-section tabs have no heading
-    expect(document.querySelector("#stpanel-dictionary .syssec")).toBeNull();
-    expect(document.querySelector("#stpanel-connections .syssec")).toBeNull();
+    // single-group tabs have no group label
+    expect(document.querySelector("#stpanel-dictionary .sysd-g")).toBeNull();
+    expect(document.querySelector("#stpanel-connections .sysd-g")).toBeNull();
+    expect(document.querySelector("#stpanel-storage .sysd-g")).toBeNull();
     expect(screen.getAllByRole("tab").map((x) => x.getAttribute("aria-controls"))).toEqual([
       "stpanel-machine",
       "stpanel-dictionary",
@@ -171,27 +186,26 @@ describe("System page sections (#56m option A, five tabs)", () => {
     go("#/system?providers");
     render(<SystemPage />);
     expect(panel()).toHaveAttribute("id", "stpanel-text");
-    expect(window.location.hash).toBe("#/system?tab=text");
+    expect(window.location.hash).toBe("#/system?tab=text&sec=documents");
+    expect(document.getElementById("sysd-documents")).not.toHaveAttribute("hidden");
   });
 
-  it("?tab=workers (Download … first, Compare) opens Machines & models and lands on its Workers heading", async () => {
-    const into = vi.fn();
-    Element.prototype.scrollIntoView = into;
+  it("?tab=workers opens Machines & models on its Workers section (no scroll jump any more)", () => {
     go(hrefFor.systemTab("workers"));
     render(<SystemPage />);
     expect(panel()).toHaveAttribute("id", "stpanel-machine");
-    expect(window.location.hash).toBe("#/system");
-    await waitFor(() => expect(into.mock.contexts).toContain(document.getElementById("sec-workers")));
+    expect(window.location.hash).toBe("#/system?tab=machine&sec=workers");
+    expect(screen.getByRole("button", { name: /^Workers/ })).toHaveAttribute("aria-current", "true");
+    expect(document.getElementById("sysd-workers")).not.toHaveAttribute("hidden");
   });
 
-  it("?tab=docs lands on the Documents heading inside Text & documents", async () => {
-    const into = vi.fn();
-    Element.prototype.scrollIntoView = into;
+  it("?tab=docs opens the Documents section inside Text & documents", () => {
     go("#/system?tab=docs");
     render(<SystemPage />);
     expect(panel()).toHaveAttribute("id", "stpanel-text");
-    expect(window.location.hash).toBe("#/system?tab=text");
-    await waitFor(() => expect(into.mock.contexts).toContain(document.getElementById("sec-docs")));
+    expect(window.location.hash).toBe("#/system?tab=text&sec=documents");
+    expect(document.getElementById("sysd-documents")).not.toHaveAttribute("hidden");
+    expect(document.getElementById("sysd-text-model")).toHaveAttribute("hidden");
   });
 
   it("opens Dictionary and Connections from their deep links", () => {
@@ -230,12 +244,12 @@ describe("System page sections (#56m option A, five tabs)", () => {
       window.location.hash = "#/system?providers";
     });
     await waitFor(() => expect(panel()).toHaveAttribute("id", "stpanel-text"));
-    expect(window.location.hash).toBe("#/system?tab=text");
+    expect(window.location.hash).toBe("#/system?tab=text&sec=documents");
     await act(async () => {
       window.location.hash = "#/system?tab=workers";
     });
     await waitFor(() => expect(panel()).toHaveAttribute("id", "stpanel-machine"));
-    expect(window.location.hash).toBe("#/system");
+    expect(window.location.hash).toBe("#/system?tab=machine&sec=workers");
   });
 
   it("the sidebar's bare #/system link, followed from another tab, goes back to the first tab", async () => {
@@ -279,6 +293,24 @@ describe("System page sections (#56m option A, five tabs)", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Text & documents" }));
     expect(screen.queryByRole("tabpanel", { name: "Storage & access" })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "Storage & access" }));
+    expect(screen.getByLabelText("Audio")).toBe(audio);
+    expect(screen.getByLabelText("Audio")).toHaveValue(9);
+  });
+
+  it("#71: keeps the half-edited retention form across a tile switch inside Storage & access", () => {
+    act(() =>
+      setStateForTests({
+        settings: { audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "auto" as const },
+      }),
+    );
+    go("#/system?tab=storage");
+    render(<SystemPage />);
+    const audio = screen.getByLabelText("Audio");
+    fireEvent.change(audio, { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: /^API keys/ }));
+    expect(document.getElementById("sysd-retention")).toHaveAttribute("hidden");
+    expect(window.location.hash).toBe("#/system?tab=storage&sec=api-keys");
+    fireEvent.click(screen.getByRole("button", { name: /^Retention/ }));
     expect(screen.getByLabelText("Audio")).toBe(audio);
     expect(screen.getByLabelText("Audio")).toHaveValue(9);
   });
@@ -331,34 +363,5 @@ describe("System page sections (#56m option A, five tabs)", () => {
     const list = document.getElementById("workers") as HTMLElement;
     expect(within(list).getByText("RTX 4070")).toBeInTheDocument();
     expect(within(list).queryByText("This Mac")).toBeNull();
-  });
-});
-
-describe("QA-2: the ?tab=workers jump follows late layout, until the owner scrolls", () => {
-  it("repeats on panel resize and stops at the first wheel", async () => {
-    const into = vi.fn();
-    Element.prototype.scrollIntoView = into;
-    let fire: (() => void) | null = null;
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(cb: () => void) {
-          fire = cb;
-        }
-        observe() {}
-        disconnect() {
-          fire = null;
-        }
-      },
-    );
-    go("#/system?tab=workers");
-    render(<SystemPage />);
-    await waitFor(() => expect(into).toHaveBeenCalled());
-    const n = into.mock.calls.length;
-    act(() => fire?.());
-    expect(into.mock.calls.length).toBe(n + 1);
-    window.dispatchEvent(new WheelEvent("wheel"));
-    act(() => fire?.());
-    expect(into.mock.calls.length).toBe(n + 1);
   });
 });

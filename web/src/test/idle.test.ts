@@ -4,7 +4,7 @@ import { ApiError } from "../api/client";
 import type { IdleKindState, WorkerIdle } from "../api/types";
 import {
   aboutTime, decodeIdle, encodeIdle, idleChoices, idleErrorText, idleLabel, idleMem, idlePlace, idleReadText, idleStatus,
-  IDLE_OPTIONS, IDLE_UNREADABLE, idleUnusable, errorKind, kindSub, memSize, NEVER_LABEL, pointerSummary, reasonText, roomHint, secondsLeft,
+  IDLE_OPTIONS, IDLE_UNREADABLE, idleUnusable, errorKind, kindSub, memSize, NEVER_LABEL, reasonText, roomHint, secondsLeft,
 } from "../lib/idle";
 
 const K = (o: Partial<IdleKindState> = {}): IdleKindState => ({
@@ -121,10 +121,6 @@ describe("unsupported kinds and copy", () => {
     expect(idleMem({ builtin: false, device: "NVIDIA GeForce RTX 4070" })).toBe("GPU memory");
     expect(idleMem({ builtin: false, device: null })).toBe("GPU memory");
   });
-  it("64p pointer: the settable kinds of the default worker", () => {
-    expect(pointerSummary(idleFixture({ worker_name: "This Mac" }, { tts: { supported: false, reason: "not_on_this_worker" } }))).toBe("This Mac: Whisper 5 min, text model 5 min");
-    expect(pointerSummary(idleFixture({}, { tts: K({ minutes: "never" }) }))).toBe("gpu-laptop: Whisper 5 min, text model 5 min, voice model Never");
-  });
 });
 
 describe("errors", () => {
@@ -177,7 +173,6 @@ describe("contract follow-ups (S2 changes)", () => {
     expect(idleUnusable({ ...idleFixture(), kinds: {} as WorkerIdle["kinds"] })).toBe(true);
     expect(idleUnusable(idleFixture())).toBe(false);
     expect(idleUnusable(idleFixture({ mode: "legacy" }))).toBe(false);
-    expect(pointerSummary({ ...idleFixture(), kinds: {} as WorkerIdle["kinds"] })).toBe("");
     expect(idleReadText(E(502, { error: "worker_error" }))).toBe(IDLE_UNREADABLE);
   });
   it("a 422's field picks the row its detail is shown on", () => {

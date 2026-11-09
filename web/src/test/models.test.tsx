@@ -253,7 +253,7 @@ describe("setup missing and model missing", () => {
     expect(screen.getByText("Worker not set up on this Mac")).toBeInTheDocument();
     expect(screen.getByText("make setup-worker")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Copy command/ })).toBeInTheDocument();
-    expect(screen.getByText("not set up")).toBeInTheDocument();
+    expect(screen.getByText("Not set up", { selector: ".schip" })).toBeInTheDocument(); // #71-3 chip words
     expect(screen.getByText("run make setup-worker")).toBeInTheDocument();
   });
   it("Linux: the Mac setup banner stays away", () => {
@@ -501,7 +501,7 @@ describe("52c: Compare models is a tab of the transcript, not a toolbar menu (wa
   it("points at System → Models when Large-v3 isn't installed, and says why with no audio", async () => {
     act(() => setStateForTests({ workers: [cuda()], health: cudaHealth(), settings: settings() }));
     const r = panel(doneJob({ worker_id: "wk_cuda" }));
-    expect(await screen.findByRole("link", { name: "Open System → Models" })).toHaveAttribute("href", "#/system?tab=workers");
+    expect(await screen.findByRole("link", { name: "Open System → Models" })).toHaveAttribute("href", "#/system?tab=models");
     r.unmount();
     act(() => setStateForTests({ health: cudaHealth({ models: cudaModels({ installed: true }) }) }));
     panel(doneJob({ worker_id: "wk_cuda", audio_available: false }));
@@ -631,7 +631,7 @@ describe("26 Oct: Unload and Remove from disk on the model rows", () => {
     render(<ModelsSection />);
     expect(screen.queryByRole("button", { name: /^Unload / })).toBeNull();
     expect(screen.queryByRole("button", { name: /Remove .* from disk/ })).toBeNull();
-    expect(screen.getByText("Managed by LM Studio — remove it there.")).toBeInTheDocument();
+    expect(screen.getByText("Managed by LM Studio · cloud models are set on their worker row.")).toBeInTheDocument(); // #71-5 one footnote line
   });
 });
 

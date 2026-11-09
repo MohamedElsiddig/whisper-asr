@@ -9,32 +9,20 @@ import { useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { loadHealth, loadHost, loadWorkers, useStore } from "../api/store";
 import type { HostAction, HostActionKind, HostActionRef, HostInfo, WorkerInfo } from "../api/types";
-import { fmtGB, relTime } from "../lib/format";
+import { fmtUptime, relTime } from "../lib/format";
+import { hostView, systemLine, workerState, type StateView } from "../lib/health";
+import { machineNoun, type HostPlatform } from "../lib/platform";
+import { API_BASE } from "../lib/constants";
+import { StatusChip } from "./StatusChip";
+import { useTileReport, type TileReport } from "./SystemLayout";
+import { SkeletonRows, SysError } from "./SysStates";
 import { MODELS } from "../lib/models";
 import { tildePath } from "./ExportBar";
 
-export type HostView = "offline" | "detecting" | "busy" | "ready" | "stopped" | "missing" | "apponly" | "linux" | "error";
-
+// #71: the host state and the system line moved to lib/health.ts (the System tiles use them too).
+export { hostView, systemLine, type HostView } from "../lib/health";
 const RUNNING = (s: string | undefined) => s === "queued" || s === "running";
 const ENDED = (s: string | undefined) => s === "done" || s === "failed" || s === "cancelled";
-
-/** Which state the card shows (pure, unit-tested). `act` is the action this tab is polling, if any. */
-export function hostView(h: HostInfo, act: HostActionRef | null): HostView {
-  if (!h.helper.online) return "offline";
-  if (h.platform === "unknown") return "detecting";
-  if ((act && RUNNING(act.status)) || (!act && RUNNING(h.action?.status)) || h.worker.state === "setting_up") return "busy";
-  if (h.platform === "linux") return h.worker.state === "error" ? "error" : "linux";
-  switch (h.worker.state) {
-    case "ready":
-      return "ready";
-    case "stopped":
-      return "stopped";
-    case "error":
-      return "error";
-    default:
-      return h.mode === "app-only" ? "apponly" : "missing";
-  }
-}
 
 /** Step progress: "step 2 of 4" and a percentage (a running step counts half). */
 export function stepProgress(a: Pick<HostAction, "steps" | "status"> | null): { n: number; total: number; pct: number } {
@@ -47,9 +35,8 @@ export function stepProgress(a: Pick<HostAction, "steps" | "status"> | null): { 
   return { n: first < 0 ? total : first + 1, total, pct: Math.max(4, Math.round(((done + (running ? 0.5 : 0)) / total) * 100)) };
 }
 
-const machineNoun = (h: HostInfo) => (h.platform === "darwin" ? "this Mac" : "this machine");
 function actionTitle(a: HostActionKind, h: HostInfo): string {
-  const m = machineNoun(h);
+  const m = machineNoun(h.platform);
   return {
     setup: `Setting up ${m} as a worker`,
     start: "Starting the worker",
@@ -60,14 +47,6 @@ function actionTitle(a: HostActionKind, h: HostInfo): string {
   }[a];
 }
 const ACTION_NAME: Record<HostActionKind, string> = { detect: "Detection", setup: "Setup", start: "Start", stop: "Stop", uninstall: "Remove", start_gpu: "GPU worker start" };
-
-function systemLine(h: HostInfo): string {
-  const mem = h.memory_bytes ? `${fmtGB(h.memory_bytes, 0)} GB${h.platform === "linux" ? " RAM" : ""}` : null;
-  if (h.platform === "unknown" && !h.os) return "not detected yet";
-  const os = h.os || (h.platform === "darwin" ? "macOS" : "Linux");
-  const hw = h.platform === "linux" ? h.gpu?.name ?? h.chip : h.chip;
-  return [os, hw, mem].filter(Boolean).join(" · ");
-}
 
 const Ok = () => <span className="okc">✓</span>;
 
@@ -104,8 +83,86 @@ function Chips({ h, worker }: { h: HostInfo; worker: React.ReactNode }) {
   );
 }
 
+const Noun = (p: HostPlatform) => { const n = machineNoun(p); return n[0].toUpperCase() + n.slice(1); };
+
+/** The app's own port, from the API address the console talks to. */
+function appPort(): string {
+  try {
+    return new URL(API_BASE).port || "80";
+  } catch {
+    return "9000";
+  }
+}
+
+/**
+ * #71-4 (approved 9 Nov): the one-row Containers card folded into one App line at the foot of This machine:
+ * "App · 0.1.0 · ● Running · up 1 h 35 m · web UI + API on :9000 · history in the whisper-data volume".
+ * Today's Mac/Linux sentence about where the worker runs is the line's tooltip.
+ */
+function AppLine({ platform }: { platform: HostPlatform }) {
+  const h = useStore((s) => s.health);
+  const err = useStore((s) => s.healthError);
+  const hint = platform === "linux"
+    ? "The worker runs in its own container (worker/cuda) and uses the NVIDIA GPU. Job history is SQLite in the whisper-data volume."
+    : "The worker runs outside Docker so it can use the Metal GPU. Job history is SQLite in the whisper-data volume.";
+  return (
+    <div className="sysfoot hmapp">
+      <b>App</b>
+      <span className="mono">{h?.app.version ?? "—"}</span>
+      {h ? <StatusChip tone="ok" word="Running" /> : err ? <StatusChip tone="bad" word="Unreachable" /> : <StatusChip tone="off" word="Checking…" />}
+      <span>{h ? `up ${fmtUptime(h.app.uptime_sec)} · ` : ""}web UI + API on :{appPort()}</span>
+      <span title={hint}>· history in the <code>whisper-data</code> volume</span>
+    </div>
+  );
+}
+
 function workerOf(h: HostInfo, workers: WorkerInfo[] | null): WorkerInfo | null {
   return (h.worker.worker_id && workers?.find((w) => w.id === h.worker.worker_id)) || null;
+}
+
+/** The host-only words (no health yet): the same vocabulary as `workerState` (rulings 12). */
+function hostOnlyState(h: HostInfo, view: ReturnType<typeof hostView>, workers: WorkerInfo[] | null): StateView {
+  const def = workers?.find((x) => x.is_default) ?? null;
+  switch (view) {
+    case "ready":
+      return { tone: "ok", word: "Ready" };
+    case "linux":
+      return def && def.kind === "openai_compatible" && def.status === "ready" ? { tone: "ok", word: "Ready" } : h.worker.state === "not_set_up" ? { tone: "warn", word: "Not set up" } : { tone: "bad", word: "Offline" };
+    case "missing":
+      return { tone: "warn", word: "Not set up" };
+    case "apponly":
+      return { tone: "off", word: "Off", sub: `App-only mode · ${machineNoun(h.platform)} isn't transcribing` };
+    case "offline":
+      return { tone: "bad", word: "Offline", sub: "Host helper offline" };
+    case "detecting":
+      return { tone: "off", word: "Checking…" };
+    default:
+      return { tone: "bad", word: "Offline" };
+  }
+}
+
+/** This machine's one word: a running action first, then the worker truth (`workerState`), else the host's own view. */
+function machineState(host: HostInfo, live: HostActionRef | null, health: Parameters<typeof workerState>[0], workers: WorkerInfo[] | null, jobs: Parameters<typeof workerState>[3], settings: Parameters<typeof workerState>[4]): StateView {
+  const view = hostView(host, live);
+  if (view === "busy") {
+    const cur = live ?? (host.action && RUNNING(host.action.status) ? host.action : null);
+    const k = cur?.action ?? "setup";
+    return { tone: "busy", word: k === "uninstall" ? "Removing…" : k === "stop" ? "Stopping…" : k === "setup" ? "Setting up…" : "Starting…" };
+  }
+  if (view === "detecting") return { tone: "off", word: "Checking…" };
+  // Ruling 12: the host's own out-of-vocabulary states keep their meaning even when the worker answers.
+  if (view === "offline" || view === "apponly" || view === "missing" || view === "stopped" || view === "error") {
+    const hv = hostOnlyState(host, view, workers);
+    // A Mac whose worker still answers while the helper is offline keeps the worker's truth.
+    if (view === "offline" && health) {
+      const ws = workerState(health, host, workers, jobs, settings);
+      if (!ws.loading) return ws;
+    }
+    return hv;
+  }
+  if (!health) return hostOnlyState(host, view, workers);
+  const ws = workerState(health, host, workers, jobs, settings);
+  return ws.loading ? hostOnlyState(host, view, workers) : ws;
 }
 
 export function ThisMachineCard() {
@@ -113,6 +170,9 @@ export function ThisMachineCard() {
   const status = useStore((s) => s.hostStatus);
   const hostError = useStore((s) => s.hostError);
   const workers = useStore((s) => s.workers);
+  const health = useStore((s) => s.health);
+  const jobs = useStore((s) => s.jobs);
+  const settings = useStore((s) => s.settings);
   const [act, setAct] = useState<HostAction | null>(null);
   const [actId, setActId] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -166,6 +226,16 @@ export function ThisMachineCard() {
     };
   }, [actId]);
 
+  // #71-3: the Worker line's chip — the same `workerState` the Workers tile and the default row use. Before the
+  // first health read it follows the host helper alone, so the card never waits on two sources.
+  const live0 = act && !ENDED(act.status) ? act : null;
+  const chip: StateView | null = host ? machineState(host, live0, health, workers, jobs, settings) : null;
+  const report: TileReport =
+    status === "absent" ? "hidden"
+      : !host ? (status === "error" ? { tone: "bad", word: "Couldn't load" } : { loading: true })
+        : { tone: chip!.tone, word: chip!.word, value: systemLine(host) };
+  useTileReport("this-machine", report);
+
   if (status === "absent") return null; // older backend without the host helper API
 
   const run = async (action: HostActionKind, reuseEnv?: boolean) => {
@@ -208,16 +278,13 @@ export function ThisMachineCard() {
     return (
       <section className="card hmcard" aria-labelledby="h-hm" style={{ gridColumn: "1 / -1" }}>
         {head}
-        <div className="hmb">
-          {status === "error" ? (
-            <div className="hma">
-              <span className="muted" role="alert">Couldn't read this machine: {hostError}</span>
-              <button type="button" className="btn sm" onClick={() => void loadHost()}>Try again</button>
-            </div>
-          ) : (
-            <span className="muted" aria-busy="true">Checking this machine…</span>
-          )}
-        </div>
+        {/* #71-11: the one error strip / skeleton pattern. */}
+        {status === "error" ? (
+          <SysError onRetry={() => void loadHost()}>Couldn't read this machine: {hostError}</SysError>
+        ) : (
+          <SkeletonRows rows={3} label="Checking this machine…" />
+        )}
+        <AppLine platform="unknown" />
       </section>
     );
 
@@ -227,40 +294,23 @@ export function ThisMachineCard() {
   const view = hostView(host, live);
   const curKind: HostActionKind = cur?.action ?? "setup";
   const w = workerOf(host, workers);
-  const name = w?.name ?? (host.platform === "darwin" ? "This Mac" : "GPU worker");
+  const name = w?.name ?? (host.platform === "linux" ? "GPU worker" : Noun(host.platform));
   const isDefault = !!w?.is_default;
   const def = workers?.find((x) => x.is_default) ?? null;
   const mac = host.platform === "darwin";
-  const m = machineNoun(host);
+  const m = machineNoun(host.platform);
 
-  const wstate = (() => {
-    switch (view) {
-      case "busy":
-        return <span className="wsdot busy"><span className="dot" />{curKind === "uninstall" ? "Removing…" : curKind === "stop" ? "Stopping…" : curKind === "setup" ? "Setting up…" : "Starting…"}</span>;
-      case "ready":
-        return <span className="wsdot ok"><span className="dot" />{name} · ready{isDefault ? " · default" : ""}</span>;
-      case "linux":
-        // This machine's GPU is reached through the CUDA container, not the native MLX worker.
-        {
-          const gpu = def && def.kind === "openai_compatible" ? def : null;
-          return gpu?.status === "ready"
-            ? <span className="wsdot ok"><span className="dot" />{gpu.name} · ready{gpu.is_default ? " · default" : ""}</span>
-            : <span className="wsdot off"><span className="dot" />GPU worker not running</span>;
-        }
-      case "stopped":
-        return <span className="wsdot off"><span className="dot" />Stopped</span>;
-      case "error":
-        return <span className="wsdot bad"><span className="dot" />Error</span>;
-      case "apponly":
-        return <span className="wsdot off"><span className="dot" />App-only mode · {machineNoun(host)} isn't transcribing</span>;
-      case "missing":
-        return <span className="wsdot warn"><span className="dot" />Worker not set up</span>;
-      default: {
-        const st = host.worker.state;
-        return <span className="wsdot off"><span className="dot" />{st === "ready" ? `${name} · ready` : st === "not_set_up" ? "not set up" : st === "stopped" ? "stopped" : st === "error" ? "error" : "unknown"}</span>;
-      }
-    }
-  })();
+  const ready = chip!.tone === "ok";
+  const gpu = view === "linux" && def && def.kind === "openai_compatible" ? def : null;
+  const rest = ready
+    ? `${gpu ? gpu.name : name}${(gpu ? gpu.is_default : isDefault) ? " · default" : ""}`
+    : chip!.sub ?? (view === "linux" && !gpu ? "GPU worker not running" : null);
+  const wstate = (
+    <span className="hmws">
+      <StatusChip tone={chip!.tone} word={chip!.word} />
+      {rest && <span className="schip-sub">· {rest}</span>}
+    </span>
+  );
 
   const remove = mac && (view === "ready" || view === "stopped" || view === "error") && (
     <div className="rmw">
@@ -415,6 +465,7 @@ export function ThisMachineCard() {
           {err && <p className="err hmerrline" role="alert">{err}</p>}
         </div>
       </div>
+      <AppLine platform={host.platform} />
     </section>
   );
 }

@@ -9,6 +9,7 @@ import { CHANGE_DEBOUNCE_MS } from "../api/changes";
 import { setStateForTests } from "../api/store";
 import type { ApiKey, ApiKeysState, ProxyState } from "../api/types";
 import { ApiKeysCard, NO_PASSWORD_LINE, requireHint } from "../components/ApiKeys";
+import { SectionLayout, TileReportProvider } from "../components/SystemLayout";
 import { LmProxyCard } from "../components/LmProxy";
 import { ApiDocsPage } from "../pages/ApiDocs";
 import * as clip from "../lib/clipboard";
@@ -165,10 +166,60 @@ describe("API keys card", () => {
     expect(screen.queryByText(NO_PASSWORD_LINE)).toBeNull();
   });
 
-  it("empty list says what keys are for", async () => {
+  it("empty list: the one empty pattern says what keys are for, with Create key (#71-11, copy unchanged)", async () => {
     mockApi({ "GET /api/keys": () => json(listing({ keys: [] })) });
     render(<ApiKeysCard />);
-    expect(await screen.findByText(/No keys yet. Create one for each app/)).toBeInTheDocument();
+    const empty = (await screen.findByRole("heading", { name: "No keys yet" })).closest(".sempty") as HTMLElement;
+    expect(empty).not.toBeNull();
+    expect(within(empty).getByText("Create one for each app that calls this machine (Home Assistant, a script, an MCP client).")).toBeInTheDocument();
+    fireEvent.click(within(empty).getByRole("button", { name: "Create key" }));
+    expect(screen.getByRole("form", { name: "New key" })).toBeInTheDocument();
+    // the form replaces the empty state
+    expect(screen.queryByRole("heading", { name: "No keys yet" })).toBeNull();
+  });
+
+  it("loading is a fixed-height skeleton; a failed load is the red strip with Try again", async () => {
+    let fail = true;
+    mockApi({ "GET /api/keys": () => (fail ? json({ detail: "boom" }, 500) : json(listing())) });
+    render(<ApiKeysCard />);
+    expect(screen.getByText("Loading API keys…").closest(".sysskel")).toHaveAttribute("aria-busy", "true");
+    const strip = await screen.findByRole("alert");
+    expect(strip).toHaveClass("serr");
+    expect(strip).toHaveTextContent("The app hit an error. Try again in a moment.");
+    fail = false;
+    fireEvent.click(within(strip).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("listitem", { name: "Hermes" })).toBeInTheDocument();
+  });
+
+  it("the two Require switches sit in one row", async () => {
+    mockApi({ "GET /api/keys": () => json(listing()) });
+    render(<ApiKeysCard />);
+    await screen.findByRole("listitem", { name: "Hermes" });
+    const row = document.querySelector("#api-keys .ak-req")!;
+    expect(within(row as HTMLElement).getAllByRole("switch")).toHaveLength(2);
+  });
+
+  it("tile: N active / No keys, /v1 key required or not; Couldn't load on error", async () => {
+    const T = ({ children }: { children: React.ReactNode }) => (
+      <TileReportProvider>
+        <SectionLayout tab="storage" value="api-keys" onSelect={() => {}} sections={[{ id: "api-keys", content: children }]} />
+      </TileReportProvider>
+    );
+    const tile = () => document.querySelector(".sysd-t") as HTMLElement;
+    let body: () => Response = () => json(listing({ require: { v1: { on: true, source: "setting" }, mcp: { on: false, source: "default" } } }));
+    mockApi({ "GET /api/keys": () => body() });
+    const { unmount } = render(<T><ApiKeysCard /></T>);
+    await waitFor(() => expect(tile()).toHaveTextContent("4 active"));
+    expect(tile()).toHaveTextContent("/v1 key required");
+    unmount();
+    body = () => json(listing({ keys: [] }));
+    const r2 = render(<T><ApiKeysCard /></T>);
+    await waitFor(() => expect(within(tile()).getByText("No keys")).toHaveClass("schip", "off"));
+    expect(tile()).toHaveTextContent("/v1 key not required");
+    r2.unmount();
+    body = () => json({ detail: "boom" }, 500);
+    render(<T><ApiKeysCard /></T>);
+    await waitFor(() => expect(within(tile()).getByText("Couldn't load")).toHaveClass("schip", "bad"));
   });
 
   it("a body that isn't the keys list (an older app) says so instead of crashing", async () => {
@@ -474,7 +525,7 @@ describe("LM Studio proxy card → API keys link", () => {
     mockApi({ "GET /api/lm-proxy": () => json(st) });
     render(<LmProxyCard />);
     const link = await screen.findByRole("link", { name: "Manage proxy keys in System → Storage & access → API keys" });
-    expect(link).toHaveAttribute("href", "#/system?tab=storage");
+    expect(link).toHaveAttribute("href", "#/system?tab=storage&sec=api-keys"); // #71: straight to the API keys section
     expect(screen.getByRole("button", { name: "Rotate key" })).toBeInTheDocument();
   });
 });

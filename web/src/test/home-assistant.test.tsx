@@ -10,7 +10,7 @@ import type { VoiceModelRow, WyListener, WyNetwork, WyOverview, WyRecentStt } fr
 import { HomeAssistantCard } from "../components/HomeAssistant";
 import { CHANGE_DEBOUNCE_MS } from "../api/changes";
 import { emitChange } from "./changeFeed";
-import { VoiceModelsGroup } from "../components/VoiceModels";
+import { VoicesCard } from "../components/VoiceModels";
 import {
   headerPill,
   isIpOrCidr,
@@ -396,7 +396,7 @@ describe("Home Assistant card — listeners", () => {
 
   it("loads under StrictMode (the dev double mount must not drop the answers)", async () => {
     mockApi({ "GET /api/wyoming": () => json(overview({ listeners: [listener()] })), "GET /api/tts/models": () => json({ models: [PARADEE], sample: { en: "", ar: "" } }) });
-    render(<StrictMode><HomeAssistantCard /><VoiceModelsGroup /></StrictMode>);
+    render(<StrictMode><HomeAssistantCard /><VoicesCard /></StrictMode>);
     expect(await screen.findByText("1 listening")).toBeInTheDocument();
     expect(await screen.findByText("Voices · text-to-speech")).toBeInTheDocument();
   });
@@ -494,7 +494,7 @@ describe("60b Voices group", () => {
       "GET /api/tts/models": () => json({ models: [used, SUPERTONIC], sample: { en: "", ar: "" } }),
       "DELETE /api/tts/models/paradee-8m-v1.2": () => json({ removed: true, stopped: [{ id: "t1", name: "Speak EN" }] }),
     });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     expect(await screen.findByText("Voices · text-to-speech")).toBeInTheDocument();
     expect(screen.getByText("8.46 MB")).toBeInTheDocument();
     expect(screen.getByText("used by Speak EN")).toBeInTheDocument();
@@ -512,7 +512,7 @@ describe("60b Voices group", () => {
       "GET /api/tts/models": () => json({ models: [{ ...PARADEE, state: "absent" }, { ...PARADEE, id: "x", label: "Other", state: "failed", reason: "Download failed — the file didn't match its checksum." }], sample: { en: "", ar: "" } }),
       "POST /api/tts/models/paradee-8m-v1.2/download": () => json({ ...PARADEE, state: "downloading" }, 202),
     });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Download · 8.46 MB" }));
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/download"))).toBe(true));
     expect(screen.getByText(/didn't match its checksum/)).toBeInTheDocument();
@@ -743,7 +743,7 @@ describe("MU56 delta review (W-a, W-b, W-d, W1, W3)", () => {
 
   it("W-d: Escape closes the voice remove confirm and focus returns to Remove", async () => {
     mockApi({ "GET /api/tts/models": () => json({ models: [PARADEE], sample: { en: "", ar: "" } }) });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     const rm = await screen.findByRole("button", { name: "Remove Paradee from disk" });
     fireEvent.click(rm);
     const outer = vi.fn();
@@ -1172,7 +1172,7 @@ describe("#69 live updates: the Voices group", () => {
   it("a voices change re-reads the list: a voice downloaded elsewhere turns installed", async () => {
     let row: VoiceModelRow = { ...PARADEE, state: "absent" };
     mockApi({ "GET /api/tts/models": () => json({ models: [row], sample: { en: "", ar: "" } }) });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     expect(await screen.findByRole("button", { name: "Download · 8.46 MB" })).toBeInTheDocument();
     row = { ...PARADEE };
     emitChange("voices");

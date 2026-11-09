@@ -18,6 +18,8 @@ import { keyErrorText, legacyChip, maskedPrefix, nameError, normaliseKeys, NOT_A
 import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
 import { ChangedElsewhere } from "./ChangedElsewhere";
 import { CopyButton } from "./ExportBar";
+import { SkeletonRows, SysEmpty, SysError } from "./SysStates";
+import { useTileReport } from "./SystemLayout";
 
 type Confirm = { kind: "rotate" | "revoke" | "purge"; id: string };
 type Shown = { name: string; key: string; rotated: boolean };
@@ -171,6 +173,20 @@ export function ApiKeysCard() {
   const active = keys.filter((k) => !k.revoked_at);
   const full = !!st && st.keys.length >= st.limits.max_keys;
   const opens = (scope: ApiKeyScope) => active.some((k) => k.scopes.includes(scope));
+  // #71-8/71-11: the tile — how many keys work, and whether /v1 asks for one.
+  useTileReport(
+    "api-keys",
+    !st
+      ? loadErr
+        ? { tone: "bad", word: "Couldn't load" }
+        : { loading: true }
+      : { tone: "off", word: active.length ? `${active.length} active` : "No keys", value: `/v1 key ${st.require.v1.on ? "required" : "not required"}` },
+  );
+  const openCreate = () => {
+    setCreating(true);
+    setShown(null);
+    later(() => document.getElementById(`${uid}-name`)?.focus());
+  };
 
   return (
     <section className="card ak" id="api-keys" aria-labelledby={`${uid}-h`}>
@@ -186,26 +202,15 @@ export function ApiKeysCard() {
             aria-controls={creating ? `${uid}-form` : undefined}
             disabled={!st || full || creating}
             title={full ? "Delete revoked keys to make room" : undefined}
-            onClick={() => {
-              setCreating(true);
-              setShown(null);
-              later(() => document.getElementById(`${uid}-name`)?.focus());
-            }}
+            onClick={openCreate}
           >
             Create key
           </button>
         </span>
       </div>
 
-      {!st && !loadErr && (
-        <div className="hint" aria-busy="true">Loading API keys…</div>
-      )}
-      {loadErr && (
-        <div className="ak-err" role="alert">
-          <span>{st ? `Couldn't refresh the keys: ${loadErr}` : loadErr}</span>
-          <button type="button" className="btn sm" onClick={() => void load()}>Try again</button>
-        </div>
-      )}
+      {!st && !loadErr && <SkeletonRows rows={3} label="Loading API keys…" />}
+      {loadErr && <SysError onRetry={() => void load()}>{st ? `Couldn't refresh the keys: ${loadErr}` : loadErr}</SysError>}
 
       {st && (
         <>
@@ -261,7 +266,11 @@ export function ApiKeysCard() {
           </div>
 
           {keys.length === 0 ? (
-            <p className="hint ak-empty">No keys yet. Create one for each app that calls this machine (Home Assistant, a script, an MCP client).</p>
+            !creating && (
+              <SysEmpty title="No keys yet" action={<button type="button" className="btn sm primary" disabled={full} onClick={openCreate}>Create key</button>}>
+                Create one for each app that calls this machine (Home Assistant, a script, an MCP client).
+              </SysEmpty>
+            )
           ) : (
             <ul className="ak-list" aria-label="API keys">
               {keys.map((k) => (

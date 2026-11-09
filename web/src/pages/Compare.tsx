@@ -222,7 +222,7 @@ export function ComparePanel({ jobId }: { jobId: string }) {
               <>
                 <ComparePick choices={choices} value={b} onChange={setPick} />
                 <p>
-                  {B.label} isn't downloaded yet. <a className="btn sm" href={hrefFor.systemTab("workers")}>Open System → Models</a>
+                  {B.label} isn't downloaded yet. <a className="btn sm" href={hrefFor.systemTab("models")}>Open System → Models</a>
                 </p>
               </>
             ) : (

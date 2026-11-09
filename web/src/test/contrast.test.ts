@@ -72,3 +72,39 @@ describe("change 52e6: the `Others` speaker chip reaches 4.5:1 in light", () => 
     expect(r).toBeGreaterThanOrEqual(4.5);
   });
 });
+
+/**
+ * #71-3: the System status chip (`.schip`). The word is 12 px / 600, so every tone needs 4.5:1 on the card
+ * (`--surface`), on its own header background (`.hd`), and on the open tile (`--primary-soft`).
+ */
+describe("#71: status chip tones are readable in both themes", () => {
+  const TONES = [
+    ["ok", "--green-ink", "--green-soft"],
+    ["warn", "--amber", "--amber-soft"],
+    ["busy", "--amber", "--amber-soft"],
+    ["bad", "--red", "--red-soft"],
+    ["off", "--muted", "--inset"],
+  ] as const;
+  for (const [theme, sel] of [["light", ":root"], ["dark", "[data-theme=dark]"]] as const) {
+    for (const [tone, fg, hd] of TONES) {
+      it(`${theme}: .schip.${tone} ≥ 4.5:1 on the card, its header background and the open tile`, () => {
+        for (const bg of ["--surface", "--primary-soft"]) {
+          const r = ratio(token(sel, fg), token(sel, bg));
+          expect(r, `${theme} ${tone} ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+        }
+        // the header variant: light `off` words use --faint (see the CSS note)
+        const hdFg = tone === "off" && theme === "light" ? "--faint" : fg;
+        expect(ratio(token(sel, hdFg), token(sel, hd)), `${theme} ${tone}.hd ${hdFg} on ${hd}`).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+  }
+  it("uses those tokens (and never History's .st class)", () => {
+    expect(css).toMatch(/\.schip\.ok \{ color: var\(--green-ink\); \}/);
+    expect(css).toMatch(/\.schip\.busy, \.schip\.warn \{ color: var\(--amber\); \}/);
+    expect(css).toMatch(/\.schip\.bad \{ color: var\(--red\); \}/);
+    expect(css).toMatch(/\.schip\.off \{ color: var\(--muted\); \}/);
+    expect(css).toMatch(/\.schip\.hd\.ok \{ background: var\(--green-soft\); \}/);
+    expect(css).toMatch(/\.schip\.hd\.off \{ background: var\(--inset\); \}/);
+    expect(css).toContain(":root:not([data-theme=dark]) .schip.hd.off { color: var(--faint); }");
+  });
+});

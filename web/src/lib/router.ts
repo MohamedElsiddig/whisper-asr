@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { historyHref, parseHistoryFilters, type HistoryFilters } from "./history";
+import { parseSystemQuery, systemUrl, tabOfSection, type SystemSectionId, type SystemTabAlias } from "./systemSections";
 
 /**
  * Change 52a (approved 2026-10-27): four pages. `job` is the transcript hub (`#/job/{id}`), reached from
@@ -24,10 +25,8 @@ export const SYSTEM_TABS = ["machine", "dictionary", "text", "storage", "connect
 export type SystemTab = (typeof SYSTEM_TABS)[number];
 export const isSystemTab = (v: string | null | undefined): v is SystemTab =>
   v != null && (SYSTEM_TABS as readonly string[]).includes(v);
-/** A section inside a merged tab (#56m): its id → the tab it lives in. */
-export const SYSTEM_SECTIONS = { workers: "machine", docs: "text" } as const satisfies Record<string, SystemTab>;
-export type SystemSection = keyof typeof SYSTEM_SECTIONS;
-export const isSystemSection = (v: string | null | undefined): v is SystemSection => v != null && Object.prototype.hasOwnProperty.call(SYSTEM_SECTIONS, v);
+/* #71: the sections inside each tab (and the retired `workers` / `docs` / new `models` aliases) live in
+   lib/systemSections.ts. */
 
 /**
  * Change 52c: the tabs under a finished recording's header. `Speakers` (P4) and `Action items` (P5) join this
@@ -43,8 +42,8 @@ export interface Route {
   jobId: string | null;
   /** System page deep link. Unknown or missing `?tab=` values stay undefined (the page picks a default). */
   tab?: SystemTab;
-  /** #56m: `?tab=workers|docs` — the section heading inside the merged tab to land on. */
-  section?: SystemSection;
+  /** #71: the open section (`?sec=`, or the section an alias such as `?tab=workers` stands for). */
+  sec?: SystemSectionId;
   /** Change 52c: the open transcript's tab (`#/job/{id}?tab=compare`). */
   jobTab?: JobTab;
   /** Change 35d: `#/job/{id}?t=812.4` — the second to open the transcript at; null when absent. */
@@ -93,9 +92,8 @@ export function parseHash(hash: string): Route {
     return { page: "history", jobId: null, t: null, ...parseHistoryFilters(rawQuery) };
   }
   if (path.startsWith("/system")) {
-    const tab = params.get("tab");
-    if (isSystemSection(tab)) return { page: "system", jobId: null, t: null, tab: SYSTEM_SECTIONS[tab], section: tab };
-    return { page: "system", jobId: null, t: null, ...(isSystemTab(tab) ? { tab } : {}) };
+    const q = parseSystemQuery(rawQuery);
+    return { page: "system", jobId: null, t: null, ...(q.tab ? { tab: q.tab } : {}), ...(q.sec ? { sec: q.sec } : {}) };
   }
   if (path.startsWith("/api-docs")) return { page: "api", jobId: null, t: null };
   return { page: "transcribe", jobId: null, t: null };
@@ -119,7 +117,9 @@ export const hrefFor = {
   filtered: (f: Partial<HistoryFilters>) => historyHref(f),
   /** Deep link to one System section. `hrefFor.system` stays bare on purpose: the nav link always opens
    *  This machine (owner request, 29 Oct 2026); only an explicit `?tab=` opens another section. */
-  systemTab: (id: SystemTab | SystemSection) => `#/system?tab=${id}`,
+  systemTab: (id: SystemTab | SystemTabAlias) => `#/system?tab=${id}`,
+  /** #71: one section of a System tab, canonical (`#/system?tab=machine&sec=models`). */
+  systemSection: (sec: SystemSectionId) => systemUrl({ tab: tabOfSection(sec), sec }),
 };
 
 /**

@@ -119,7 +119,7 @@ describe("contract: first key on enable, old app, load errors", () => {
     render(<LmProxyCard />);
     expect(await screen.findByText(/Not available in this app version/)).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "LM Studio proxy on" })).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Retry|Try again)$/ })).toBeNull();
     expect(writes()).toEqual([]);
   });
 
@@ -129,13 +129,13 @@ describe("contract: first key on enable, old app, load errors", () => {
     expect(await screen.findByText(/Not available in this app version/)).toBeInTheDocument();
   });
 
-  it("a 500 → 'Couldn't read the proxy' + Retry, which reads again and recovers", async () => {
+  it("a 500 → 'Couldn't read the proxy' + Try again (#71-11), which reads again and recovers", async () => {
     let fail = true;
     mockApi({ "GET /api/lm-proxy": () => (fail ? json({ error: "boom", detail: "boom" }, 500) : json(state())) });
     render(<LmProxyCard />);
     expect(await screen.findByText("Couldn't read the proxy.")).toBeInTheDocument();
     fail = false;
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Listening · :10320")).toBeInTheDocument();
   });
 

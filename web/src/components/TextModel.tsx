@@ -8,6 +8,8 @@ import { DEFER, useChange } from "../api/changes";
 import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
 import { AddModelDialog } from "./AddModelDialog";
 import { GpuSharing } from "./GpuSharing";
+import { useTileReport } from "./SystemLayout";
+import { SkeletonRows, SysEmpty, SysError } from "./SysStates";
 import { ModelCombo, type ComboData } from "./ModelPicker";
 import { relTime } from "../lib/format";
 import { useHostPlatform } from "../lib/platform";
@@ -685,6 +687,15 @@ export function TextModelCard() {
   const tokenBad = source === "lmstudio" && !!probeNow?.auth;
 
   const pillClass = pill ? (pill.tone === "ok" ? "ok" : pill.tone === "warn" ? "warn" : pill.tone === "bad" ? "bad" : "neutral") : "";
+  // #71-9: the tile says what the header pill says (neutral = off), and which source is selected.
+  useTileReport(
+    "text-model",
+    status === "loading"
+      ? { loading: true }
+      : status === "error" || !state
+        ? { tone: "bad", word: "Couldn't load" }
+        : { tone: !pill || pill.tone === "neutral" ? "off" : pill.tone, word: pill?.text ?? "Not set up", value: sourceInfo(state, source).label },
+  );
 
   const cloudRow = cloudProvider(providers, state?.provider_id);
   const cloudSub = cloudRow
@@ -728,16 +739,10 @@ export function TextModelCard() {
         </span>
       </div>
 
-      {status === "loading" && <div className="hint" aria-busy="true">Loading the text model…</div>}
+      {/* #71-11: the one skeleton / error strip pattern. */}
+      {status === "loading" && <SkeletonRows rows={4} label="Loading the text model…" />}
 
-      {status === "error" && (
-        <div className="fbar" role="alert">
-          <span className="msg err">Couldn&apos;t load the text model.</span>
-          <span className="cbtns">
-            <button type="button" className="btn sm" onClick={() => setReload((n) => n + 1)}>Retry</button>
-          </span>
-        </div>
-      )}
+      {status === "error" && <SysError onRetry={() => setReload((n) => n + 1)}>Couldn&apos;t load the text model.</SysError>}
 
       {status === "ready" && state && (
         <>
@@ -922,11 +927,14 @@ export function TextModelCard() {
                   </div>
                 </div>
               )}
+              {/* #71-11: nothing running — the one empty pattern, with the way out (the Built-in source). */}
               {probes.lmstudio && probes.ollama && !probes.lmstudio.running && !probes.ollama.running && (
-                <Note title="Nothing is running on this machine">
-                  Start LM Studio or Ollama — Whisper ASR looks for both automatically. The built-in model needs
-                  no server of its own: pick Built-in above.
-                </Note>
+                <SysEmpty
+                  title="No text model running"
+                  action={sourceDot(state, probes, "builtin") !== "na" ? <button type="button" className="btn sm" onClick={() => void pickSource("builtin")}>Use built-in</button> : undefined}
+                >
+                  Start LM Studio or Ollama, or use the built-in model.
+                </SysEmpty>
               )}
               {probeErr[source] && (
                 <div className="fbar" role="alert">
@@ -1097,6 +1105,8 @@ export function TextModelCard() {
           {footnote && <div className="hint top">{footnote}</div>}
         </>
       )}
+      {/* #71-9: the old Clean up card, as one line (Clean up runs on a finished transcript, not from here). */}
+      <div className="sysline">Clean up a finished recording from its <b>Clean up</b> tab · the original is kept.</div>
     </section>
   );
 }
@@ -2074,20 +2084,5 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
         />
       )}
     </>
-  );
-}
-
-/** Change 38: where Clean up lives (it runs on a finished transcript, not from here). */
-export function CleanUpCard() {
-  return (
-    <section className="card" aria-labelledby="h-clean">
-      <div className="ch">
-        <h2 id="h-clean">Clean up</h2>
-      </div>
-      <div className="hint">
-        Open a finished recording → <b>Clean up</b> tab. The original is kept — switch
-        <b> Original / Cleaned</b> in the Transcript toolbar to compare, and exports and documents follow the switch.
-      </div>
-    </section>
   );
 }

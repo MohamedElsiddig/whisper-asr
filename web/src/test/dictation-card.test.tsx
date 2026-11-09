@@ -469,14 +469,14 @@ describe("Dictation card (42i)", () => {
     for (const a of alerts) expect(a).toHaveTextContent(CHORD_CLASH);
   });
 
-  it("autostart: the checkbox posts set_autostart", async () => {
+  it("autostart: the switch posts set_autostart (payload unchanged, #71-7)", async () => {
     const { post } = mount({ seq: [info()] });
     await flush();
-    const box = screen.getByRole("checkbox", { name: "Autostart" });
+    const box = screen.getByRole("switch", { name: "Autostart" });
     expect(box).toBeChecked();
     fireEvent.click(box);
     await waitFor(() => expect(post).toHaveBeenCalledWith({ action: "set_autostart", autostart: false }));
-    expect(screen.getByRole("checkbox", { name: "Autostart" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Autostart" })).not.toBeChecked();
   });
 
   it("Turn off posts turn_off", async () => {
@@ -627,7 +627,7 @@ describe("Dictation card (42i)", () => {
     expect(screen.getByRole("button", { name: "Open app" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Turn off" })).toBeDisabled();
     for (const b of screen.getAllByRole("button", { name: "Change" })) expect(b).toBeDisabled();
-    expect(screen.getByRole("checkbox", { name: "Autostart" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "Autostart" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Remove dictation…" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Open Keyboard Settings" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Open app" }));
@@ -847,7 +847,7 @@ describe("Dictation card (42i)", () => {
       seq: [info({ running: false, autostart: false, shortcuts: { dictate: null, translate: null } })],
     });
     await flush();
-    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+    expect(screen.getByText("Off", { selector: "span.schip" })).toBeInTheDocument();
     expect(screen.queryByText("Press Enable dictation to finish the upgrade")).toBeNull();
     const change = screen.getAllByRole("button", { name: "Change" });
     expect(change).toHaveLength(2);
@@ -1100,7 +1100,7 @@ describe("Dictation card (42i)", () => {
 
     await act(async () => { vi.advanceTimersByTime(1500); });
     await flush();
-    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+    expect(screen.getByText("Off", { selector: "span.schip" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Enable dictation" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
     // the footer speaks for the action's state too, not for the stale read
@@ -1111,13 +1111,13 @@ describe("Dictation card (42i)", () => {
     await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
     await flush();
     expect(get.mock.calls.length).toBe(reads + 1);
-    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+    expect(screen.getByText("Off", { selector: "span.schip" })).toBeInTheDocument();
 
     // a read that agrees (still installed, no longer running) settles it
     get.mockResolvedValue(info({ running: false }));
     await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
     await flush();
-    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+    expect(screen.getByText("Off", { selector: "span.schip" })).toBeInTheDocument();
     expect(screen.queryByText("Reload to see the updated state.")).toBeNull();
 
     const settled = get.mock.calls.length;
@@ -1166,13 +1166,13 @@ describe("Dictation card (42i)", () => {
     // done → the card claims Off at once, then asks until the host agrees
     await act(async () => { vi.advanceTimersByTime(DICTATE_POLL_MS); });
     await flush();
-    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+    expect(screen.getByText("Off", { selector: "span.schip" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Enable dictation" })).toBeInTheDocument();
 
     get.mockResolvedValue(info({ running: false, action: terminal }));
     await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
     await flush();
-    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+    expect(screen.getByText("Off", { selector: "span.schip" })).toBeInTheDocument();
     expect(screen.queryByText("Reload to see the updated state.")).toBeNull();
 
     const settled = get.mock.calls.length;
@@ -1237,7 +1237,7 @@ describe("Dictation card (42i)", () => {
 
     // held: not Off, not the Enable primary — and the finished action's own steps stay on screen
     expect(screen.getByText("Installing…")).toBeInTheDocument();
-    expect(screen.queryByText("Off", { selector: "span.pill" })).toBeNull();
+    expect(screen.queryByText("Off", { selector: "span.schip" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Enable dictation" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
     expect(screen.getByText("Start")).toBeInTheDocument();
@@ -1286,7 +1286,7 @@ describe("Dictation card (42i)", () => {
     await act(async () => { d.resolve({ id: "a1" }); });
     await flush();
     expect(screen.getByText("Installing…")).toBeInTheDocument();
-    expect(screen.queryByText("Off", { selector: "span.pill" })).toBeNull();
+    expect(screen.queryByText("Off", { selector: "span.schip" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Enable dictation" })).toBeNull();
 
     get.mockResolvedValue(info({ running: true, action: terminal }));
@@ -1614,7 +1614,7 @@ describe("Dictation card (42i)", () => {
       get.mockResolvedValue(info({ running: false, action: actv({ action: "dictate_turn_off", status: "done", steps: [] }) }));
       await act(async () => { vi.advanceTimersByTime(DICTATE_POLL_MS); });
       await flush();
-      expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+      expect(screen.getByText("Off", { selector: "span.schip" })).toBeInTheDocument();
       expect(screen.queryByText("Turning off…")).toBeNull();
     });
 

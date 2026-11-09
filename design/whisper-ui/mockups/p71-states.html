@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#71 System · shared pieces and states (proposed)</title>
+<!-- #71 changes 3, 7, 10, 11: the status chip, the switch, the phone section picker and the empty / error / loading pattern.
+     Light and dark side by side. Tokens from web/src/styles.css. Sample data marked SAMPLE. Design only. -->
+<style>
+.t-light{--bg:#f6f7f9;--surface:#fff;--inset:#f1f3f6;--border:#e3e6ec;--row:#e3e6ec;--text:#0e1626;--muted:#667085;--faint:#5f6b7e;--primary:#2563eb;--on-primary:#fff;--primary-soft:#eef4ff;--green-ink:#0b7a53;--green-soft:#e7f7f0;--red:#c4320a;--red-soft:#fef3f2;--amber:#b54708;--amber-soft:#fffaeb;--btn-border:#838b9b;--btn-text:#1f2937;--seg-track:#e9ecf1;--shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045)}
+.t-dark{--bg:#0d1117;--surface:#121722;--inset:#171d2a;--border:#232a38;--row:#1b212e;--text:#e8edf6;--muted:#a3adbf;--faint:#8b95a7;--primary:#7aa7ff;--on-primary:#0b1220;--primary-soft:#16233c;--green-ink:#34d399;--green-soft:#10261f;--red:#f87171;--red-soft:#2a1518;--amber:#fbbf24;--amber-soft:#2a2112;--btn-border:#646e83;--btn-text:#e5e9f0;--seg-track:#1b2230;--shadow:none}
+*{box-sizing:border-box}body{margin:0;font:400 13px/1.45 "Inter",system-ui,-apple-system,"Segoe UI",sans-serif;background:#0f172a;color:#fff;font-feature-settings:"tnum" 1}
+h1{font-size:20px;margin:20px 24px 4px}p.lead{margin:0 24px 16px;color:#cbd5e1}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:0 24px 24px}
+.th{background:var(--bg);color:var(--text);border-radius:12px;padding:18px;display:grid;gap:16px;align-content:start}
+.th>h2{margin:0;font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--faint)}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow)}
+.ch{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 13px;border-bottom:1px solid var(--border)}.ch h3{margin:0;font-size:13px}.ch .end{margin-left:auto;display:flex;gap:8px;align-items:center}
+.row{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:12px 13px;border-bottom:1px solid var(--row)}.row:last-child{border-bottom:0}
+.lab{width:120px;color:var(--muted);font-size:12px}
+.st{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;white-space:nowrap}.st:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.st.ok{color:var(--green-ink)}.st.busy,.st.warn{color:var(--amber)}.st.bad{color:var(--red)}.st.off{color:var(--muted)}.st.off:before{background:none;border:1.5px solid currentColor;width:5px;height:5px}
+.st.hd{height:24px;padding:0 10px;border-radius:99px}.st.hd.ok{background:var(--green-soft)}.st.hd.busy,.st.hd.warn{background:var(--amber-soft)}.st.hd.bad{background:var(--red-soft)}.st.hd.off{background:var(--inset)}
+.st.busy:before{animation:p 1.4s ease-in-out infinite}@keyframes p{50%{opacity:.35}}@media (prefers-reduced-motion:reduce){.st.busy:before{animation:none}}
+.sw{display:inline-flex;align-items:center;gap:8px;border:0;background:none;padding:4px 2px;font:600 12.5px inherit;color:var(--text)}
+.sw .tr{position:relative;width:30px;height:18px;border-radius:99px;background:var(--seg-track);border:1px solid var(--btn-border)}.sw .tr i{position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--surface);box-shadow:0 1px 2px rgba(16,24,40,.3)}
+.sw[aria-checked=true] .tr{background:var(--primary);border-color:var(--primary)}.sw[aria-checked=true] .tr i{left:14px;background:var(--on-primary)}.sw .w{color:var(--muted);font-weight:500}
+.sw:disabled{color:var(--faint)}.sw:disabled .tr{opacity:.6}
+.sw.focus{outline:2px solid var(--primary);outline-offset:2px;border-radius:6px}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--btn-border);background:var(--surface);font-size:12px;font-weight:600;color:var(--btn-text)}.btn.primary{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.sempty{display:grid;justify-items:center;text-align:center;gap:6px;padding:22px 13px}.ic{width:32px;height:32px;border-radius:50%;background:var(--inset);border:1px solid var(--border);display:grid;place-items:center;color:var(--muted);font-size:15px}.sempty b{font-size:14px}.sub{color:var(--muted);font-size:12px}
+.serr{display:flex;align-items:center;gap:10px;margin:10px 13px;padding:8px 10px;border-radius:8px;background:var(--red-soft);color:var(--red);font-size:12px;font-weight:600}.serr .btn{margin-left:auto}
+.sk{height:12px;border-radius:6px;background:linear-gradient(90deg,var(--inset),var(--border),var(--inset));margin:14px 13px}
+.phone{width:390px;border:1px solid var(--border);border-radius:20px;overflow:hidden;background:var(--bg)}
+.picker{display:flex;margin:12px 16px;height:44px;align-items:center;gap:8px;padding:0 14px;border:1px solid var(--btn-border);border-radius:10px;background:var(--surface);font-size:14px;font-weight:600;color:var(--text)}
+.picker .c{font:600 11px ui-monospace,monospace;color:var(--faint)}.picker .v{margin-left:auto}
+.sheet{background:var(--surface);border-top:1px solid var(--border);border-radius:16px 16px 0 0;padding:8px}
+.sheet h4{margin:8px 10px 6px;font-size:12px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
+.opt{display:flex;align-items:center;gap:8px;height:48px;padding:0 12px;border-radius:8px;font-size:15px;font-weight:600}.opt.on{background:var(--primary-soft);color:var(--primary)}.opt .ck{margin-left:auto}
+.old{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:12px 16px;padding:4px;background:var(--seg-track);border:1px solid var(--border);border-radius:10px}.old span{height:40px;display:grid;place-items:center;font-weight:600;font-size:13.5px;border-radius:8px}.old span.on{background:var(--primary);color:var(--on-primary)}.old span.w{grid-column:1/-1}
+.cap{font-size:11px;color:var(--faint);margin:0 16px 8px}
+</style>
+</head>
+<body>
+<h1>#71 · shared pieces and states (proposed, not approved)</h1>
+<p class="lead">Changes 3 (status chip), 7 (switch), 10 (phone section picker), 11 (empty / error / loading). Left light, right dark. Sample data is marked SAMPLE.</p>
+<div class="cols" id="cols"></div>
+<template id="tpl">
+  <h2>3 · Status chip — one component, five tones, fixed words</h2>
+  <div class="card"><div class="ch"><h3>In a card header (soft background)</h3></div>
+    <div class="row"><span class="st hd ok">Ready</span><span class="st hd busy">Busy · Team sync.m4a</span><span class="st hd warn">Not set up</span><span class="st hd bad">Offline</span><span class="st hd off">Idle · model unloaded</span></div>
+    <div class="row"><span class="lab">In a row (no background)</span><span class="st ok">Ready</span><span class="st busy">Downloading 41 %</span><span class="st warn">Model missing</span><span class="st bad">Auth failed</span><span class="st off">Not downloaded</span></div>
+    <div class="row"><span class="lab">One worker truth</span><span class="sub">top bar</span><span class="st hd warn">Not set up</span><span class="sub">This machine</span><span class="st warn">Not set up</span><span class="sub">Workers row</span><span class="st warn">Not set up</span><span class="sub">Worker card</span><span class="st hd warn">Not set up</span></div>
+  </div>
+  <h2>7 · One on/off control</h2>
+  <div class="card"><div class="ch"><h3>Switch (the shipped .lswitch)</h3></div>
+    <div class="row"><span class="lab">Off</span><button class="sw" role="switch" aria-checked="false"><span class="tr"><i></i></span><span class="w">Off</span></button>
+    <span class="lab">On</span><button class="sw" role="switch" aria-checked="true"><span class="tr"><i></i></span><span class="w">On</span></button></div>
+    <div class="row"><span class="lab">Focus</span><button class="sw focus" role="switch" aria-checked="true"><span class="tr"><i></i></span><span>Require a key on /v1</span></button>
+    <span class="lab">Disabled</span><button class="sw" role="switch" aria-checked="false" disabled><span class="tr"><i></i></span><span>Large-v3 · download it first</span></button></div>
+    <div class="row"><span class="sub">Replaces: checkbox + “On” (Filter filler lines, Link import, Launch at login, Never) and the On | Off pair (Live by default). Disabled labels use --faint (no opacity).</span></div>
+  </div>
+  <h2>11 · Empty, error, loading — one pattern each</h2>
+  <div class="card"><div class="ch"><h3>API keys</h3><span class="end"><button class="btn">+ Create key</button></span></div>
+    <div class="sempty"><span class="ic">⚿</span><b>No keys yet</b><span class="sub">Give each app that calls this machine its own key.</span><button class="btn primary">Create key</button></div></div>
+  <div class="card"><div class="ch"><h3>GPU sharing</h3></div><div class="serr">Couldn't read LM Studio's models: it didn't answer on :1234. <button class="btn">Try again</button></div></div>
+  <div class="card" aria-busy="true"><div class="ch"><h3>Retention</h3><span class="end"><span class="st hd off">Loading</span></span></div><div class="sk" style="width:62%"></div><div class="sk" style="width:48%"></div><div class="sk" style="width:55%"></div></div>
+  <h2>10 · Phone section picker (390 px)</h2>
+  <div style="display:flex;gap:16px;flex-wrap:wrap">
+    <div class="phone"><p class="cap" style="margin-top:10px">CURRENT · 3 rows, 138 px</p><div class="old"><span class="on">Machines &amp; models 3</span><span>Dictionary</span><span>Text &amp; documents</span><span>Storage &amp; access</span><span class="w">Connections</span></div></div>
+    <div class="phone"><p class="cap" style="margin-top:10px">NEW · one 44 px button, opens the list</p><div class="picker" role="button" aria-haspopup="listbox">Machines &amp; models <span class="c">3</span><span class="v">▾</span></div>
+      <div class="sheet" role="listbox" aria-label="System sections"><h4>System sections</h4><div class="opt on" role="option" aria-selected="true">Machines &amp; models <span class="c">3</span><span class="ck">✓</span></div><div class="opt" role="option">Dictionary <span class="sub">12</span></div><div class="opt" role="option">Text &amp; documents</div><div class="opt" role="option">Storage &amp; access</div><div class="opt" role="option">Connections</div></div></div>
+  </div>
+</template>
+<script>
+const t=document.getElementById("tpl").innerHTML;
+document.getElementById("cols").innerHTML=`<section class="th t-light">${t}</section><section class="th t-dark">${t}</section>`;
+</script>
+</body>
+</html>

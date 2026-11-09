@@ -7,6 +7,7 @@ import { initials, KIND_INFO, kindLabel, usable } from "../lib/providers";
 import { clearProviderModels, fetchProviderModels, ModelPicker } from "./ModelPicker";
 import { AddButton, SaveButton } from "./Buttons";
 import { ChangedElsewhere } from "./ChangedElsewhere";
+import { SkeletonRows, SysError } from "./SysStates";
 import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
 
 /** #69a: the provider editor's fields, named in the "Changed elsewhere" note. */
@@ -348,10 +349,11 @@ export function ProvidersCard() {
         <h2 id="h-doc">Document generation</h2>
         <span className="note left">writes the requirements doc + English translation</span>
       </div>
+      {/* #71-11: the one error strip (Try again re-reads) / skeleton pattern. */}
       {error && !providers ? (
-        <div className="hint" role="alert">Couldn't load providers: {error}</div>
+        <SysError onRetry={() => void loadProviders()}>Couldn't load providers: {error}</SysError>
       ) : !providers ? (
-        <div className="hint" aria-busy="true">Loading providers…</div>
+        <SkeletonRows rows={3} label="Loading providers…" />
       ) : (
         <ul className="prov">
           {rows.map((r) => <ProviderRow key={r.key} row={r} />)}

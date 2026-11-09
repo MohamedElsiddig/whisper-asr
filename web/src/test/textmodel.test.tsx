@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getState, setStateForTests } from "../api/store";
 import type { Health, Settings, TextModelProbe, TextModelSource, TextModelState } from "../api/types";
 import { TextModelCard } from "../components/TextModel";
+import { SectionLayout, TileReportProvider } from "../components/SystemLayout";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -146,7 +147,8 @@ describe("change 37: Text model card", () => {
   it("shows its own loading state before anything else", () => {
     stub({ "GET /api/textmodel": () => new Promise<Response>(() => {}) });
     render(<TextModelCard />);
-    expect(screen.getByText("Loading the text model…")).toHaveAttribute("aria-busy", "true");
+    // #71-11: fixed-height skeleton rows, announced busy
+    expect(screen.getByText("Loading the text model…").closest(".sysskel")).toHaveAttribute("aria-busy", "true");
     expect(screen.queryByRole("group", { name: "Text model source" })).toBeNull();
   });
 
@@ -467,11 +469,44 @@ describe("change 37: Text model card", () => {
     });
     render(<TextModelCard />);
     expect(await screen.findByText("Not set up")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByText("Nothing is running on this machine")).toBeInTheDocument());
-    expect(screen.getByText(/Start LM Studio or Ollama/)).toBeInTheDocument();
+    // #71-11: the one empty pattern, with the way out
+    await waitFor(() => expect(screen.getByRole("heading", { name: "No text model running" })).toBeInTheDocument());
+    expect(screen.getByText("Start LM Studio or Ollama, or use the built-in model.")).toBeInTheDocument();
+    // no built-in on this machine: no way out offered that leads nowhere
+    expect(screen.queryByRole("button", { name: "Use built-in" })).toBeNull();
     expect(screen.getByText("No text model found.")).toBeInTheDocument();
     expect(screen.getByText("Not running")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
+  });
+
+  it("#71-9 tile: the header pill's tone and word, and the selected source", async () => {
+    stub({
+      ...localProbes({ running: false, models: [] }, { running: false }),
+      "GET /api/textmodel": () => json(state({ model: "" })),
+    });
+    render(
+      <TileReportProvider>
+        <SectionLayout tab="text" value="text-model" onSelect={() => {}} sections={[{ id: "text-model", content: <TextModelCard /> }]} />
+      </TileReportProvider>,
+    );
+    const tile = () => document.querySelector(".sysd-t") as HTMLElement;
+    await waitFor(() => expect(tile().querySelector(".schip.off")).toHaveTextContent("Not set up"));
+    expect(tile()).toHaveTextContent("LM Studio");
+  });
+
+  it("#71-11 nothing running: Use built-in picks the built-in source (only where it exists)", async () => {
+    const f = stub({
+      ...localProbes({ running: false, models: [] }, { running: false }),
+      "GET /api/textmodel": () => json(state({ model: "", sources: sources({ builtin: true }) })),
+      "PUT /api/textmodel": () => json(state({ source: "builtin", model: "", sources: sources({ builtin: true }) })),
+    });
+    render(<TextModelCard />);
+    const empty = (await screen.findByRole("heading", { name: "No text model running" })).closest(".sempty") as HTMLElement;
+    fireEvent.click(within(empty).getByRole("button", { name: "Use built-in" }));
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1));
+    expect(body(calls(f, "PUT", "/api/textmodel")[0][1])).toEqual({ source: "builtin" });
+    // the Clean up line sits at the foot of the card (#71-9)
+    expect(document.querySelector("#tmcard > .sysline")).toHaveTextContent("Clean up a finished recording from its Clean up tab · the original is kept.");
   });
 
   it("Built-in without a memory report: Not available here and a way out", async () => {
@@ -681,7 +716,7 @@ describe("change 37: Text model card", () => {
     render(<TextModelCard />);
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Couldn't load the text model.");
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Ready")).toBeInTheDocument();
   });
 

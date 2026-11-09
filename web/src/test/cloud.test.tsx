@@ -240,7 +240,10 @@ describe("#67 a cloud worker is never the default, never in GPU sharing, never L
     vi.spyOn(api, "voiceModels").mockResolvedValue({ models: [] } as never);
     render(<RecorderProvider confirmFn={() => true}><ModelsSection /></RecorderProvider>);
     expect(screen.getByText(/Cloud services aren't listed here: nothing is downloaded/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Workers" })).toHaveAttribute("href", "#/system?tab=workers");
+    // #71-5: the footnote is one line; the notes open with "How this works ▾"
+    expect(screen.getByText(/cloud models are set on their worker row\.$/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /How this works/ }));
+    expect(screen.getByRole("link", { name: "Workers" })).toHaveAttribute("href", "#/system?tab=machine&sec=workers");
     const block = document.querySelector(".models") as HTMLElement;
     expect(within(block).queryByText(/Groq/)).toBeNull();
     expect(block.querySelector(".ktag.cloud")).toBeNull();
@@ -374,7 +377,8 @@ describe("#67b the Workers row", () => {
     await waitFor(() => expect(save).toHaveBeenCalledWith({ job_default_worker: "wk_groq" }));
     expect(await screen.findByText("New transcriptions:")).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: /Default for new transcriptions/ })).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByText(/Live, dictation, Home Assistant, MCP and the API:/).parentElement).toHaveTextContent("This Mac");
+    // #71: the machine noun comes from the host (no host read yet here → "This machine", never a hard-coded Mac)
+    expect(screen.getByText(/Live, dictation, Home Assistant, MCP and the API:/).parentElement).toHaveTextContent("This machine");
     // This Mac keeps its Default radio
     expect(screen.getByRole("radio", { name: "Default" })).toBeChecked();
     fireEvent.click(screen.getByRole("switch", { name: /Default for new transcriptions/ }));
@@ -396,13 +400,13 @@ describe("#67b the Workers row", () => {
       groq({ id: "c", name: "Groq C", status: "auth_failed" }), groq({ id: "d", name: "Groq D", status: "no_key", has_token: false, token_hint: null })] });
     render(<WorkersCard />);
     const row = (n: string) => screen.getByText(n).closest("li")!;
-    expect(row("Groq A")).toHaveTextContent("untested");
+    expect(row("Groq A")).toHaveTextContent(/untested/i);
     expect(row("Groq A")).toHaveTextContent("press Test — free, no audio");
-    expect(row("Groq B")).toHaveTextContent("rate limited");
+    expect(row("Groq B")).toHaveTextContent(/rate limited/i);
     expect(row("Groq B")).toHaveTextContent(/until \d\d:\d\d · jobs wait/);
-    expect(row("Groq C")).toHaveTextContent("key rejected");
+    expect(row("Groq C")).toHaveTextContent(/key rejected/i);
     expect(within(row("Groq C")).getByRole("alert")).toHaveTextContent("Groq rejected the API key. Edit to paste a new one.");
-    expect(row("Groq D")).toHaveTextContent("no key");
+    expect(row("Groq D")).toHaveTextContent(/no key/i);
     expect(row("Groq D")).toHaveTextContent("add a key · Edit");
     for (const n of ["Groq C", "Groq D"]) {
       const sw = within(row(n)).getByRole("switch");

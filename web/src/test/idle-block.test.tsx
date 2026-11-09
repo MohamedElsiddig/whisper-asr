@@ -1,5 +1,5 @@
-/** MI · S3 (#64n–p): the Unload when idle block, the Settings pointer and the WorkerForm panel. */
-import { CHANGE_DEBOUNCE_MS } from "../api/changes";
+/** MI · S3 (#64n–o): the Unload when idle block and the WorkerForm panel (#71-8 removed the 64p Settings pointer). */
+import { CHANGE_DEBOUNCE_MS, PanelActive } from "../api/changes";
 import { emitChange } from "./changeFeed";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +8,8 @@ import { setStateForTests } from "../api/store";
 import type { IdleKindState, WorkerIdle, WorkerInfo } from "../api/types";
 import { IdleBlock, IDLE_POLL_MS } from "../components/IdleBlock";
 import { WorkerForm } from "../components/WorkerForm";
-import { SettingsCard, WorkerCard } from "../pages/System";
+import { TranscriptionDefaultsCard } from "../components/StorageCards";
+import { WorkerDetails } from "../components/WorkerDetails";
 import { IDLE_OPTIONS } from "../lib/idle";
 
 afterEach(() => {
@@ -176,49 +177,6 @@ const worker = (o: Partial<WorkerInfo> = {}): WorkerInfo => ({
   status: "ready", device: null, model_line: null, latency_ms: 3, last_seen_at: null, models_capable: true, models: [], ...o,
 });
 
-describe("64p · Settings pointer", () => {
-  it("replaces the global row with a pointer and the default worker's values", async () => {
-    act(() => setStateForTests({ settings, workers: [worker()] }));
-    vi.spyOn(api.workers.idle, "get").mockResolvedValue(LEGACY());
-    render(<SettingsCard />);
-    expect(screen.queryByLabelText("Model idle unload")).toBeNull();
-    expect(screen.getByText("Set per model on each worker")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open Machines & models" })).toHaveAttribute("href", "#/system?tab=workers");
-    expect(await screen.findByText("· This Mac: Whisper 5 min")).toBeInTheDocument();
-    // nothing to save: the idle value is no longer part of this form
-    expect(screen.getByRole("button", { name: "✓ Saved" })).toBeDisabled();
-  });
-
-  it("re-reads when its tab becomes active or the page comes back visible — never while hidden, no polling", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    act(() => setStateForTests({ settings, workers: [worker()] }));
-    const vis = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-    const get = vi.spyOn(api.workers.idle, "get")
-      .mockResolvedValueOnce(LEGACY())
-      .mockResolvedValue(W({ worker_name: "This Mac" }, { whisper: K({ minutes: 15 }), tts: { supported: false, reason: "not_on_this_worker" } }));
-    const { rerender } = render(<SettingsCard active={false} />);
-    expect(await screen.findByText("· This Mac: Whisper 5 min")).toBeInTheDocument();
-    expect(get).toHaveBeenCalledTimes(1);
-    // hidden System tab: neither a timer nor a visibility change reads
-    act(() => { vi.advanceTimersByTime(IDLE_POLL_MS * 4); });
-    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
-    expect(get).toHaveBeenCalledTimes(1);
-    // the Storage & access tab opens: one fresh read, the new value shows
-    rerender(<SettingsCard active />);
-    expect(await screen.findByText("· This Mac: Whisper 15 min, text model 5 min")).toBeInTheDocument();
-    expect(get).toHaveBeenCalledTimes(2);
-    act(() => { vi.advanceTimersByTime(IDLE_POLL_MS * 4); });
-    expect(get).toHaveBeenCalledTimes(2);
-    // browser tab hidden → no read; back visible → one read
-    vis.mockReturnValue("hidden");
-    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
-    expect(get).toHaveBeenCalledTimes(2);
-    vis.mockReturnValue("visible");
-    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
-  });
-});
-
 describe("WorkerForm · remote workers", () => {
   it("a saved model-managing worker gets the block; a plain server does not", async () => {
     vi.spyOn(api, "workerModels").mockResolvedValue({ models: [] });
@@ -359,6 +317,34 @@ describe("IdleBlock · review fixes (W1–W3, S1–S4)", () => {
   });
 });
 
+describe("#71 · WorkerDetails inside a hidden System panel", () => {
+  afterEach(() => act(() => setStateForTests({ host: null, workers: null })));
+
+  it("does not poll while its panel is hidden; reads once when the panel is shown again", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+    const get = vi.spyOn(api.workers.idle, "get").mockResolvedValue(W());
+    act(() => setStateForTests({ workers: [worker()] }));
+    const ui = (on: boolean) => (
+      <PanelActive.Provider value={on}>
+        <WorkerDetails worker={worker()} />
+      </PanelActive.Provider>
+    );
+    // the Details were open, then another System tab was chosen: the row stays mounted, hidden
+    const r = render(ui(true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(get).toHaveBeenCalledTimes(1);
+    r.rerender(ui(false));
+    emitChange("workers");
+    emitChange("models");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(IDLE_POLL_MS * 4); });
+    expect(get).toHaveBeenCalledTimes(1); // no timer, no event and no tab-visible read while hidden
+    // back on the tab: the missed events are read once
+    r.rerender(ui(true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHANGE_DEBOUNCE_MS); });
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("W1 · the memory wording follows the hardware, not the worker's kind", () => {
   afterEach(() => act(() => setStateForTests({ host: null, workers: null })));
   const host = (platform: "darwin" | "linux") =>
@@ -381,7 +367,8 @@ describe("W1 · the memory wording follows the hardware, not the worker's kind",
     const gpu = worker({ id: "gpu", name: "GPU worker (this machine)", kind: "openai_compatible", builtin: false, device: "cuda" });
     const mac = worker({ id: "mac", builtin: true, is_default: false, enabled: false });
     act(() => setStateForTests({ host: host("linux"), workers: [mac, gpu] }));
-    render(<WorkerCard />);
+    // #71-5: the details open under the default row (was the Worker card)
+    render(<WorkerDetails worker={gpu} />);
     expect(await screen.findByText("· holds about 3.3 GB of GPU memory")).toBeInTheDocument();
     expect(screen.getByText(/needs space on the graphics card/)).toBeInTheDocument();
   });
@@ -389,23 +376,25 @@ describe("W1 · the memory wording follows the hardware, not the worker's kind",
   it("the built-in worker on a Mac host says the Mac's memory", async () => {
     vi.spyOn(api.workers.idle, "get").mockResolvedValue(neverTts());
     act(() => setStateForTests({ host: host("darwin"), workers: [worker()] }));
-    render(<WorkerCard />);
+    render(<WorkerDetails worker={worker()} />);
     expect(await screen.findByText("· holds about 3.3 GB of memory")).toBeInTheDocument();
     expect(screen.getByText(/needs space on the Mac's memory/)).toBeInTheDocument();
   });
 });
 
-describe("64p · Settings save payload", () => {
+describe("64p · Transcription defaults save payload", () => {
   afterEach(() => act(() => setStateForTests({ settings: null, workers: null })));
-  it("no longer carries model_idle_unload_min", async () => {
+  it("no longer carries model_idle_unload_min (and no Unload when idle row on Storage & access)", async () => {
     act(() => setStateForTests({ settings: { ...settings, filler_filter: true }, workers: [worker()] }));
-    vi.spyOn(api.workers.idle, "get").mockResolvedValue(LEGACY());
     const save = vi.spyOn(api, "saveSettings").mockImplementation(async (p) => ({ ...settings, ...p }) as never);
-    render(<SettingsCard />);
-    fireEvent.click(document.getElementById("set-filler")!);
+    render(<TranscriptionDefaultsCard />);
+    expect(screen.queryByText("Unload when idle")).toBeNull();
+    expect(screen.queryByText("Set per model on each worker")).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "Filter Whisper filler lines" }));
     fireEvent.click(screen.getByRole("button", { name: /Save/ }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0][0]).toEqual({ filler_filter: false });
     expect(save.mock.calls[0][0]).not.toHaveProperty("model_idle_unload_min");
   });
 });
+

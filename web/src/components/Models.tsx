@@ -4,14 +4,15 @@
  */
 import { Fragment, useId, useState } from "react";
 import { api } from "../api/client";
-import { pollResidency, setSettings, useStore } from "../api/store";
+import { loadHealth, pollResidency, setSettings, useStore } from "../api/store";
 import type { Lang, ModelKey, Settings, WorkerInfo } from "../api/types";
 import { fmtLeft, fmtProgressBytes } from "../lib/format";
 import { ALL_MODEL_KEYS, turboArJobUsable, fallbackOf, FALLBACK_KEYS, isEnglishOnly, isInstalled, isOffered, liveModelFor, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, managedWorker, PARAKEET, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type FallbackKey, type ModelView } from "../lib/models";
 import { useRecorderCtx } from "../lib/RecorderContext";
 import { CopyButton } from "./ExportBar";
 import { Icon } from "./Icons";
-import { VoiceModelsGroup } from "./VoiceModels";
+import { useTileReport } from "./SystemLayout";
+import { SkeletonRows, SysError } from "./SysStates";
 import { CloudIcon } from "./Cloud";
 import { hrefFor } from "../lib/router";
 import { TurboArRow, useTurboAr } from "./TurboArRow";
@@ -282,8 +283,59 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading, owner,
   );
 }
 
-/** System → Worker → Models. Mac: LM Studio folder. Linux: the CUDA worker's own cache and `/download`. */
-export function ModelsSection() {
+/**
+ * #71-5 (approved 9 Nov): Models is its own System section and tile (Voices moved to their own card). The header
+ * note says where the files live; the footnotes are one line plus "How this works ▾".
+ */
+export function ModelsCard() {
+  const h = useStore((s) => s.health);
+  const linux = useStore((s) => s.host?.platform === "linux");
+  const settings = useStore((s) => s.settings);
+  const models = useWorkerModels();
+  const folder = modelsFolder(h);
+  const cache = h?.worker.models_dir || "/models";
+  const installed = models.filter((m) => m.installed).length;
+  // 71-11: amber when nothing is installed — transcription needs one.
+  const healthError = useStore((s) => s.healthError);
+  useTileReport(
+    "models",
+    !h
+      ? healthError
+        ? { tone: "bad", word: "Couldn't load" }
+        : { loading: true }
+      : {
+          tone: installed ? "ok" : "warn",
+          word: installed ? `${installed} installed` : "None installed",
+          value: settings ? `final ${MODELS[settings.final_model ?? "turbo"]?.label ?? "—"} · live ${MODELS[settings.live_model ?? "turbo"]?.label ?? "—"}` : undefined,
+        },
+  );
+  return (
+    <section className="card sysmodels" id="models" aria-labelledby="h-models">
+      <div className="ch">
+        <h2 id="h-models">Models</h2>
+        {linux ? (
+          <span className="note left">worker cache: <code>{CUDA_CACHE_HOST}</code> → <code>{cache}</code></span>
+        ) : (
+          <span className="note left">
+            {folder.lmstudio ? "saved to " : "app models folder: "}
+            <code>{folder.path}</code>
+          </span>
+        )}
+      </div>
+      {/* #71-11: the model rows need the worker's health; until it arrives, the one skeleton / error strip pattern. */}
+      {h ? (
+        <ModelsSection inCard />
+      ) : healthError ? (
+        <SysError onRetry={() => void loadHealth()}>Couldn&apos;t read the worker&apos;s models: {healthError}</SysError>
+      ) : (
+        <SkeletonRows rows={3} label="Loading models…" />
+      )}
+    </section>
+  );
+}
+
+/** System → Models. Mac: LM Studio folder. Linux: the CUDA worker's own cache and `/download`. */
+export function ModelsSection({ inCard = false }: { inCard?: boolean } = {}) {
   const h = useStore((s) => s.health);
   const host = useStore((s) => s.host);
   const workers = useStore((s) => s.workers);
@@ -317,6 +369,7 @@ export function ModelsSection() {
   };
   // #68: Turbo · Arabic dialects, only when the model worker lists it (never on a Mac); it shares "one download at a time".
   const ar = useTurboAr(owner);
+  const [how, setHow] = useState(false);
   const anyDownloading = models.some((m) => m.downloading) || ar.running;
   const offline = linux && h?.worker.online === false;
   // 31a: the CUDA worker keeps one model resident, so a row is either Live, Final, or both.
@@ -329,18 +382,20 @@ export function ModelsSection() {
   };
 
   return (
-    <div className="models" aria-labelledby={`${uid}-h`}>
-      <div className="mh2">
-        <span className="micro" id={`${uid}-h`}>Models</span>
-        {linux ? (
-          <span className="fold">Worker cache: <code>{CUDA_CACHE_HOST}</code> → <code>{cache}</code></span>
-        ) : (
-          <span className="fold">
-            {folder.lmstudio ? "Saved to " : "App models folder: "}
-            <code>{folder.path}</code>
-          </span>
-        )}
-      </div>
+    <div className={`models${inCard ? " incard" : ""}`} aria-labelledby={inCard ? "h-models" : `${uid}-h`}>
+      {!inCard && (
+        <div className="mh2">
+          <span className="micro" id={`${uid}-h`}>Models</span>
+          {linux ? (
+            <span className="fold">Worker cache: <code>{CUDA_CACHE_HOST}</code> → <code>{cache}</code></span>
+          ) : (
+            <span className="fold">
+              {folder.lmstudio ? "Saved to " : "App models folder: "}
+              <code>{folder.path}</code>
+            </span>
+          )}
+        </div>
+      )}
       <ul className="mlist">
         {models.map((m) => (
           <Fragment key={m.key}>
@@ -350,36 +405,42 @@ export function ModelsSection() {
           </Fragment>
         ))}
       </ul>
-      {owner?.kind === "native" && <p className="mnote">Managed by LM Studio — remove it there.</p>}
       <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })}>
         {finalM === PARAKEET && isOffered(models, PARAKEET) && (
           <FallbackPick value={fallbackOf(settings)} models={models} disabled={saving || noSetup} onChange={(v) => save({ parakeet_fallback_model: v })} />
         )}
       </DefaultRadios>
       <DefaultRadios legend="Live:" name={`${uid}-live`} value={liveM} models={models} disabled={saving || noSetup} onChange={(v) => save({ live_model: v })} />
-      <p className="mnote">
-        {linux
-          ? isOffered(models, PARAKEET)
-            ? "Only one Whisper model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
-            : "Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
-          : "Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record."}
-      </p>
-      {ar.row && <p className="mnote">{`${TURBO_AR_SHORT} is Arabic only: pick it per transcription (Model) or for Home Assistant's Arabic listeners — it isn't offered for Final or Live.`}</p>}
-      {isOffered(models, PARAKEET) && (finalM === PARAKEET || liveM === PARAKEET) && (
-        <p className="mnote">
-          {`Parakeet v2 is English only: Arabic, and anything Auto doesn't hear as English, uses the model you pick here. Live uses Parakeet only when you set the language to English.`}
-        </p>
-      )}
-      {/* P6 (#67e, owner: A): cloud models are not listed here — nothing is downloaded, each cloud row sets its own. */}
-      <p className="mnote cl-mnote">
-        <CloudIcon />
-        <span>
-          Cloud services aren't listed here: nothing is downloaded, and each cloud worker's model is set on its row in <a href={hrefFor.systemTab("workers")}>Workers</a>.
-        </span>
-      </p>
       {err && <p className="merr" role="alert">{err}</p>}
-      {/* #60b (MU56): the Voices group sits under the Final/Live defaults, so those radios stay about transcription */}
-      <VoiceModelsGroup />
+      {/* #71-5: one footnote line + "How this works ▾" (the notes stay in the DOM, hidden, until opened). */}
+      <div className="sysfoot mfoot">
+        <span>{owner?.kind === "native" ? "Managed by LM Studio · cloud models are set on their worker row." : "Cloud models are set on their worker row."}</span>
+        <button type="button" className="sysdisc" aria-expanded={how} aria-controls={`${uid}-how`} onClick={() => setHow((o) => !o)}>
+          How this works <span aria-hidden="true">{how ? "▴" : "▾"}</span>
+        </button>
+      </div>
+      <div className="mhow" id={`${uid}-how`} hidden={!how}>
+        <p className="mnote">
+          {linux
+            ? isOffered(models, PARAKEET)
+              ? "Only one Whisper model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
+              : "Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
+            : "Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record."}
+        </p>
+        {ar.row && <p className="mnote">{`${TURBO_AR_SHORT} is Arabic only: pick it per transcription (Model) or for Home Assistant's Arabic listeners — it isn't offered for Final or Live.`}</p>}
+        {isOffered(models, PARAKEET) && (finalM === PARAKEET || liveM === PARAKEET) && (
+          <p className="mnote">
+            {`Parakeet v2 is English only: Arabic, and anything Auto doesn't hear as English, uses the model you pick here. Live uses Parakeet only when you set the language to English.`}
+          </p>
+        )}
+        {/* P6 (#67e, owner: A): cloud models are not listed here — nothing is downloaded, each cloud row sets its own. */}
+        <p className="mnote cl-mnote">
+          <CloudIcon />
+          <span>
+            Cloud services aren't listed here: nothing is downloaded, and each cloud worker's model is set on its row in <a href={hrefFor.systemSection("workers")}>Workers</a>.
+          </span>
+        </p>
+      </div>
     </div>
   );
 }

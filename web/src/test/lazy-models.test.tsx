@@ -22,6 +22,8 @@ describe("owner fix 2026-10-22: no provider model calls on page load", () => {
     );
     render(<SystemPage />);
     fireEvent.click(screen.getByRole("tab", { name: "Text & documents" }));
+    // #71 d: the providers are the Documents section of that tab
+    fireEvent.click(screen.getByRole("button", { name: /^Documents/ }));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });
@@ -30,6 +32,8 @@ describe("owner fix 2026-10-22: no provider model calls on page load", () => {
     // closed pickers still show the saved model ids
     expect(screen.getByRole("button", { name: /OpenCode Go model/ })).toHaveTextContent("glm-5.1");
     fireEvent.click(screen.getByRole("tab", { name: "Storage & access" }));
-    expect(screen.getByRole("checkbox", { name: "Filter Whisper filler lines" })).toBeChecked();
+    // #71-8: the behaviour rows are the Transcription defaults section; #71-7: filler is a switch
+    fireEvent.click(screen.getByRole("button", { name: /^Transcription defaults/ }));
+    expect(screen.getByRole("switch", { name: "Filter Whisper filler lines" })).toHaveAttribute("aria-checked", "true");
   });
 });

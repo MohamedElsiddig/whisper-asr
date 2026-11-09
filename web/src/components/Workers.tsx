@@ -6,7 +6,13 @@ import { fmtLeft, fmtProgressBytes, relTime } from "../lib/format";
 import { modelState, shortModelId, useDownloadLeft } from "../lib/modelState";
 import { downloadWorker, managedDefault, managedWorker, MODELS, missingModel, modelGb, setupMissing, shownWorkers, useRateLeft, useWorkerModels, type ModelNeed } from "../lib/models";
 import { dashboardAccess, newTab, openInNewTab } from "../lib/dashboard";
-import { isLinux, useHostPlatform } from "../lib/platform";
+import { isLinux, machineNoun, useHostPlatform, type HostPlatform } from "../lib/platform";
+import { rowState, workerState, type StateView } from "../lib/health";
+import { MenuButton } from "./ExportBar";
+import { StatusChip } from "./StatusChip";
+import { WorkerDetails } from "./WorkerDetails";
+import { SysError, SkeletonRows } from "./SysStates";
+import { useTileReport } from "./SystemLayout";
 import { Icon } from "./Icons";
 import { AddButton } from "./Buttons";
 import { testText, WorkerForm } from "./WorkerForm";
@@ -18,6 +24,8 @@ import { cloudOptionNote, cloudPriceLine, cloudState, cloudTestText, cloudUsable
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const KIND_TAG: Record<WorkerKind, string> = { native: "native MLX", openai_compatible: "OpenAI-compatible", cloud: "cloud" };
 const usableWorker = (w: WorkerInfo) => w.enabled && (w.status === "ready" || w.status === "busy");
+/** "This Mac" / "This machine" (never a hard-coded Mac name on Linux). */
+const Noun = (p: HostPlatform) => { const n = machineNoun(p); return n[0].toUpperCase() + n.slice(1); };
 
 /** The system default worker. P6: never a cloud row (a cloud worker can't be the default). */
 export function defaultWorker(list: WorkerInfo[] | null | undefined): WorkerInfo | null {
@@ -251,26 +259,21 @@ export function WorkerSelect({ value, onChange, disabled }: { value: string; onC
 }
 
 // ---------------------------------------------------------------- System: Workers card
-function StatusDot({ w }: { w: WorkerInfo }) {
-  const ms = modelState(useStore((s) => s.health));
+/**
+ * #71-3: a row's state in the System words. The default (non-cloud) row says what the Workers tile and This machine
+ * say (`workerState`); any other row its own status (`rowState`). A builtin native row without its environment is
+ * "Not set up" either way.
+ */
+function useStateOf(w: WorkerInfo | null): StateView | null {
+  const h = useStore((s) => s.health);
+  const host = useStore((s) => s.host);
+  const workers = useStore((s) => s.workers);
   const jobs = useStore((s) => s.jobs);
-  const noSetup = useStore((s) => w.builtin && w.kind === "native" && setupMissing(s.health));
-  if (noSetup || w.status === "not_set_up") return <span className="wsdot warn"><span className="dot" />not set up</span>;
-  if (w.is_default && w.kind === "native" && ms.kind === "downloading") return <span className="wsdot busy"><span className="dot" />downloading {ms.pct}%</span>;
-  switch (w.status) {
-    case "ready":
-      return <span className="wsdot ok"><span className="dot" />ready</span>;
-    case "busy": {
-      const run = jobs.find((j) => j.status === "running" && (!j.worker_id || j.worker_id === w.id));
-      return <span className="wsdot busy"><span className="dot" />busy{run ? ` · ${run.filename}` : ""}</span>;
-    }
-    case "model_missing":
-      return <span className="wsdot warn"><span className="dot" />model missing</span>;
-    case "auth_failed":
-      return <span className="wsdot bad"><span className="dot" />auth failed</span>;
-    default:
-      return <span className="wsdot off"><span className="dot" />offline</span>;
-  }
+  const settings = useStore((s) => s.settings);
+  if (!w) return h ? workerState(h, host, workers, jobs, settings) : null;
+  if (w.is_default && !isCloud(w) && h) return workerState(h, host, workers, jobs, settings);
+  if ((w.builtin && w.kind === "native" && setupMissing(h)) || w.status === "not_set_up") return { tone: "warn", word: "Not set up" };
+  return rowState(w, jobs);
 }
 
 // ---------------------------------------------------------------- System: a cloud row (#67b1–b3)
@@ -278,16 +281,18 @@ function CloudStatus({ w }: { w: WorkerInfo }) {
   const st = cloudState(w);
   const at = w.cloud?.last_test_at;
   const until = w.cloud?.rate_limited_until;
-  const [dot, word, sub] =
-    st === "ready" ? ["ok", "ready", at ? `tested ${relTime(new Date(at * 1000).toISOString())}` : ""]
-      : st === "untested" ? ["off", "untested", "press Test — free, no audio"]
-        : st === "rate_limited" ? ["warn", "rate limited", until ? `until ${fmtClockAt(until)} · jobs wait` : "jobs wait"]
-          : st === "auth_failed" ? ["bad", "key rejected", "update the key · Edit"]
-            : st === "no_key" ? ["warn", "no key", "add a key · Edit"]
-              : ["off", "unreachable", "jobs wait · Test to check"];
+  // #71-3: the cloud words stay (#67), capitalised, in the one System chip.
+  const { tone, word } = rowState(w);
+  const sub =
+    st === "ready" ? (at ? `tested ${relTime(new Date(at * 1000).toISOString())}` : "")
+      : st === "untested" ? "press Test — free, no audio"
+        : st === "rate_limited" ? (until ? `until ${fmtClockAt(until)} · jobs wait` : "jobs wait")
+          : st === "auth_failed" ? "update the key · Edit"
+            : st === "no_key" ? "add a key · Edit"
+              : "jobs wait · Test to check";
   return (
     <div className="wst" aria-live="polite">
-      <span className={`wsdot ${dot}`}>{st === "untested" ? <span className="cl-ring" aria-hidden="true" /> : <span className="dot" />}{word}</span>
+      <StatusChip tone={tone} word={word} />
       {sub && <small>{sub}</small>}
     </div>
   );
@@ -319,7 +324,8 @@ function CloudRow({ w, fresh, removed = false, onEditing }: RowProps) {
   const jobDefault = useStore((s) => s.settings?.job_default_worker ?? null);
   const prov = providerOf(w) ?? "groq";
   const P = providerLabel(prov);
-  const localDefaultName = defaultWorker(useStore((s) => s.workers))?.name ?? "This Mac";
+  const platform = useHostPlatform();
+  const localDefaultName = defaultWorker(useStore((s) => s.workers))?.name ?? Noun(platform);
   const st = cloudState(w);
   const on = jobDefault === w.id;
   const usable = cloudUsable(w);
@@ -348,12 +354,12 @@ function CloudRow({ w, fresh, removed = false, onEditing }: RowProps) {
           <b>{w.name}</b>
           <CloudBadge />
           <small>{PROVIDER_HOST[prov]} · {w.model}</small>
+          {w.has_token ? (
+            <span className="kst on"><span className="dot" />Key saved <code>{w.token_hint ?? "••••"}</code></span>
+          ) : (
+            <span className="kst off"><span className="dot" />No key</span>
+          )}
         </div>
-        {w.has_token ? (
-          <span className="kst on"><span className="dot" />key saved <code>{w.token_hint ?? "••••"}</code></span>
-        ) : (
-          <span className="kst off"><span className="dot" />no key</span>
-        )}
         <CloudStatus w={w} />
         <div className="wdev cl-price">{price.price}<small>{price.sub}</small></div>
         <span className="cl-defcol" title="A cloud service can't be the system default">
@@ -427,13 +433,13 @@ function CloudRow({ w, fresh, removed = false, onEditing }: RowProps) {
 }
 
 /** 67b2: who uses what, once a cloud row is the default for new transcriptions. */
-function CloudUses({ w, linux }: { w: WorkerInfo; linux: boolean }) {
+function CloudUses({ w, platform }: { w: WorkerInfo; platform: HostPlatform }) {
   const ok = cloudUsable(w);
   return (
     <div className="cl-uses" role="note">
       <span><CloudIcon /> <b>New transcriptions:</b> {w.name} (cloud)</span>
       {!ok && <span className="cl-bad">{cloudState(w) === "no_key" ? "It has no key" : "Its key was rejected"}: new transcriptions are refused until you fix the key or turn the switch off.</span>}
-      <span><b>Live, dictation, Home Assistant, MCP and the API:</b> {linux ? "this machine" : "This Mac"}</span>
+      <span><b>Live, dictation, Home Assistant, MCP and the API:</b> {Noun(platform)}</span>
     </div>
   );
 }
@@ -449,6 +455,11 @@ function WorkerRow({ w, fresh, removed = false, onEditing }: RowProps) {
   const uid = useId();
   const ms = modelState(useStore((s) => s.health));                          // health = the default worker
   const settings = useStore((s) => s.settings);
+  const platform = useHostPlatform();
+  const state = useStateOf(w)!;
+  // #71-5: the default (non-cloud) worker's details open inline under its row; health describes only that worker.
+  const hasDetails = w.is_default && !isCloud(w) && !removed;
+  const [details, setDetails] = useState(false);
   const views = useWorkerModels();
   // 31d: native workers show the banner when health says their model is missing; a model-managing worker
   // (the CUDA worker) when the configured model isn't installed.
@@ -468,8 +479,10 @@ function WorkerRow({ w, fresh, removed = false, onEditing }: RowProps) {
   }
   const latency = test?.ok && test.latency_ms != null ? test.latency_ms : w.latency_ms;
   const noSetup = useStore((s) => w.builtin && w.kind === "native" && setupMissing(s.health)) || w.status === "not_set_up";
-  const sub = noSetup ? "run make setup-worker" : w.status === "offline" || w.status === "auth_failed" ? (w.last_seen_at ? `last seen ${relTime(w.last_seen_at)}` : "never seen") : latency != null ? `${Math.round(latency)} ms` : "";
-  const dev = noSetup ? `${w.device ?? "this Mac"} · worker env not installed` : showModel && w.kind === "native" ? `${w.device ?? "this Mac"} · ${ms.kind === "downloading" ? "downloading model" : "model not downloaded"}` : w.model_line ?? ([w.device, w.model].filter(Boolean).join(" · ") || "—");
+  const own = noSetup ? "run make setup-worker" : w.status === "offline" || w.status === "auth_failed" ? (w.last_seen_at ? `last seen ${relTime(w.last_seen_at)}` : "never seen") : latency != null ? `${Math.round(latency)} ms` : "";
+  // #71-3: "Ready" + "model unloaded · loads on the next job · 7 ms" on the default row; the running file when busy.
+  const sub = [state.sub, own].filter((x): x is string => !!x);
+  const dev = noSetup ? `${w.device ?? machineNoun(platform)} · worker env not installed` : showModel && w.kind === "native" ? `${w.device ?? machineNoun(platform)} · ${ms.kind === "downloading" ? "downloading model" : "model not downloaded"}` : w.model_line ?? ([w.device, w.model].filter(Boolean).join(" · ") || "—");
   const dash = dashboardAccess(w);
 
   /**
@@ -499,21 +512,23 @@ function WorkerRow({ w, fresh, removed = false, onEditing }: RowProps) {
   }
 
   return (
-    <li className={[editing ? "editing" : "", fresh ? "fresh" : ""].filter(Boolean).join(" ") || undefined}>
+    <li className={[editing ? "editing" : "", fresh ? "fresh" : "", hasDetails && details ? "wopen" : ""].filter(Boolean).join(" ") || undefined}>
       <div className="wrow">
         <div className="wname">
           <b>{w.name}</b>
           <span className="ktag">{KIND_TAG[w.kind]}</span>
           <small title={w.url}>{w.url}</small>
+          {/* #71-6: the token sits under the URL */}
+          {w.has_token ? (
+            <span className="kst on"><span className="dot" />{w.kind === "native" ? "Token" : "Key"} saved <code>{w.token_hint ?? "••••"}</code></span>
+          ) : (
+            <span className="kst off"><span className="dot" />No auth</span>
+          )}
         </div>
-        {w.has_token ? (
-          <span className="kst on"><span className="dot" />{w.kind === "native" ? "token" : "key"} saved <code>{w.token_hint ?? "••••"}</code></span>
-        ) : (
-          <span className="kst off"><span className="dot" />no auth</span>
-        )}
         <div className="wst" aria-live="polite">
-          <StatusDot w={w} />
-          {sub && <small>{sub}</small>}
+          <StatusChip tone={state.tone} word={state.word} />
+          {/* .dots: a wrapped line never ends on "Host helper offline ·" nor starts on "· never seen". */}
+          {sub.length > 0 && <small className="dots">{sub.map((x) => <span key={x}>{x}</span>)}</small>}
         </div>
         <div className="wdev">{dev}</div>
         <label className="radio">
@@ -533,21 +548,13 @@ function WorkerRow({ w, fresh, removed = false, onEditing }: RowProps) {
           <span>Default</span>
         </label>
         <div className="pacts">
+          {hasDetails && (
+            <button type="button" className="btn sm wexp" aria-expanded={details} aria-controls={`${uid}-det`} onClick={() => setDetails((d) => !d)}>
+              {details ? "Hide details" : "Details"} <span aria-hidden="true">{details ? "▴" : "▾"}</span>
+            </button>
+          )}
           <button type="button" className="btn sm" disabled={removed || busy === "test"} onClick={() => run("test", async () => setTest(await api.testWorker(w.id)))}>
             {busy === "test" && <span className="spin" aria-hidden="true" />}Test
-          </button>
-          <button
-            type="button"
-            className="btn sm"
-            aria-label={`Open worker dashboard for ${w.name}`}
-            disabled={removed || !dash.ok || busy === "dash"}
-            aria-disabled={!dash.ok || undefined}
-            aria-describedby={!dash.ok ? `${uid}-why` : undefined}
-            title={dash.ok ? undefined : dash.why}
-            onClick={() => void openDashboard()}
-          >
-            {busy === "dash" && <span className="spin" aria-hidden="true" />}
-            <span aria-hidden="true">Dashboard</span>
           </button>
           <button type="button" className="btn sm ghost" disabled={removed} aria-expanded={editing} onClick={() => setEditing((e) => !e)} style={editing ? { color: "var(--primary)" } : undefined}>Edit</button>
           {!w.builtin && (
@@ -569,11 +576,33 @@ function WorkerRow({ w, fresh, removed = false, onEditing }: RowProps) {
               Remove
             </button>
           )}
+          {/* #71-6 (ruling 5): only Dashboard and its reason move into ⋯; Test, Edit and Remove stay. */}
+          <MenuButton
+            icon={busy === "dash" ? <span className="spin" aria-hidden="true" /> : null}
+            label={<span aria-hidden="true">⋯</span>}
+            chevron={false}
+            ariaLabel={`More actions for ${w.name}`}
+            title={`More actions for ${w.name}`}
+            disabled={removed}
+            items={[
+              {
+                key: "dash",
+                label: "Dashboard",
+                sub: dash.ok ? undefined : dash.why,
+                disabled: !dash.ok || busy === "dash",
+                onSelect: () => void openDashboard(),
+              },
+            ]}
+          />
         </div>
       </div>
+      {hasDetails && (
+        <div className="wdet-wrap" id={`${uid}-det`} hidden={!details}>
+          {details && <WorkerDetails worker={w} />}
+        </div>
+      )}
       {test && !test.ok && <div className="perr" role="alert">✗ {test.error || "unreachable"}</div>}
       {test?.ok && <div className="wtest" role="status">{testText(test)}{test.device ? ` · ${test.device}` : ""}</div>}
-      {!dash.ok && <p className="whint" id={`${uid}-why`}>{dash.why}</p>}
       {dashLink && (
         <p className="whint" role="status">
           Your browser blocked the new tab.{" "}
@@ -597,7 +626,8 @@ export function WorkersCard() {
   const host = useStore((s) => s.host);
   const routing = useStore((s) => s.routing);
   const error = useStore((s) => s.workersError);
-  const linux = host?.platform === "linux";
+  const platform: HostPlatform = host?.platform ?? "unknown";
+  const linux = platform === "linux";
   // On Linux there is no native MLX worker: the builtin "This Mac" row is Mac-only noise. Same helper as
   // the System count chip (change 32a), so the list and the number cannot drift apart.
   const shown = shownWorkers(workers, linux);
@@ -619,7 +649,19 @@ export function WorkersCard() {
       return next;
     });
   }, []);
+  // #71: the Workers tile says what the default row says (same `useStateOf`), plus the count and its name.
+  const def = workers?.find((w) => w.is_default) ?? null;
+  const defState = useStateOf(def);
+  useTileReport(
+    "workers",
+    workers == null
+      ? error
+        ? { tone: "bad", word: "Couldn't load" }
+        : { loading: true }
+      : { ...(defState && !defState.loading ? { tone: defState.tone, word: defState.word } : {}), value: `${shown.length} worker${shown.length === 1 ? "" : "s"} · default ${def?.name ?? "—"}` },
+  );
   const ghosts = [...editingIds].filter((id) => !shown.some((w) => w.id === id) && lastSeen.current[id]).map((id) => lastSeen.current[id]);
+  const onlyLocal = shown.length === 1 && ghosts.length === 0 && !isCloud(shown[0]);
   const [rErr, setRErr] = useState<string | null>(null);
   // 50d: a worker added by the wizard is proposed, never made default; its row is highlighted briefly.
   useEffect(() => {
@@ -651,9 +693,11 @@ export function WorkersCard() {
         <span className="note left">which machine transcribes</span>
       </div>
       {!workers ? (
-        <div className="hint" role={error ? "alert" : undefined} aria-busy={!error}>
-          {error ? <>Couldn't load workers: {error} <button type="button" className="btn sm" onClick={() => loadWorkers(true)}>Retry</button></> : "Loading workers…"}
-        </div>
+        error ? (
+          <SysError onRetry={() => void loadWorkers(true)}>Couldn't load workers: {error}</SysError>
+        ) : (
+          <SkeletonRows rows={2} label="Loading workers…" />
+        )
       ) : (
         <ul className="prov wlist">
           {/* One array, so a row that turns into a ghost keeps its key, its state and its open form. */}
@@ -664,7 +708,15 @@ export function WorkersCard() {
               <WorkerRow key={w.id} w={w} fresh={fresh === w.id} removed={removed} onEditing={onEditing} />
             ),
           )}
-          <li className="padd">
+          {/* #71-11: with only the local worker listed, the Add row is the dashed empty pattern that says why a second one
+              helps. One <li> either way, so an open setup dialog is never remounted when the new worker lands. */}
+          <li className={onlyLocal ? "padd wempty" : "padd"}>
+            {onlyLocal && (
+              <>
+                <b>Add another machine or a cloud service</b>
+                <span className="sub">A second worker takes jobs when {machineNoun(platform)} is busy or offline.</span>
+              </>
+            )}
             <AddButton id="w50-add-worker" aria-expanded={adding} onClick={() => setAdding((a) => !a)}>Add worker</AddButton>
             {adding && <WorkerSetup onClose={closeSetup} />}
           </li>
@@ -678,8 +730,8 @@ export function WorkersCard() {
           </li>
         </ul>
       )}
-      {cloudDef && <CloudUses w={cloudDef} linux={linux} />}
-      <div className="foot">The app stays on localhost. Remote workers are reached from {linux ? "this machine" : "this Mac"} only; use a token on the LAN.</div>
+      {cloudDef && <CloudUses w={cloudDef} platform={platform} />}
+      <div className="foot">The app stays on localhost. Remote workers are reached from {machineNoun(platform)} only; use a token on the LAN.</div>
     </section>
   );
 }

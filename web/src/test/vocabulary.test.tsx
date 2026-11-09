@@ -64,7 +64,8 @@ describe("Vocabulary card states (change 33)", () => {
   it("shows the loading state with the actions disabled and no meter", () => {
     stub({ "GET /api/vocabulary": () => new Promise<Response>(() => {}) });
     render(<VocabularyCard />);
-    expect(screen.getByText("Loading vocabulary…")).toHaveAttribute("aria-busy", "true");
+    // #71-11: fixed-height skeleton rows, announced busy
+    expect(screen.getByText("Loading vocabulary…").closest(".sysskel")).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Import" })).toBeDisabled();
     expect(screen.getByRole("button", { name: /^Export/ })).toBeDisabled();
@@ -82,7 +83,7 @@ describe("Vocabulary card states (change 33)", () => {
     expect(alert).toHaveTextContent("Couldn't load the vocabulary.");
     // the rest of the page is untouched: the header still exists
     expect(screen.getByRole("heading", { name: "Dictionary" })).toBeInTheDocument();
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Nawaf Al-Harbi")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -468,7 +469,7 @@ describe("Dictionary tab (change 33, split out by change 51)", () => {
     expect(window.location.hash).toBe("#/system?tab=dictionary");
   });
 
-  it("keeps ?tab=text on Text & documents (text model + clean up) with no Dictionary chip", async () => {
+  it("keeps ?tab=text on Text & documents (#71-9: the Clean up line is the Text model footer) with no Dictionary chip", async () => {
     stub({ "GET /api/vocabulary": list([A, B]) });
     window.history.replaceState(null, "", "#/system?tab=text");
     render(<SystemPage />);
@@ -477,20 +478,18 @@ describe("Dictionary tab (change 33, split out by change 51)", () => {
     expect(wtab).toHaveAttribute("aria-selected", "true");
     expect(wtab.querySelector(".stcnt")).toBeNull();
     expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "stpanel-text");
-    // the Wording panel is Text model + Clean up side by side — the grid's own children, no wrapper
+    // #71-9: the Wording section is the Text model card alone; the old Clean up card is its footer line
     const wpanel = document.getElementById("stpanel-text")!;
     expect(within(wpanel).getByRole("heading", { name: "Text model" })).toBeInTheDocument();
-    expect(within(wpanel).getByRole("heading", { name: "Clean up" })).toBeInTheDocument();
+    expect(within(wpanel).queryByRole("heading", { name: "Clean up" })).toBeNull();
+    expect(wpanel.querySelector("#h-clean")).toBeNull();
     expect(wpanel.querySelector("#h-voc")).toBeNull();
     expect(wpanel.querySelector(".voc")).toBeNull();
     expect(wpanel.querySelector(".voc-side")).toBeNull();
-    // #56m: Text & documents — the Wording section grid holds exactly the two cards
-    expect(wpanel.querySelector(".stsec")!.children).toHaveLength(2);
-    // B4: the Wording "Clean up" card is informational — no hardcoded "Ready" status
-    const clean = screen.getByRole("heading", { name: "Clean up" }).closest("section")!;
-    expect(clean.querySelector(".pill")).toBeNull();
-    // 52c: the card points at the Clean up tab, which is where the transcript is cleaned now
-    expect(clean).toHaveTextContent("Clean up tab");
+    expect(wpanel.querySelector("#sysd-text-model")!.children).toHaveLength(1);
+    const foot = wpanel.querySelector("#tmcard > .sysline")!;
+    expect(foot).toHaveTextContent("Clean up a finished recording from its Clean up tab · the original is kept.");
+    expect(foot.querySelector(".pill")).toBeNull();
     // changes 37/38: both cards are real now; no "Next stage" placeholder remains.
     expect(screen.getByRole("group", { name: "Text model source" })).toBeInTheDocument();
     expect(screen.queryByText("Next stage")).not.toBeInTheDocument();

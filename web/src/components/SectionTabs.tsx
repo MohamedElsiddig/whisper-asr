@@ -99,15 +99,19 @@ export function SectionTabs<T extends string>({
   value,
   onChange,
   label,
+  children,
 }: {
   tabs: SectionTab<T>[];
   value: T;
   onChange: (id: T) => void;
   label: string;
+  /** Extra controls in the same bar (System's phone section picker, #71-10). */
+  children?: React.ReactNode;
 }) {
   return (
     <div className="stbar">
       <TabStrip tabs={tabs} value={value} onChange={onChange} label={label} />
+      {children}
     </div>
   );
 }

@@ -4,7 +4,7 @@ import { api, AuthRequiredError } from "../api/client";
 import { getState, loadHealth, loadJobs, setStateForTests } from "../api/store";
 import type { Settings } from "../api/types";
 import { AuthBanner } from "../components/Shell";
-import { AccessBlock, passwordError } from "../pages/System";
+import { AccessPasswordCard, passwordError } from "../components/StorageCards";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -39,60 +39,101 @@ describe("access password validation", () => {
   });
 });
 
-describe("Settings → Access", () => {
-  it("off: sets the password, calls the API with it and clears the fields", async () => {
+describe("#71-8 Access password card", () => {
+  const header = () => document.querySelector(".sysaccess .ch .end") as HTMLElement;
+
+  it("off: the chip says Off, Set password opens the fields, the header Save sets it and clears the fields", async () => {
     mount();
     const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ...base, access_password_set: true });
-    render(<AccessBlock />);
-    expect(screen.getByText(/Off —/)).toBeInTheDocument();
+    render(<AccessPasswordCard />);
+    expect(screen.getByRole("heading", { name: "Access password" })).toBeInTheDocument();
+    expect(within(header()).getByText("Off")).toHaveClass("schip", "off", "hd");
+    expect(screen.getByText("Off — anyone who can reach this app can use it.")).toBeInTheDocument();
+    expect(screen.getByText("This computer (loopback) is always trusted.")).toBeInTheDocument();
+    // not editing: no fields yet, one header button
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    fireEvent.click(within(header()).getByRole("button", { name: "Set password" }));
     expect(screen.getByText("Required on the network. Leave unset to keep the app open on the LAN.")).toBeInTheDocument();
+    // while editing the header button is Save; Cancel sits in the body
+    expect(within(header()).queryByRole("button", { name: "Set password" })).toBeNull();
+    expect(within(header()).getByRole("button", { name: "Save" })).toHaveClass("primary");
+    expect(header()).not.toContainElement(screen.getByRole("button", { name: "Cancel" }));
     fill("correct horse");
-    fireEvent.click(screen.getByRole("button", { name: "Set password" }));
+    fireEvent.click(within(header()).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith({ access_password: "correct horse" }));
     expect(await screen.findByText("Saved — reload to sign in. Check it from another device to test the network.")).toBeInTheDocument();
-    // The hint stays actionable: the Reload button is still there.
     expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
-    // The card flips to the On state; opening "Change password" starts from empty fields again.
+    // The card flips to On; Change password starts from empty fields again.
+    expect(within(header()).getByText("On")).toHaveClass("schip", "ok");
     expect(screen.getByText("On — required on the network")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+    fireEvent.click(within(header()).getByRole("button", { name: "Change password" }));
     expect(screen.getByLabelText("Password")).toHaveValue("");
     expect(screen.getByLabelText("Repeat password")).toHaveValue("");
   });
 
-  it("on: renders the On state and asks before removing, then clears", async () => {
+  it("Cancel closes the fields without saving", () => {
+    mount();
+    const save = vi.spyOn(api, "saveSettings");
+    render(<AccessPasswordCard />);
+    fireEvent.click(screen.getByRole("button", { name: "Set password" }));
+    fill("correct horse");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(within(header()).getByRole("button", { name: "Set password" })).toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("Enter in a field submits the same way", async () => {
+    mount();
+    const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ...base, access_password_set: true });
+    render(<AccessPasswordCard />);
+    fireEvent.click(screen.getByRole("button", { name: "Set password" }));
+    fill("correct horse");
+    fireEvent.submit(screen.getByLabelText("Repeat password").closest("form")!);
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ access_password: "correct horse" }));
+  });
+
+  it("on: renders the On state and asks before removing (ghost-danger in the body), then clears", async () => {
     mount({ access_password_set: true });
     const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ...base, access_password_set: false });
-    render(<AccessBlock />);
+    render(<AccessPasswordCard />);
     expect(screen.getByText("On — required on the network")).toBeInTheDocument();
     expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Remove password" }));
+    const remove = screen.getByRole("button", { name: "Remove password" });
+    expect(remove).toHaveClass("ghost", "danger");
+    expect(header()).not.toContainElement(remove);
+    fireEvent.click(remove);
     const dlg = screen.getByRole("alertdialog");
     expect(dlg).toHaveTextContent("Anyone on the LAN will be able to open the app.");
     expect(save).not.toHaveBeenCalled();
     fireEvent.click(within(dlg).getByRole("button", { name: "Remove password" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith({ access_password_clear: true }));
     expect(await screen.findByText("Removed — the app is open on the LAN again.")).toBeInTheDocument();
+    expect(within(header()).getByText("Off")).toBeInTheDocument();
   });
 
   it("on: changes the password through its own fields", async () => {
     mount({ access_password_set: true });
     const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ...base, access_password_set: true });
-    render(<AccessBlock />);
+    render(<AccessPasswordCard />);
     fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+    // Remove password is hidden while editing
+    expect(screen.queryByRole("button", { name: "Remove password" })).toBeNull();
     fill("another-password");
-    fireEvent.click(screen.getByRole("button", { name: "Save password" }));
+    fireEvent.click(within(header()).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith({ access_password: "another-password" }));
   });
 
   it("rejects a short password and a mismatch locally", async () => {
     mount();
     const save = vi.spyOn(api, "saveSettings");
-    render(<AccessBlock />);
-    fill("short");
+    render(<AccessPasswordCard />);
     fireEvent.click(screen.getByRole("button", { name: "Set password" }));
+    fill("short");
+    fireEvent.click(within(header()).getByRole("button", { name: "Save" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Use 8–200 characters.");
     fill("longenough1", "longenough2");
-    fireEvent.click(screen.getByRole("button", { name: "Set password" }));
+    fireEvent.click(within(header()).getByRole("button", { name: "Save" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The passwords don't match.");
     expect(save).not.toHaveBeenCalled();
   });

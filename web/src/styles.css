@@ -654,18 +654,6 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
 .menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
 .pic { width: 28px; height: 28px; border-radius: 7px; background: var(--inset); border: 1px solid var(--border); display: grid; place-items: center; font: 600 10.5px var(--mono); color: var(--text-2); flex: none; letter-spacing: .02em; }
 .pic.sm { width: 22px; height: 22px; font-size: 9px; }
-.sysgrid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr auto; }
-.sysgrid > section { align-self: start; min-width: 0; }
-/* Each System card is its own layout container: the rows inside it reflow on the card's width, not the
-   window's. Above 1280 the two columns hand a card ~495 px while a provider row needs ~1032 px, so no
-   viewport query can tell a wide window's narrow card from a narrow window's wide one — the card can. */
-.sysgrid > section { container-type: inline-size; container-name: syscard; }
-/* Containment also makes each card a stacking context, so an open popover can no longer escape its card's
-   paint group: the card holding one is raised above its siblings, which is how a menu behaved before.
-   **2, not 3**: the sticky tab bar is `z-index: 3` and comes earlier in the DOM, so a card on the same layer
-   painted over the six section tabs once a menu was open (review C1). A card only has to beat sibling cards. */
-.sysgrid > section:has(.menu),
-.sysgrid > section:has(.pkpop) { z-index: 2; }
 
 /* ===================== SYSTEM SECTION TABS (change 32a) ===================== */
 /* Page-level tabs, one step above an in-card tab row so the Prompts card's own tabs stay subordinate.
@@ -776,8 +764,6 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
   /* 27 Oct 2026: two columns stop at 1280, not 1180. An iPad Pro 11 in landscape is 1194 px and was getting two
      452-px cards — the Text model and Clean up cards were cramped and the Worker card's rows overflowed it.
      Above 1280 the card-internal rules below decide how each card's own rows fit. */
-  .sysgrid { grid-template-columns: minmax(0, 1fr); }
-  .sysgrid > section { grid-row: auto; }
   .prow { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
   .prow .pmodel { grid-column: 1 / -1; }
   .pedit { margin-left: 0; }
@@ -1017,6 +1003,12 @@ pre, code, .ptext, .mono, .path { font-variant-ligatures: none; font-feature-set
 .wname small { display: block; font: 11.5px var(--mono); color: var(--faint); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wst { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .wst small { font: 11px var(--mono); color: var(--faint); }
+/* Facts joined by " · " that wrap like text but never start or end a line on the dot (the runtime footnote's
+   pattern, owner 2 Nov): each fact carries its dot in the gap to its left; the line is pulled 12 px left and clipped
+   back, so the dot of a fact that starts a line is cut away. */
+.dots { display: block; margin-left: -12px; clip-path: inset(0 0 0 12px); }
+.dots > span { display: inline-block; max-width: 100%; position: relative; margin-left: 12px; }
+.dots > span::before { content: "·"; position: absolute; left: -8px; }
 .wsdot { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wsdot.ok { color: var(--green); } .wsdot.busy { color: var(--primary); } .wsdot.off { color: var(--muted); } .wsdot.warn { color: var(--amber); } .wsdot.bad { color: var(--red); }
 .wsdot.off .dot { background: transparent; border: 1.5px solid currentColor; width: 8px; height: 8px; }
@@ -1729,7 +1721,6 @@ table.dt td.muted { color: var(--muted); }
 .voc-why { list-style: none; margin: 7px 0 0; padding: 0; display: grid; gap: 3px; font-size: 11.5px; color: var(--muted); }
 .voc-why li { overflow-wrap: anywhere; }
 .voc-why b { font-weight: 600; color: var(--text); }
-.voc-err { display: flex; align-items: center; gap: 10px; padding: 12px 13px; flex-wrap: wrap; font-size: 12.5px; color: var(--red); }
 .voc-nores { padding: 16px 13px; font-size: 12.5px; color: var(--muted); }
 .voc .menu { min-width: 224px; top: calc(100% + 6px); }
 .voc .menu button, .voc .menu a { white-space: nowrap; }
@@ -2452,8 +2443,6 @@ table.dt td.muted { color: var(--muted); }
 .dict .confirm .rmbody { flex: 1 1 260px; display: flex; flex-direction: column; gap: 7px; }
 .dict .confirm p { flex: none; }
 .dict .perr.flat { padding: 0 13px 10px; margin: 0; }
-.dict .boot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 13px 14px; }
-.dict .boot .bad { color: var(--red); font-size: 12px; font-weight: 500; }
 /* 26 Oct 2026: the installer's own last lines while an action runs (a slow step must not look stuck). */
 .dict .dlogbox { display: flex; flex-direction: column; gap: 4px; margin: 0 13px 10px; }
 .dict .dlog { max-height: 118px; padding: 8px 10px; font-size: 11px; line-height: 1.5; color: var(--muted); white-space: pre-wrap; overflow: auto; }
@@ -3297,7 +3286,6 @@ table.dt td.muted { color: var(--muted); }
 /* Ported from design/whisper-ui/changes/56-home-assistant.js (p56- → ha-) and 60-tts.js (p60- → tts-). Shipped
    classes only (.card .pill .btn .tw table.dt .tmnote .sempty .wform .fl .field .sel .seg .sw2 .chk .chip .wtest
    .tres .w50-*); the card reflows on its own width (@container syscard). */
-.sysgrid > section.ha { grid-column: 1 / -1; }
 .ha .pill.coming { background: var(--inset); border: 1px solid var(--border); color: var(--muted); font-weight: 600; }
 .ha .ha-why .sp { flex: 1; }
 .ha .ha-nb .btn[disabled] { cursor: not-allowed; }
@@ -3310,12 +3298,6 @@ table.dt td.muted { color: var(--muted); }
 .ha .wtest.ha-t { padding: 0; }
 .ha .ha-den { margin-top: 8px; font-size: 12px; color: var(--text-2); }
 .ha .ha-den b { color: var(--text); }
-/* 56m (option A): a merged System tab shows its sections one after another under a small heading. */
-.syssec { display: flex; align-items: center; gap: 10px; margin: 10px 0 -2px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); scroll-margin-top: 80px; }
-.syssec::after { content: ""; flex: 1; height: 1px; background: var(--border); }
-.stpanel > .syssec:first-child { margin-top: 0; }
-.stsec { display: grid; gap: 14px; min-width: 0; }
-@media (max-width: 700px) { .syssec { scroll-margin-top: 12px; } }
 
 .ha .ha-x{margin:12px 13px 0}
 .ha .tmnote.ha-amber{background:var(--amber-soft);border-color:color-mix(in srgb,var(--amber) 35%,var(--border))}
@@ -3506,7 +3488,6 @@ table.dt td.muted { color: var(--muted); }
 .ha .tts-note svg{width:14px;height:14px;flex:none;color:var(--muted);margin-top:1px}
 .ha .tts-vt small{display:block;font-size:11px;color:var(--faint)}
 /* Workers & models · voices group */
-.models .tts-mh{margin-top:16px;padding-top:12px;border-top:1px solid var(--border)}
 .models .tts-vl{order:5;grid-column:1/-1;font-size:12px;color:var(--muted);padding-top:1px}
 .models .tts-vl b{color:var(--text-2);font-weight:600}
 .models .mrow.tts-slot{background:var(--inset);border-style:dashed;border-color:var(--border-strong)}
@@ -3559,8 +3540,7 @@ table.dt td.muted { color: var(--muted); }
 .idleb .ihint b { color: var(--text); font-weight: 600; }
 .idleb .inote { color: var(--muted); font-size: 11.5px; line-height: 1.45; max-width: 760px; }
 .idle-err { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.idle-err .link, .iptr + .link { border: 0; background: none; padding: 0; font: 600 12.5px var(--sans); color: var(--primary); cursor: pointer; }
-.iptr { color: var(--text-2); }
+.idle-err .link { border: 0; background: none; padding: 0; font: 600 12.5px var(--sans); color: var(--primary); cursor: pointer; }
 /* WorkerForm: the block spans the form and sits on the form's inset background. */
 .wform .idlefl { grid-column: 1 / -1; }
 .wform .idlefl .ihint { background: var(--surface); }
@@ -3572,7 +3552,7 @@ table.dt td.muted { color: var(--muted); }
 @media (max-width: 700px) {
   .idleb .irow { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--row); }
   .idleb .irow .sel { height: 44px; font-size: 16px; }
-  .idle-err .link, .iptr + .link { min-height: 44px; display: inline-flex; align-items: center; }
+  .idle-err .link { min-height: 44px; display: inline-flex; align-items: center; }
 }
 
 /* BUG-10 (owner Q3 A, mockup waived 31 Oct): "Re-run as Arabic / English" in the finished job's header, left of
@@ -3885,7 +3865,6 @@ table.dt td.muted { color: var(--muted); }
 .cl-defcol { font-size: 12px; color: var(--faint); }
 .cl-price { font-size: 12.5px; color: var(--text-2); }
 .cl-price small { display: block; color: var(--muted); font-size: 11.5px; }
-.wsdot .cl-ring { display: inline-block; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid currentColor; box-sizing: border-box; flex: none; }
 .cl-never { color: var(--faint); font-size: 12px; margin-left: 2px; }
 .cl-uses { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-2); padding: 8px 13px; border-top: 1px solid var(--border); background: var(--inset); }
 .cl-uses b { font-weight: 600; color: var(--text); }
@@ -4048,7 +4027,6 @@ table.dt td.muted { color: var(--muted); }
 .ak-swd .sub { color: var(--muted); }
 .ak-reqh { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
 .ak-nopw { color: var(--text-2); }
-.ak-empty { padding: 12px 13px 0; }
 .ak-list { list-style: none; margin: 0; padding: 0; }
 .ak-row { padding: 10px 13px; border-bottom: 1px solid var(--row); min-width: 0; }
 .ak-row:last-child { border-bottom: 0; }
@@ -4069,6 +4047,205 @@ table.dt td.muted { color: var(--muted); }
 .ak-row.revoked .ak-name { color: var(--muted); font-weight: 600; }
 .ak-row.revoked .ak-scope { background: var(--inset); color: var(--faint); border-color: var(--border); }
 .ak-row.revoked .ak-legacy { background: var(--inset); color: var(--faint); border-color: var(--border); }
+
+/* ===================== SYSTEM · #71 primitives (approved 2026-11-09) ===================== */
+/* One status chip (71-3): a dot + a capitalised word. Values from design/whisper-ui/changes/71-system.js L27-31.
+   `.schip`, never `.st` (History's dots). `off` is a hollow dot; `.hd` is the soft-background header variant. */
+.schip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.schip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+.schip.ok { color: var(--green-ink); }
+.schip.busy, .schip.warn { color: var(--amber); }
+.schip.bad { color: var(--red); }
+.schip.off { color: var(--muted); }
+.schip.off::before { background: none; border: 1.5px solid currentColor; width: 5px; height: 5px; }
+.schip.hd { height: 24px; padding: 0 10px; border-radius: 999px; }
+.schip.hd.ok { background: var(--green-soft); }
+.schip.hd.warn, .schip.hd.busy { background: var(--amber-soft); }
+.schip.hd.bad { background: var(--red-soft); }
+.schip.hd.off { background: var(--inset); }
+/* Light: --muted on --inset is 4.48:1, under 4.5 for a 12 px word; --faint (darker in light) is 4.85:1. Dark keeps --muted. */
+:root:not([data-theme=dark]) .schip.hd.off { color: var(--faint); }
+.schipw { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.schip-sub { font-size: 12px; color: var(--muted); font-weight: 400; }
+/* SkeletonRows (71-11): fixed-height rows, so nothing jumps when the data lands. */
+.sysskel { padding: 10px 13px; }
+.sysskel .skrow { height: 26px; }
+.sysskel .skrow .skel:first-child { width: 44px; height: 14px; }
+.sysskel .skrow:nth-child(3n + 2) .skel:last-child { width: 70%; }
+.sysskel .skrow:nth-child(3n + 3) .skel:last-child { width: 85%; }
+.sysskel .skrow:nth-child(3n + 4) .skel:last-child { width: 60%; }
+#p-system .sysempty-act { margin-top: 12px; display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+
+/* ===================== SYSTEM · #71-1b layout d: tiles + one open section (approved 2026-11-09) ===================== */
+/* Values from design/whisper-ui/changes/71b-page-layout.js (.p71d-*). The pane spans the whole panel and is not
+   capped: sections with tables need the room (owner, laptop Connections check, 9 Nov). */
+.sysd { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 18px; align-items: start; grid-column: 1 / -1; width: 100%; min-width: 0; }
+/* Sticky under the sticky tab bar (z 3); drops further while a recording bar is shown. */
+.sysd-nav { position: sticky; top: 76px; display: grid; gap: 6px; min-width: 0; }
+.main:has(.recbar) .sysd-nav { top: calc(var(--recbar-h) + 76px); }
+.sysd-g { font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); margin: 8px 2px 0; }
+.sysd-g:first-child { margin-top: 0; }
+.sysd-t { display: grid; gap: 3px; text-align: left; width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+          background: var(--surface); box-shadow: var(--shadow); cursor: pointer; color: var(--text); font: inherit; }
+.sysd-t b { font-size: 13px; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sysd-t b .sysd-tn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sysd-t b .schip { margin-left: auto; }
+.sysd-t small { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sysd-t .sysd-sk { margin: 0 0 0 auto; width: 56px; height: 12px; border-radius: 4px; flex: none; }
+.sysd-t[aria-current=true] { border-color: var(--primary); background: var(--primary-soft); box-shadow: 0 0 0 1px var(--primary); }
+.sysd-t:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (hover: hover) {
+  .sysd-t:hover:not([aria-current=true]) { border-color: var(--border-strong); }
+}
+.sysd-main { display: grid; gap: 14px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.sysd-sec { display: grid; gap: 14px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.sysd-sec[hidden] { display: none; }
+/* Each card in the open section is its own layout container (the @container syscard rules), and the
+   card holding an open popover is raised above its siblings — 2, under the sticky tab bar's 3 (review C1). */
+.sysd-main > .sysd-sec > section.card { container-type: inline-size; container-name: syscard; width: 100%; max-width: none; grid-column: 1 / -1; min-width: 0; align-self: start; }
+.sysd-main > .sysd-sec > section.card:has(.menu),
+.sysd-main > .sysd-sec > section.card:has(.pkpop) { z-index: 2; }
+/* Wide tables scroll inside their own box instead of clipping (stacked phone tables keep their layout). */
+.sysd-main .tw { overflow-x: auto; max-width: 100%; }
+/* phone: two tiles per row above the open section, no group labels */
+@media (max-width: 700px) {
+  .sysd { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .sysd-nav { position: static; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .sysd-g { display: none; }
+  .sysd-t { padding: 8px 10px; }
+  .sysd-t b { font-size: 12.5px; }
+}
+@media (prefers-reduced-motion: reduce) { .sysd-t { transition: none; } }
+
+/* ===================== SYSTEM · #71 batch A: Machines & models, Workers grid, Connections (approved 2026-11-09) =====================
+   Values from design/whisper-ui/changes/71-system.js (.p71-foot, .p71-disc, .p71-wdet, .p71c6). All scoped to System. */
+/* A quiet footer line (This machine's App line, the Models footnote, More details) and its disclosure button. */
+/* One quiet footer pattern: `.sysfoot` (a row of parts: This machine's App line, the Models footnote, More details)
+   and `.sysline` (one sentence: the Text model's Clean up line, Access password's loopback line). Defined once here. */
+#p-system :is(.sysfoot, .sysline) { padding: 10px 13px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+#p-system :is(.sysfoot, .sysline) b { color: var(--text); font-weight: 600; }
+#p-system .sysfoot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#p-system .sysfoot code { font: 12px var(--mono); }
+#p-system .sysline { display: block; line-height: 1.5; }
+#p-system .sysdisc { border: 0; background: none; color: var(--primary); font-size: 12px; font-weight: 600; padding: 0; display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+#p-system .sysdisc span { font-size: 10px; }
+#p-system .sysdisc:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+/* 71-3: the Worker line on This machine — chip, then the worker it names. */
+#p-system .hmws { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+/* 71-5: Models / Voices as their own cards (no top rule inside the card); the notes behind "How this works". */
+#p-system .models.incard { border-top: 0; padding-top: 4px; }
+#p-system .models .mfoot { margin: 12px -13px -14px; }
+#p-system .models .mhow { padding-top: 4px; }
+#p-system .models .mhow[hidden] { display: none; }
+/* 71-5: the default worker's details open inside its row. */
+#workers .wlist > li.wopen { background: color-mix(in srgb, var(--primary-soft) 45%, transparent); }
+#workers .wdet-wrap[hidden] { display: none; }
+#workers .wdet { margin: 0 13px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); overflow: hidden; }
+#workers .wdet > .kv dt:last-of-type, #workers .wdet > .kv dd:last-of-type { border-bottom: 0; }
+#workers .wdet .wdet-foot { padding: 8px 13px; }
+#workers .wdet .wdet-more { border-top: 1px solid var(--row); }
+#workers .wdet .wdet-more[hidden] { display: none; }
+#workers .wdet .wdet-bar { max-width: 320px; margin-top: 6px; }
+#workers .wdet .wdet-path { flex-wrap: nowrap; }
+#workers .wexp span { font-size: 10px; }
+/* 71-6: one aligned grid — name + URL + token · state · model/device · Default · actions; max 1 400 px. Scoped to the
+   Workers card so the provider .prow rows don't move. Under 1 000 px of card it keeps today's two-line layout. */
+#workers .wrow { grid-template-columns: minmax(220px, 1.4fr) 150px minmax(160px, 1fr) 110px auto; gap: 14px; max-width: 1400px; }
+#workers .wname .kst { display: flex; margin-top: 2px; font-weight: 500; font-size: 11.5px; }
+/* The auto actions track is the same width on every row (only the default row has Details), so the columns line up. */
+#workers .wrow .pacts { min-width: 250px; }
+@container syscard (max-width: 1000px) {
+  #workers .wrow { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
+  #workers .wrow .wdev { grid-column: 1 / -1; }
+  #workers .wrow .pacts { min-width: 0; }
+}
+@supports not (container-type: inline-size) {
+  @media (max-width: 1480px) {
+    #workers .wrow { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
+    #workers .wrow .wdev { grid-column: 1 / -1; }
+  }
+}
+#workers .wst small { overflow-wrap: anywhere; }
+/* phone: one stacked column (71-6 prototype), actions start-aligned */
+@media (max-width: 700px) {
+  #workers .wrow { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  #workers .wrow .pacts { justify-content: flex-start; flex-wrap: wrap; min-width: 0; }
+  #workers .wdet { margin: 0 14px 14px; }
+}
+
+/* ===================== SYSTEM · #71 batch B: Storage & access (71-8) + Text & documents (71-9) (approved 2026-11-09) =====================
+   Values from design/whisper-ui/changes/71-system.js (.p71-foot → .sysline, .p71-danger, .p71-sum, .p71c8 #api-keys .ak-req). New classes only;
+   shared ones (.ak-req, .vmenu, .lswitch) are scoped under #p-system / #prompts so other pages stay as they are. */
+/* Retention: Clear all history is the red danger row at the bottom (HistoryBlock unchanged inside). */
+.sysdanger { border-top: 1px solid color-mix(in srgb, var(--red) 35%, var(--border)); background: color-mix(in srgb, var(--red-soft) 60%, transparent); border-radius: 0 0 var(--r-card) var(--r-card); }
+.sysdanger .hist { border-top: 0; padding-bottom: 0; }
+.sysdanger .hist > .subh { display: none; }
+.sysdanger .hist > .kv dt { color: var(--red); font-weight: 600; }
+.sysdanger .hist > .kv dt, .sysdanger .hist > .kv dd { border-bottom: 0; padding-top: 11px; padding-bottom: 11px; }
+/* API keys: the two Require switches in one compact row on an inset band. */
+#p-system #api-keys .ak-req { display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: flex-start; margin: 10px 0 0; padding: 6px 13px;
+  background: var(--inset); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+#p-system #api-keys .ak-req .ak-sw { flex: 0 1 auto; }
+#p-system #api-keys .ak-req .ak-reqh, #p-system #api-keys .ak-req .ak-err { flex-basis: 100%; margin: 0; }
+/* Prompts: two summary rows (state · length · Reset · Edit); the editor opens only on Edit. */
+.psrow { border-bottom: 1px solid var(--row); }
+.psrow:last-child { border-bottom: 0; }
+.psline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 11px 13px; font-size: 12.5px; min-width: 0; }
+.psline .sub { color: var(--muted); font-size: 12px; }
+/* The name and its facts wrap as one line of text: a long name ("Requirements / Meeting notes") on a phone puts
+   "default · 6,120 characters" on the next line without a leading dot (.dots). */
+.psline .pstx { flex: 1 1 auto; min-width: 0; }
+.psline .end { margin-left: auto; display: flex; gap: 8px; }
+.psrow .newdef, .psrow .confirm { margin: 0 13px 11px; }
+.pstate .btn { margin-left: 4px; }
+/* Versions sits top right in the header: the menu opens downwards there, both kinds as two groups in summary mode. */
+#prompts .ch .vmenu .menu { top: calc(100% + 6px); bottom: auto; right: 0; left: auto; }
+#prompts .vmenu .pvgroup { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 6px; }
+
+/* ===================== SYSTEM · #71 phase 3: one switch (71-7), one empty pattern (71-11), phone picker (71-10) (approved 2026-11-09) =====================
+   Values from design/whisper-ui/changes/71-system.js (.p71c7, .p71-empty, .p71-picker). Everything is scoped under #p-system so
+   History, the transcript and the job pages keep the global rules (e.g. `.radio input:disabled + span { opacity: .55 }`). */
+/* 71-7: a disabled choice reads --faint (5.4:1 light, 5.9:1 dark), never 55 % opacity — radios and switches alike. */
+#p-system .radio input:disabled + span { opacity: 1; color: var(--faint); }
+#p-system .radio input:disabled { opacity: .6; }
+#p-system .lswitch:disabled { opacity: 1; }
+#p-system .lswitch:disabled > :not(.ltrack) { color: var(--faint); }
+#p-system .lswitch:disabled .ltrack { opacity: .6; }
+/* Retention's Never: the switch sits after "days", the word inside the button is its name. */
+#p-system .ret-never { margin-left: 4px; }
+/* 71-7: every switch row is 44 px tall on a phone. */
+@media (max-width: 700px) {
+  #p-system .lswitch { min-height: 44px; }
+}
+/* 71-11: Workers with only the local row — the Add row is the dashed empty pattern. */
+#workers .wlist > li.wempty { display: grid; justify-items: center; text-align: center; gap: 6px; padding: 16px 13px; margin: 10px 13px;
+  border: 1px dashed var(--border-strong); border-radius: 8px; }
+#workers .wlist > li.wempty b { font-size: 13px; }
+#workers .wlist > li.wempty .sub { font-size: 12px; color: var(--muted); }
+/* 71-10: phone section picker — one 44 px button under the page nav instead of the 3-row strip; hidden above 700 px. */
+#p-system .syspick { display: none; position: relative; width: 100%; }
+#p-system .syspick-b { display: flex; width: 100%; height: 44px; align-items: center; gap: 8px; padding: 0 14px; border: 1px solid var(--btn-border);
+  border-radius: 10px; background: var(--surface); font-size: 14px; font-weight: 600; color: var(--text); box-shadow: var(--btn-shadow); cursor: pointer; }
+#p-system .syspick-b .stcnt { font-size: 11px; }
+#p-system .syspick-b svg { margin-left: auto; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#p-system .syspick-b:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+#p-system .syspick-pop { position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 10; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; box-shadow: 0 8px 24px rgba(16, 24, 40, .14); padding: 4px; }
+#p-system .syspick-h { display: flex; align-items: center; gap: 8px; padding: 0 4px 0 10px; min-height: 44px; font-size: 11px; font-weight: 600;
+  letter-spacing: .05em; text-transform: uppercase; color: var(--faint); border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+#p-system .syspick-h .btn { margin-left: auto; min-height: 44px; text-transform: none; letter-spacing: 0; }
+#p-system .syspick-pop [role=listbox] { list-style: none; margin: 0; padding: 0; outline: 0; }
+#p-system .syspick-pop [role=listbox]:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 8px; }
+#p-system .syspick-o { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 10px; border-radius: 8px; font-size: 14px; font-weight: 600;
+  color: var(--text-2); cursor: pointer; }
+#p-system .syspick-o.act { background: var(--seg-hover); color: var(--text); }
+#p-system .syspick-o[aria-selected=true] { color: var(--primary); }
+#p-system .syspick-ck { width: 16px; flex: none; text-align: center; }
+#p-system .syspick-o .stcnt { font-size: 11px; }
+@media (max-width: 700px) {
+  #p-system .stbar .sttabs { display: none; }
+  #p-system .syspick { display: block; }
+}
 
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the

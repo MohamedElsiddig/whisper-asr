@@ -9,6 +9,7 @@
  */
 import { DEFER, useChange } from "../api/changes";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, ApiError } from "../api/client";
 import { loadWorkers, pollResidency, useStore } from "../api/store";
 import type { VoiceModels, WyListener, WyNetwork, WyOverview, WyRecentStt, WyRecentTts, WyTest } from "../api/types";
@@ -16,6 +17,8 @@ import { CopyButton } from "./ExportBar";
 import { Icon } from "./Icons";
 import { NetworkAccess, netDisabledWhy, type NetControl } from "./NetworkAccess";
 import { LmProxyCard } from "./LmProxy";
+import { useTileReport } from "./SystemLayout";
+import { SkeletonRows, SysError } from "./SysStates";
 import { I, ListenerForm, SamplePlayerProvider, useSamplePlayer, useSamplePlayerImpl, type FormSeed } from "./WyomingForm";
 import { relTime } from "../lib/format";
 import { fmtClock, isTurboAr, languageHintLine, listenerWorker, onArFallback, TURBO_AR_ID, TURBO_AR_NAME, turboArDownload, turboArRow, turboArState } from "../lib/turboAr";
@@ -85,7 +88,17 @@ function presetLabel(p: WyOverview["presets"][number]) {
 
 type TestState = { busy: boolean; res?: WyTest; err?: string };
 
-export function HomeAssistantCard({ active = true }: { active?: boolean }) {
+/**
+ * `proxySlot` (#71 S2): where the LM Studio proxy card goes. Omitted → right after this card (standalone use);
+ * null → nowhere yet (the System page's slot is not mounted); an element → portalled into it, so the proxy keeps
+ * this card's shared state and context while it has its own section and tile.
+ */
+function placeProxy(slot: HTMLElement | null | undefined, card: React.ReactElement): React.ReactNode {
+  if (slot === undefined) return card;
+  return slot ? createPortal(card, slot, "lm-proxy") : null;
+}
+
+export function HomeAssistantCard({ active = true, proxySlot }: { active?: boolean; proxySlot?: HTMLElement | null }) {
   const uid = useId();
   const [ov, setOv] = useState<WyOverview | null>(null);
   const [loadErr, setLoadErr] = useState<{ missing: boolean; text: string } | null>(null);
@@ -286,6 +299,24 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
     }
   }
 
+  // #71 S6: the Home Assistant tile — the header pill's words, and how many listeners there are.
+  const pill = ov ? headerPill(ov.listeners) : null;
+  const nls = ov?.listeners.length ?? 0;
+  useTileReport(
+    "home-assistant",
+    !ov
+      ? loadErr
+        ? loadErr.missing
+          ? { tone: "off", word: "Not available" }
+          : { tone: "bad", word: "Couldn't load" }
+        : { loading: true }
+      : {
+          tone: pill!.tone === "ok" ? "ok" : pill!.tone === "bad" ? "bad" : "off",
+          word: pill!.text[0].toUpperCase() + pill!.text.slice(1),
+          value: nls ? `${nls} listener${nls === 1 ? "" : "s"}` : "no listeners yet",
+        },
+  );
+
   if (!ov) {
     // W6: the proxy card doesn't depend on Wyoming — it shows while the listeners load or fail to load. It sits at the
     // same place in the tree as below (Provider > section, LmProxyCard), so it is not remounted when they arrive.
@@ -293,18 +324,16 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
       <SamplePlayerProvider player={player}>
         <section className="card ha" aria-labelledby={`${uid}-h`}>
           <div className="ch"><h2 id={`${uid}-h`}>Home Assistant (Wyoming)</h2><span className="note left">speech-to-text and text-to-speech for Assist</span></div>
-          {loadErr ? (
-            <div className="ha-why red ha-x" role="alert" style={{ marginBottom: 13 }}>
-              {I.stop}
-              <span>{loadErr.missing ? <><b>Not available in this app version.</b> Update the app (make up) to use Home Assistant.</> : <><b>Couldn't read the listeners.</b> {loadErr.text}</>}</span>
-              <span className="sp" />
-              <button type="button" className="btn sm" onClick={() => void load()}>Retry</button>
-            </div>
+          {/* #71-11: an older app is a note, not an error; a failed read is the one error strip with Try again. */}
+          {loadErr?.missing ? (
+            <div className="hint" role="status"><b>Not available in this app version.</b> Update the app (make up) to use Home Assistant.</div>
+          ) : loadErr ? (
+            <SysError onRetry={() => void load()}><b>Couldn't read the listeners.</b> {loadErr.text}</SysError>
           ) : (
-            <div className="hint" aria-busy="true">Loading Home Assistant listeners…</div>
+            <SkeletonRows rows={3} label="Loading Home Assistant listeners…" />
           )}
         </section>
-        <LmProxyCard active={active} networkWhy={loadErr ? "Network access couldn't be read — use Retry on the Home Assistant card above." : "Network access is still loading."} noUrlText="The address shows once Network access loads." />
+        {placeProxy(proxySlot, <LmProxyCard active={active} networkWhy={loadErr ? "Network access couldn't be read — open Home Assistant and use Try again." : "Network access is still loading."} noUrlText="The address shows once Network access loads." />)}
       </SamplePlayerProvider>
     );
   }
@@ -588,7 +617,7 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
         </div>
         <div className="hint top">Each listener is one Wyoming service. Text is never written to the logs.</div>
       </section>
-      <LmProxyCard active={active} hostForHa={hostForHa} haAddrs={haAddrs} onNetwork={openNetwork} networkWhy={netDisabledWhy(view, net)} />
+      {placeProxy(proxySlot, <LmProxyCard active={active} hostForHa={hostForHa} haAddrs={haAddrs} onNetwork={openNetwork} networkWhy={netDisabledWhy(view, net)} />)}
     </SamplePlayerProvider>
   );
 }

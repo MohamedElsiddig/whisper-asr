@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setStateForTests } from "../api/store";
 import type { VoiceModelRow, WyListener, WyOverview } from "../api/types";
 import { HomeAssistantCard } from "../components/HomeAssistant";
-import { VoiceModelsGroup } from "../components/VoiceModels";
+import { VoicesCard } from "../components/VoiceModels";
 import { diskSize, engineLabel, engineSub, languageDefault, languagesTag, ttsDefaultEngine, ttsEngineFor, voicesFor } from "../lib/wyoming";
 
 const PRESETS: WyOverview["presets"] = [
@@ -319,7 +319,7 @@ describe("65c: Supertonic 3 not downloaded / downloading", () => {
   it("S3: a stopped listener in a row's used-by tags keeps its tag with a muted (off)", async () => {
     const used = { ...SUPERTONIC, used_by: [{ id: "t3", name: "Speak AR", enabled: false }, { id: "t4", name: "Speak AR 2", enabled: true }] };
     mockApi({ "GET /api/tts/models": () => json({ models: [PARADEE, used], sample: SAMPLE }) });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     const row = (await screen.findByText("supertonic-3")).closest("li")!;
     const tags = [...row.querySelectorAll(".mst .tag")];
     expect(tags.map((t) => t.textContent)).toEqual(["used by Speak AR (off)", "used by Speak AR 2"]);
@@ -331,7 +331,7 @@ describe("65c: Supertonic 3 not downloaded / downloading", () => {
     const dl = { ...SUPERTONIC, state: "downloading" as const, download: { status: "running", bytes: 382000000, total: 401215488, error: null, started_at: null, finished_at: null } };
     const pdl = { ...PARADEE, state: "downloading" as const, download: { status: "running", bytes: 4231973, total: 8463946, error: null, started_at: null, finished_at: null } };
     mockApi({ "GET /api/tts/models": () => json({ models: [pdl, dl], sample: SAMPLE }) });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     const row = (await screen.findByText("supertonic-3")).closest("li")!;
     expect(row.querySelector(".mdt")!.textContent).toBe("382 / 401 MB");
     expect(row.querySelector(".msz")!.textContent).toBe("401 MB");
@@ -384,7 +384,7 @@ describe("65d/65e: presets strip and rows (S5)", () => {
 
   it("Voices: Paradee English only, Supertonic 3 Arabic only; a stale LFM3-Audio row is not listed", async () => {
     mockApi({ "GET /api/tts/models": () => json({ models: [PARADEE, LFM3, SUPERTONIC], sample: SAMPLE }) });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     expect(await screen.findByText("Arabic only")).toBeInTheDocument();
     expect(screen.getAllByText("English only")).toHaveLength(1);
     expect(screen.queryByText("lfm3-audio-2b-q8")).toBeNull();
@@ -394,12 +394,12 @@ describe("65d/65e: presets strip and rows (S5)", () => {
 
   it("S3 Voices: the Supertonic 3 row runs on this machine's processor, 401 MB, one Arabic voice", async () => {
     mockApi({ "GET /api/tts/models": () => json({ models: [PARADEE, { ...SUPERTONIC, state: "absent" }], sample: SAMPLE }) });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     const row = (await screen.findByText("supertonic-3")).closest("li")!;
     expect(row.querySelector(".mspd")!.textContent).toMatch(/^this machine's processor · about 1 s for a short sentence · no GPU memory/);
     expect(row.querySelector(".msz")!.textContent).toBe("401 MB");
     expect(within(row).getByRole("button", { name: "Download · 401 MB" })).toBeInTheDocument();
     expect(row.querySelector(".tts-vl")!.textContent).toBe("Voices: Female (default) · Arabic");
-    expect(screen.getByText("Paradee (English) and Supertonic 3 (Arabic) run inside the app on this machine's processor")).toBeInTheDocument();
+    expect(screen.getByText(/Paradee \(English\) and Supertonic 3 \(Arabic\) run inside the app on this machine's processor/)).toBeInTheDocument();
   });
 });

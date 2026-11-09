@@ -324,7 +324,7 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
         <p className="p57-note" role="note">
           <Icon name="alert" />
           <span>
-            <b>Auto:</b> English → {MODELS[asked!].label} · anything else → {fb}. <a className="p57-a" href={hrefFor.systemTab("workers")}>Change</a>
+            <b>Auto:</b> English → {MODELS[asked!].label} · anything else → {fb}. <a className="p57-a" href={hrefFor.systemTab("models")}>Change</a>
           </span>
         </p>
       )}

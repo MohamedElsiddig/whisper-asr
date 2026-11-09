@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { emitChange } from "./changeFeed";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
-import { applyJobEvent, setStateForTests, stopResidencyPoll } from "../api/store";
+import { applyJobEvent, getState, setStateForTests, stopResidencyPoll } from "../api/store";
 import type { Health, HostInfo, WorkerInfo } from "../api/types";
 import type { BuiltinState } from "../lib/vram";
 import { ModelBanner, WorkersCard, WorkerSelect } from "../components/Workers";
@@ -82,12 +82,12 @@ describe("workers", () => {
     expect(onChange).toHaveBeenCalledWith("wk_4070");
   });
   it("lists rows, hides Remove for builtin, and sets routing", async () => {
-    act(() => setStateForTests({ workers: list, routing: { fallback: "next_ready" }, health: health({ model_present: true }) }));
+    act(() => setStateForTests({ workers: list, routing: { fallback: "next_ready" }, health: health({ model_present: true, online: true }) }));
     const route = vi.spyOn(api, "setRouting").mockResolvedValue({ fallback: "wait" });
     render(<WorkersCard />);
     expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(2);
-    expect(screen.getByText("offline")).toBeInTheDocument();
-    expect(screen.getByText("no auth")).toBeInTheDocument();
+    expect(screen.getByText("Offline")).toBeInTheDocument(); // #71-3 capitalised chip words
+    expect(screen.getByText("No auth")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "use the next ready worker" })).toBeChecked();
     fireEvent.click(screen.getByRole("radio", { name: "wait" }));
     await waitFor(() => expect(route).toHaveBeenCalledWith({ fallback: "wait" }));
@@ -218,7 +218,8 @@ describe("System worker card memory", () => {
         host: linuxHost,
         hostStatus: "ok",
         providers: [],
-        workers: [],
+        // #71-5: the details live under the default row (the local CUDA worker here)
+        workers: [wk({ id: "gpu", name: "GPU worker (this machine)", kind: "openai_compatible", builtin: false, models_capable: true, device: "cuda", model_line: "cuda · large-v3-turbo" })],
         routing: { fallback: "next_ready" },
         settings: { audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "ar", filler_filter: true },
         health: health(
@@ -236,6 +237,9 @@ describe("System worker card memory", () => {
     );
     render(<SystemPage />);
     fireEvent.click(screen.getByRole("tab", { name: /^Machines & models/ }));
+    // #71 d + 71-5: the worker's details open inside the default row of the Workers section
+    fireEvent.click(screen.getByRole("button", { name: /^Workers/ }));
+    fireEvent.click(within(screen.getByRole("tabpanel")).getByRole("button", { name: /^Details/ }));
     const row = within(screen.getByRole("tabpanel")).getByText("GPU memory (VRAM)").nextElementSibling as HTMLElement;
     expect(row).toHaveTextContent("2.0 / 8 GB VRAM · peak 3.0 GB");
     expect(row).toHaveTextContent("reported by the worker container · NVIDIA GeForce RTX 4070 Laptop GPU");
@@ -256,13 +260,18 @@ describe("loaded model in the header pill and the worker card", () => {
     act(() =>
       setStateForTests({
         providers: [],
-        workers: [],
+        // #71-5: the default row carries the details (the CUDA worker on Linux, This Mac otherwise)
+        workers: [getState().host?.platform === "linux"
+          ? wk({ id: "gpu", name: "GPU worker (this machine)", kind: "openai_compatible", builtin: false, models_capable: true, device: "cuda" })
+          : wk({})],
         routing: { fallback: "next_ready" },
         settings: { audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "ar", filler_filter: true },
       }),
     );
     render(<SystemPage />);
     fireEvent.click(screen.getByRole("tab", { name: /^Machines & models/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Workers/ }));
+    fireEvent.click(within(screen.getByRole("tabpanel")).getByRole("button", { name: /^Details/ }));
   };
   /** The Worker card's "Model" row, scoped to the visible panel (the other panels stay mounted but hidden). */
   const modelRow = () => within(screen.getByRole("tabpanel")).getByText("Model").nextElementSibling as HTMLElement;

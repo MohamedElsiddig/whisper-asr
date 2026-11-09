@@ -12,7 +12,7 @@ import { JobCard } from "../components/JobCard";
 import { NewTranscription } from "../components/NewTranscription";
 import { QuietHint } from "../components/Quiet";
 import { RecorderPanel } from "../components/Recorder";
-import { SettingsCard } from "../pages/System";
+import { TranscriptionDefaultsCard } from "../components/StorageCards";
 import { useRecorder } from "../lib/recorder";
 import { RecorderProvider, useRecorderCtx } from "../lib/RecorderContext";
 import { dbfs, fmtDb, isQuietTake, liveQuietChip, quietChip, quietNumbers, QUIET_HINT } from "../lib/quiet";
@@ -122,7 +122,7 @@ describe("Quiet speech settings row", () => {
   it("shows Auto · Off · Always with the matching hint and saves the choice", async () => {
     act(() => setStateForTests({ settings: { ...base } }));
     const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ...base, quiet_boost: "always" } as Settings);
-    render(<SettingsCard />);
+    render(<TranscriptionDefaultsCard />);
     const seg = screen.getByRole("group", { name: "Quiet speech" });
     expect(within(seg).getByRole("button", { name: "Auto" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText(QUIET_HINT.auto)).toBeInTheDocument();
@@ -137,7 +137,7 @@ describe("Quiet speech settings row", () => {
 
   it("opens 'How this works' with the numbers behind the boost", () => {
     act(() => setStateForTests({ settings: { ...base, quiet_target_rms: 0.01, quiet_max_gain_db: 12, quiet_min_snr_db: 9 } as Settings }));
-    render(<SettingsCard />);
+    render(<TranscriptionDefaultsCard />);
     const why = screen.getByRole("button", { name: /How this works/ });
     expect(why).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(why);

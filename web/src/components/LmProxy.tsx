@@ -29,6 +29,9 @@ import { api, ApiError } from "../api/client";
 import type { ProxyRouteRow, ProxyState, ProxyTest } from "../api/types";
 import { CopyButton } from "./ExportBar";
 import { I } from "./WyomingForm";
+import { useTileReport } from "./SystemLayout";
+import { SkeletonRows, SysError } from "./SysStates";
+import { hrefFor } from "../lib/router";
 import { clockOf, errInfo, fmtMs, isIpOrCidr } from "../lib/wyoming";
 import {
   createdText,
@@ -74,7 +77,7 @@ type FieldErr = { field: "model" | "allow" | null; text: string };
 type Draft = { list: string[]; input: string; any: boolean; limit?: boolean; from?: { list: string[]; any: boolean } };
 
 const BAD_ADDR = "Use an IP address or a range (CIDR), e.g. 192.168.1.60 or 192.168.1.0/24.";
-const NO_NETWORK = "Network access isn't available right now — reload the Home Assistant card above.";
+const NO_NETWORK = "Network access isn't available right now — open Home Assistant and use Retry.";
 
 function Why({ tone, icon, children, actions }: { tone: "red" | "amber"; icon: React.ReactNode; children: React.ReactNode; actions?: React.ReactNode }) {
   return (
@@ -517,6 +520,27 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
     );
   };
 
+  // #71 S6: the proxy's own tile — its state and the real port (never a hard-coded 10320).
+  useTileReport(
+    "lm-proxy",
+    !st
+      ? loadErr
+        ? loadErr.missing
+          ? { tone: "off", word: "Not available" }
+          : { tone: "bad", word: "Couldn't load" }
+        : { loading: true }
+      : {
+          ...(!st.enabled
+            ? { tone: "off" as const, word: "Off" }
+            : busy("toggle")
+              ? { tone: "busy" as const, word: "Starting…" }
+              : st.state === "listening"
+                ? { tone: "ok" as const, word: "Listening" }
+                : { tone: "bad" as const, word: "Not listening" }),
+          value: `port ${st.port}`,
+        },
+  );
+
   if (!st) {
     return (
       <section className="card ha" id="ha-proxy" aria-labelledby={`${uid}-h`}>
@@ -524,14 +548,9 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
         {loadErr?.missing ? (
           <div className="hint" role="status">Not available in this app version. Update the app (make up) to use the LM Studio proxy.</div>
         ) : loadErr ? (
-          <div className="ha-why red ha-x" role="alert" style={{ marginBottom: 13 }}>
-            {I.stop}
-            <span><b>Couldn't read the proxy.</b> {loadErr.text}</span>
-            <span className="sp" />
-            <button type="button" className="btn sm" onClick={() => void load()}>Retry</button>
-          </div>
+          <SysError onRetry={() => void load()}><b>Couldn't read the proxy.</b> {loadErr.text}</SysError>
         ) : (
-          <div className="hint" aria-busy="true">Loading the LM Studio proxy…</div>
+          <SkeletonRows rows={3} label="Loading the LM Studio proxy…" />
         )}
       </section>
     );
@@ -785,12 +804,8 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
           {keyRow}
           {/* API keys per client: the proxy takes any active key with the LM Studio proxy scope; Rotate here keeps
               rotating the original key. */}
-          <a
-            className="link lmp-keys"
-            href="#/system?tab=storage"
-            // After the hash change has shown the Storage & access tab (the page switches tabs on `hashchange`).
-            onClick={() => setTimeout(() => document.getElementById("api-keys")?.scrollIntoView?.({ block: "start" }), 120)}
-          >
+          {/* #71: the link opens the API keys section itself (the page follows `hashchange`), no scroll hack. */}
+          <a className="link lmp-keys" href={hrefFor.systemSection("api-keys")}>
             Manage proxy keys in System → Storage &amp; access → API keys
           </a>
           {confirmRotate && (

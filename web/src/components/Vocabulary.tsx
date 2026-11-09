@@ -3,6 +3,8 @@ import { DEFER, useChange } from "../api/changes";
 import { api, urls } from "../api/client";
 import type { VocabularyTerm } from "../api/types";
 import { Icon } from "./Icons";
+import { SkeletonRows, SysError } from "./SysStates";
+import { useTileReport } from "./SystemLayout";
 import { Suggestions, type AddedSuggestions } from "./Suggestions";
 import { isOffered, PARAKEET, useWorkerModels } from "../lib/models";
 import {
@@ -147,6 +149,17 @@ export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
   // #69: a term added, edited or removed elsewhere (another tab, the API, MCP). The count chip on the Dictionary
   // tab follows too, so this card reads even while its panel is hidden (a hidden browser tab still waits).
   useChange("vocabulary", () => (busyNow.current ? DEFER : read(true)), { anyPanel: true, skipOwn: true });
+
+  // #71-11: the Dictionary tile — a skeleton while the list loads, "Couldn't load" when it fails, else the term count.
+  const n = terms.length;
+  useTileReport(
+    "dictionary",
+    status === "loading"
+      ? { loading: true }
+      : status === "error"
+        ? { tone: "bad", word: "Couldn't load" }
+        : { tone: "off", word: `${n} term${n === 1 ? "" : "s"}`, value: "names and words Whisper gets wrong" },
+  );
 
   // The System page's count chip: every saved term (enabled or not); 0 hides it.
   useEffect(() => {
@@ -406,14 +419,10 @@ export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
         <button type="submit" className="btn sm primary" disabled={!ready || busy || !draft.trim()}>Add</button>
       </form>
 
-      {status === "loading" && <div className="hint" aria-busy="true">Loading vocabulary…</div>}
+      {/* #71-11: the one skeleton / error strip pattern. */}
+      {status === "loading" && <SkeletonRows rows={3} label="Loading vocabulary…" />}
 
-      {status === "error" && (
-        <div className="voc-err" role="alert">
-          Couldn't load the vocabulary.
-          <button type="button" className="btn sm" onClick={() => setReload((n) => n + 1)}>Retry</button>
-        </div>
-      )}
+      {status === "error" && <SysError onRetry={() => setReload((n) => n + 1)}>Couldn't load the vocabulary.</SysError>}
 
       {ready && msg && (
         <div className="fbar" role={msg.tone === "err" ? "alert" : "status"}>

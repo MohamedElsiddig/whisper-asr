@@ -8,6 +8,7 @@ import { machineNoun, platformDevice, useHostPlatform } from "../lib/platform";
 import { downloadWorker, managedWorker } from "../lib/models";
 import { hrefFor, useRoute, type Page } from "../lib/router";
 import { scrollTopOnPlainClick } from "../lib/scroll";
+import { DEFAULT_SYSTEM_LOC, systemCrumbText, useSystemCrumb } from "../lib/systemSections";
 import type { Theme } from "../lib/theme";
 import { builtinLoaded } from "../lib/vram";
 import { Icon, type IconName } from "./Icons";
@@ -35,7 +36,8 @@ export const TITLES: Record<Page, [string, string]> = {
   history: ["History", "/ all recordings"],
   // Change 52c: the top bar reads `History / <file name>`; the crumb is filled from the open job.
   job: ["History", ""],
-  system: ["System", "/ worker & containers"],
+  // #71-2: the crumb names the open tab and section (`System / Machines & models · Workers`), from the page.
+  system: ["System", `/ ${systemCrumbText(DEFAULT_SYSTEM_LOC)}`],
   api: ["API", "/ OpenAI-compatible"],
 };
 
@@ -111,7 +113,8 @@ export function TopBar({ page, theme, onToggleTheme }: { page: Page; theme: Them
   const [title, fixedCrumb] = TITLES[page];
   // Change 52c: `History / <file name>` — the hub names the recording it shows.
   const jobName = route.page === "job" ? openJob?.filename ?? jobs.find((j) => j.id === route.jobId)?.filename : undefined;
-  const crumb = jobName ? `/ ${jobName}` : fixedCrumb;
+  const sysCrumb = useSystemCrumb();
+  const crumb = jobName ? `/ ${jobName}` : page === "system" && sysCrumb ? `/ ${sysCrumb}` : fixedCrumb;
   const dark = theme === "dark";
   const linux = platform === "linux";
   const [unloading, setUnloading] = useState(false);

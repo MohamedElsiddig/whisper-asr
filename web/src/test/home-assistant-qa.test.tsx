@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setStateForTests } from "../api/store";
 import type { VoiceModelRow, WyListener, WyNetwork, WyOverview } from "../api/types";
 import { HomeAssistantCard } from "../components/HomeAssistant";
-import { VoiceModelsGroup } from "../components/VoiceModels";
+import { VoicesCard } from "../components/VoiceModels";
 import { netErrorText, serverFieldError } from "../lib/wyoming";
 import { ApiError } from "../api/client";
 
@@ -414,7 +414,7 @@ describe("QA · 60b Voices group", () => {
         return json(row);
       },
     });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     expect(await screen.findByLabelText("Downloading Paradee, 50%")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Download/ })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -427,7 +427,7 @@ describe("QA · 60b Voices group", () => {
       "GET /api/tts/models": () => json({ models: [{ ...PARADEE, used_by: [{ id: "t1", name: "Speak EN", enabled: false }] }], sample: { en: "", ar: "" } }),
       "DELETE /api/tts/models/paradee-8m-v1.2": () => json({ removed: true, stopped: [] }),
     });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Remove Paradee from disk" }));
     const dlg = screen.getByRole("alertdialog");
     expect(dlg).toHaveTextContent("Remove Paradee from disk? Frees 8.46 MB.");
@@ -445,7 +445,7 @@ describe("QA · 60b Voices group", () => {
       "DELETE /api/tts/models/paradee-8m-v1.2": (_b, url) =>
         url.includes("force=1") ? json({ removed: true, stopped: [{ id: "t1", name: "Speak EN" }] }) : json({ error: "This will stop Speak EN.", detail: "x", code: "model_in_use", listeners: [{ id: "t1", name: "Speak EN" }] }, 409),
     });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Remove Paradee from disk" }));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Remove" }));
     expect(await screen.findByText("This will stop Speak EN.")).toBeInTheDocument();
@@ -458,7 +458,7 @@ describe("QA · 60b Voices group", () => {
       "GET /api/tts/models": () => json({ models: [PARADEE], sample: { en: "", ar: "" } }),
       "DELETE /api/tts/models/paradee-8m-v1.2": () => json({ error: "The voice is loaded on the worker.", detail: "x", code: "loaded" }, 409),
     });
-    render(<VoiceModelsGroup />);
+    render(<VoicesCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Remove Paradee from disk" }));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Remove" }));
     expect(await screen.findByText("The voice is loaded on the worker.")).toBeInTheDocument();
@@ -466,7 +466,7 @@ describe("QA · 60b Voices group", () => {
 
   it("an app without the TTS API (404) shows no Voices group", async () => {
     mockApi({});
-    const { container } = render(<VoiceModelsGroup />);
+    const { container } = render(<VoicesCard />);
     await waitFor(() => expect(calls.length).toBe(1));
     expect(container).toBeEmptyDOMElement();
   });

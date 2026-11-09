@@ -1,5 +1,5 @@
 /**
- * #60b (MU56, approved 2026-10-30): System → Machines & models → Worker → Models → **Voices · text-to-speech**.
+ * #60b (MU56, approved 2026-10-30), #71-5: System → Machines & models → **Voices · text-to-speech** (own card).
  * One row per voice model from `GET /api/tts/models` (Paradee for English and Supertonic 3 for Arabic, both on this
  * machine's processor; Supertonic S5: LFM3-Audio is retired and a stale `lfm3` row is never listed):
  * download (pinned revision + sha256 checked by the app), progress + Cancel, a failed checksum, Remove. Removing a
@@ -11,6 +11,9 @@ import { api } from "../api/client";
 import type { VoiceModelRow } from "../api/types";
 import { fmtProgressBytes } from "../lib/format";
 import { diskSize as size, errInfo, languagesTag, voicesFor, voiceShort } from "../lib/wyoming";
+import { hrefFor } from "../lib/router";
+import { SkeletonRows, SysEmpty, SysError } from "./SysStates";
+import { useTileReport } from "./SystemLayout";
 
 const SPEED: Record<string, string> = {
   paradee: "CPU · ~14× realtime (Pi 5) · no GPU memory",
@@ -171,9 +174,15 @@ function VoiceRow({ m, onChange, anyDownloading }: { m: VoiceModelRow; onChange:
   );
 }
 
-export function VoiceModelsGroup() {
+/**
+ * #71-5 (approved 9 Nov): Voices is its own System card and tile. Ruling 3: an app without the TTS API (404, or no
+ * list in the answer) hides the tile; any other failure says "Couldn't load" with Try again; no installed voice
+ * reads "None installed".
+ */
+export function VoicesCard() {
   const [data, setData] = useState<VoiceModelRow[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<null | "absent" | string>(null);
+  const [retrying, setRetrying] = useState(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -183,11 +192,16 @@ export function VoiceModelsGroup() {
     try {
       const r = await api.voiceModels();
       if (!alive.current) return;
-      if (!r || !Array.isArray(r.models)) throw new Error("no voice models");
+      if (!r || !Array.isArray(r.models)) {
+        setFailed("absent");
+        return;
+      }
       setData(r.models);
-      setFailed(false);
-    } catch {
-      if (alive.current) setFailed(true);
+      setFailed(null);
+    } catch (e) {
+      if (!alive.current) return;
+      const i = errInfo(e);
+      setFailed(i.status === 404 ? "absent" : i.text || "The voice models couldn't be read.");
     }
   }, []);
   useEffect(() => {
@@ -201,18 +215,46 @@ export function VoiceModelsGroup() {
     const t = setInterval(() => void load(), 1000);
     return () => clearInterval(t);
   }, [downloading, load]);
-  if (failed && !data) return null; // an app without MT: nothing to show
-  if (!data) return null;
+  const rows = data?.filter((m) => m.engine !== "lfm3") ?? [];
+  const installed = rows.filter((m) => m.state === "present").length;
+  useTileReport(
+    "voices",
+    data
+      ? { tone: installed ? "ok" : "off", word: installed ? `${installed} installed` : "None installed", value: [...new Set(rows.map((m) => m.label))].join(" · ") || undefined }
+      : failed === "absent"
+        ? "hidden"
+        : failed
+          ? { tone: "bad", word: "Couldn't load" }
+          : { loading: true },
+  );
+  if (!data && failed === "absent") return null; // an app without the TTS API: nothing to show
+  const retry = async () => {
+    setRetrying(true);
+    await load();
+    if (alive.current) setRetrying(false);
+  };
   return (
-    <div className="tts-g">
-      <div className="mh2 tts-mh">
-        <span className="micro" id="tts-vh">Voices · text-to-speech</span>
-        <span className="fold">Paradee (English) and Supertonic 3 (Arabic) run inside the app on this machine's processor</span>
+    <section className="card sysvoices" id="voices" aria-labelledby="h-voices">
+      <div className="ch">
+        <h2 id="h-voices">Voices · text-to-speech</h2>
+        <span className="note left">used by <a className="link" href={hrefFor.systemSection("home-assistant")}>Speak listeners</a></span>
       </div>
-      <ul className="mlist" aria-labelledby="tts-vh">
-        {data.filter((m) => m.engine !== "lfm3").map((m) => <VoiceRow key={m.id} m={m} onChange={() => void load()} anyDownloading={downloading} />)}
-      </ul>
-      <p className="mnote">Checked against the pinned file after every download. Used by Speak listeners (System → Connections) and the API.</p>
-    </div>
+      {!data ? (
+        failed ? (
+          <SysError onRetry={() => void retry()} busy={retrying}>Couldn't load the voice models: {failed}</SysError>
+        ) : (
+          <SkeletonRows rows={2} label="Loading voice models…" />
+        )
+      ) : rows.length === 0 ? (
+        <SysEmpty title="No voice models">This app version lists no text-to-speech models.</SysEmpty>
+      ) : (
+        <div className="models incard tts-g">
+          <ul className="mlist" aria-labelledby="h-voices">
+            {rows.map((m) => <VoiceRow key={m.id} m={m} onChange={() => void load()} anyDownloading={downloading} />)}
+          </ul>
+          <p className="mnote">Paradee (English) and Supertonic 3 (Arabic) run inside the app on this machine's processor. Checked against the pinned file after every download. Used by Speak listeners (System → Connections) and the API.</p>
+        </div>
+      )}
+    </section>
   );
 }

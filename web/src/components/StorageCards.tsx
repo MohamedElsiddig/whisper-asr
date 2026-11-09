@@ -1,0 +1,560 @@
+/**
+ * #71-8 (approved 9 Nov): Storage & access as four tiles, one job and one button each. This file holds three of
+ * them — Retention, Transcription defaults and Access password (API keys is ApiKeys.tsx). Each card has its own
+ * Save, its own #69a "Changed elsewhere" (naming only its own fields) and sends only the fields it edits.
+ */
+import { Fragment, useEffect, useId, useRef, useState } from "react";
+import { api } from "../api/client";
+import { loadSettings, setAuthRequired, setSettings, useStore } from "../api/store";
+import { SaveButton } from "./Buttons";
+import { ChangedElsewhere, ElsewhereChip } from "./ChangedElsewhere";
+import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
+import { HistoryBlock } from "./HistoryBlock";
+import { StatusChip } from "./StatusChip";
+import { SkeletonRows, SysError } from "./SysStates";
+import { Switch } from "./Switch";
+import { useTileReport, type TileSummary } from "./SystemLayout";
+import { deletionSummary } from "../lib/format";
+import { fmtDb, QUIET_HINT, quietNumbers } from "../lib/quiet";
+import { hoursLabel, sizeLabel } from "../lib/link";
+import type { QuietMode, Settings } from "../api/types";
+
+type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
+const RET_ROWS: { key: RetKey; label: string; note?: string }[] = [
+  { key: "audio_retention_days", label: "Audio", note: "0 = delete right after transcription" },
+  { key: "transcript_retention_days", label: "Transcripts", note: "deletes the whole job" },
+  { key: "document_retention_days", label: "Documents", note: "app copies only" },
+];
+/**
+ * #71-11: before the settings arrive each Storage card shows fixed-height skeleton rows; a failed read is the one
+ * error strip, and Try again reads the settings again. Its tile says the same ("Couldn't load").
+ */
+function SettingsPending({ rows }: { rows: number }) {
+  const err = useStore((x) => x.settingsError);
+  return err ? <SysError onRetry={() => void loadSettings()}>Couldn&apos;t load the settings: {err}</SysError> : <SkeletonRows rows={rows} label="Loading settings…" />;
+}
+/** The tile of a Storage card while its settings are not there yet. */
+const pendingTile = (err: string | null): TileSummary => (err ? { tone: "bad", word: "Couldn't load" } : { loading: true });
+
+interface Draft { days: string; never: boolean }
+const toDraft = (v: number | null): Draft => ({ days: v == null ? "" : String(v), never: v == null });
+const fromDraft = (d: Draft): number | null => (d.never ? null : Number(d.days));
+const badDays = (d: Draft) => !d.never && (d.days === "" || !Number.isInteger(Number(d.days)) || Number(d.days) < 0 || Number(d.days) > 36500);
+/** A window shrinks when Never becomes a number, or the number goes down. */
+export const lowers = (oldV: number | null, newV: number | null) => newV != null && (oldV == null || newV < oldV);
+
+/** #69a: each card's own fields, named in its "Changed elsewhere" note. */
+const RETENTION_FIELDS = {
+  audio_retention_days: "Audio",
+  transcript_retention_days: "Transcripts",
+  document_retention_days: "Documents",
+} as const;
+const TRANSCRIPTION_FIELDS = {
+  filler_filter: "Filler filter",
+  quiet_boost: "Quiet speech",
+  import_enabled: "Link import",
+  live_default: "Live transcript",
+  live_latency: "Live latency",
+} as const;
+type SetKey = keyof typeof RETENTION_FIELDS | keyof typeof TRANSCRIPTION_FIELDS;
+
+const QUIET_WORD: Record<string, string> = { auto: "Auto", off: "Off", always: "Always" };
+const LATENCY_WORD: Record<string, string> = { faster: "Faster", balanced: "Balanced", accurate: "Accurate" };
+
+/** The other value, as the row would show it (`Elsewhere: 30 days`). */
+function settingValueText(k: SetKey, v: unknown): string {
+  switch (k) {
+    case "audio_retention_days":
+    case "transcript_retention_days":
+    case "document_retention_days":
+      return v == null ? "Never" : `${v} days`;
+    case "quiet_boost":
+      return QUIET_WORD[String(v ?? "auto")] ?? String(v);
+    case "live_latency":
+      return LATENCY_WORD[String(v ?? "balanced")] ?? String(v);
+    case "filler_filter":
+    case "import_enabled":
+      return v === false ? "Off" : "On";
+    case "live_default":
+      return v === true ? "On" : "Off";
+  }
+}
+
+const days = (v: number | null | undefined) => (v == null ? "never" : `${v} d`);
+/** Retention tile: "audio 7 d · transcripts never". */
+const retentionSummary = (s: Settings) => `audio ${days(s.audio_retention_days)} · transcripts ${days(s.transcript_retention_days)}`;
+/** Transcription defaults tile: "quiet auto · live balanced". */
+const transcriptionSummary = (s: Settings) => `quiet ${s.quiet_boost ?? "auto"} · live ${s.live_latency ?? "balanced"}`;
+
+/** Mirrors the backend's rules for a new access password; the message never repeats the secret. */
+export function passwordError(pw: string, repeat: string): string | null {
+  if (pw !== pw.trim()) return "The password can't start or end with a space.";
+  if (pw.length < 8 || pw.length > 200) return "Use 8–200 characters.";
+  if (pw !== repeat) return "The passwords don't match.";
+  return null;
+}
+
+/** Tabs served on loopback stay open after the password is set (the backend exempts loopback). */
+const onLoopback = /^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i.test(window.location.hostname);
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+type Msg = { tone: "ok" | "err" | ""; text: string };
+
+/**
+ * The part both settings forms share: a draft measured against the snapshot it started from (#69a), a Save that
+ * sends only the changed keys, and the message beside the button. `patchFrom` lists only the card's own keys.
+ */
+function useSettingsForm(fields: Record<string, string>, patchFrom: (b: Settings | null) => Partial<Settings>) {
+  const s = useStore((x) => x.settings);
+  const rd = useRemoteDraft(s, (b) => Object.keys(patchFrom(b)).length > 0, { fields, edited: (b: Settings) => Object.keys(patchFrom(b)) });
+  const [msg, setMsg] = useState<Msg>({ tone: "", text: "" });
+  const [busy, setBusy] = useState(false);
+  /** S7: our own Save's answer becomes the base without refilling the form (text typed during the save stays). */
+  const adopting = useRef(false);
+  const clearMsg = () => setMsg({ tone: "", text: "" });
+  async function commit(p: Partial<Settings>, after?: () => void) {
+    setBusy(true);
+    try {
+      const saved = await api.saveSettings(p);
+      setSettings(saved);
+      adopting.current = true;
+      rd.adopt(saved);
+      setMsg({ tone: "ok", text: "Saved" });
+      after?.();
+    } catch (err) {
+      setMsg({ tone: "err", text: errText(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+  const elsewhere = (k: SetKey) => (rd.overlapKeys.includes(k) ? <ElsewhereChip value={settingValueText(k, rd.theirs(k))} /> : null);
+  return { s, rd, msg, setMsg, busy, setBusy, adopting, clearMsg, commit, elsewhere };
+}
+
+/** Fills a form from the base, except right after our own Save (the answer is adopted without a refill). */
+function useFillFrom(base: Settings | null, adopting: React.MutableRefObject<boolean>, fill: (b: Settings) => void) {
+  useEffect(() => {
+    if (!base) return;
+    if (adopting.current) {
+      adopting.current = false;
+      return;
+    }
+    fill(base);
+  }, [base]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+function SaveMsg({ msg }: { msg: Msg }) {
+  return msg.text ? <span className={`smsg ${msg.tone}`} role={msg.tone === "err" ? "alert" : "status"}>{msg.text}</span> : null;
+}
+
+// ------------------------------------------------------------------------------------------------ Retention
+
+/** Retention: Audio / Transcripts / Documents, its own Save (dry run before a shrink), Clear all history below. */
+export function RetentionCard() {
+  const [ret, setRet] = useState<Record<RetKey, Draft>>({ audio_retention_days: toDraft(7), transcript_retention_days: toDraft(null), document_retention_days: toDraft(null) });
+  const [confirm, setConfirm] = useState<{ text: string; patch: Partial<Settings> } | null>(null);
+  const patchFrom = (b: Settings | null): Partial<Settings> => {
+    const p: Partial<Settings> = {};
+    if (!b) return p;
+    for (const r of RET_ROWS) {
+      const v = fromDraft(ret[r.key]);
+      if (v !== (b[r.key] ?? null)) p[r.key] = v;
+    }
+    return p;
+  };
+  const f = useSettingsForm(RETENTION_FIELDS, patchFrom);
+  const { s, rd, busy } = f;
+  const base = rd.base;
+  useFillFrom(base, f.adopting, (b) =>
+    setRet({
+      audio_retention_days: toDraft(b.audio_retention_days),
+      transcript_retention_days: toDraft(b.transcript_retention_days ?? null),
+      document_retention_days: toDraft(b.document_retention_days ?? null),
+    }),
+  );
+  const settingsErr = useStore((x) => x.settingsError);
+  useTileReport("retention", s ? { value: retentionSummary(s) } : pendingTile(settingsErr));
+
+  const anyBad = RET_ROWS.some((r) => badDays(ret[r.key]));
+  const patch = patchFrom(base);
+  const dirty = Object.keys(patch).length > 0;
+  const reload = () => {
+    rd.reload();
+    setConfirm(null);
+    f.setMsg({ tone: "ok", text: RELOADED_TEXT });
+  };
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (!s || anyBad || !dirty) return;
+    f.clearMsg();
+    const shrinking = RET_ROWS.some((r) => r.key in patch && lowers((base ?? s)[r.key] ?? null, patch[r.key] ?? null));
+    if (shrinking) {
+      f.setBusy(true);
+      try {
+        const { would_delete: w } = await api.dryRunSettings(patch);
+        if (w.audio + w.transcripts + w.documents > 0) {
+          setConfirm({ text: `This will delete ${deletionSummary(w)} now. Files in ~/Downloads/whisper-asr are never touched.`, patch });
+          return;
+        }
+      } catch (err) {
+        f.setMsg({ tone: "err", text: `Couldn't check what would be deleted: ${errText(err)}` });
+        return;
+      } finally {
+        f.setBusy(false);
+      }
+    }
+    void f.commit(patch, () => setConfirm(null));
+  }
+
+  const setRow = (k: RetKey, d: Partial<Draft>) => {
+    setRet((x) => ({ ...x, [k]: { ...x[k], ...d } }));
+    f.clearMsg();
+    setConfirm(null);
+  };
+
+  return (
+    <section className="card sysret" aria-labelledby="h-set">
+      <form onSubmit={save} noValidate>
+        <div className="ch">
+          <h2 id="h-set">Retention</h2>
+          <span className="end">
+            <SaveMsg msg={f.msg} />
+            <SaveButton type="submit" dirty={!!s && dirty} busy={busy} invalid={anyBad || !!confirm} />
+          </span>
+        </div>
+        <ChangedElsewhere show={!!s && rd.changed.length > 0} changed={rd.changed} overlap={rd.overlap} onReload={reload} what="retention" />
+        {!s ? (
+          <SettingsPending rows={3} />
+        ) : (
+          <>
+            <dl className="kv">
+              {RET_ROWS.map((r) => {
+                const d = ret[r.key];
+                const id = `set-${r.key}`;
+                return (
+                  <Fragment key={r.key}>
+                    <dt><label htmlFor={id}>{r.label}</label></dt>
+                    <dd>
+                      <input id={id} className="setin" type="number" inputMode="numeric" min={0} step={1} value={d.never ? "" : d.days} placeholder={d.never ? "—" : ""} disabled={d.never}
+                        aria-invalid={badDays(d)} aria-describedby={`${id}-h`} onChange={(e) => setRow(r.key, { days: e.target.value })} />
+                      <span>days</span>
+                      {/* #71-7: the one on/off control; same draft (and so the same PUT) as the old checkbox. */}
+                      <Switch className="ret-never" checked={d.never} stateWord={false} onChange={(never) => setRow(r.key, { never, days: never ? d.days : d.days || (r.key === "audio_retention_days" ? "7" : "30") })}>
+                        <span className="lstate solo">Never</span>
+                      </Switch>
+                      {f.elsewhere(r.key) ?? (r.note && <span id={`${id}-h`} className="sub">({r.note})</span>)}
+                    </dd>
+                  </Fragment>
+                );
+              })}
+            </dl>
+            {confirm && (
+              <div className="confirm" role="alertdialog" aria-labelledby="ret-confirm-t">
+                <p id="ret-confirm-t">{confirm.text}</p>
+                <div className="cbtns">
+                  <button type="button" className="btn sm" onClick={() => setConfirm(null)} autoFocus>Cancel</button>
+                  <button type="button" className="btn sm dangerfill" disabled={busy} onClick={() => void f.commit(confirm.patch, () => setConfirm(null))}>{busy ? "Deleting…" : "Delete & save"}</button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </form>
+      {/* P8 · S1 (change 43) unchanged inside; #71-8 draws it as the red danger row at the bottom of Retention. */}
+      <div className="sysdanger">
+        <HistoryBlock />
+      </div>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------------------------ Transcription defaults
+
+type Latency = "faster" | "balanced" | "accurate";
+
+/** How every new recording is handled: Live by default, Live latency, Quiet speech, Filter filler lines, Link import. */
+export function TranscriptionDefaultsCard() {
+  const [filler, setFiller] = useState(true);
+  const [liveDef, setLiveDef] = useState(false);
+  const [liveLat, setLiveLat] = useState<Latency>("balanced");
+  // P3.8 · S2 (change 34a): quiet speech boost.
+  const [quietBoost, setQuietBoost] = useState<QuietMode>("auto");
+  const [quietDoc, setQuietDoc] = useState(false);
+  // P3.8 · S4 (change 36f): "From a link" import — the whole feature switch.
+  const [linkImport, setLinkImport] = useState(true);
+  const patchFrom = (b: Settings | null): Partial<Settings> => {
+    const p: Partial<Settings> = {};
+    if (!b) return p;
+    if (liveDef !== (b.live_default ?? false)) p.live_default = liveDef;
+    if (liveLat !== (b.live_latency ?? "balanced")) p.live_latency = liveLat;
+    if (quietBoost !== (b.quiet_boost ?? "auto")) p.quiet_boost = quietBoost;
+    if (filler !== (b.filler_filter ?? true)) p.filler_filter = filler;
+    if (linkImport !== (b.import_enabled ?? true)) p.import_enabled = linkImport;
+    return p;
+  };
+  const f = useSettingsForm(TRANSCRIPTION_FIELDS, patchFrom);
+  const { s, rd, busy } = f;
+  useFillFrom(rd.base, f.adopting, (b) => {
+    setFiller(b.filler_filter ?? true);
+    setLiveDef(b.live_default ?? false);
+    setLiveLat(b.live_latency ?? "balanced");
+    setQuietBoost(b.quiet_boost ?? "auto");
+    setLinkImport(b.import_enabled ?? true);
+  });
+  const settingsErr = useStore((x) => x.settingsError);
+  useTileReport("transcription", s ? { value: transcriptionSummary(s) } : pendingTile(settingsErr));
+
+  const qnums = quietNumbers(s);
+  // The hint names the caps the backend enforces (change 36f); the defaults are the approved 3 h / 1 GB.
+  const linkHours = hoursLabel(s?.import_max_minutes ?? 180);
+  const linkSize = sizeLabel(s?.import_max_mb ?? 1024);
+  const patch = patchFrom(rd.base);
+  const dirty = Object.keys(patch).length > 0;
+  const reload = () => {
+    rd.reload();
+    f.setMsg({ tone: "ok", text: RELOADED_TEXT });
+  };
+  const edit = <T,>(set: (v: T) => void) => (v: T) => {
+    set(v);
+    f.clearMsg();
+  };
+
+  function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (!s || !dirty) return;
+    f.clearMsg();
+    void f.commit(patch);
+  }
+
+  return (
+    <section className="card systrans" aria-labelledby="h-trans">
+      <form onSubmit={save} noValidate>
+        <div className="ch">
+          <h2 id="h-trans">Transcription defaults</h2>
+          <span className="note left">how every new recording is handled</span>
+          <span className="end">
+            <SaveMsg msg={f.msg} />
+            <SaveButton type="submit" dirty={!!s && dirty} busy={busy} />
+          </span>
+        </div>
+        <ChangedElsewhere show={!!s && rd.changed.length > 0} changed={rd.changed} overlap={rd.overlap} onReload={reload} what="transcription defaults" />
+        {!s ? (
+          <SettingsPending rows={5} />
+        ) : (
+          <dl className="kv">
+            {/* P3.5 Live transcription defaults (the recorder remembers per-browser overrides) */}
+            <dt id="set-live-l">Live transcript by default</dt>
+            <dd className="swrow">
+              <Switch id="set-live" checked={liveDef} labelledBy="set-live-l" onChange={edit(setLiveDef)} />
+              {f.elsewhere("live_default")}
+            </dd>
+            <dt id="set-lat-l">Live latency</dt>
+            <dd>
+              <div className="seg sm" role="group" aria-labelledby="set-lat-l">
+                {(["faster", "balanced", "accurate"] as const).map((l) => (
+                  <button key={l} type="button" aria-pressed={liveLat === l} onClick={() => edit(setLiveLat)(l)}>
+                    {{ faster: "Faster (~3 s)", balanced: "Balanced (~5 s)", accurate: "Accurate (~8 s)" }[l]}
+                  </button>
+                ))}
+              </div>
+              {f.elsewhere("live_latency")}
+              <span className="sub">the model stays loaded while recording</span>
+            </dd>
+            {/* P3.8 · S2 (change 34a): quiet speech boost — Auto / Off / Always, with the numbers behind it */}
+            <dt id="set-quiet-l">Quiet speech</dt>
+            <dd>
+              <div className="seg sm" role="group" aria-labelledby="set-quiet-l">
+                {(["auto", "off", "always"] as const).map((m) => (
+                  <button key={m} type="button" aria-pressed={quietBoost === m} onClick={() => edit(setQuietBoost)(m)}>
+                    {QUIET_WORD[m]}
+                  </button>
+                ))}
+              </div>
+              {f.elsewhere("quiet_boost")}
+              <span className="sub">{QUIET_HINT[quietBoost]}</span>
+              <button type="button" className="qwhy" aria-expanded={quietDoc} aria-controls="set-quiet-doc" onClick={() => setQuietDoc((o) => !o)}>
+                How this works
+                <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+              </button>
+            </dd>
+            {quietDoc && (
+              <div className="qdoc" id="set-quiet-doc">
+                <div className="qnums">
+                  <div className="qnum"><div className="micro">Boost up to</div><b>+{qnums.maxGain} dB</b></div>
+                  <div className="qnum"><div className="micro">Target level</div><b>{fmtDb(qnums.target)} dBFS</b></div>
+                  <div className="qnum"><div className="micro">Quiet below</div><b>{fmtDb(qnums.below)} dBFS</b></div>
+                  <div className="qnum"><div className="micro">Background</div><b>{qnums.snr} dB quieter</b></div>
+                </div>
+                <p>One gain for the whole recording, never per word. The loudest peak is kept under −1 dBFS, so nothing clips. Noisy recordings are left alone — boosting the hiss would make the transcript worse. Live measures once, after 5 s, and keeps that gain for the session.</p>
+              </div>
+            )}
+            <dt id="set-filler-l">Filter Whisper filler lines</dt>
+            <dd className="swrow">
+              <Switch id="set-filler" checked={filler} labelledBy="set-filler-l" describedBy="set-filler-h" onChange={edit(setFiller)} />
+              {f.elsewhere("filler_filter")}
+              <span id="set-filler-h" className="sub">drops the made-up lines Whisper adds on silence (“Thanks for watching”, “اشتركوا في القناة”…)</span>
+            </dd>
+            {/* P3.8 · S4 (change 36f): Link import — the whole feature switch; Off hides "From a link" */}
+            <dt id="set-link-l">Link import</dt>
+            <dd className="swrow">
+              <Switch id="set-link" checked={linkImport} labelledBy="set-link-l" describedBy="set-link-h" onChange={edit(setLinkImport)} />
+              {f.elsewhere("import_enabled")}
+              <span id="set-link-h" className="sub">Fetch the audio from a link on this machine with yt-dlp · up to {linkHours} / {linkSize}. Off hides “From a link”.</span>
+            </dd>
+          </dl>
+        )}
+      </form>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------------------------------ Access password
+
+/**
+ * The optional HTTP Basic password for the whole app. Header: the On/Off chip and one button — Set password /
+ * Change password (opens the fields) or Save while they are open. Remove password and Cancel stay in the body.
+ * The secret only ever lives in this component's state.
+ */
+export function AccessPasswordCard() {
+  const s = useStore((x) => x.settings);
+  const uid = useId();
+  const [pw, setPw] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const [err, setErr] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; reload: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const on = s?.access_password_set === true;
+  const settingsErr = useStore((x) => x.settingsError);
+  useTileReport("access", !s ? pendingTile(settingsErr) : on ? { tone: "ok", word: "On", value: "console + API on the network" } : { tone: "off", word: "Off", value: "console + API on the network" });
+
+  const clear = () => {
+    setPw("");
+    setRepeat("");
+  };
+  const startEditing = () => {
+    setEditing(true);
+    setConfirmRemove(false);
+    setErr("");
+    setNotice(null);
+    setTimeout(() => document.getElementById("set-access-pw")?.focus(), 0);
+  };
+  const cancel = () => {
+    setEditing(false);
+    clear();
+    setErr("");
+  };
+
+  async function savePassword(e?: React.FormEvent) {
+    e?.preventDefault();
+    const bad = passwordError(pw, repeat);
+    if (bad) return setErr(bad);
+    setBusy(true);
+    setErr("");
+    try {
+      setSettings(await api.saveSettings({ access_password: pw }));
+      clear();
+      setEditing(false);
+      setNotice({ text: "Saved — reload to sign in. Check it from another device to test the network.", reload: true });
+      // On the LAN this tab's next requests 401 until the browser prompts. On loopback nothing changes.
+      if (!onLoopback) setAuthRequired(true);
+    } catch (e2) {
+      setErr(errText(e2));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removePassword() {
+    setBusy(true);
+    setErr("");
+    try {
+      setSettings(await api.saveSettings({ access_password_clear: true }));
+      clear();
+      setEditing(false);
+      setConfirmRemove(false);
+      setNotice({ text: "Removed — the app is open on the LAN again.", reload: false });
+      setAuthRequired(false);
+    } catch (e2) {
+      setErr(errText(e2));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card access sysaccess" aria-labelledby="h-access">
+      <div className="ch">
+        <h2 id="h-access">Access password</h2>
+        <span className="note left">for the console and the API on the network</span>
+        {s && (
+          <span className="end">
+            <StatusChip tone={on ? "ok" : "off"} word={on ? "On" : "Off"} head />
+            {editing ? (
+              <button type="button" className="btn sm primary" disabled={busy} onClick={() => void savePassword()}>{busy ? "Saving…" : "Save"}</button>
+            ) : (
+              <button type="button" className="btn sm primary" disabled={busy} onClick={startEditing}>{on ? "Change password" : "Set password"}</button>
+            )}
+          </span>
+        )}
+      </div>
+      {!s ? (
+        <SettingsPending rows={1} />
+      ) : (
+        <form onSubmit={savePassword} noValidate aria-labelledby="h-access">
+          <dl className="kv">
+            <dt>Network password</dt>
+            <dd>
+              {on ? <span className="sub">On — required on the network</span> : <span className="sub">Off — anyone who can reach this app can use it.</span>}
+              {on && !editing && (
+                <button type="button" className="btn sm ghost danger" disabled={busy} onClick={() => { setConfirmRemove(true); setErr(""); setNotice(null); }}>Remove password</button>
+              )}
+            </dd>
+            {editing && (
+              <>
+                <dt><label htmlFor="set-access-pw">Password</label></dt>
+                <dd>
+                  <span className="field">
+                    <input id="set-access-pw" type="password" value={pw} autoComplete="new-password" spellCheck={false}
+                      aria-invalid={!!err} aria-describedby={`${uid}-hint`}
+                      onChange={(e) => { setPw(e.target.value); setErr(""); }} />
+                  </span>
+                  <span id={`${uid}-hint`} className="sub">Required on the network. Leave unset to keep the app open on the LAN.</span>
+                </dd>
+                <dt><label htmlFor="set-access-pw2">Repeat password</label></dt>
+                <dd>
+                  <span className="field">
+                    <input id="set-access-pw2" type="password" value={repeat} autoComplete="new-password" spellCheck={false}
+                      aria-invalid={!!err} onChange={(e) => { setRepeat(e.target.value); setErr(""); }} />
+                  </span>
+                  <button type="button" className="btn sm" disabled={busy} onClick={cancel}>Cancel</button>
+                </dd>
+              </>
+            )}
+          </dl>
+          {/* Enter in a field submits; the visible Save is in the header. */}
+          <button type="submit" className="sr" tabIndex={-1} aria-hidden="true" />
+          {err && <div className="perr" role="alert">{err}</div>}
+          {notice && (
+            <div className="fbar" role="status">
+              <span className="msg ok">{notice.text}</span>
+              {notice.reload && <button type="button" className="btn sm" onClick={() => window.location.reload()}>Reload</button>}
+            </div>
+          )}
+          {confirmRemove && (
+            <div className="confirm" role="alertdialog" aria-labelledby="access-confirm-t">
+              <p id="access-confirm-t">Remove the access password? Anyone on the LAN will be able to open the app.</p>
+              <div className="cbtns">
+                <button type="button" className="btn sm" autoFocus onClick={() => setConfirmRemove(false)}>Cancel</button>
+                <button type="button" className="btn sm dangerfill" disabled={busy} onClick={removePassword}>{busy ? "Removing…" : "Remove password"}</button>
+              </div>
+            </div>
+          )}
+        </form>
+      )}
+      <div className="sysline">This computer (loopback) is always trusted.</div>
+    </section>
+  );
+}

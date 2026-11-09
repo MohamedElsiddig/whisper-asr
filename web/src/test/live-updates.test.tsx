@@ -15,7 +15,7 @@ import { getState, getVersionsForTests, setStateForTests, start, stopForTests, S
 import type { Settings } from "../api/types";
 import { LiveChip, LIVE_GRACE_MS, LIVE_OFFLINE_MS } from "../components/LiveChip";
 import { HealthPill } from "../components/Shell";
-import { SettingsCard } from "../pages/System";
+import { RetentionCard } from "../components/StorageCards";
 import { changedSentence } from "../lib/remoteDraft";
 import { setTabHidden } from "./changeFeed";
 
@@ -465,14 +465,14 @@ describe("69a: the note's words", () => {
   });
 });
 
-describe("69a: the Settings card", () => {
+describe("69a: the Retention card (#71-8: its own fields only)", () => {
   const audio = () => screen.getByLabelText("Audio") as HTMLInputElement;
   const docs = () => screen.getByLabelText("Documents") as HTMLInputElement;
 
   it("a clean form takes a change made elsewhere silently", async () => {
     act(() => setStateForTests({ settings: SETTINGS }));
     vi.spyOn(api.workers.idle, "get").mockRejectedValue(new Error("no"));
-    render(<SettingsCard />);
+    render(<RetentionCard />);
     expect(audio().value).toBe("7");
     act(() => setStateForTests({ settings: { ...SETTINGS, audio_retention_days: 30 } }));
     await waitFor(() => expect(audio().value).toBe("30"));
@@ -484,11 +484,13 @@ describe("69a: the Settings card", () => {
     vi.spyOn(api.workers.idle, "get").mockRejectedValue(new Error("no"));
     const save = vi.spyOn(api, "saveSettings").mockImplementation(async (p) => ({ ...getState().settings!, ...p }) as Settings);
     vi.spyOn(api, "dryRunSettings").mockResolvedValue({ would_delete: { audio: 0, transcripts: 0, documents: 0 } } as never);
-    render(<SettingsCard />);
+    render(<RetentionCard />);
     fireEvent.change(audio(), { target: { value: "14" } });
     // Another device changes Documents and Quiet speech.
     act(() => setStateForTests({ settings: { ...SETTINGS, document_retention_days: 30, quiet_boost: "off" } as Settings }));
-    expect(await screen.findByText(/Documents and Quiet speech have new values\. Your edits are kept\./)).toBeInTheDocument();
+    // Quiet speech belongs to Transcription defaults now: this card names only Documents.
+    expect(await screen.findByText(/Documents has a new value\. Your edits are kept\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Quiet speech/)).toBeNull();
     expect(audio().value).toBe("14"); // the draft is kept
     expect(docs().value).toBe("90"); // the form still shows the snapshot it started from
     // Overlap: Audio changed elsewhere too.
@@ -496,15 +498,19 @@ describe("69a: the Settings card", () => {
     expect(await screen.findByText(/Save keeps your Audio; Reload shows theirs\./)).toBeInTheDocument();
     expect(screen.getByText("Elsewhere: 30 days")).toBeInTheDocument();
     // Reload: the server's values, your edit dropped, "Reloaded · new values shown".
-    fireEvent.click(screen.getByRole("button", { name: /^Reload settings/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Reload retention/ }));
     await waitFor(() => expect(audio().value).toBe("30"));
     expect(docs().value).toBe("30");
     expect(screen.getByText("Reloaded · new values shown")).toBeInTheDocument();
     expect(screen.queryByText(/Changed elsewhere/)).toBeNull();
     // Save after an edit sends only the field you changed.
     fireEvent.change(audio(), { target: { value: "45" } });
+    // A field of another card changing elsewhere is not this card's news…
     act(() => setStateForTests({ settings: { ...getState().settings!, live_latency: "accurate" } as Settings }));
-    await screen.findByText(/Live latency has a new value/);
+    expect(screen.queryByText(/Live latency/)).toBeNull();
+    // …one of its own is.
+    act(() => setStateForTests({ settings: { ...getState().settings!, transcript_retention_days: 365 } as Settings }));
+    await screen.findByText(/Transcripts has a new value/);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith({ audio_retention_days: 45 }));
   });
@@ -606,13 +612,13 @@ describe("review fixes: W1 defer, W3 watchdog, S3 gaps", () => {
   });
 });
 
-describe("#69 review S7: Settings", () => {
+describe("#69 review S7: Retention", () => {
   it("text typed while a save is running is kept when the answer lands", async () => {
     act(() => setStateForTests({ settings: SETTINGS }));
     vi.spyOn(api.workers.idle, "get").mockRejectedValue(new Error("no"));
     let release!: () => void;
     vi.spyOn(api, "saveSettings").mockImplementation((p) => new Promise((r) => (release = () => r({ ...SETTINGS, ...p } as Settings))));
-    render(<SettingsCard />);
+    render(<RetentionCard />);
     const audio = () => screen.getByLabelText("Audio") as HTMLInputElement;
     const docs = () => screen.getByLabelText("Documents") as HTMLInputElement;
     fireEvent.change(audio(), { target: { value: "14" } });

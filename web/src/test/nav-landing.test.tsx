@@ -47,8 +47,11 @@ async function follow(link: HTMLElement) {
 beforeEach(() => {
   localStorage.clear();
   window.history.replaceState(null, "", "#/");
-  // Nothing reaches a real backend: the cards' own loads get an empty list.
-  vi.stubGlobal("fetch", vi.fn(async () => json([])));
+  // Nothing reaches a real backend: the cards' own loads get an empty list; `/api/host` a host not named yet
+  // (#71: without the host API the This machine tile is hidden and System lands on Workers).
+  const host = { helper: { online: true, last_seen: null }, platform: "unknown", os: null, chip: null, memory_bytes: null, lmstudio: { found: false, path: null },
+    models: [], existing_env: null, gpu: null, mode: "full", worker: { state: "not_set_up", detail: null, worker_id: null }, action: null };
+  vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => json(String(u).startsWith("/api/host") ? host : [])));
   act(() => setStateForTests({ health: HEALTH }));
 });
 
