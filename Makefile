@@ -23,7 +23,7 @@ APP_TLS_PORT := 8443
 endif
 
 .NOTPARALLEL:
-.PHONY: fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test verify-live redeploy-app
+.PHONY: fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test verify-live redeploy-app ha-test
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
 	@mkdir -p run/helper/requests
@@ -74,6 +74,9 @@ tls: init  ## generate a self-signed HTTPS cert (run/tls/) and start the HTTPS p
 	@docker compose ps --status running --services | grep -qx app || \
 	  echo "https: note: the app container is not running — use \`make up-tls\` (or \`make up\`)"
 	@echo "https: proxy up on port $(APP_TLS_PORT) (plain HTTP on $(APP_HOST_PORT) is unchanged)"
+
+ha-test:  ## Home Assistant voice test (Wyoming end to end), throwaway app in Docker; ARGS="--live" = read-only on the real ports
+	@bash scripts/ha_e2e.sh $(ARGS)
 
 verify-live:  ## read-only: the running app matches the active compose config (ports, image, user, Wyoming, proxy)
 	@sh scripts/verify-live.sh

@@ -221,11 +221,16 @@ a generic Whisper unload error reads "busy or claimed"; `_warm` may wait up to 3
 ### Sudanese Arabic accent — future note (owner, 2 Nov)
 Owner asked whether Arabic can get a Sudanese accent; parked as a note, no work now. Two sides to research later (read-only first, no weight downloads or paid calls without the owner's OK): **speaking** — Supertonic speaks MSA with no accent setting; options are an open Sudanese/near-dialect TTS model, a voice-cloning model fed a Sudanese speaker's sample (voice + some accent, not dialect words), or fine-tuning on Sudanese recordings; **transcribing** — Whisper already handles Sudanese Arabic but less accurately than MSA; options are vocabulary terms (built), a dialect-fine-tuned Whisper if a good one exists, and measuring the gap on the owner's own Sudanese recordings. When picked up: architect research → plain A/B/C options with sizes/VRAM, blind test like the Arabic TTS one.
 
-### L11 — parked as a future note (owner, 1 Nov)
-Owner: "everything is working in Home Assistant" (STT Assist EN on Parakeet, Assist AR on Whisper, Speak EN Paradee,
-Speak AR Supertonic — tested by hand 1 Nov). The HA cut-over part of L11 is done. **Future:** build `qa/wyoming_e2e.py`
-— a repeatable Wyoming client run against throwaway listeners with real/synthetic clips: STT p50 ≤ 0.5 s / p95 ≤ 0.9 s,
-EN+AR STT and TTS, deny (allowlist) / busy / bad-format paths — and use it as the standard check after HA-related changes.
+### L11 — Home Assistant voice test: BUILT (9 Nov), the standard check after HA-related changes
+`make ha-test` (`scripts/ha_e2e.sh` orchestrates Docker, `scripts/ha_e2e.py` is the Wyoming client and checks, fixtures in
+`scripts/ha_e2e_data/`). Throwaway app + TTS companion + fake LM Studio on `haqa-net`/`haqa-data`, four listeners mirroring the
+live engines, the live GPU worker used read-only once idle; removed on exit (trap). 42 checks: STT EN/AR clean, quiet, far-field
+(WER/CER + level tag), cold vs warm latency (p50 <= 0.5 s, p95 <= 0.9 s), noise-only, TTS EN/AR (+ numbers as words), deny,
+over-capacity, bad format, language-hint mismatch, LM proxy smoke. Exit 0/1/2, `--json`. **Run it after any HA-, Wyoming-,
+far-field-, listener-, worker- or LM-proxy-related change** (and before telling the owner to test in Home Assistant).
+`--live` is read-only against the real ports and only for the owner to run; a host-side client is refused by the live
+allowlists (Docker's gateway is not loopback when the range is LAN-published), so it stops with exit 2 unless run from an
+allowed machine. Docs: README "Testing Home Assistant voice".
 
 ### Owner request (1 Nov) — live UI updates, after P8.1
 After downloading Supertonic 3 in Voices, the Connections (Home Assistant) page only showed it after a manual refresh.

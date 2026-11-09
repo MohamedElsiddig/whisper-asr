@@ -1,0 +1,42 @@
+[
+ {
+  "id": "en01",
+  "lang": "en",
+  "text": "turn off the kitchen light"
+ },
+ {
+  "id": "en04",
+  "lang": "en",
+  "text": "close the garage door"
+ },
+ {
+  "id": "en09",
+  "lang": "en",
+  "text": "play some jazz in the kitchen"
+ },
+ {
+  "id": "en14",
+  "lang": "en",
+  "text": "what is the weather today"
+ },
+ {
+  "id": "ar10",
+  "lang": "ar",
+  "text": "أوقف الموسيقى"
+ },
+ {
+  "id": "ar12",
+  "lang": "ar",
+  "text": "شغل المروحة في المكتب"
+ },
+ {
+  "id": "ar18",
+  "lang": "ar",
+  "text": "شغل ضوء الشرفة"
+ },
+ {
+  "id": "ar00",
+  "lang": "ar",
+  "text": "شغل أضواء غرفة المعيشة"
+ }
+]

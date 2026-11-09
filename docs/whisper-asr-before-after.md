@@ -17,11 +17,11 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Status | Meaning | Rows |
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 60 |
-| Done (live) | Live and checked by QA, no owner test recorded | 21 |
+| Done (live) | Live and checked by QA, no owner test recorded | 22 |
 | Built – awaiting owner test | Built and deployed, your test still owed | 9 |
 | In progress | Being built, designed or investigated now | 0 |
 | Designed – not built | Mockup approved, no code yet | 0 |
-| Planned | In the plan, nothing built | 9 |
+| Planned | In the plan, nothing built | 8 |
 | Dropped | Dropped or parked by your decision | 9 |
 | **Total** |  | **108** |
 
@@ -152,6 +152,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | API keys per client | One shared API_KEY and one proxy key | A named key per app (shown once, rotate, revoke, last used), for the transcription API, MCP and the LM Studio proxy (several proxy keys); "Require a key" switches; card in System → Storage & access | owner 8–9 Nov | Built – awaiting owner test |
 | Arabic dialect model for Assist AR | Assist AR on Whisper Large-v3 (dialect words dropped or turned into standard Arabic) | Whisper Turbo · Arabic dialects (13 dialects incl. Sudanese): one Download on the Models card (3.2 GB, converted to 1.6 GB, original deleted); Assist AR switched automatically with a one-time note, Large-v3 answers until it's downloaded; Arabic only, no word list; each listener has a fixed language | #68 (owner 7 Nov; you tested 8 Nov) | Done & tested |
 | Hearing you from across the room | Quiet far-away commands were thrown away as silence (about 30% in testing) | Every Home Assistant command is cleaned and boosted before transcription; noise, knocks and TV are not turned into words; each request shows its level ("quiet input · +N dB", "level ok"…) | #70 (owner 8 Nov) | Built – awaiting owner test |
+| Home Assistant voice test | Tested by hand | `make ha-test`: one command checks English and Arabic commands (clear, quiet, far away), noise, both voices, refusals, speed and the proxy on a throwaway copy (42 checks, ~30 s); `--live` for a read-only check from an allowed device | L11 (built 9 Nov) | Done (live) |
 | Arabic dialect model for recordings | Dialect model only for Home Assistant | Pick "Turbo · Arabic dialects" per transcription and in Compare (Arabic only, about 3× faster than Large-v3); line timings estimated from punctuation, with a note; Large-v3 stays the default | #68, owner 8 Nov | Built – awaiting owner test |
 
 ## 8. Console UI & settings
@@ -299,7 +300,6 @@ Score: 69 done · 0 partly · 21 not yet (90 requests)
 | Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?"; documents with attendees and action-item owners | P5 | Planned |
 | Small items | — | "thinking" level per task, keys checked as you type, an optional visible on/off switch for the far-field boost | OpenWhispr sweep, #70 | Planned |
 | Laptop Restart/Stop button | Shows "Set up" when the worker already runs | Restart / Stop, plus a warning when the app is open on the network | small follow-up | Planned |
-| Repeatable Home Assistant test script | Tested by hand | One script that checks speed, Arabic and English, and refusals | L11 (parked) | Planned |
 | Desktop app | Console in a browser tab | Native window on the Mac and Linux | P12 (parked) | Planned |
 
 ## Dropped by decision

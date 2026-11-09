@@ -228,6 +228,31 @@ its own addresses) for a few minutes.
 
 Tools: `transcribe`, `get_transcript`, `list_jobs`, `generate_documents`, `get_document_instructions`, `save_document`, `health`.
 
+### Testing Home Assistant voice
+
+`make ha-test` checks the whole Wyoming setup end to end in Docker (nothing is installed on the host). It starts a
+throwaway app (own network and volume, no published port), a throwaway text-to-speech companion and a fake LM Studio,
+creates four listeners that mirror the engines of your real ones (Assist EN, Assist AR, Speak EN, Speak AR), runs the
+checks and removes everything again, also on failure or Ctrl-C. The speech-to-text uses your live GPU worker, only
+read-only (transcription requests) and only while it is idle; your live app, its settings and its data are never touched.
+
+Checks: describe/info languages; speech-to-text in English and Arabic with clean, quiet (-25 dB) and far-field clips
+(word/character error rate under a limit, the far-field level tag present), cold first request reported apart, warm
+latency p50 <= 0.5 s and p95 <= 0.9 s; noise-only clips give no text; text-to-speech sample rate and length, Arabic
+numbers read as words; a client not on the allowlist is refused; the fifth connection on a full listener is refused;
+a wrong sample width, rate or channel count gets `bad_format`; Home Assistant's language hint mismatch is recorded;
+the LM Studio proxy answers a tiny chat for a key and refuses a call without one.
+
+    make ha-test                              # throwaway mode, a table, exit 0 (all passed) / 1 (a check failed) / 2 (could not run)
+    make ha-test ARGS="--json report.json"    # also a JSON report (--json - prints it)
+    make ha-test ARGS="--worker throwaway"    # a throwaway GPU worker instead of the live one (needs free VRAM)
+    make ha-test ARGS="--tree"                # run the checkout's app/src instead of the image's code
+    make ha-test ARGS="--live"                # read-only, against the real listeners (only when you run it)
+
+`--live` sends noise, text-to-speech and bad-format probes to the real ports; speech clips only with `--allow-history`,
+because listeners that keep transcripts in History would save them. It never changes a setting, and it needs a client
+the listeners accept (their allowlist). The clips are synthetic fixtures in `scripts/ha_e2e_data/`.
+
 ## Dictation (Linux)
 
 Press a shortcut, speak, press it again — or hold the round microphone bubble at the bottom of the screen —
