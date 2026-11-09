@@ -88,7 +88,7 @@ export interface ModelView extends WorkerModel {
    */
   offered: boolean;
   /** P11 (#57a / owner Q3): where Parakeet runs, read-only (`auto` = commands on the processor, recordings on the card). */
-  provider?: "cuda" | "cpu" | "auto" | null;
+  provider?: "cuda" | "cpu" | "auto" | "mlx" | null;
   cpu_max_audio_s?: number | null;
 }
 
@@ -98,11 +98,14 @@ function parakeetRow(owner: WorkerInfo | null | undefined): WorkerModelRow | nul
 }
 
 /**
- * P11: does a Parakeet row belong in the list? Only on a worker that manages models and is not the native
- * (MLX) worker — the backend routes Parakeet nowhere else (models.supports). Native/none → hidden.
+ * P11: does a Parakeet row belong in the list? Mirrors the backend's `models.supports`: a model-managing worker that
+ * lists the row → listed; one that doesn't → missing ("update the worker"). P11 S1b: the native (MLX) Mac worker
+ * runs Parakeet only once `make setup-parakeet` and the LM Studio weights are both there, and then it lists the row
+ * → listed; without it the row is hidden (owner: no row without the add-on), never "update the worker".
  */
 export function parakeetHome(owner: WorkerInfo | null | undefined): "none" | "missing" | "listed" {
-  if (!owner || owner.kind === "native" || !owner.models_capable) return "none";
+  if (!owner || !owner.models_capable) return "none";
+  if (owner.kind === "native") return parakeetRow(owner)?.present ? "listed" : "none"; // native: only an installed row (no Download path)
   return parakeetRow(owner) ? "listed" : "missing";
 }
 

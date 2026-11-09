@@ -311,3 +311,57 @@ describe("API page (57k)", () => {
     expect(screen.getByText(/English only · no prompt/)).toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------- P11 S1b: Parakeet on the Mac (native MLX worker)
+describe("P11 S1b: a native Mac worker that lists parakeet-tdt-0.6b-v2 offers Parakeet v2", () => {
+  // [sample] the Mac app's /api/health: the app lists only the Whisper keys; the Parakeet row comes from /api/workers.
+  const macModels = (): WorkerModel[] => [
+    { key: "turbo", model_id: "mlx-community/whisper-large-v3-turbo", name: "large-v3-turbo", size_bytes: 1.614e9, installed: true, loaded: false, download: null, live_delay_sec: null },
+    { key: "large-v3", model_id: "mlx-community/whisper-large-v3-mlx", name: "large-v3", size_bytes: 3.08e9, installed: true, loaded: false, download: null, live_delay_sec: null },
+  ];
+  const macHealth = () => health({ backend: "mlx", model_id: "mlx-community/whisper-large-v3-turbo", models: macModels(), lmstudio: true });
+  const macRows = (pk = true): WorkerModelRow[] => [
+    { id: "mlx-community/whisper-large-v3-turbo", name: "large-v3-turbo", present: true, loaded: false, size_bytes: 1.614e9, default: true, engine: "whisper" },
+    { id: "mlx-community/whisper-large-v3-mlx", name: "large-v3", present: true, loaded: false, size_bytes: 3.08e9, default: false, engine: "whisper" },
+    ...(pk ? [pkRow({ repo_id: "mlx-community/parakeet-tdt-0.6b-v2", provider: "mlx", cpu_max_audio_s: undefined, downloadable: false, disk_mb: undefined, can_remove: undefined } as Partial<WorkerModelRow>)] : []),
+  ];
+  const macWorker = (pk = true): WorkerInfo => ({ ...mac(), models: macRows(pk) });
+  const darwin = (o: { pk?: boolean; settings?: Partial<Settings> } = {}) =>
+    act(() => setStateForTests({ host: { ...linuxHost, platform: "darwin" } as HostInfo, hostStatus: "ok", workers: [macWorker(o.pk ?? true)], health: macHealth(), settings: settings(o.settings) }));
+
+  it("lib: listed when the row is there; hidden (never 'update the worker') without the add-on", () => {
+    expect(parakeetHome(macWorker())).toBe("listed");
+    expect(parakeetHome(macWorker(false))).toBe("none");
+    const v = workerModels(macHealth(), [macWorker()]);
+    expect(v.map((m) => [m.key, m.installed, m.offered])).toEqual([["turbo", true, true], ["large-v3", true, true], ["parakeet-v2", true, true]]);
+    expect(workerModels(macHealth(), [macWorker(false)]).map((m) => m.key)).toEqual(["turbo", "large-v3"]);
+  });
+  it("System → Models: the Parakeet v2 row is installed, with no Runs on line, no Download and no Remove", () => {
+    darwin();
+    render(<ModelsSection />);
+    const row = screen.getByText("Parakeet v2", { selector: ".mnm" }).closest(".mrow") as HTMLElement;
+    expect(within(row).getByText("installed")).toBeInTheDocument();
+    expect(within(row).getByText("English only")).toBeInTheDocument();
+    expect(within(row).queryByText(/Runs on/)).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: /Download|Remove/ })).not.toBeInTheDocument();
+    expect(within(row).queryByText(/update the worker/)).not.toBeInTheDocument();
+  });
+  it("the Final transcripts radio offers Parakeet v2 and, picked, shows the fallback picker", () => {
+    darwin({ settings: { final_model: "parakeet-v2" } });
+    render(<ModelsSection />);
+    const finals = screen.getByRole("group", { name: "Final transcripts:" });
+    expect(within(finals).getByRole("radio", { name: /^Parakeet v2\s*\(English\)$/ })).toBeChecked();
+    expect(within(finals).getByRole("combobox", { name: "Other languages use" })).toHaveDisplayValue("Large-v3");
+  });
+  it("Transcribe's Model select offers Parakeet v2 (English only)", () => {
+    darwin();
+    render(<ModelSelect value="" onChange={() => {}} />);
+    expect(screen.getByRole("option", { name: "Parakeet v2 (English only)" })).not.toBeDisabled();
+  });
+  it("without the add-on the Mac keeps the two Whisper rows and no Parakeet radio", () => {
+    darwin({ pk: false });
+    render(<ModelsSection />);
+    expect(screen.queryByText("Parakeet v2", { selector: ".mnm" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: /Parakeet v2/ })).not.toBeInTheDocument();
+  });
+});

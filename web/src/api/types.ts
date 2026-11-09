@@ -361,8 +361,8 @@ export interface ParakeetRowInfo {
   /** null = every language; ["en"] = English only. */
   languages?: string[] | null;
   licence?: string | null;
-  /** Where Parakeet runs: `auto` = short clips on the processor, longer ones on the graphics card. */
-  provider?: "cuda" | "cpu" | "auto" | null;
+  /** Where Parakeet runs: `auto` = short clips on the processor, longer ones on the graphics card; `mlx` = the Mac's GPU (P11 S1b). */
+  provider?: "cuda" | "cpu" | "auto" | "mlx" | null;
   cpu_max_audio_s?: number | null;
 }
 /**
