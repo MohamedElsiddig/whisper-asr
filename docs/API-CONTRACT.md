@@ -4821,3 +4821,96 @@ delete, clear, retention cascade). The job keeps its own `job` / `segments` / `j
    up (`CLEANUP_TIMEOUT_SEC + 2 s`) without an answer, or `{status: "as-spoken"}` when the user chose As spoken.
 4. Any GTK UI only as the owner approves it for the Mac (parity rule); shared vectors in `dictate/testdata/`.
 5. Nothing else changes on Linux: no new settings, no new dependency.
+
+
+## P8.1 — Tone per app (item 2; contract S0 2026-11-10, owner "approve for all"; backend built at S1 2026-11-10, web S3 and Mac S4 not yet; plan = docs/P8.1-PLAN.md "Item 2")
+
+The clean-up adapts to the app the dictation goes into. A client opts in by sending `style: "auto"`; the server
+resolves the tone from the owner's rules, the built-in app categories and a default. An explicit style is never
+remapped: without `"auto"` every route behaves exactly as today.
+
+### Styles
+`style` on `/v1|/openai/v1/text/cleanup`, `/text/translate` and `POST /api/dictations/{id}/cleanup` /
+`/retranscribe` accepts `light` · `standard` · `formal` · `casual` · `plain` · `auto`. `plain` uses no text model
+(fillers and repeated words removed, nothing else changed; works with no text model configured). Every model style
+keeps code-like text exactly (new guard `guard:code`). `auto` on `/api/dictations/{id}/*` uses the entry's app.
+
+### Headers (additive to item 1)
+| Header | Value | Sent on |
+|---|---|---|
+| `X-Dictation-App-Id` / `X-Dictation-App-Name` | as item 1 | now **also** on `/text/cleanup` and `/text/translate` when `style` is `auto` |
+| `X-Dictation-Site` | a key from `dictate/testdata/tones.json` `sites` (`[a-z0-9-]{1,32}`), matched on the client from the browser window title; the title itself is never sent | audio routes and the text calls (Mac only; only when the frontmost app is a known browser and a site matched) |
+
+A bad value is ignored (log line with the header name only). The entry stores the site in `app.site` (additive,
+`null` when absent).
+
+### Resolution (`style: "auto"`)
+App = the request's `X-Dictation-App-Id` (+ `X-Dictation-Site`), else the known entry's stored app, else none.
+First match: a user rule for `site:<key>` · a user rule for the app id · the site's built-in category · the app's
+built-in category · the default tone. A `default` value follows the default tone.
+
+### Answers (additive)
+`/text/cleanup` and `/text/translate`: `style` is the **resolved** style; new `tone: {source: "explicit" | "rule" |
+"category" | "site" | "default", match: string | null}`. A resolved `off`: `200 {text: <input>, cleaned: false,
+reason: "tone:off", style: "off", tone}` with no model call (clients paste the input silently, as any guard);
+`/text/translate` with `off` or `plain` translates with no style line (`style: null`). A resolved `plain` answers
+`cleaned: true` (or `cleaned: false, reason: "tone:plain-unchanged"` when nothing was removed), `model: null`,
+`engine: "rules"`, `gpu: null`. Errors are unchanged; `auto` never adds an error (an unknown app = the default tone).
+
+### Settings — `GET/PUT /api/dictation/tones` (console; access password; writes `check_origin`)
+```ts
+type Tone = "light" | "standard" | "formal" | "casual" | "plain" | "off";
+interface ToneSettings {
+  default: Exclude<Tone, "off">;                       // unmatched apps and unknown app; default "light"
+  categories: { email: Tone | "default"; chat: Tone | "default";
+                code: Tone | "default"; browser: Tone | "default" };   // defaults formal, casual, plain, default
+  rules: { match: string;                              // an app id, or "site:<key>"; unique (case-insensitive); ≤ 200 chars
+           name: string | null;                        // label shown in the UI (≤ 120)
+           tone: Tone | "default" }[];                 // ≤ 200 rules, kept in the order given
+}
+// GET → { settings: ToneSettings,
+//         builtin: { apps: {id, name, category, platform: "mac" | "linux", prefix: boolean}[],
+//                    sites: {key, name, category}[] },
+//         seen: {app_id, name, site, count, last_at}[] }   // distinct apps of the last 90 days' dictation entries, ≤ 50
+// PUT body = ToneSettings (full replace; unknown fields 422) → 200 same shape as GET
+```
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/dictation/tones` | — | `200` as above |
+| PUT | `/api/dictation/tones` | `ToneSettings` | `200` · `422 bad_request` (bad tone, duplicate `match`, too many rules, `off` as default) · `403 cross_origin` |
+| POST | `/api/dictation/tones/resolve` | `{app_id?: string, site?: string}` | `200 {style, tone: {source, match}}` (no model call; the UI's "try" and QA) |
+
+Stored as one JSON setting `dictation_tone` (missing = the defaults above). A change bumps the `settings` topic
+(key `dictation_tone`). No `/v1` route: clients never read the rules.
+
+### Recorded on the entry
+`steps.cleanup` and `steps.translate` gain `tone: {source, match}`; `steps.cleanup.status` gains `skipped` (a
+resolved `off`, `reason: "tone:off"`; counts as `ok`). `GET /api/dictations?q=` also matches the site key.
+
+### Mac task (this machine)
+1. `CleanupStyle` gains `casual`, `plain`, `auto` (`CLEANUP_STYLE`; an unknown value is still `light`); Settings →
+   Clean up's Style picker gains them (look per the approved mockup).
+2. With `auto`: send `style: "auto"` and `X-Dictation-App-Id` / `-App-Name` (the take's `takeApp`) and
+   `X-Dictation-Site` on `/v1/text/cleanup` and `/v1/text/translate`; Retry clean-up reuses the take's app.
+3. Site hint (if owner Q3 = B): for a known browser bundle id, read the focused window title via AX at take start,
+   match `tones.json` `sites` locally, keep only the key; never log or send the title.
+4. Pill / log may show the resolved tone from `answer.style` + `tone` (wording per mockup). A `422 bad_style` to
+   `auto` (an older app) → retry once with `light`, logged.
+5. Tests with `FakeApp.swift`: headers on the text calls only with `auto`, the site matcher against
+   `tones.json` vectors, title never in a request or the log, the `tone:off` answer pasted silently.
+
+### Linux task (LAPTOP-B, after the owner's go)
+1. `CLEANUP_STYLE` accepts `casual`, `plain`, `auto` (shared `dictate/testdata/cleanup.json` + `tones.json`).
+2. App id where the desktop allows it, sent as `X-Dictation-App-Id` on the audio and text calls (this lifts item 1's
+   "no app headers on Linux"): **X11 / XWayland target** — `xdotool getactivewindow getwindowclassname` (already a
+   dependency) → WM class; **KDE Plasma 6 Wayland** — a one-shot KWin script loaded over D-Bus
+   (`org.kde.KWin /Scripting loadScript`) that reports `workspace.activeWindow.desktopFileName` (else
+   `resourceClass`) back via `callDBus` — needs a short spike, no new package; **GNOME Wayland / anything else** —
+   no app id (→ the default tone). Never a window title.
+3. No site hint on Linux (no title read). GTK Settings parity with the approved Mac picker.
+
+### Build notes (S1, 10 Nov)
+- **`tone` on answers:** `/text/cleanup` always carries it (`source: "explicit"` for an explicit style); `/text/translate` carries it only when a style was sent. A site match gives `source: "site"`, `match: "site:<key>"`; a category match gives `match: <category>`. `steps.cleanup.auto: true` is stored when the call was `auto`, so a re-clean without a style re-resolves from the entry's app with the current rules (a stored `off` is never replayed as a style).
+- **`plain`:** removes the standalone fillers `um` `uh` `erm` `hmm` (stretched spellings too) and Arabic `امم` `اه`, never `يعني`. An immediate repeat is removed only for a short English function word of at most 3 letters (`the the`, `I I`, `to to`) or when any non-Arabic word is said 3 or more times in a row (collapsed to one). Arabic-script repeats (`شوية شوية`, `خلاص خلاص`) and meaningful English repeats (`bye bye`, `had had`, `no no`) stay. A filler that ended a sentence hands its full stop to the word before it, replacing a trailing `, ; : ، ؛`. Nothing to remove, or an input of only fillers, answers the input unchanged with `cleaned: false, reason: "tone:plain-unchanged"` (an all-filler take therefore pastes the fillers; stored as `ok`, not a refusal).
+- **`guard:code`:** code-like = an inner symbol (a dot counts only when it is not abbreviation-shaped such as `e.g.` / `U.S.` / `a.m.` and not a number or price such as `3.5` / `$5.00`), inner capitals, letters mixed with digits (ordinals and times like `3rd`, `5pm` excepted), or backtick spans. Sentence punctuation, markdown stars / `_emphasis_` and wrapping or closing brackets are ignored at a token's edges. Comparison is by set (a dropped duplicate is fine); a camelCase-only token may change case (`iPhone` / `IPhone`), every symbol, digit or backtick token must be exact. A refusal pastes the input (`guard:code`).
+- **Settings:** an unreadable stored `dictation_tone` reads as the defaults and logs one line without values. `POST /api/dictation/tones/resolve` answers 422 for a non-string `app_id` or `site`.

@@ -358,6 +358,7 @@ struct LanguagePage: View {
 /// #58a (approved 29 Oct), wired in GS-5: Clean up / Style / the slow-model seconds write dictate.conf (CLEANUP,
 /// CLEANUP_STYLE, CLEANUP_TIMEOUT_SEC); the text model is a pop-up (#61a, `PUT /api/textmodel`, app-wide); GPU sharing is the app's
 /// one policy (`/api/gpu-share`, the same setting as System → Wording). Clean up Off dims Style and the slow row.
+/// #73-5 (approved 10 Nov): Style is a pop-up of six (Per app, then Light … Plain) with `Edit Tone per app ↗`.
 struct CleanupPage: View {
     @Bindable var app: DictateModel
     @Bindable var s: SettingsModel
@@ -370,10 +371,8 @@ struct CleanupPage: View {
                                 selection: s.cleanup) { s.cleanup = $0; s.commit([.cleanup]) }
             }
             RowDivider()
-            Row(title: "Style", hint: SettingsModel.styleHint(s.cleanupStyle) + "\n" + SettingsModel.styleExample(s.cleanupStyle),
-                dimmed: off) {
-                SegmentedChoice(label: "Style", options: CleanupStyle.allCases.map { ($0, $0.title) },
-                                selection: s.cleanupStyle, enabled: !off) { s.cleanupStyle = $0; s.commit([.cleanupStyle]) }
+            StyleRow(style: s.cleanupStyle, enabled: !off, openTonePerApp: { app.actions.openTonePerApp() }) {
+                s.cleanupStyle = $0; s.commit([.cleanupStyle])
             }
             RowDivider()
             Row(title: "If the text model is slow", hint: "Paste the text as spoken after this many seconds.",
@@ -604,5 +603,98 @@ struct PermissionsPage: View {
     func windowDidResignKey(_ notification: Notification) {
         editor.stop()
         app.settings.commit()
+    }
+}
+
+/// #73-5: `Style` — the hint on the left (Per app: the built-in tones and where the rules live), the pop-up on the
+/// right and, with Per app, `Edit Tone per app ↗` under it (the console's rules; the Mac never edits them).
+struct StyleRow: View {
+    var style: CleanupStyle
+    var enabled: Bool
+    var openTonePerApp: () -> Void
+    var pick: (CleanupStyle) -> Void
+    static let popupWidth: CGFloat = 176
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Style").font(.system(size: 13))
+                hint.font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(minWidth: 180, alignment: .leading)
+            .layoutPriority(1)
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 6) {
+                StylePopUp(style: style, enabled: enabled, pick: pick)
+                    .frame(width: Self.popupWidth)
+                    .accessibilityLabel("Style")
+                    .accessibilityValue(style.title)
+                if style == .auto {
+                    Button("Edit Tone per app ↗") { openTonePerApp() }.buttonStyle(.link).font(.system(size: 12))
+                        .fixedSize().disabled(!enabled)
+                        .accessibilityLabel("Edit Tone per app in Whisper ASR")
+                        .accessibilityHint("Opens the console's rules in your browser")
+                }
+            }
+        }
+        .opacity(enabled ? 1 : 0.55)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(minHeight: Theme.rowMinHeight)
+    }
+
+    var hint: Text {
+        let h = SettingsModel.styleHint(style), ex = SettingsModel.styleExample(style)
+        if style == .auto, h.hasPrefix("Per app") {
+            return Text("\(Text("Per app").bold())\(String(h.dropFirst("Per app".count)))\n\(ex)")
+        }
+        return Text(h + "\n" + ex)
+    }
+}
+
+/// The Style pop-up (an NSPopUpButton: the notes sit in the key column, a separator follows Per app, as #73-5 shows).
+struct StylePopUp: NSViewRepresentable {
+    var style: CleanupStyle
+    var enabled: Bool
+    var pick: (CleanupStyle) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let b = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: StyleRow.popupWidth, height: 24), pullsDown: false)
+        b.autoenablesItems = false
+        b.removeAllItems()
+        for s in CleanupStyle.allCases {
+            let item = NSMenuItem(title: s.title, action: #selector(Coordinator.chose(_:)), keyEquivalent: "")
+            item.target = context.coordinator
+            item.representedObject = s.rawValue
+            let note = SettingsModel.styleMenuNote(s)
+            if !note.isEmpty { item.attributedTitle = MenuKeyColumn.title(s.title, key: note, width: 210) }
+            item.setAccessibilityLabel(note.isEmpty ? s.title : "\(s.title), \(note)")
+            b.menu?.addItem(item)
+            if s == .auto { b.menu?.addItem(.separator()) }
+        }
+        if let cell = b.cell as? NSPopUpButtonCell { cell.usesItemFromMenu = false }
+        return b
+    }
+
+    func updateNSView(_ b: NSPopUpButton, context: Context) {
+        context.coordinator.pick = pick
+        b.isEnabled = enabled
+        for item in b.menu?.items ?? [] where item.representedObject != nil {
+            item.state = (item.representedObject as? String) == style.rawValue ? .on : .off
+        }
+        if let item = b.menu?.items.first(where: { ($0.representedObject as? String) == style.rawValue }) { b.select(item) }
+        (b.cell as? NSPopUpButtonCell)?.menuItem = NSMenuItem(title: style.title, action: nil, keyEquivalent: "")
+        b.needsDisplay = true
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var pick: (CleanupStyle) -> Void = { _ in }
+        @objc func chose(_ item: NSMenuItem) {
+            guard let raw = item.representedObject as? String, let s = CleanupStyle(rawValue: raw) else { return }
+            pick(s)
+        }
     }
 }

@@ -14,10 +14,12 @@ Texts are never logged (lengths only) and header values are never logged (only t
 import json
 import logging
 import re
+import sqlite3
 import unicodedata
 from datetime import datetime, timezone
 from urllib.parse import unquote
 
+from .dictation_tones import BUILTIN_SITES
 from .ids import now_iso, parse_iso, ulid
 from .jobs import TASK_TRANSLATE, decode_cursor, encode_cursor
 from .translate import NAMES, _CREDS
@@ -96,9 +98,9 @@ class Take:
     """What the headers of one audio upload say (already validated; a bad header was ignored)."""
 
     def __init__(self, id_: str, client: str, version: str | None, mode: str, target: str | None,
-                 app_id: str | None, app_name: str | None):
+                 app_id: str | None, app_name: str | None, site: str | None = None):
         self.id, self.client, self.version, self.mode, self.target = id_, client, version, mode, target
-        self.app_id, self.app_name = app_id, app_name
+        self.app_id, self.app_name, self.site = app_id, app_name, site
 
     @property
     def display_name(self) -> str:
@@ -146,7 +148,28 @@ def parse_take(headers, *, translations: bool) -> Take | None:
                              ("X-Dictation-App-Name", app_name, headers.get("x-dictation-app-name"))):
         if got is not None and value is None:
             log.info("dictation: header %s is not valid; ignored", name)
-    return Take(take_id, client, version, mode, target, app_id, app_name)
+    return Take(take_id, client, version, mode, target, app_id, app_name, site_header(headers))
+
+
+def site_header(headers) -> str | None:
+    """`X-Dictation-Site`: a key of the fixed site list only (a window title is never sent); anything else is
+    ignored with a log line naming the header, never the value."""
+    raw = headers.get("x-dictation-site")
+    if raw is None:
+        return None
+    key = raw.strip()
+    if key in BUILTIN_SITES:
+        return key
+    log.info("dictation: header X-Dictation-Site is not valid; ignored")
+    return None
+
+
+def app_from_headers(headers) -> tuple[str | None, str | None]:
+    """(app id, site) a `/text/*` call carries. Bad values are ignored, never an error."""
+    app_id = _label(headers.get("x-dictation-app-id"), MAX_APP_ID)
+    if headers.get("x-dictation-app-id") is not None and app_id is None:
+        log.info("dictation: header X-Dictation-App-Id is not valid; ignored")
+    return app_id, site_header(headers)
 
 
 def text_id(headers) -> str | None:
@@ -179,6 +202,12 @@ class Dictations:
         self.svc = svc
         self.db = svc.db
         self.db.execute(SCHEMA)
+        if "app_site" not in {c["name"] for c in self.db.all("PRAGMA table_info(dictations)")}:
+            try:
+                self.db.execute("ALTER TABLE dictations ADD COLUMN app_site TEXT")   # P8.1 item 2 (additive)
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e).lower():                          # another boot added it first
+                    raise
         self.db.execute(INDEX)
         self.tasks: set = set()          # console re-transcribe runs (dictations_rerun.py)
 
@@ -272,6 +301,8 @@ class Dictations:
                 step["path"] = "text_model"
             if result.get("style") or style:
                 step["style"] = result.get("style") or style
+            if result.get("tone"):
+                step["tone"] = result["tone"]
             text, cut = cap_text(result.get("text"))
             r = self.row(entry_id)
             if r is None:
@@ -290,12 +321,17 @@ class Dictations:
         if result is None:
             self.set_steps(entry_id, cleanup={"status": "failed", "at": at, **_error_fields(error)})
             return
-        step = {"status": "ok" if result.get("cleaned") else "refused", "at": at}
-        for k in ("style", "model", "sec"):
+        reason = result.get("reason")
+        status = ("ok" if result.get("cleaned") or reason == "tone:plain-unchanged"
+                  else "skipped" if reason == "tone:off" else "refused")
+        step = {"status": status, "at": at}
+        for k in ("style", "model", "sec", "tone"):
             if result.get(k) is not None:
                 step[k] = result[k]
-        if not result.get("cleaned") and result.get("reason"):
-            step["reason"] = result["reason"]
+        if not result.get("cleaned") and reason:
+            step["reason"] = reason
+        if (result.get("tone") or {}).get("source") not in (None, "explicit"):
+            step["auto"] = True                           # the call said `auto`: a re-clean re-resolves
         text, cut = (cap_text(result.get("text")) if result.get("cleaned") else (None, False))
         self._write(entry_id, steps={**self.steps(r), "cleanup": step}, cleaned_text=text,
                     truncated=int(bool(r["truncated"]) or cut))
@@ -322,12 +358,14 @@ class Dictations:
         if (cl := body.get("cleanup")) is not None:
             old = steps.get("cleanup") or {}
             # the server's answer won the race: a client timeout never overwrites a recorded ok / refused
-            if not (cl["status"] == "client-timeout" and old.get("status") in ("ok", "refused")):
+            if not (cl["status"] == "client-timeout" and old.get("status") in ("ok", "refused", "skipped")):
                 step = {"status": cl["status"], "at": at}
                 if cl.get("sec") is not None:
                     step["sec"] = round(float(cl["sec"]), 2)
                 if old.get("style"):
                     step["style"] = old["style"]
+                if old.get("tone"):
+                    step["tone"] = old["tone"]
                 steps["cleanup"] = step
         if body.get("delivered") is not None:
             cols["delivered"] = body["delivered"]
@@ -384,7 +422,8 @@ class Dictations:
         else:
             status = "ok"
         language = job["language_detected"] or (job["language_req"] if job["language_req"] != "auto" else None)
-        app = {"id": r["app_id"], "name": r["app_name"]} if (r["app_id"] or r["app_name"]) else None
+        app = ({"id": r["app_id"], "name": r["app_name"], "site": r["app_site"]}
+               if (r["app_id"] or r["app_name"] or r["app_site"]) else None)
         return {
             "id": r["id"], "job_id": r["job_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
             "client": r["client"], "client_version": r["client_version"], "mode": r["mode"], "target": r["target"],
@@ -440,11 +479,11 @@ class Dictations:
         where, params = ["1=1"], []
         if q:
             like = _like(q)
-            where.append("(d.app_name LIKE ? ESCAPE '\\' OR d.translated_text LIKE ? ESCAPE '\\'"
+            where.append("(d.app_name LIKE ? ESCAPE '\\' OR d.app_site LIKE ? ESCAPE '\\' OR d.translated_text LIKE ? ESCAPE '\\'"
                          " OR d.cleaned_text LIKE ? ESCAPE '\\' OR j.source_text LIKE ? ESCAPE '\\'"
                          " OR EXISTS (SELECT 1 FROM segments s WHERE s.job_id=d.job_id AND s.filtered=0"
                          " AND s.text LIKE ? ESCAPE '\\'))")
-            params += [like] * 5
+            params += [like] * 6
         if client:
             where.append("d.client=?")
             params.append(client)
@@ -543,9 +582,10 @@ class Capture:
     def _insert(self, job_id: str, steps: dict) -> None:
         t, at = self.take, now_iso()
         self.d.db.execute(
-            "INSERT INTO dictations(id, job_id, client, client_version, mode, target, app_id, app_name, api_key_id,"
-            " delivered, steps, attempts, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,'none',?,1,?,?)",
-            (t.id, job_id, t.client, t.version, t.mode, t.target, t.app_id, t.app_name, self.key_id,
+            "INSERT INTO dictations(id, job_id, client, client_version, mode, target, app_id, app_name, app_site,"
+            " api_key_id, delivered, steps, attempts, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,'none',?,1,?,?)",
+            (t.id, job_id, t.client, t.version, t.mode, t.target, t.app_id, t.app_name, t.site, self.key_id,
              json.dumps(steps, ensure_ascii=False), at, at))
 
     def attach(self, job_id: str) -> None:

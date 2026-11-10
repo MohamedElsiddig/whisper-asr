@@ -25,6 +25,7 @@ export type SystemSectionId =
   | "voices"
   | "dictionary"
   | "text-model"
+  | "tone-per-app"
   | "documents"
   | "prompts"
   | "retention"
@@ -64,7 +65,8 @@ export const SYSTEM_LAYOUT: readonly SystemTabDef[] = [
     tab: "text",
     label: "Text & documents",
     groups: [
-      { label: "Wording", sections: [{ id: "text-model", title: "Text model" }] },
+      // #73-1 A (owner, 10 Nov): Tone per app sits in Wording, after Text model.
+      { label: "Wording", sections: [{ id: "text-model", title: "Text model" }, { id: "tone-per-app", title: "Tone per app" }] },
       { label: "Documents", sections: [{ id: "documents", title: "Documents" }, { id: "prompts", title: "Prompts" }] },
     ],
   },

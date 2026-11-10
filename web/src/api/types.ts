@@ -1276,7 +1276,8 @@ export interface DictatePermissions {
 }
 export interface DictateCleanup {
   mode: "off" | "on" | "translate-only";
-  style: "light" | "standard" | "formal";
+  /** P8.1 item 2 (#73): `auto` = the app's Style is "Per app" (the server picks the tone from the console's rules). */
+  style: "light" | "standard" | "formal" | "casual" | "plain" | "auto";
   timeout_sec: number;
 }
 export type DictateActionKind =
@@ -1844,7 +1845,8 @@ export interface ApiKeyNew {
 export type DictationStatus = "running" | "ok" | "partial" | "failed";
 export type DictationClient = "mac" | "linux" | "other";
 export type DictationMode = "dictate" | "translate";
-export type DictationStyle = "light" | "standard" | "formal";
+/** P8.1 item 2 adds casual, plain and auto (auto = re-resolve from the entry's app with the current rules). */
+export type DictationStyle = "light" | "standard" | "formal" | "casual" | "plain" | "auto";
 export interface DictationSteps {
   transcribe: {
     status: "running" | "ok" | "failed"; at: string; sec?: number; model?: string;
@@ -1852,11 +1854,18 @@ export interface DictationSteps {
   };
   translate?: {
     status: "ok" | "failed" | "skipped"; at: string; sec?: number; model?: string;
-    path?: "already_english" | "text_model" | "whisper_large_v3"; style?: string; code?: string; error?: string;
+    path?: "already_english" | "text_model" | "whisper_large_v3"; style?: string | null; code?: string; error?: string;
+    /** P8.1 item 2: the tone the server resolved (absent on older takes). */
+    tone?: ToneInfo;
   };
   cleanup?: {
-    status: "ok" | "refused" | "failed" | "client-timeout" | "as-spoken"; at: string;
-    style?: string; model?: string; sec?: number; reason?: string; code?: string; error?: string;
+    /** `skipped` = a resolved `off` tone (`reason: "tone:off"`): pasted as spoken by the owner's choice; counts as ok. */
+    status: "ok" | "refused" | "failed" | "client-timeout" | "as-spoken" | "skipped"; at: string;
+    style?: string; model?: string | null; sec?: number; reason?: string; code?: string; error?: string;
+    /** P8.1 item 2: the tone the server resolved (absent on older takes). */
+    tone?: ToneInfo;
+    /** The call was `auto`: a re-clean without a style re-resolves from the entry's app. */
+    auto?: boolean;
   };
   paste?: {
     status: "pasted" | "copied" | "denied" | "failed"; at: string;
@@ -1873,7 +1882,8 @@ export interface Dictation {
   client_version: string | null;
   mode: DictationMode;
   target: string | null;
-  app: { id: string | null; name: string | null } | null;
+  /** `site`: P8.1 item 2, the browser site key (`gmail`) the Mac matched; null/absent when none. */
+  app: { id: string | null; name: string | null; site?: string | null } | null;
   /** Derived on read by the backend, never stored. */
   status: DictationStatus;
   language: string | null;
@@ -1921,4 +1931,60 @@ export interface DictationRetranscribeBody {
 export interface DictationCleanupBody {
   style?: DictationStyle;
   timeout_sec?: number;
+}
+
+// ---- P8.1 item 2 (#73): tone per app. docs/API-CONTRACT.md "P8.1 — Tone per app".
+export type Tone = "light" | "standard" | "formal" | "casual" | "plain" | "off";
+/** What a category or a rule may hold: a tone, or `default` (follows the default tone). */
+export type ToneValue = Tone | "default";
+export type ToneCategory = "email" | "chat" | "code" | "browser";
+export interface ToneRule {
+  /** An app id, or `site:<key>`; unique (case-insensitive). */
+  match: string;
+  /** The label shown in the UI. */
+  name: string | null;
+  tone: ToneValue;
+}
+export interface ToneSettings {
+  default: Exclude<Tone, "off">;
+  categories: Record<ToneCategory, ToneValue>;
+  rules: ToneRule[];
+}
+export interface ToneBuiltinApp {
+  id: string;
+  name: string;
+  category: ToneCategory;
+  platform: "mac" | "linux";
+  /** `id` is a prefix (`com.jetbrains.`). */
+  prefix: boolean;
+}
+export interface ToneBuiltinSite {
+  key: string;
+  name: string;
+  category: ToneCategory;
+}
+export interface ToneSeen {
+  app_id: string | null;
+  name: string | null;
+  site: string | null;
+  count: number;
+  last_at: string;
+}
+/** GET / PUT /api/dictation/tones. */
+export interface ToneAnswer {
+  settings: ToneSettings;
+  builtin: { apps: ToneBuiltinApp[]; sites: ToneBuiltinSite[] };
+  /** Distinct apps of the last 90 days' dictation entries (at most 50). */
+  seen: ToneSeen[];
+}
+export type ToneSource = "explicit" | "rule" | "category" | "site" | "default";
+/** How a take's tone was chosen. `match`: the rule's match, the category, `site:<key>`, or null. */
+export interface ToneInfo {
+  source: ToneSource;
+  match: string | null;
+}
+/** POST /api/dictation/tones/resolve. */
+export interface ToneResolve {
+  style: Tone;
+  tone: ToneInfo;
 }

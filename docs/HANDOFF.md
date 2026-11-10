@@ -31,6 +31,14 @@ Minor follow-ups (not blockers): /v1/text/cleanup 422 bad_style is recorded as a
 the client header names the job "Dictation · Other"; history-off takes stay as source=dictation jobs that Clear dictation history doesn't remove.
 **LAPTOP-B:** the Linux GTK side waits for the owner's go (contract "Linux task" note; shared vectors in dictate/testdata/dictation.json).
 
+## P8.1 item 2 — tone per app: S1 backend BUILT (10 Nov), not committed or deployed
+Contract pasted into `docs/API-CONTRACT.md` ("P8.1 — Tone per app"). New `app/src/whisper_app/dictation_tones.py` (catalogue, settings, `resolve()`, seen) and `dictation_tones_api.py` (`/api/dictation/tones` GET/PUT, `/resolve`); `style: auto`, `casual`, `plain` (rules only), `tone:off`, `guard:code`, `X-Dictation-Site`, `tone` on answers and `steps`, `skipped` status. Tests in `app/tests/test_dictation_tones.py`. Next: S2 mockups (web A/B), S3 web, S4 Mac, S5 QA. Linux waits for the owner's go.
+
+## Item 2 follow-up (owner, 10 Nov): auto-detect a new app's category
+Unknown apps: use the app's declared category (Mac LSApplicationCategoryType, Linux .desktop Categories) as a fallback before the
+default tone: developer-tools / Development → Code (Plain); social-networking / Chat, InstantMessaging → Chat (Casual); Linux Email →
+Email (Formal); business/productivity/other → default. Owner rules and the built-in list still win. Shown as "auto-detected: <category>".
+
 ## LAPTOP-B next (9 Nov): pull #71 System tab overhaul and redeploy
 The Mac built, QA'd and deployed the owner-approved #71 System tab overhaul (decisions.md #71; Mac commit 8c80ca6, live and verify-live PASS; web 83 files / 1850 tests). Web UI only — no backend, worker or compose change.
 1. `git pull --ff-only`

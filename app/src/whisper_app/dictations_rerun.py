@@ -16,7 +16,7 @@ import os
 from types import SimpleNamespace
 
 from .audio_translate import TranslateFailed, translate_audio
-from .dictation_cleanup import CLOUD_REFUSED, NO_MODEL_MESSAGE, STYLES, CleanupRequest, cleanup
+from .dictation_cleanup import AUTO, CLOUD_REFUSED, NO_MODEL_MESSAGE, STYLES, CleanupRequest, cleanup
 from .dictations import DictationError, cap_text, scrub
 from .ids import now_iso
 from .jobs import TASK_TRANSCRIBE
@@ -56,7 +56,12 @@ def _text_model_ready(svc) -> None:
 
 
 def _last_style(steps: dict) -> str:
-    style = (steps.get("cleanup") or {}).get("style")
+    """The style the last clean-up used. A call that was `auto` stays `auto`, so it re-resolves from the entry's app
+    with the current rules (a resolved `off` is never replayed as a style)."""
+    step = steps.get("cleanup") or {}
+    if step.get("auto") or step.get("style") == "off":
+        return AUTO
+    style = step.get("style")
     return style if style in STYLES else DEFAULT_STYLE
 
 
@@ -79,7 +84,7 @@ async def reclean(svc, entry_id: str, style: str | None, timeout_sec) -> dict:
     style = style or _last_style(d.steps(r))
     language = view["language"] if view and view["language"] in ("ar", "en") else None
     result = await cleanup(_shim(svc), CleanupRequest(text=text, style=style, language=language,
-                                                      timeout_sec=timeout_sec))
+                                                      timeout_sec=timeout_sec), entry=r)   # `auto`: the entry's app
     ok, err = _body(result)
     if err is not None:
         raise DictationError(err["status"], err["code"], err["message"] or "clean-up failed")
@@ -236,7 +241,8 @@ async def _clean_after(svc, entry_id: str, style: str) -> None:
     if not text:
         return
     language = view["language"] if view["language"] in ("ar", "en") else None
-    result = await cleanup(_shim(svc), CleanupRequest(text=text, style=style, language=language))
+    result = await cleanup(_shim(svc), CleanupRequest(text=text, style=style, language=language),
+                           entry=d.row(entry_id))
     ok, err = _body(result)
     if err is not None:
         d.note_cleanup(entry_id, None, {"code": err["code"], "error": err["message"]})

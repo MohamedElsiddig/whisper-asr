@@ -2,7 +2,8 @@
 // (dictate_core.py `Config.load` / `validate` / `save`):
 //   * shared keys, same meaning and spelling on both: APP_URL PASSWORD MODEL LANGUAGE MAX_SECONDS
 //     TRANSLATE_TARGET AUTO_STOP_SILENCE SILENCE_SEC SILENCE_RMS SHOW_MIC_BUBBLE, and (P8 GS-5, plan §4.4) the clean-up
-//     keys CLEANUP CLEANUP_STYLE CLEANUP_TIMEOUT_SEC (bad values fall back to off / light / 15, never an error)
+//     keys CLEANUP CLEANUP_STYLE CLEANUP_TIMEOUT_SEC (bad values fall back to off / light / 15, never an error;
+//     P8.1 item 2: CLEANUP_STYLE also takes casual, plain and auto = Per app, the default of a new setup)
 //     (APP_URL and PASSWORD are per machine in practice; the format is the same);
 //   * Mac-only keys: MIC_DEVICE (CoreAudio UID, empty = system default), RESTORE_CLIPBOARD, LAUNCH_AT_LOGIN;
 //   * Linux-only keys (PASTE_PORTAL, PASTE_CHORD), unknown keys and comments are kept untouched on save
@@ -32,7 +33,8 @@ public struct DictateConfig: Equatable, Sendable {
     public var showMicBubble = true
     /// GS-5 clean-up (shared with Linux, dictate/testdata/cleanup.json): off by default until the owner tests it.
     public var cleanup = CleanupMode.off
-    public var cleanupStyle = CleanupStyle.light
+    /// P8.1 item 2: a new setup (no file) is Per app; a file without CLEANUP_STYLE keeps today's light (`parse`).
+    public var cleanupStyle = CleanupStyle.newSetup
     public var cleanupTimeoutSec = CleanupTimeout.defaultSeconds
     // Mac-only (per machine).
     public var micDevice = ""
@@ -42,6 +44,14 @@ public struct DictateConfig: Equatable, Sendable {
     public var exists = false
 
     public init() {}
+
+    /// What a take and Settings use while dictate.conf exists but cannot be loaded (review S1): the defaults, except
+    /// the style stays today's light — only a genuinely new setup (no file) is Per app.
+    public static var unreadableDefaults: DictateConfig {
+        var c = DictateConfig()
+        c.cleanupStyle = .light
+        return c
+    }
 
     /// Linux `DEFAULTS` order minus the Linux-only keys — the order missing keys are appended in.
     public static let sharedKeys = ["APP_URL", "PASSWORD", "MODEL", "LANGUAGE", "MAX_SECONDS", "TRANSLATE_TARGET",

@@ -4337,6 +4337,81 @@ table.dt td.muted { color: var(--muted); }
 }
 
 
+/* ===================== #73 TONE PER APP (owner-approved 10 Nov) =====================
+   System → Text & documents → Wording → Tone per app (73-1 A, 73-2) and the tone on Dictation takes (73-4).
+   Tags are neutral (`--text-2` on `--inset`); Off adds a dashed outline and the word — colour never carries it. */
+.tpa-ed { font-size: 12.5px; }
+.tpa-in { max-width: 1120px; }
+.tpa-ed .kv dd.block { padding-top: 9px; padding-bottom: 11px; }
+.tpa-sub { color: var(--muted); font-size: 12px; }
+.tpa-sub b { color: var(--text-2); font-weight: 600; }
+.tpa-was { margin-top: 6px; }
+.tpa-tone { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: var(--r-pill); background: var(--inset); border: 1px solid var(--border); font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
+.tpa-tone.off { background: none; border-style: dashed; color: var(--muted); }
+.tpa-tbl { display: grid; grid-template-columns: minmax(0, 1fr) 160px 92px; border: 1px solid var(--border); border-radius: var(--r-ctl); overflow: hidden; }
+.tpa-tbl > div { display: contents; }
+.tpa-tbl > div > * { padding: 8px 11px; border-bottom: 1px solid var(--row); display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tpa-tbl > div:last-child > * { border-bottom: 0; }
+.tpa-tbl .th > * { background: var(--inset); color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding-top: 6px; padding-bottom: 6px; }
+.tpa-tbl .nm { flex-direction: column; align-items: flex-start; gap: 1px; }
+.tpa-tbl .nm b { font-weight: 600; color: var(--text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpa-tbl .nm small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.tpa-tbl .nm code { font: 11.5px var(--mono); font-feature-settings: normal; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpa-tbl .ac { justify-content: flex-end; }
+.tpa-tbl .sel { width: 100%; }
+.tpa-tbl .gets { flex-wrap: wrap; }
+.tpa-tbl > div.bad > * { background: var(--red-soft); }
+.tpa-rules { grid-template-columns: minmax(0, 1fr) 160px 44px; }
+.tpa-rules.scroll { max-height: calc(12 * 49px + 30px); overflow-y: auto; }
+.tpa-rules.scroll .th > * { position: sticky; top: 0; z-index: 1; }
+.tpa-rec { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 110px; }
+.tpa-sel[aria-invalid="true"], .tpa-input[aria-invalid="true"] { border-color: var(--red); }
+.tpa-add { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.tpa-input { height: 30px; padding: 0 10px; border: 1px solid var(--btn-border); border-radius: var(--r-ctl); background: var(--surface); color: var(--text); font-size: 12.5px; min-width: 0; }
+.tpa-input:focus-visible { outline: 0; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.tpa-add .tpa-input { flex: 1 1 300px; max-width: 420px; }
+.tpa-add .sel { width: 150px; }
+.tpa-try { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.tpa-try .tpa-input { width: 260px; }
+.tpa-res { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 22px; }
+.tpa-empty { padding: 12px; border: 1px dashed var(--border-strong); border-radius: var(--r-ctl); color: var(--muted); font-size: 12.5px; }
+.tpa-empty b { color: var(--text-2); }
+.tpa-err { color: var(--red); font-size: 12px; flex-basis: 100%; margin: 0; }
+.tpa-saveerr { padding: 8px 13px; border-bottom: 1px solid var(--border); }
+.tpa-msg { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.tpa-hint { border-top: 1px solid var(--border); display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+.tpa-hint details summary { color: var(--primary); cursor: pointer; font-weight: 600; }
+.tpa-hint details[open] { flex-basis: 100%; }
+.tpa-how { margin: 8px 0 0; display: grid; gap: 4px; max-width: 900px; }
+.tpa-how > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; }
+.tpa-how dt { font-weight: 600; color: var(--text-2); }
+.tpa-how dd { margin: 0; }
+/* 73-4: the tone on a take's clean-up step; Off is a muted dash (the owner's choice, not a warning) */
+.dk-st .dk-dash { width: 13px; text-align: center; color: var(--muted); font-weight: 700; flex: none; }
+.dk-st.off b { color: var(--text-2); }
+.dk-meta > .dk-mt { display: none; color: var(--text-2); font-weight: 600; }
+
+@media (max-width: 700px) {
+  .dk-meta > .dk-mt { display: inline; }
+  .tpa-ed .kv { grid-template-columns: minmax(0, 1fr); }
+  .tpa-ed .kv dt { border-bottom: 0; padding-bottom: 2px; }
+  .tpa .ch .end { flex-wrap: wrap; }
+  .tpa .ch .end .btn { height: 44px; }
+  .tpa-tbl, .tpa-rules, .tpa-rec { grid-template-columns: minmax(0, 1fr) auto; }
+  .tpa-tbl .th { display: none; }
+  .tpa-tbl > div > * { border-bottom: 0; padding: 6px 11px; }
+  .tpa-tbl > div > .nm { grid-column: 1 / -1; padding-top: 10px; }
+  .tpa-tbl > div:not(:last-child) > :last-child, .tpa-tbl > div:not(:last-child) > :nth-last-child(2) { border-bottom: 1px solid var(--row); }
+  .tpa-tbl .nm small { white-space: normal; }
+  .tpa-ed .sel, .tpa-ed .tpa-input, .tpa-tbl .btn, .tpa-add .btn { height: 44px; }
+  .tpa-tbl .iconbtn { width: 44px; height: 44px; }
+  .tpa-add .tpa-input, .tpa-try .tpa-input { flex: 1 1 100%; max-width: none; width: 100%; font-size: 16px; }
+  .tpa-add .sel { flex: 1 1 auto; }
+  .tpa-hint details summary { display: flex; align-items: center; min-height: 44px; }
+  .tpa-how > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+
+
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the
    same controls sit at 30–33 px on a desktop. This block raises the measured ones to ≥44 px (40 px for a

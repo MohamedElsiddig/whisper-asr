@@ -102,7 +102,7 @@ def test_the_prompt_is_locked_and_carries_style_and_terms():
     (("", "light", None, None), 422, "text_required"),
     (("x" * 20001, "light", None, None), 413, "text_too_long"),
     (("hi", None, None, None), 422, "bad_style"),
-    (("hi", "casual", None, None), 422, "bad_style"),
+    (("hi", "loud", None, None), 422, "bad_style"),
     (("hi", "light", "xx", None), 422, "bad_language"),
     (("hi", "light", None, 2), 422, "bad_timeout"),
     (("hi", "light", None, 121), 422, "bad_timeout"),

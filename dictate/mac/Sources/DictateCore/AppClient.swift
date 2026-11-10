@@ -135,23 +135,55 @@ public struct AppClient: Sendable {
     public struct TranslateReply: Equatable, Sendable {
         public var text: String
         public var skipped: Bool
+        /// P8.1 item 2: the style the app applied (nil = none, e.g. a resolved `off` / `plain`, or an older app).
+        public var resolvedStyle: String? = nil
+        /// The app refused an item 2 style (`422 bad_style`, an older app): asked again with `light`.
+        public var autoFellBack = false
+
+        public init(text: String, skipped: Bool) {
+            self.text = text
+            self.skipped = skipped
+        }
     }
 
     /// POST /v1/text/translate. `style` (GS-5) asks the translator to clean up as it translates (one model call).
+    /// P8.1 item 2: `style: auto` also sends the take's app; an older app's `422 bad_style` to auto / casual / plain
+    /// is retried once with light.
     public func translate(_ text: String, target: String, source: String?,
-                          style: CleanupStyle?, dictationID: String? = nil) async throws(DictateError) -> TranslateReply {
+                          style: CleanupStyle?, dictationID: String? = nil,
+                          app: DictationApp? = nil) async throws(DictateError) -> TranslateReply {
+        var (resp, json) = try await translateOnce(text, target: target, source: source, style: style,
+                                                   dictationID: dictationID, app: app)
+        var fellBack = false
+        if style?.isItem2 == true, resp.status == 422, (json?["code"] as? String) == "bad_style" {
+            (resp, json) = try await translateOnce(text, target: target, source: source, style: .light,
+                                                   dictationID: dictationID, app: nil)
+            fellBack = true
+        }
+        var reply = try Self.translateReply(resp, json)
+        reply.autoFellBack = fellBack
+        return reply
+    }
+
+    private func translateOnce(_ text: String, target: String, source: String?, style: CleanupStyle?,
+                               dictationID: String?, app: DictationApp?) async throws(DictateError)
+        -> (HTTPResponse, [String: Any]?) {
         var payload: [String: Any] = ["text": text, "target": target, "source": source.map { $0 as Any } ?? NSNull()]
         if let style { payload["style"] = style.rawValue }
         let body = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data()
         let req = HTTPRequest(method: "POST", url: try url(Self.textTranslatePath),
                               headers: authorised(["Content-Type": "application/json", "Accept": "application/json"]
-                                  .merging(Self.dictationHeader(dictationID)) { a, _ in a }),
+                                  .merging(Self.dictationHeader(dictationID)) { a, _ in a }
+                                  .merging(Self.toneHeaders(style, app: app)) { a, _ in a }),
                               body: body, timeout: Self.requestTimeout)
         let resp: HTTPResponse
         do { resp = try await transport.send(req) } catch {
             throw .translateFailed(detail: "the app didn't answer")
         }
-        let json = try? JSONSerialization.jsonObject(with: resp.body) as? [String: Any]
+        return (resp, try? JSONSerialization.jsonObject(with: resp.body) as? [String: Any])
+    }
+
+    static func translateReply(_ resp: HTTPResponse, _ json: [String: Any]?) throws(DictateError) -> TranslateReply {
         guard resp.status == 200 else {
             let d = Self.errorDetail(json)
             throw .translateFailed(detail: d.isEmpty ? "the app answered HTTP \(resp.status)" : d)
@@ -159,7 +191,9 @@ public struct AppClient: Sendable {
         guard let t = json?["text"] as? String, !Self.collapse(t).isEmpty else {
             throw .translateFailed(detail: "the app returned no text")
         }
-        return TranslateReply(text: Self.collapse(t), skipped: (json?["skipped"] as? Bool) ?? false)
+        var reply = TranslateReply(text: Self.collapse(t), skipped: (json?["skipped"] as? Bool) ?? false)
+        reply.resolvedStyle = (json?["style"] as? String).flatMap(Self.toneWord)
+        return reply
     }
 
     /// GET /api/vocabulary → the `Names and terms: …` prompt; nil when it could not be read (never fails a take).

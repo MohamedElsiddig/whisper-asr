@@ -27,6 +27,8 @@ import Observation
     public var closePermissions: () -> Void = {}
     /// GS-5: the console's System → Wording (the text model is chosen there).
     public var openWording: () -> Void = {}
+    /// #73-5: the console's Tone per app rules (Settings → Clean up, Style = Per app).
+    public var openTonePerApp: () -> Void = {}
     /// GS-5: re-read the text model and the GPU sharing policy from the app (Settings → Clean up opens).
     public var refreshCleanup: () -> Void = {}
     /// GS-5: the app's one GPU sharing policy (`PUT /api/gpu-share`), shared with System → Wording.

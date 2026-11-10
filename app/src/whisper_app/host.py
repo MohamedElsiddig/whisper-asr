@@ -108,7 +108,7 @@ PERMISSION_STATES = ("granted", "denied", "not_determined", "unknown")
 # The Mac app's dictate.conf clean-up keys (dictate/mac Cleanup.swift, dictate/testdata/cleanup.json), as the Mac
 # installer reads them; the card shows them. Linux publishes none yet (GS-6).
 CLEANUP_MODES = ("off", "on", "translate-only")
-CLEANUP_STYLES = ("light", "standard", "formal")
+CLEANUP_STYLES = ("light", "standard", "formal", "casual", "plain", "auto")
 CLEANUP_TIMEOUT_RANGE = (3, 120)
 SETTINGS_PANES = ("microphone", "accessibility", "input_monitoring")
 

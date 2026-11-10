@@ -291,9 +291,9 @@ def build_router(prefix: str) -> APIRouter:
         if not _authorized(request):
             return oai_error(401, "invalid API key", code="invalid_api_key")
         entry, t0 = svc.dictations.known(request.headers, request_key_id(request)), time.monotonic()
-        result = await translate(request, body)
+        result = await translate(request, body, entry)
         if entry is not None:                                # P8.1: the answer is unchanged; the entry keeps it
-            _note(svc, entry, "translate", result, t0, body.style)
+            _note(svc, entry, "translate", result, t0, None if body.style == "auto" else body.style)
         return result
 
     @r.post("/text/cleanup")
@@ -305,7 +305,7 @@ def build_router(prefix: str) -> APIRouter:
         if not _authorized(request):
             return oai_error(401, "invalid API key", code="invalid_api_key")
         entry, t0 = svc.dictations.known(request.headers, request_key_id(request)), time.monotonic()
-        result = await cleanup(request, body)
+        result = await cleanup(request, body, entry)
         if entry is not None:
             _note(svc, entry, "cleanup", result, t0)
         return result

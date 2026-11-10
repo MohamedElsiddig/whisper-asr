@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 
 from . import dictations_rerun
 from .auth import request_key_id
-from .dictation_cleanup import STYLES, TIMEOUT_MAX_SEC, TIMEOUT_MIN_SEC
+from .dictation_cleanup import ACCEPTED_STYLES, TIMEOUT_MAX_SEC, TIMEOUT_MIN_SEC
 from .dictations import (CLIENTS, DELIVERED, MODES, PASTE_STATUSES, PASTE_VIA, REPORT_CLEANUP, STATUSES,
                          DictationError)
 from .host_api import check_origin
@@ -57,11 +57,11 @@ class RetranscribeBody(_Strict):
     language: StrictStr | None = None
     worker_id: StrictStr | None = None
     cleanup: StrictBool | None = None
-    style: Literal[*STYLES] | None = None
+    style: Literal[*ACCEPTED_STYLES] | None = None
 
 
 class CleanupBody(_Strict):
-    style: Literal[*STYLES] | None = None
+    style: Literal[*ACCEPTED_STYLES] | None = None
     timeout_sec: Number | None = None
 
 

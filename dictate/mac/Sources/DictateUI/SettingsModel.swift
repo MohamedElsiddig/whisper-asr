@@ -73,7 +73,7 @@ public enum SettingsField: String, CaseIterable, Sendable {
             fileError = nil
             loadFailed = false
         } catch {
-            load(DictateConfig())
+            load(DictateConfig.unreadableDefaults)
             fileError = error.description
             loadFailed = true
         }
@@ -293,19 +293,38 @@ public enum SettingsField: String, CaseIterable, Sendable {
 
     public static func styleHint(_ s: CleanupStyle) -> String {
         switch s {
+        case .auto: return "Per app — picks the tone from the app you're dictating into:"
         case .light: return "Punctuation and capitals; removes um, uh and stutters. No rewording."
         case .standard: return "Light, plus false starts, repeats and “no, I mean…” fixes."
         case .formal: return "Standard, plus a polished formal tone. Same meaning."
+        case .casual: return "Punctuation, um and uh; keeps your own phrasing and contractions."
+        case .plain: return "Removes um, uh and stutters only. No text model needed."
         }
     }
 
     public static func styleExample(_ s: CleanupStyle) -> String {
         switch s {
+        case .auto: return "email Formal · chat Casual · code and terminals Plain · others Light.\nThe rules live in the console, shared with the Linux app."
         case .light: return "e.g. “um so we uh we meet tuesday” → “So we meet Tuesday.”"
         case .standard: return "e.g. “we meet tuesday no I mean wednesday” → “We meet Wednesday.”"
         case .formal: return "e.g. “can you send it” → “Could you please send it?”"
+        case .casual: return "e.g. “um yeah I'll be there in like ten” → “Yeah, I'll be there in like ten.”"
+        case .plain: return "e.g. “um git push uh origin main” → “git push origin main”"
         }
     }
+
+    /// #73-5: the Style pop-up's right-hand notes (`rules in the console` · `today's style` · `no text model`).
+    public static func styleMenuNote(_ s: CleanupStyle) -> String {
+        switch s {
+        case .auto: return "rules in the console"
+        case .light: return "today's style"
+        case .plain: return "no text model"
+        case .standard, .formal, .casual: return ""
+        }
+    }
+
+    /// #73-5: the console's Tone per app section (System → Text & documents; web/src/lib/systemSections.ts).
+    public static let tonePerAppRoute = "/#/system?tab=text&sec=tone-per-app"
 
     public static func modeTitle(_ m: CleanupMode) -> String {
         switch m {

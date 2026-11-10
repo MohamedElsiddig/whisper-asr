@@ -181,6 +181,11 @@ public struct TakeResult: Equatable, Sendable {
     /// The frontmost app when a take starts (the app reads NSWorkspace; nil = unknown, no app headers).
     public var frontmostApp: (@MainActor () -> DictationApp?)? = nil
     public private(set) var takeApp: DictationApp? = nil
+    /// P8.1 item 2 (review W1): the browser site hint, looked up OFF the main actor and only after the recorder has
+    /// started, so a slow Accessibility answer never delays recording. It only has to be ready before the audio
+    /// upload (awaited there); the app reads the window title, keeps only the `SiteHint` key and drops the title.
+    public var siteHint: (@Sendable (DictationApp) async -> String?)? = nil
+    private var siteTask: Task<String?, Never>? = nil
     /// The failed take on disk (owner answer 6). nil = memory only (tests, self-test).
     public var failedStore: FailedTakeStore? = nil
     /// The kept audio was read from disk at launch: Retry Last Take re-sends it with its id.
@@ -468,7 +473,7 @@ public struct TakeResult: Equatable, Sendable {
     }
 
     private func retryCleanupPending(_ text: String, copiedBefore: Bool, _ gen: Int) async {
-        let (r, gaveUp) = await cleanupCall(text, language: cleanupLanguage)
+        let (r, gaveUp, style) = await cleanupCall(text, language: cleanupLanguage)
         guard gen == generation else { return }
         cleanupGaveUp = gaveUp
         cleanupRetrying = false
@@ -485,8 +490,18 @@ public struct TakeResult: Equatable, Sendable {
                 return asSpoken(.failed("the clipboard refused the cleaned text"))
             }
             keptRaw = nil
-            log("clean-up retry: cleaned (\(takeConfig.cleanupStyle.rawValue), \(text.count) → \(cleaned.count) characters) — copied")
+            log("clean-up retry: cleaned (\(style), \(text.count) → \(cleaned.count) characters) — copied")
             finish(.cleanedCopied, text: cleaned, transcript: text, cleaned: true, model: model)
+        case let .guarded(_, reason) where reason == Self.toneOff:
+            log("clean-up retry: \(reason) (\(style))")
+            asSpoken(.failed("clean-up is off for this app"))
+        case let .guarded(input, reason) where reason == Self.plainUnchanged:
+            // Review S2 (contract: `cleaned: false`): Plain found nothing to remove — the input is copied as it is,
+            // never marked cleaned (Done · copied, not "Cleaned text copied").
+            do { try paster.copy(input) } catch { return asSpoken(.failed("the clipboard refused the text")) }
+            keptRaw = nil
+            log("clean-up retry: \(reason) (\(style)) — copied as it is")
+            finish(.copied, text: input, transcript: text)
         case let .guarded(_, reason):
             log("clean-up retry: \(reason)")
             asSpoken(.failed("the text model's answer didn't look like a clean-up"))
@@ -574,6 +589,8 @@ public struct TakeResult: Equatable, Sendable {
         entryKnown = false
         restored = false
         takeApp = frontmostApp?()
+        siteTask?.cancel()
+        siteTask = nil
         resetReportFacts()
         Task { [vocabulary, client] in await vocabulary.prefetch(client) }
         do {
@@ -588,6 +605,20 @@ public struct TakeResult: Equatable, Sendable {
                                  seconds: takeConfig.autoStopSilence ? takeConfig.silenceSec : 0)
         transition(.listening)
         log("recording (mode \(m.rawValue)\(m == .translate ? ", target \(target)" : ""))")
+        // W1: after the recorder started and the pill shows; never on the main actor.
+        if let app = takeApp, let hint = siteHint, SiteHint.isBrowser(app.id) {
+            siteTask = Task.detached(priority: .userInitiated) { await hint(app) }
+        }
+    }
+
+    /// The site hint, once ready (before the audio upload). A key outside the fixed list is dropped.
+    private func settleSite() async {
+        guard let task = siteTask else { return }
+        let id = takeID
+        let site = await task.value
+        guard id == takeID, siteTask == task else { return }        // a newer take started meanwhile
+        siteTask = nil
+        if let site, SiteHint.keys.contains(site) { takeApp?.site = site }
     }
 
     private func checkLimit() {
@@ -623,6 +654,8 @@ public struct TakeResult: Equatable, Sendable {
         guard gen == generation else { return }
         let viaText = mode == .translate && TranslateTargets.usesTextModel(target)
         let task: AudioTask = mode == .translate && !viaText ? .translate : .transcribe
+        await settleSite()
+        guard gen == generation else { return }
         if takeID == nil { takeID = DictationID.make() }
         let tag = takeID.map { DictationTag(id: $0, clientVersion: clientVersion, mode: mode,
                                             target: mode == .translate ? target : nil, app: takeApp) }
@@ -669,9 +702,11 @@ public struct TakeResult: Equatable, Sendable {
         let style = cleanupApplies ? takeConfig.cleanupStyle : nil
         do {
             let reply = try await client.translate(lastTranscript, target: target, source: source, style: style,
-                                                   dictationID: takeID)
+                                                   dictationID: takeID, app: takeApp)
             guard gen == generation else { return }
-            log("POST \(AppClient.textTranslatePath) -> HTTP 200 (\(lastTranscript.count) chars, target \(target), source \(source ?? "auto")\(style.map { ", style \($0.rawValue)" } ?? ""))")
+            if reply.autoFellBack, let style { log("POST \(AppClient.textTranslatePath): this app build has no \(style.title) style — used light") }
+            let applied = style == .auto && !reply.autoFellBack ? " → \(reply.resolvedStyle ?? "none")" : ""
+            log("POST \(AppClient.textTranslatePath) -> HTTP 200 (\(lastTranscript.count) chars, target \(target), source \(source ?? "auto")\(style.map { ", style \($0.rawValue)\(applied)" } ?? ""))")
             if style != nil && reply.skipped {
                 // Source == target: nothing was translated, so nothing was cleaned either (API contract).
                 // QA (fix round): the text is in the target language, so say that one, not "en".
@@ -686,6 +721,10 @@ public struct TakeResult: Equatable, Sendable {
         }
     }
 
+    /// P8.1 item 2 answers (`200 cleaned: false`): a rule turned clean-up off for the app · Plain removed nothing.
+    public static let toneOff = "tone:off"
+    public static let plainUnchanged = "tone:plain-unchanged"
+
     /// The take's spoken language for the clean-up (auto = none sent).
     private var takeLanguage: String? { takeConfig.language == "auto" ? nil : takeConfig.language }
 
@@ -693,12 +732,20 @@ public struct TakeResult: Equatable, Sendable {
     /// the target after a skipped text translation, else the take's own.
     /// `gaveUp`: P8.1 — the client gave up with no answer from the app (seconds waited) → the report says
     /// `client-timeout`. Callers store it only after their generation check (a dropped call never marks a newer take).
-    private func cleanupCall(_ text: String, language: String?) async -> (result: CleanupResult, gaveUp: Double?) {
+    /// P8.1 item 2: with Per app (`auto`) the take's app (frontmost at take start, + site) rides along; Retry
+    /// clean-up reuses it. `style`: the log's words for the style used (`auto → formal (category email)`).
+    private func cleanupCall(_ text: String, language: String?) async
+        -> (result: CleanupResult, gaveUp: Double?, style: String) {
         let t0 = clock.now()
-        let a = await client.cleanupAnswer(text, style: takeConfig.cleanupStyle, language: language,
+        let chosen = takeConfig.cleanupStyle
+        let a = await client.cleanupAnswer(text, style: chosen, language: language,
                                            timeoutSec: takeConfig.cleanupTimeoutSec, deadline: cleanupDeadline,
-                                           dictationID: takeID)
-        return (a.result, (a.result == .fallback(.tooSlow) && !a.answered) ? max(0, clock.now() - t0) : nil)
+                                           dictationID: takeID, app: takeApp)
+        if a.autoFellBack { log("POST \(AppClient.cleanupPath): this app build has no \(chosen.title) style — used light") }
+        var style = chosen.rawValue
+        if a.autoFellBack { style = "\(chosen.rawValue) → light" }
+        else if chosen == .auto { style = "auto → \(a.toneWords ?? "?")" }
+        return (a.result, (a.result == .fallback(.tooSlow) && !a.answered) ? max(0, clock.now() - t0) : nil, style)
     }
 
     /// Clean `text` up, then paste: the cleaned text, the guard's input (silently), or the text as spoken.
@@ -707,14 +754,18 @@ public struct TakeResult: Equatable, Sendable {
         cleanupLanguage = language
         cleanupKind = kind
         transition(.cleaningUp)
-        let style = takeConfig.cleanupStyle.rawValue
-        let (r, gaveUp) = await cleanupCall(text, language: language)
+        let (r, gaveUp, style) = await cleanupCall(text, language: language)
         guard gen == generation else { return }
         cleanupGaveUp = gaveUp
         switch r {
         case let .cleaned(cleaned, model):
             log("POST \(AppClient.cleanupPath) -> cleaned (\(style), \(text.count) → \(cleaned.count) characters)")
             await deliver(cleaned, transcript: text, audio: nil, gen, cleaned: true, model: model, kind: .cleaned)
+        case let .guarded(input, reason) where reason == Self.toneOff || reason == Self.plainUnchanged:
+            // P8.1 item 2: a rule turned clean-up off for this app, or Plain had nothing to remove — paste the
+            // input silently, like any guard (no fallback reason on the pill).
+            log("POST \(AppClient.cleanupPath) -> \(reason) (\(style)) — pasting the text as it is")
+            await deliver(input, transcript: text, audio: nil, gen, kind: kind)
         case let .guarded(input, reason):
             log("POST \(AppClient.cleanupPath) -> \(reason) — pasting the text as spoken")
             await deliver(input, transcript: text, audio: nil, gen, kind: kind)

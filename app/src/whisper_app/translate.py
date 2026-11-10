@@ -158,12 +158,12 @@ def system_prompt(target: str, terms=None, style: str | None = None) -> str:
 
 def _style(value) -> str | None:
     """None, or one of the clean-up styles (case-insensitive) — else 422 `unsupported style`."""
-    from .dictation_cleanup import STYLES
+    from .dictation_cleanup import ACCEPTED_STYLES
     if value is None:
         return None
     v = " ".join(str(value).split()).lower()
-    if v not in STYLES:
-        raise TranslateError(422, f"unsupported style: {v}", f"style must be one of: {', '.join(STYLES)}")
+    if v not in ACCEPTED_STYLES:
+        raise TranslateError(422, f"unsupported style: {v}", f"style must be one of: {', '.join(ACCEPTED_STYLES)}")
     return v
 
 
@@ -226,7 +226,7 @@ def _terms(vocabulary) -> list[str]:
     return [r["term"] for r in vocabulary.store.prompt_rows()]
 
 
-async def translate(request: Request, body: TranslateRequest):
+async def translate(request: Request, body: TranslateRequest, entry=None):
     """POST /v1/text/translate and /openai/v1/text/translate (one handler, both prefixes).
 
     English targets do not need this route — the dictation clients use /v1/audio/translations, which (owner,
@@ -235,9 +235,16 @@ async def translate(request: Request, body: TranslateRequest):
     svc = request.app.state.services
     try:
         text, target, source = check(body.text, body.target, body.source)
-        style = _style(body.style)
+        requested = _style(body.style)
     except TranslateError as e:
         return _err(e.status, str(e), e.detail)
+    # P8.1 item 2: `auto` resolves to a tone; `plain` and `off` translate with no style line (no model clean-up)
+    tone = None
+    style = None
+    if requested is not None:
+        from .dictation_cleanup import pick_tone
+        resolved, tone = pick_tone(request.app.state.services, requested, getattr(request, "headers", None), entry)
+        style = resolved if resolved not in ("plain", "off") else None
     text_models = svc.text_models
     config = text_models.config()          # one read per request: no source/health lookup repeated per field
     if source is not None and source == target:
@@ -271,8 +278,9 @@ async def translate(request: Request, body: TranslateRequest):
         return _err(502, _FAILED + "the model returned no text", "the model returned no text")
     answer = {"text": out, "target": target, "source": source, "model": _model(text_models, config),
               "engine": _engine(config), "skipped": False}
-    if style is not None:
-        answer["style"] = style
+    if requested is not None:
+        answer["style"] = style                      # null for plain / off: nothing was cleaned up
+        answer["tone"] = tone
     gpu = gpu_line(token)
     if gpu is not None:
         answer["gpu"] = gpu

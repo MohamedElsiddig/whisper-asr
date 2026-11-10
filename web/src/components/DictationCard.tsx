@@ -12,6 +12,7 @@
  * top-right, never on the card's bottom edge), app rows in the shared `.kv` shape, and a `.hint`
  * footer as the last element.
  */
+import { TONE_WORD, isToneAnswer } from "../lib/tones";
 import { useChange } from "../api/changes";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
@@ -311,15 +312,24 @@ const Spark = () => (
   </svg>
 );
 
-const STYLE_WORD: Record<string, string> = { light: "Light", standard: "Standard", formal: "Formal" };
+const STYLE_WORD: Record<string, string> = { light: "Light", standard: "Standard", formal: "Formal", casual: "Casual", plain: "Plain", auto: "Per app" };
 const WORDING = "#/system?tab=text";
+/** #73-3: the Clean up row's link when the app's Style is Per app. */
+export const TONE_PER_APP = "#/system?tab=text&sec=tone-per-app";
+
+/** #73-3: what the Clean up row says about the rules (read from `GET /api/dictation/tones` only for Per app). */
+export interface ToneFacts {
+  rules: number;
+  /** The default tone's word (`Light`). */
+  others: string;
+}
 
 /**
  * #58f: the Clean up row's words. Read-only — dictate.conf's CLEANUP/CLEANUP_STYLE/CLEANUP_TIMEOUT_SEC plus the
  * app's text model. Off is the default; a cloud source is never used for dictation (D3); no model means the take is
  * pasted as spoken until one is set.
  */
-export function cleanupDd(c: NonNullable<DictateInfo["cleanup"]>, tm: TextModelState | null) {
+export function cleanupDd(c: NonNullable<DictateInfo["cleanup"]>, tm: TextModelState | null, tones: ToneFacts | null = null) {
   if (c.mode === "off")
     return (
       <>
@@ -346,11 +356,14 @@ export function cleanupDd(c: NonNullable<DictateInfo["cleanup"]>, tm: TextModelS
     );
   const style = STYLE_WORD[c.style] ?? "Light";
   const label = c.mode === "translate-only" ? `Only the translate key · ${style}` : `On · ${style}`;
+  // #73-3 (owner, 10 Nov): Per app names the rules and links Tone per app instead of Wording
+  const perApp = c.style === "auto";
+  const rules = perApp && tones ? [tones.rules ? `${tones.rules} rule${tones.rules === 1 ? "" : "s"}` : "no rules", `others ${tones.others}`] : [];
   return (
     <>
       <span className="pill ok"><Spark />{label}</span>
-      <span className="sub">{[model, `as spoken after ${c.timeout_sec} s`].filter(Boolean).join(" · ")}</span>
-      <a className="link p58cl" href={WORDING}>Wording</a>
+      <span className="sub">{[model, ...rules, `as spoken after ${c.timeout_sec} s`].filter(Boolean).join(" · ")}</span>
+      {perApp ? <a className="link p58cl" href={TONE_PER_APP}>Tone per app</a> : <a className="link p58cl" href={WORDING}>Wording</a>}
     </>
   );
 }
@@ -459,6 +472,22 @@ export function DictationCard() {
   // show without a reload.
   useChange("dictate", load, { enabled: linux });
   useChange("textmodel", () => setTmTick((n) => n + 1), { enabled: cleanupOn });
+  // #73-3: Per app reads the rule count and the default tone (and follows a save elsewhere: the `settings` topic)
+  const perApp = cleanupOn && info?.cleanup?.style === "auto";
+  const [toneFacts, setToneFacts] = useState<ToneFacts | null>(null);
+  const [toneTick, setToneTick] = useState(0);
+  useEffect(() => {
+    if (!perApp) return;
+    let live = true;
+    api
+      .tones()
+      .then((r) => live && setToneFacts(isToneAnswer(r) ? { rules: r.settings.rules.length, others: TONE_WORD[r.settings.default] ?? "Light" } : null))
+      .catch(() => live && setToneFacts(null));
+    return () => {
+      live = false;
+    };
+  }, [perApp, toneTick]);
+  useChange("settings", () => setToneTick((n) => n + 1), { enabled: perApp });
 
   const action = info?.action ?? null;
   // A click flips the card before the request is answered: `starting` is the kind being queued, `pending` the
@@ -1220,7 +1249,7 @@ export function DictationCard() {
   const cleanupRow = cleanup ? (
     <>
       <dt>Clean up</dt>
-      <dd>{cleanupDd(cleanup, textModel)}</dd>
+      <dd>{cleanupDd(cleanup, textModel, toneFacts)}</dd>
     </>
   ) : null;
 

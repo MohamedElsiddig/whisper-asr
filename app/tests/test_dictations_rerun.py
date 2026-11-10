@@ -355,11 +355,11 @@ async def clean(h, i=ID, **body):
 
 async def test_reclean_stores_the_new_text(h, wav, monkeypatch):
     await take(h, wav)
-    calls = await configure(h, monkeypatch, "So the spoken words are clean.")
+    calls = await configure(h, monkeypatch, "So the spoken words about GoDaddy are clean.")
     r = await clean(h, style="standard", timeout_sec=15)
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     e = r.json()
-    assert e["text"]["cleaned"] == "So the spoken words are clean." and e["text"]["copy"] == e["text"]["cleaned"]
+    assert e["text"]["cleaned"] == "So the spoken words about GoDaddy are clean." and e["text"]["copy"] == e["text"]["cleaned"]
     assert e["steps"]["cleanup"]["status"] == "ok" and e["steps"]["cleanup"]["style"] == "standard"
     assert calls[0]["user"] == "مرحبا access to GoDaddy" and calls[0]["timeout"] == 15.0
     # the default style is the last one used; default timeout 30
@@ -370,7 +370,7 @@ async def test_reclean_stores_the_new_text(h, wav, monkeypatch):
 
 async def test_reclean_a_refused_reply_clears_the_cleaned_text(h, wav, monkeypatch):
     await take(h, wav)
-    await configure(h, monkeypatch, "Cleaned once here")
+    await configure(h, monkeypatch, "Cleaned once here for GoDaddy")
     await clean(h)
     assert (await get_entry(h))["text"]["cleaned"]
     await configure(h, monkeypatch, "   ")

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Dictation, DictationStyle, ModelKey } from "../api/types";
 import { copyText } from "../lib/clipboard";
@@ -18,6 +18,7 @@ import {
   stepsOf,
   takeLine,
   textRowsOf,
+  toneMetaOf,
   whenOf,
   type RetxChoice,
   type StepView,
@@ -44,7 +45,7 @@ export interface EntryCtx {
   now: Date;
 }
 
-const STEP_ICON: Record<StepView["tone"], IconName> = { ok: "check", warn: "alert", bad: "x", busy: "restart" };
+const STEP_ICON: Record<Exclude<StepView["tone"], "off">, IconName> = { ok: "check", warn: "alert", bad: "x", busy: "restart" };
 
 function Steps({ list, long = false }: { list: StepView[]; long?: boolean }) {
   if (!list.length) return null;
@@ -52,7 +53,8 @@ function Steps({ list, long = false }: { list: StepView[]; long?: boolean }) {
     <ul className={`dk-steps${long ? " long" : ""}`} aria-label="Steps">
       {list.map((s) => (
         <li key={s.key} className={`dk-st ${s.tone}`}>
-          <Icon name={STEP_ICON[s.tone]} />
+          {/* #73: Off is the owner's choice — a muted dash, never a warning */}
+          {s.tone === "off" ? <span className="dk-dash" aria-hidden="true">–</span> : <Icon name={STEP_ICON[s.tone]} />}
           <b>{s.word}</b>
           {s.detail && <span>{s.detail}</span>}
         </li>
@@ -61,7 +63,8 @@ function Steps({ list, long = false }: { list: StepView[]; long?: boolean }) {
   );
 }
 
-const STYLES: readonly DictationStyle[] = ["light", "standard", "formal"];
+const STYLES: readonly DictationStyle[] = ["light", "standard", "formal", "casual", "plain", "auto"];
+const STYLE_LABEL: Record<DictationStyle, string> = { light: "light", standard: "standard", formal: "formal", casual: "casual", plain: "plain", auto: "Per app" };
 const asStyle = (s: string | null | undefined): DictationStyle | null => (s && (STYLES as readonly string[]).includes(s) ? (s as DictationStyle) : null);
 
 /**
@@ -116,8 +119,13 @@ export function DictationEntry({
     if (retx) modelSel.current?.focus();
   }, [retx]);
 
-  const cleanStyle = ctx.cleanupStyle ?? (d.steps?.cleanup?.status === "ok" ? asStyle(d.steps.cleanup.style) ?? "light" : null);
+  // #73: a take cleaned with Per app re-resolves from its app with the current rules (the server keeps `auto` when no
+  // style is sent); a resolved Off is never replayed as a style.
+  const lastAuto = !!d.steps?.cleanup?.auto || (d.steps?.cleanup?.tone != null && d.steps.cleanup.tone.source !== "explicit");
   const lastStyle = asStyle(d.steps?.cleanup?.style) ?? ctx.cleanupStyle ?? "light";
+  // the "Clean up again" tick: the app's current style, else how this take was cleaned (Per app stays Per app)
+  const cleanStyle: DictationStyle | null =
+    ctx.cleanupStyle ?? (lastAuto ? "auto" : d.steps?.cleanup?.status === "ok" ? asStyle(d.steps.cleanup.style) ?? "light" : null);
   const noAudio = !d.audio_available;
 
   async function copy(key: string, value: string | null) {
@@ -162,7 +170,7 @@ export function DictationEntry({
     setWork("clean");
     setErr(null);
     try {
-      onUpdate(await api.cleanupDictation(d.id, { style: lastStyle }));
+      onUpdate(await api.cleanupDictation(d.id, lastAuto ? {} : { style: lastStyle }));
     } catch (e) {
       setErr(dictationErrorText(errorCode(e), `Couldn't clean up: ${e instanceof Error ? e.message : String(e)}`));
     } finally {
@@ -199,6 +207,8 @@ export function DictationEntry({
   })();
 
   const meta = [appOf(d), clientName(d.client), modeOf(d), secOf(d.audio_sec)].filter(Boolean);
+  // #73 phone: the step strip is hidden, so the tone word joins the meta line after the app (CSS shows it ≤700 px)
+  const toneMeta = toneMetaOf(d);
 
   const primary = text ? (
     <button
@@ -237,7 +247,12 @@ export function DictationEntry({
           {text ?? noTextWhy}
         </button>
         <div className="dk-meta">
-          {meta.map((x, i) => <span key={i}>{x}</span>)}
+          {meta.map((x, i) => (
+            <Fragment key={i}>
+              <span>{x}</span>
+              {i === 0 && toneMeta && <span className="dk-mt">{toneMeta}</span>}
+            </Fragment>
+          ))}
           {noAudio && <span className="gone">audio deleted</span>}
         </div>
         <Steps list={steps} />
@@ -360,7 +375,7 @@ export function DictationEntry({
               </label>
               {cleanStyle && (
                 <label className="chk">
-                  <input type="checkbox" checked={cleanAgain} onChange={(e) => setCleanAgain(e.target.checked)} /> Clean up again ({cleanStyle})
+                  <input type="checkbox" checked={cleanAgain} onChange={(e) => setCleanAgain(e.target.checked)} /> Clean up again ({STYLE_LABEL[cleanStyle]})
                 </label>
               )}
               <span className="dk-note">

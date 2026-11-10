@@ -93,7 +93,7 @@ async def test_an_id_makes_a_take_with_its_entry(h, wav, prefix):
     e = await get_entry(h)
     assert (e["id"], e["job_id"], e["client"], e["client_version"], e["mode"], e["target"]) == (
         ID, job["id"], "mac", "0.1.0", "dictate", None)
-    assert e["app"] == {"id": "com.apple.Notes", "name": "Notizen · محمد"}
+    assert e["app"] == {"id": "com.apple.Notes", "name": "Notizen · محمد", "site": None}
     assert e["status"] == "ok" and e["attempts"] == 1 and e["audio_available"] is True and e["audio_sec"] == 3.0
     assert e["text"]["spoken"] == "مرحبا access to GoDaddy" and e["text"]["spoken"] == e["text"]["copy"]
     assert e["text"]["translated"] is None and e["text"]["cleaned"] is None and e["text"]["delivered"] == "none"
@@ -154,7 +154,7 @@ async def test_bad_app_labels_are_null(h, wav, name, value):
 
 async def test_control_characters_are_stripped_from_app_labels(h, wav):
     await say(h, wav, headers=tag(**{"X-Dictation-App-Name": "No%0Ates%09%00"}))
-    assert (await get_entry(h))["app"] == {"id": None, "name": "Notes"}
+    assert (await get_entry(h))["app"] == {"id": None, "name": "Notes", "site": None}
 
 
 async def test_a_bad_id_is_replaced_by_the_servers_ulid(h, wav, caplog):
@@ -981,7 +981,7 @@ async def test_table_schema_and_idempotent_create(h):
     cols = [r["name"] for r in h.svc.db.all("PRAGMA table_info(dictations)")]
     assert cols == ["id", "job_id", "client", "client_version", "mode", "target", "app_id", "app_name", "api_key_id",
                     "translated_text", "cleaned_text", "truncated", "delivered", "steps", "attempts", "created_at",
-                    "updated_at"]
+                    "updated_at", "app_site"]
     assert any(r["name"] == "dictations_created" for r in h.svc.db.all("PRAGMA index_list(dictations)"))
     fks = h.svc.db.all("PRAGMA foreign_key_list(dictations)")
     assert fks[0]["table"] == "jobs" and fks[0]["on_delete"] == "CASCADE"

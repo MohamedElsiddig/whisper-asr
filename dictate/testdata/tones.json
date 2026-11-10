@@ -1,0 +1,79 @@
+{
+  "about": "P8.1 item 2 (tone per app) client vectors (docs/API-CONTRACT.md 'P8.1 — Tone per app', docs/P8.1-PLAN.md 'Item 2', design #73). Read by the Mac suite (dictate/mac/Tests/DictateCoreTests/ToneTests.swift) now and by the Linux suite later. Sample titles only. `config`: CLEANUP_STYLE values -> the STORED spelling; `new_setup` = no dictate.conf yet (Per app), a file without the key keeps today's light; these override cleanup.json's `defaults.CLEANUP_STYLE` once a client has item 2. `sites`: the fixed site list, exactly the app's BUILTIN_SITES keys (app/src/whisper_app/dictation_tones.py); only the key is ever sent (X-Dictation-Site), never the title. `browsers.mac`: the bundle ids a title is read for (Accessibility; none -> no site). `match`: how a window title is read: split on ' - ', ' – ', ' — ', ' | ', ' · '; leading unread markers ('(3) ', '[2] ', '• ', '* ', '! ') and Edge's ' and N more pages' dropped; trailing parts naming the browser dropped; the LAST part (or, after a dropped browser name, the one before it = a profile) is compared case-insensitively with a site's `tails` (or starts with `tail_prefix`); `bar_head` sites also match on the FIRST part when ' | ' follows it. Linux reads no titles (no site hint there). `titles`: title -> site key (null = no site). `apps`: frontmost app + title -> site (only browsers get one). `answers`: a /v1/text/cleanup answer to style auto -> what the client pastes.",
+  "config": {
+    "styles": ["auto", "light", "standard", "formal", "casual", "plain"],
+    "titles": {"auto": "Per app", "light": "Light", "standard": "Standard", "formal": "Formal", "casual": "Casual", "plain": "Plain"},
+    "new_setup": {"CLEANUP_STYLE": "auto"},
+    "files": [
+      {"name": "Per app", "text": "CLEANUP_STYLE=auto\n", "expect": "auto"},
+      {"name": "casual, any case", "text": "CLEANUP_STYLE=' Casual '\n", "expect": "casual"},
+      {"name": "plain", "text": "CLEANUP_STYLE=plain\n", "expect": "plain"},
+      {"name": "AUTO in capitals", "text": "CLEANUP_STYLE=AUTO\n", "expect": "auto"},
+      {"name": "an existing file without the key keeps light", "text": "CLEANUP=on\n", "expect": "light"},
+      {"name": "empty is light", "text": "CLEANUP_STYLE=\n", "expect": "light"},
+      {"name": "unknown is light", "text": "CLEANUP_STYLE=per-app\n", "expect": "light"},
+      {"name": "off is not a client style", "text": "CLEANUP_STYLE=off\n", "expect": "light"}
+    ]
+  },
+  "sites": [
+    {"key": "gmail", "name": "Gmail", "category": "email", "tails": ["gmail"]},
+    {"key": "outlook", "name": "Outlook", "category": "email", "tails": ["outlook", "outlook (pwa)"]},
+    {"key": "slack", "name": "Slack", "category": "chat", "tails": ["slack"]},
+    {"key": "whatsapp", "name": "WhatsApp", "category": "chat", "tails": ["whatsapp", "whatsapp web"]},
+    {"key": "teams", "name": "Teams", "category": "chat", "tails": [], "tail_prefix": "microsoft teams"},
+    {"key": "discord", "name": "Discord", "category": "chat", "tails": ["discord"], "bar_head": true}
+  ],
+  "browsers": {
+    "mac": ["com.apple.Safari", "com.google.Chrome", "org.mozilla.firefox", "company.thebrowser.Browser",
+            "com.microsoft.edgemac", "com.brave.Browser"]
+  },
+  "titles": [
+    {"title": "Inbox (3) - someone@example.com - Gmail", "site": "gmail"},
+    {"title": "Re: [sample] budget - someone@example.com - Gmail", "site": "gmail"},
+    {"title": "Inbox - someone@example.com - Gmail - Google Chrome", "site": "gmail", "why": "a browser name at the end is dropped"},
+    {"title": "Inbox - Gmail and 3 more pages - Work - Microsoft​ Edge", "site": "gmail", "why": "Edge: zero-width space, 'and N more pages', a profile part"},
+    {"title": "Inbox – Gmail", "site": "gmail", "why": "en dash"},
+    {"title": "GMAIL", "site": "gmail"},
+    {"title": "Mail - Sample Person - Outlook", "site": "outlook"},
+    {"title": "Calendar - Sample Person - Outlook (PWA)", "site": "outlook"},
+    {"title": "general (Channel) - Sample Workspace - Slack", "site": "slack"},
+    {"title": "* general (Channel) - Sample Workspace - Slack", "site": "slack", "why": "unread marker"},
+    {"title": "(2) WhatsApp", "site": "whatsapp"},
+    {"title": "WhatsApp", "site": "whatsapp"},
+    {"title": "Chat | Sample Person | Microsoft Teams", "site": "teams"},
+    {"title": "Microsoft Teams (work or school)", "site": "teams"},
+    {"title": "Discord | #general | Sample Server", "site": "discord"},
+    {"title": "#general | Sample Server - Discord", "site": "discord"},
+    {"title": "(5) Discord | #general | Sample Server", "site": "discord"},
+    {"title": "Notes about Slack - Google Docs", "site": null, "why": "a site's name inside another page's title"},
+    {"title": "Slack - Google Docs", "site": null, "why": "only the last part counts"},
+    {"title": "Discord - Google Docs", "site": null, "why": "the first part counts only before ' | '"},
+    {"title": "Gmail is down? - Search", "site": null},
+    {"title": "Microsoft Teams pricing | Sample Blog", "site": null},
+    {"title": "Google Chrome", "site": null},
+    {"title": "", "site": null},
+    {"title": "   ", "site": null}
+  ],
+  "apps": [
+    {"app_id": "com.google.Chrome", "title": "Inbox - someone@example.com - Gmail", "site": "gmail"},
+    {"app_id": "com.apple.safari", "title": "general (Channel) - Sample Workspace - Slack", "site": "slack", "why": "bundle id case-insensitive"},
+    {"app_id": "com.microsoft.edgemac", "title": null, "site": null, "why": "no title (no Accessibility, or no window)"},
+    {"app_id": "com.apple.mail", "title": "Inbox - Gmail", "site": null, "why": "not a browser: never a site"},
+    {"app_id": "com.tinyspeck.slackmacgap", "title": "Slack", "site": null, "why": "the Slack app is matched by its bundle id, not as a site"},
+    {"app_id": null, "title": "Inbox - Gmail", "site": null}
+  ],
+  "answers": [
+    {"name": "a rule turned clean-up off for this app", "status": 200,
+     "body": {"text": "um so we meet tuesday", "cleaned": false, "reason": "tone:off", "style": "off", "tone": {"source": "rule", "match": "com.example.vault"}},
+     "pasted": "um so we meet tuesday", "pill": "Done · pasted"},
+    {"name": "plain removed nothing", "status": 200,
+     "body": {"text": "git push origin main", "cleaned": false, "reason": "tone:plain-unchanged", "style": "plain", "model": null, "engine": "rules", "tone": {"source": "category", "match": "code"}},
+     "pasted": "git push origin main", "pill": "Done · pasted"},
+    {"name": "plain removed fillers", "status": 200,
+     "body": {"text": "git push origin main", "cleaned": true, "style": "plain", "model": null, "engine": "rules", "gpu": null, "tone": {"source": "category", "match": "code"}},
+     "pasted": "git push origin main", "pill": "Done · cleaned up"},
+    {"name": "formal from a site", "status": 200,
+     "body": {"text": "Could you please send it?", "cleaned": true, "style": "formal", "model": "sample-model", "tone": {"source": "site", "match": "site:gmail"}},
+     "pasted": "Could you please send it?", "pill": "Done · cleaned up"}
+  ]
+}

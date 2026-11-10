@@ -10,7 +10,7 @@
        "expect": {"CLEANUP": "translate-only", "CLEANUP_STYLE": "standard", "CLEANUP_TIMEOUT_SEC": "15"}},
       {"name": "on/off words like the other switches", "text": "CLEANUP=yes\n", "expect": {"CLEANUP": "on"}},
       {"name": "false word", "text": "CLEANUP=false\n", "expect": {"CLEANUP": "off"}},
-      {"name": "unknown values fall back to the defaults", "text": "CLEANUP=sometimes\nCLEANUP_STYLE=casual\nCLEANUP_TIMEOUT_SEC=soon\n",
+      {"name": "unknown values fall back to the defaults", "text": "CLEANUP=sometimes\nCLEANUP_STYLE=chatty\nCLEANUP_TIMEOUT_SEC=soon\n",
        "expect": {"CLEANUP": "off", "CLEANUP_STYLE": "light", "CLEANUP_TIMEOUT_SEC": "15"}},
       {"name": "empty values are the defaults", "text": "CLEANUP=\nCLEANUP_STYLE=\nCLEANUP_TIMEOUT_SEC=\n",
        "expect": {"CLEANUP": "off", "CLEANUP_STYLE": "light", "CLEANUP_TIMEOUT_SEC": "15"}},

@@ -101,7 +101,7 @@ import Foundation
             // Settings shows why; the watcher applies the file once it is readable again.
             logger("dictate.conf not loaded: \(error.description) — using the defaults")
             configError = error.description
-            config = DictateConfig()
+            config = DictateConfig.unreadableDefaults
         }
         let session = DeviceSession(config: config, logger: logger)
         self.session = session
@@ -109,6 +109,7 @@ import Foundation
         // permission: NSWorkspace names the active app) and the failed take kept on disk (one take, 0600).
         session.take.clientVersion = info["CFBundleShortVersionString"] as? String ?? "dev"
         session.take.frontmostApp = { Self.frontmostApp() }
+        session.take.siteHint = { app in Self.siteHint(app) }
         session.take.failedStore = FailedTakeStore()
         shortcuts = ShortcutWriter(session: session, log: { [logger] in logger($0) })
 
@@ -373,6 +374,7 @@ import Foundation
         a.pauseHotKeys = { [weak self] pause in self?.shortcuts?.pause(pause) }
         a.closePermissions = { [weak self] in self?.permissionsWindow?.close() }
         a.openWording = { [weak self] in self?.openWording() }
+        a.openTonePerApp = { [weak self] in self?.openTonePerApp() }
         a.refreshCleanup = { [weak self] in self?.refreshCleanup() }
         a.setGpuPolicy = { [weak self] p in self?.setGpuPolicy(p) }
         a.requestInputMonitoring = { [weak self] in self?.requestInputMonitoring(automatic: false) }
@@ -421,6 +423,13 @@ import Foundation
     private func openWording() {
         let base = session?.take.config.appURL ?? DictateConfig.defaultAppURL
         guard let url = URL(string: base + "/#/system?tab=text") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// #73-5: the console's Tone per app rules (System → Text & documents → Tone per app).
+    private func openTonePerApp() {
+        let base = session?.take.config.appURL ?? DictateConfig.defaultAppURL
+        guard let url = URL(string: base + SettingsModel.tonePerAppRoute) else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -491,11 +500,38 @@ import Foundation
     }
 
     /// The app in front when a take starts (bundle id + localized name). Our own windows (Settings) don't count.
+    /// The app in front when a take starts (bundle id, localized name, pid for the site hint). Our own windows
+    /// (Settings) don't count. Cheap: no Accessibility call here (review W1).
     static func frontmostApp() -> DictationApp? {
         guard let app = NSWorkspace.shared.frontmostApplication,
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
-        let a = DictationApp(id: app.bundleIdentifier, name: app.localizedName)
+        var a = DictationApp(id: app.bundleIdentifier, name: app.localizedName)
+        a.pid = app.processIdentifier
         return a.id == nil && a.name == nil ? nil : a
+    }
+
+    /// P8.1 item 2: for a known browser, the site key matched from the focused window's title (`SiteHint`). Runs off
+    /// the main actor after recording started (TakeCoordinator.siteHint). The title is read through Accessibility
+    /// (already granted for ⌘V; skipped without it), each element answers within 0.25 s, and it is dropped right
+    /// here — never logged, kept or sent.
+    nonisolated static func siteHint(_ app: DictationApp) -> String? {
+        guard SiteHint.isBrowser(app.id), let pid = app.pid else { return nil }
+        return SiteHint.site(bundleID: app.id, title: focusedWindowTitle(pid))
+    }
+
+    /// The focused window's title of `pid` (nil without Accessibility, or when the app doesn't answer in time).
+    nonisolated private static func focusedWindowTitle(_ pid: pid_t) -> String? {
+        guard AXIsProcessTrusted() else { return nil }
+        let element = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        var window: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &window) == .success,
+              let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        let win = window as! AXUIElement
+        AXUIElementSetMessagingTimeout(win, 0.25)
+        var title: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &title) == .success else { return nil }
+        return title as? String
     }
 
     private func copy(_ text: String) {

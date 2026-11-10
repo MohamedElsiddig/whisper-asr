@@ -29,15 +29,24 @@ public enum CleanupMode: String, CaseIterable, Sendable {
     }
 }
 
-/// `CLEANUP_STYLE` = light | standard | formal (default light).
+/// `CLEANUP_STYLE` = auto | light | standard | formal | casual | plain. P8.1 item 2 (tone per app, #73-5): `auto` is
+/// shown as "Per app" — the app resolves the tone from the frontmost app (and browser site) and the owner's rules in the
+/// console. A new setup (no dictate.conf) starts at `auto`; a file without the key, or an unknown or empty value, is
+/// `light` (today's meaning, so an existing setup never changes by itself). The order is the Settings pop-up's.
 public enum CleanupStyle: String, CaseIterable, Sendable {
-    case light, standard, formal
+    case auto, light, standard, formal, casual, plain
+
+    /// A new setup's style (owner, 10 Nov: Per app for new setups; the owner's existing value stays).
+    public static let newSetup = CleanupStyle.auto
 
     public static func parse(_ raw: String?) -> CleanupStyle {
         CleanupStyle(rawValue: ShellConf.trimPython(raw ?? "").lowercased()) ?? .light
     }
 
-    public var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+    /// P8.1 item 2 styles: an app older than item 2 answers `422 bad_style` to them (→ one retry with light).
+    public var isItem2: Bool { self == .auto || self == .casual || self == .plain }
+
+    public var title: String { self == .auto ? "Per app" : rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
 }
 
 public enum CleanupTimeout {
@@ -232,16 +241,84 @@ extension AppClient {
     public struct CleanupAnswer: Equatable, Sendable {
         public var result: CleanupResult
         public var answered: Bool
+        /// P8.1 item 2: the style the app applied (`answer.style`; `off` for a rule that turns it off) and why
+        /// (`tone.source` · `tone.match`). nil from an older app.
+        public var resolvedStyle: String? = nil
+        public var toneSource: String? = nil
+        public var toneMatch: String? = nil
+        /// The app refused an item 2 style (`422 bad_style`, an older app): asked again with `light`.
+        public var autoFellBack = false
+        var badStyle = false
+
+        public init(result: CleanupResult, answered: Bool) {
+            self.result = result
+            self.answered = answered
+        }
+
+        /// The log's words for the applied tone: `formal (category email)` · `casual (site site:slack)` · `light`.
+        public var toneWords: String? {
+            guard let s = resolvedStyle else { return nil }
+            guard let src = toneSource, src != "explicit" else { return s }
+            return "\(s) (\(src)\(toneMatch.map { " \($0)" } ?? ""))"
+        }
     }
 
+    /// The answer with its tone facts read (`style`, `tone {source, match}`).
+    static func cleanupAnswer(_ resp: HTTPResponse) -> CleanupAnswer {
+        var a = CleanupAnswer(result: classifyCleanup(resp), answered: true)
+        let json = try? JSONSerialization.jsonObject(with: resp.body) as? [String: Any]
+        if resp.status == 200 {
+            a.resolvedStyle = (json?["style"] as? String).flatMap(Self.toneWord)
+            if let t = json?["tone"] as? [String: Any] {
+                a.toneSource = (t["source"] as? String).flatMap(Self.toneWord)
+                a.toneMatch = (t["match"] as? String).flatMap(Self.toneWord)
+            }
+        }
+        a.badStyle = resp.status == 422 && (json?["code"] as? String) == "bad_style"
+        return a
+    }
+
+    /// A tone fact fit for the log: a short label of `[A-Za-z0-9._:-]` (an app id, `site:<key>`, a style), else nil.
+    static func toneWord(_ s: String) -> String? {
+        let ok = !s.isEmpty && s.utf8.count <= 80 && s.unicodeScalars.allSatisfy {
+            switch $0 {
+            case "A"..."Z", "a"..."z", "0"..."9", ".", "_", ":", "-": return true
+            default: return false
+            }
+        }
+        return ok ? s : nil
+    }
+
+    /// P8.1 item 2: `style: auto` also sends the take's app (`X-Dictation-App-Id` / `-App-Name` / `-Site`); an
+    /// explicit style never does. An older app answering `422 bad_style` to `auto` is asked once more with `light`
+    /// (`autoFellBack`, logged by the take); so is `casual` / `plain` (review S3: styles an older app doesn't know).
     public func cleanupAnswer(_ text: String, style: CleanupStyle, language: String?, timeoutSec: Int,
-                              deadline: Double? = nil, dictationID: String? = nil) async -> CleanupAnswer {
+                              deadline: Double? = nil, dictationID: String? = nil,
+                              app: DictationApp? = nil) async -> CleanupAnswer {
+        var a = await cleanupOnce(text, style: style, language: language, timeoutSec: timeoutSec, deadline: deadline,
+                                  dictationID: dictationID, app: app)
+        if style.isItem2, a.badStyle {
+            a = await cleanupOnce(text, style: .light, language: language, timeoutSec: timeoutSec, deadline: deadline,
+                                  dictationID: dictationID, app: nil)
+            a.autoFellBack = true
+        }
+        return a
+    }
+
+    /// The headers a text call carries for the take's app: only with `style: auto` (P8.1 item 2).
+    public static func toneHeaders(_ style: CleanupStyle?, app: DictationApp?) -> [String: String] {
+        style == .auto ? DictationTag.appHeaders(app) : [:]
+    }
+
+    private func cleanupOnce(_ text: String, style: CleanupStyle, language: String?, timeoutSec: Int,
+                             deadline: Double?, dictationID: String?, app: DictationApp?) async -> CleanupAnswer {
         let wait = deadline ?? (Double(timeoutSec) + CleanupTimeout.clientSlack)
         let req: HTTPRequest
         do {
             req = HTTPRequest(method: "POST", url: try url(Self.cleanupPath),
                               headers: authorised(["Content-Type": "application/json", "Accept": "application/json"]
-                                  .merging(Self.dictationHeader(dictationID)) { a, _ in a }),
+                                  .merging(Self.dictationHeader(dictationID)) { a, _ in a }
+                                  .merging(Self.toneHeaders(style, app: app)) { a, _ in a }),
                               body: Self.cleanupBody(text, style: style, language: language, timeoutSec: timeoutSec),
                               timeout: wait)
         } catch {
@@ -254,7 +331,7 @@ extension AppClient {
                 race.begin(cont)
                 race.add(Task {
                     let r: CleanupAnswer
-                    do { r = CleanupAnswer(result: Self.classifyCleanup(try await transport.send(req)), answered: true) } catch {
+                    do { r = Self.cleanupAnswer(try await transport.send(req)) } catch {
                         r = CleanupAnswer(result: .fallback((error as? TransportError)?.description == "timed out" ? .tooSlow
                                                             : .failed("the app didn't answer")), answered: false)
                     }

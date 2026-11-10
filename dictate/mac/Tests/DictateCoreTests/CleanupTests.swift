@@ -35,7 +35,11 @@ struct CleanupVectorTests {
     @Test func configDefaults() {
         let c = v["config"] as! [String: Any]
         let stored = DictateConfig().storedValues
-        for (k, want) in c["defaults"] as! [String: String] { #expect(stored[k] == want, "\(k)") }
+        // P8.1 item 2: tones.json `config.new_setup` overrides cleanup.json's default style (a new setup is Per app).
+        let newSetup = (try! TestData.json("tones.json")["config"] as! [String: Any])["new_setup"] as! [String: String]
+        for (k, want) in (c["defaults"] as! [String: String]).merging(newSetup, uniquingKeysWith: { _, b in b }) {
+            #expect(stored[k] == want, "\(k)")
+        }
         #expect(Array(DictateConfig.sharedKeys.suffix(3)) == c["keys"] as! [String], "appended after SHOW_MIC_BUBBLE")
     }
 
@@ -50,7 +54,7 @@ struct CleanupVectorTests {
 
     @Test func savedFileRoundTrips() throws {
         let s = Scratch(); defer { s.cleanup() }
-        let p = s.write("CLEANUP=Translate-Only\nCLEANUP_STYLE=casual\nCLEANUP_TIMEOUT_SEC=600\n")
+        let p = s.write("CLEANUP=Translate-Only\nCLEANUP_STYLE=chatty\nCLEANUP_TIMEOUT_SEC=600\n")
         var c = try DictateConfig.load(path: p)
         try c.save(path: p)
         let text = try String(contentsOfFile: p, encoding: .utf8)
@@ -124,6 +128,7 @@ struct CleanupFlowTests {
             let rig = Self.rig(f["answer"] as! String) {
                 $0.cleanup = CleanupMode(rawValue: f["cleanup"] as! String)!
                 $0.translateTarget = f["target"] as! String
+                $0.cleanupStyle = .light          // an existing file's style (a new setup is Per app: ToneTests)
             }
             let mode = f["mode"] as! String == "translate" ? TakeMode.translate : .dictate
             await rig.dictate(.menu(mode))
@@ -314,7 +319,7 @@ struct CleanupFlowTests {
         let url = try await app.start()
         defer { app.stop() }
         app.update { $0.transcript = rawTranscript; $0.cleanupText = cleanedText }
-        let rig = Rig(http: URLSessionTransport()) { $0.appURL = url; $0.password = ""; $0.cleanup = .on }
+        let rig = Rig(http: URLSessionTransport()) { $0.appURL = url; $0.password = ""; $0.cleanup = .on; $0.cleanupStyle = .light }
         await rig.dictate()
         #expect(rig.take.phase == .pasted && rig.paster.delivered.map(\.text) == [cleanedText])
         let req = try #require(app.requests(path: "/v1/text/cleanup").first)

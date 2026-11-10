@@ -17,7 +17,7 @@ describe("#71 System sections registry", () => {
     expect(SYSTEM_LAYOUT.map((t) => [t.tab, sectionsOf(t.tab).map((s) => s.id)])).toEqual([
       ["machine", ["this-machine", "dictation", "workers", "models", "voices"]],
       ["dictionary", ["dictionary"]],
-      ["text", ["text-model", "documents", "prompts"]],
+      ["text", ["text-model", "tone-per-app", "documents", "prompts"]],
       ["storage", ["retention", "transcription", "access", "api-keys"]],
       ["connections", ["home-assistant", "lm-proxy"]],
     ]);
@@ -41,6 +41,13 @@ describe("#71 System sections registry", () => {
     expect(systemUrl({ tab: "machine", sec: "workers" })).toBe("#/system?tab=machine&sec=workers");
     expect(systemUrl({ tab: "storage", sec: "api-keys" })).toBe("#/system?tab=storage&sec=api-keys");
     expect(parseSystemUrl("#/system")).toEqual({ tab: "machine", sec: "this-machine" });
+  });
+
+  it("#73: the Mac's \"Edit Tone per app ↗\" link lands on Text & documents · Tone per app (and ?sec= alone infers the tab)", () => {
+    expect(parseSystemUrl("#/system?tab=text&sec=tone-per-app")).toEqual({ tab: "text", sec: "tone-per-app" });
+    expect(parseSystemUrl("#/system?sec=tone-per-app")).toEqual({ tab: "text", sec: "tone-per-app" });
+    expect(systemUrl({ tab: "text", sec: "tone-per-app" })).toBe("#/system?tab=text&sec=tone-per-app");
+    expect(hrefFor.systemSection("tone-per-app")).toBe("#/system?tab=text&sec=tone-per-app");
   });
 
   it("aliases: workers, docs, models, transcription, dictation and the legacy ?providers", () => {

@@ -31,12 +31,18 @@ public enum DictationID {
 }
 
 /// The frontmost app when the take started (bundle id + localized name; labels only, never a window title).
+/// P8.1 item 2: `site` is a key of `SiteHint.sites` matched on this Mac from a known browser's window title; the title
+/// itself is never kept, logged or sent.
 public struct DictationApp: Equatable, Sendable {
     public var id: String?
     public var name: String?
-    public init(id: String?, name: String?) {
+    public var site: String?
+    /// The process (for the site hint's Accessibility read only; never sent).
+    public var pid: Int32? = nil
+    public init(id: String?, name: String?, site: String? = nil) {
         self.id = id
         self.name = name
+        self.site = site
     }
 }
 
@@ -77,8 +83,16 @@ public struct DictationTag: Equatable, Sendable {
     public var headers: [String: String] {
         var h = ["X-Dictation-Id": id, "X-Dictation-Client": client, "X-Dictation-Mode": mode.rawValue]
         if mode == .translate, let target, !target.isEmpty { h["X-Dictation-Target"] = target }
-        if let v = app?.id.flatMap({ Self.label($0, limit: Self.appIDLimit) }) { h["X-Dictation-App-Id"] = v }
-        if let v = app?.name.flatMap({ Self.label($0, limit: Self.appNameLimit) }) { h["X-Dictation-App-Name"] = v }
+        return h.merging(Self.appHeaders(app)) { a, _ in a }
+    }
+
+    /// `X-Dictation-App-Id` / `-App-Name` (encoded labels) and `X-Dictation-Site` (only a key of the fixed site
+    /// list): on the audio upload, and (P8.1 item 2) on `/v1/text/cleanup` and `/v1/text/translate` with `style: auto`.
+    public static func appHeaders(_ app: DictationApp?) -> [String: String] {
+        var h: [String: String] = [:]
+        if let v = app?.id.flatMap({ label($0, limit: appIDLimit) }) { h["X-Dictation-App-Id"] = v }
+        if let v = app?.name.flatMap({ label($0, limit: appNameLimit) }) { h["X-Dictation-App-Name"] = v }
+        if let k = app?.site, SiteHint.keys.contains(k) { h["X-Dictation-Site"] = k }
         return h
     }
 

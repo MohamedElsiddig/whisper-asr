@@ -35,8 +35,10 @@ SHOW_MIC_BUBBLE=on
 # Clean up (GS-5): after transcription the app's text model tidies the words before they are pasted.
 # off · on · translate-only (only the translate key). Default off.
 CLEANUP=off
-# light (punctuation, capitals, um/uh) · standard (+ false starts, "no, I mean…") · formal (+ formal tone).
-CLEANUP_STYLE=light
+# auto = Per app (the tone follows the app you dictate into; rules in the console → System → Text & documents →
+# Tone per app) · light (punctuation, capitals, um/uh) · standard (+ false starts, "no, I mean…") · formal (+ formal
+# tone) · casual (keeps your phrasing) · plain (removes um/uh and stutters only; no text model).
+CLEANUP_STYLE=auto
 # Paste the text as spoken when the text model has not answered after this many seconds (3–120).
 CLEANUP_TIMEOUT_SEC=15
 

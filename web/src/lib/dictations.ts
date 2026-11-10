@@ -8,6 +8,7 @@ import type { Dictation, DictationClient, DictationMode, DictationQuery, Dictati
 import type { ChipTone } from "./health";
 import { MONTHS, fmtTimeHM, langLabel } from "./format";
 import { MODELS, isArabicOnly, isEnglishOnly, modelKeyOf } from "./models";
+import { toneWords } from "./tones";
 
 // ---------------------------------------------------------------- filters + URL
 export type DictationRange = "any" | "today" | "7d" | "30d";
@@ -254,7 +255,8 @@ export function statusOf(d: Dictation, opts: { mac?: boolean } = {}): DictationS
 }
 
 // ---------------------------------------------------------------- steps (icon + word + detail)
-export type StepTone = "ok" | "warn" | "bad" | "busy";
+/** `off`: a neutral dash — the owner's own choice (#73: a tone rule set to Off), never a warning. */
+export type StepTone = "ok" | "warn" | "bad" | "busy" | "off";
 export interface StepView {
   key: string;
   tone: StepTone;
@@ -283,12 +285,25 @@ export function stepsOf(d: Dictation, long = false): StepView[] {
     const to = `Translated → ${targetName(d.target ?? "en")}`;
     if (tr.status === "ok") {
       const via = tr.path === "already_english" ? "already English" : tr.path === "whisper_large_v3" ? "Large-v3" : modelName(tr.model);
-      out.push({ key: "translate", tone: "ok", word: to, detail: long ? [via, secOf(tr.sec)].filter(Boolean).join(" · ") : "" });
+      // #73: the tone the server resolved (`Standard · Notes`; why in the opened take). Older takes: unchanged.
+      const tw = toneWords(tr, d);
+      const rest = [via, secOf(tr.sec)].filter(Boolean).join(" · ");
+      const detail = tw ? (long ? `${tw.short} — ${[tw.why, rest].filter(Boolean).join(" · ")}` : tw.short) : long ? rest : "";
+      out.push({ key: "translate", tone: "ok", word: to, detail });
     } else out.push({ key: "translate", tone: "warn", word: "Not translated", detail: codeWords(tr.code, tr.error) });
   }
   const c = s.cleanup;
   if (c) {
-    if (c.status === "ok") out.push({ key: "cleanup", tone: "ok", word: "Cleaned up", detail: long ? [c.style, secOf(c.sec)].filter(Boolean).join(" · ") : c.style ?? "" });
+    // #73: the tone the server resolved — `Formal · Mail` on the strip, `… — built-in: Email · 2.4 s` opened; a
+    // resolved Off is a neutral `Not cleaned` (the owner's choice; the status stays Pasted). Older takes: unchanged.
+    const tw = toneWords(c, d);
+    if (c.status === "ok" && tw) {
+      const how = tw.plain ? "rules, no text model" : secOf(c.sec);
+      out.push({ key: "cleanup", tone: "ok", word: "Cleaned up", detail: long ? `${tw.short} — ${[tw.why, how].filter(Boolean).join(" · ")}` : tw.short });
+    } else if (c.status === "skipped") {
+      const short = tw?.short ?? "Off";
+      out.push({ key: "cleanup", tone: "off", word: "Not cleaned", detail: long ? `${short} — ${tw ? `${tw.why} — ` : ""}pasted as spoken` : short });
+    } else if (c.status === "ok") out.push({ key: "cleanup", tone: "ok", word: "Cleaned up", detail: long ? [c.style, secOf(c.sec)].filter(Boolean).join(" · ") : c.style ?? "" });
     else if (c.status === "client-timeout") out.push({ key: "cleanup", tone: "warn", word: "Clean-up timed out", detail: secOf(c.sec) });
     else if (c.status === "refused") out.push({ key: "cleanup", tone: "warn", word: "Clean-up refused", detail: guardWords(c.reason) });
     else if (c.status === "failed") out.push({ key: "cleanup", tone: "warn", word: "Clean-up failed", detail: codeWords(c.code, c.error) });
@@ -354,10 +369,31 @@ export function textRowsOf(d: Dictation): TextRow[] {
       : c?.status === "refused" ? `not cleaned — refused: ${guardWords(c.reason)}`
       : c?.status === "failed" ? `not cleaned — ${codeWords(c.code, c.error)}`
       : c?.status === "as-spoken" ? "not cleaned — you chose as spoken"
+      : c?.status === "skipped" ? `not cleaned — ${toneNote(c, d)}`
       : "clean-up was off";
     rows.push({ key: "cleaned", label: "Cleaned up", text: t?.cleaned ?? null, pasted: t?.delivered === "cleaned", note });
   }
   return rows;
+}
+
+function toneNote(c: NonNullable<Dictation["steps"]["cleanup"]>, d: Dictation): string {
+  const tw = toneWords(c, d);
+  return tw ? `${tw.short} (${tw.why})` : "Off for this app";
+}
+
+/**
+ * #73 phone: the tone word that joins the meta line after the app (`Mail · Formal · Mac · …`) — the clean-up's tone,
+ * else the translation's; "" on an older take or a step that didn't run.
+ */
+export function toneMetaOf(d: Dictation): string {
+  const c = d.steps?.cleanup;
+  if (c && (c.status === "ok" || c.status === "skipped")) {
+    const tw = toneWords(c, d);
+    if (tw) return tw.tone;
+  }
+  const tr = d.steps?.translate;
+  if (tr?.status === "ok") return toneWords(tr, d)?.tone ?? "";
+  return "";
 }
 
 /** The `Take` line: `Slack · Whisper Dictate 0.1.0 on Mac · 4.8 s audio` (+ audio deleted, + tries). */

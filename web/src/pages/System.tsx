@@ -11,6 +11,7 @@ import { ThisMachineCard } from "../components/ThisMachine";
 import { DictationCard } from "../components/DictationCard";
 import { VocabularyCard } from "../components/Vocabulary";
 import { TextModelCard } from "../components/TextModel";
+import { TonePerAppCard } from "../components/TonePerApp";
 import { HomeAssistantCard } from "../components/HomeAssistant";
 import { ApiKeysCard } from "../components/ApiKeys";
 import { AccessPasswordCard, RetentionCard, TranscriptionDefaultsCard } from "../components/StorageCards";
@@ -108,6 +109,8 @@ function SystemBody({ tab }: { tab?: SystemTab }) {
     text: [
       // Change 37: the Text model card; #71-9 folds the old Clean up card into its footer line.
       { id: "text-model", content: <TextModelCard /> },
+      // #73-1 A (owner, 10 Nov): the dictation clean-up's tone per app, beside the model it steers.
+      { id: "tone-per-app", content: <TonePerAppCard /> },
       { id: "documents", content: <ProvidersCard /> },
       { id: "prompts", content: <PromptsCard /> },
     ],

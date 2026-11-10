@@ -167,6 +167,9 @@ const S = {
   /** #72: the dictation takes ([sample]); `?dict=` on /__mock/reset picks a state. */
   dictations: [] as Dict[],
   dictMode: "ok" as "ok" | "error" | "slow",
+  /** #73: the Tone per app settings ([sample] rules); `?tones=` on /__mock/reset picks a state. */
+  tones: seedTones(),
+  tonesMode: "ok" as "ok" | "error" | "slow" | "norecent",
   providers: [] as Provider[],
   settings: defaultSettings(),
   loaded: true,
@@ -753,6 +756,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     const dict = url.searchParams.get("dict");
     S.dictations = dict === "empty" || dict === "off" ? [] : seedDictations();
     S.dictMode = dict === "error" ? "error" : dict === "slow" ? "slow" : "ok";
+    // #73: tones=fresh (no rules) | error (502) | slow (2 s) | norecent (no apps in the last 90 days)
+    const tn = url.searchParams.get("tones");
+    S.tones = seedTones(tn === "fresh");
+    S.tonesMode = tn === "error" ? "error" : tn === "slow" ? "slow" : tn === "norecent" ? "norecent" : "ok";
     if (dict === "off" || dict === "offkept") S.settings.dictation_history = false;
     emit("health", health());
     emit("host", hostInfo());
@@ -1322,6 +1329,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
   }
   // #72 (P8.1): dictation history — docs/API-CONTRACT.md "P8.1 — Dictation history".
   if (path === "/api/dictations" || path.startsWith("/api/dictations/")) return dictationRoutes(req, res, url, M);
+  // #73 (P8.1 item 2): tone per app — docs/API-CONTRACT.md "P8.1 — Tone per app".
+  if (path === "/api/dictation/tones" || path === "/api/dictation/tones/resolve") return toneRoutes(req, res, url, M);
   if (path === "/api/jobs") {
     const q = (url.searchParams.get("q") ?? "").toLowerCase();
     const st = url.searchParams.get("status");
@@ -1481,7 +1490,7 @@ const LIVE_OTHERS = ["أيوه واضح، تمام.", "I think Sara can own it, 
 // ------------------------------------------------------------------ #72 dictation history ([sample] takes)
 type Dict = {
   id: string; job_id: string; created_at: string; updated_at: string; client: "mac" | "linux" | "other"; client_version: string | null;
-  mode: "dictate" | "translate"; target: string | null; app: { id: string | null; name: string | null } | null;
+  mode: "dictate" | "translate"; target: string | null; app: { id: string | null; name: string | null; site?: string | null } | null;
   status: "running" | "ok" | "partial" | "failed"; language: string | null; audio_sec: number | null; audio_available: boolean;
   model: string | null; worker_label: string | null;
   text: { spoken: string | null; translated: string | null; cleaned: string | null; copy: string | null; delivered: "cleaned" | "translated" | "spoken" | "none"; truncated: boolean };
@@ -1543,6 +1552,25 @@ function seedDictations(now = Date.now()): Dict[] {
     D({ id: "smp-d8", mins: 60 * 24 * 9, app: { id: "com.apple.Notes", name: "Notes" }, audio_sec: 7.4, audio_available: false,
       spoken: "groceries oat milk eggs coffee beans and the good bread", cleaned: "Groceries: oat milk, eggs, coffee beans and the good bread.", delivered: "cleaned",
       steps: { transcribe: { status: "ok", sec: 1.2, model: "turbo" }, cleanup: { status: "ok", style: "light", sec: 2.1 }, paste: { status: "pasted", via: "cmd-v" } } }),
+    // #73: takes cleaned with Per app — the tone the server resolved is on the clean-up / translate step
+    D({ id: "smp-t1", mins: 2, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 5.1,
+      spoken: "please find the updated contract attached let me know if anything needs changing", cleaned: "Please find the updated contract attached. Let me know if anything needs changing.", delivered: "cleaned",
+      steps: { transcribe: { status: "ok", sec: 1.0, model: "turbo" }, cleanup: { status: "ok", style: "formal", sec: 2.4, model: "sample-7b-instruct", auto: true, tone: { source: "category", match: "email" } }, paste: { status: "pasted", via: "cmd-v" } } }),
+    D({ id: "smp-t2", mins: 7, app: { id: "com.google.Chrome", name: "Google Chrome", site: "slack" } as Dict["app"], audio_sec: 2.9,
+      spoken: "yeah sounds good see you at ten", cleaned: "yeah sounds good, see you at 10", delivered: "cleaned",
+      steps: { transcribe: { status: "ok", sec: 0.6, model: "turbo" }, cleanup: { status: "ok", style: "casual", sec: 1.9, model: "sample-7b-instruct", auto: true, tone: { source: "site", match: "site:slack" } }, paste: { status: "pasted", via: "cmd-v" } } }),
+    D({ id: "smp-t3", mins: 15, app: { id: "com.apple.Terminal", name: "Terminal" }, audio_sec: 2.2,
+      spoken: "um git git status", cleaned: "git status", delivered: "cleaned",
+      steps: { transcribe: { status: "ok", sec: 0.5, model: "turbo" }, cleanup: { status: "ok", style: "plain", sec: 0.01, model: null, auto: true, tone: { source: "category", match: "code" } }, paste: { status: "pasted", via: "cmd-v" } } }),
+    D({ id: "smp-t4", mins: 33, mode: "translate", target: "en", app: { id: "com.apple.Notes", name: "Notes" }, language: "ar", audio_sec: 3.4,
+      spoken: "اشتري حليب وخبز", translated: "Buy milk and bread.", delivered: "translated",
+      steps: { transcribe: { status: "ok", sec: 0.9, model: "turbo" }, translate: { status: "ok", path: "text_model", sec: 1.2, style: "standard", tone: { source: "rule", match: "com.apple.Notes" } }, paste: { status: "pasted", via: "cmd-v" } } }),
+    D({ id: "smp-t5", mins: 41, app: { id: "com.1password.1password", name: "1Password" }, audio_sec: 1.8,
+      spoken: "studio wifi notes",  delivered: "spoken",
+      steps: { transcribe: { status: "ok", sec: 0.4, model: "turbo" }, cleanup: { status: "skipped", style: "off", reason: "tone:off", auto: true, tone: { source: "rule", match: "com.1password.1password" } }, paste: { status: "pasted", via: "cmd-v" } } }),
+    D({ id: "smp-t6", mins: 52, app: { id: "com.apple.iWork.Pages", name: "Pages" }, audio_sec: 4.0,
+      spoken: "chapter two starts on the train", cleaned: "Chapter two starts on the train.", delivered: "cleaned",
+      steps: { transcribe: { status: "ok", sec: 0.8, model: "turbo" }, cleanup: { status: "ok", style: "light", sec: 1.6, model: "sample-7b-instruct", auto: true, tone: { source: "default", match: null } }, paste: { status: "pasted", via: "cmd-v" } } }),
   ];
 }
 const dictErr = (res: ServerResponse, status: number, code: string, error: string) => (send(res, status, { error, detail: error, code }), true);
@@ -1558,7 +1586,7 @@ async function dictationRoutes(req: IncomingMessage, res: ServerResponse, url: U
     const limit = Math.max(1, Math.min(100, Number(p.get("limit") ?? 50) || 50));
     const off = Number(p.get("cursor") ?? 0) || 0;
     const all = S.dictations.map(dictOut).filter((d) =>
-      (!q || [d.text.spoken, d.text.translated, d.text.cleaned, d.app?.name].some((x) => x?.toLowerCase().includes(q))) &&
+      (!q || [d.text.spoken, d.text.translated, d.text.cleaned, d.app?.name, d.app?.site].some((x) => x?.toLowerCase().includes(q))) &&
       (!p.get("status") || d.status === p.get("status")) && (!p.get("client") || d.client === p.get("client")) &&
       (!p.get("mode") || d.mode === p.get("mode")) && (!p.get("since") || d.created_at >= p.get("since")!));
     all.sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -1620,6 +1648,114 @@ async function dictationRoutes(req: IncomingMessage, res: ServerResponse, url: U
     return send(res, 200, dictOut(d)), true;
   }
   return dictErr(res, 422, "bad_request", "unsupported request");
+}
+
+// ------------------------------------------------------------------ #73 tone per app ([sample] rules and apps)
+type ToneV = "light" | "standard" | "formal" | "casual" | "plain" | "off" | "default";
+const TONE_VALUES: ToneV[] = ["light", "standard", "formal", "casual", "plain", "off", "default"];
+const TONE_SITES: Record<string, [string, string]> = { gmail: ["Gmail", "email"], outlook: ["Outlook", "email"], slack: ["Slack", "chat"], whatsapp: ["WhatsApp", "chat"], teams: ["Teams", "chat"], discord: ["Discord", "chat"] };
+const TONE_APPS: { id: string; name: string; category: string; platform: "mac" | "linux"; prefix: boolean }[] = [
+  ...([["com.apple.mail", "Mail"], ["com.microsoft.Outlook", "Outlook"], ["com.readdle.smartemail-Mac", "Spark"], ["org.mozilla.thunderbird", "Thunderbird"]] as const).map(([id, name]) => ({ id, name, category: "email", platform: "mac" as const, prefix: false })),
+  ...([["org.mozilla.thunderbird", "Thunderbird"], ["org.kde.kmail2", "KMail"]] as const).map(([id, name]) => ({ id, name, category: "email", platform: "linux" as const, prefix: false })),
+  ...([["com.tinyspeck.slackmacgap", "Slack"], ["com.apple.MobileSMS", "Messages"], ["net.whatsapp.WhatsApp", "WhatsApp"], ["com.microsoft.teams2", "Teams"], ["ru.keepcoder.Telegram", "Telegram"], ["com.hnc.Discord", "Discord"], ["org.whispersystems.signal-desktop", "Signal"]] as const).map(([id, name]) => ({ id, name, category: "chat", platform: "mac" as const, prefix: false })),
+  ...([["slack", "Slack"], ["org.telegram.desktop", "Telegram"]] as const).map(([id, name]) => ({ id, name, category: "chat", platform: "linux" as const, prefix: false })),
+  ...([["com.apple.dt.Xcode", "Xcode"], ["com.microsoft.VSCode", "VS Code"], ["com.todesktop.230313mzl4w4u92", "Cursor"], ["dev.zed.Zed", "Zed"], ["com.sublimetext.4", "Sublime Text"], ["com.apple.Terminal", "Terminal"], ["com.googlecode.iterm2", "iTerm2"], ["dev.warp.Warp-Stable", "Warp"], ["com.mitchellh.ghostty", "Ghostty"], ["net.kovidgoyal.kitty", "kitty"], ["org.alacritty", "Alacritty"]] as const).map(([id, name]) => ({ id, name, category: "code", platform: "mac" as const, prefix: false })),
+  { id: "com.jetbrains.", name: "JetBrains IDEs", category: "code", platform: "mac", prefix: true },
+  ...([["code", "VS Code"], ["org.kde.konsole", "Konsole"]] as const).map(([id, name]) => ({ id, name, category: "code", platform: "linux" as const, prefix: false })),
+  ...([["com.apple.Safari", "Safari"], ["com.google.Chrome", "Chrome"], ["org.mozilla.firefox", "Firefox"], ["company.thebrowser.Browser", "Arc"], ["com.microsoft.edgemac", "Edge"], ["com.brave.Browser", "Brave"]] as const).map(([id, name]) => ({ id, name, category: "browser", platform: "mac" as const, prefix: false })),
+  ...([["firefox", "Firefox"], ["google-chrome", "Chrome"]] as const).map(([id, name]) => ({ id, name, category: "browser", platform: "linux" as const, prefix: false })),
+];
+function seedTones(fresh = false) {
+  return {
+    default: "light" as ToneV,
+    categories: { email: "formal", chat: "casual", code: "plain", browser: "default" } as Record<string, ToneV>,
+    rules: fresh ? [] : [
+      { match: "com.apple.Notes", name: "Notes", tone: "standard" as ToneV },
+      { match: "com.1password.1password", name: "1Password", tone: "off" as ToneV },
+      { match: "site:whatsapp", name: null, tone: "light" as ToneV },
+    ],
+  };
+}
+let tonesVer = 0;
+function toneSeen() {
+  if (S.tonesMode === "norecent") return [];
+  const since = new Date(Date.now() - 90 * 864e5).toISOString();
+  const by = new Map<string, { app_id: string | null; name: string | null; site: string | null; count: number; last_at: string }>();
+  for (const d of S.dictations) {
+    if (d.created_at < since || (!d.app?.id && !d.app?.site)) continue;
+    const k = `${d.app.id}|${d.app.site ?? ""}`;
+    const cur = by.get(k) ?? { app_id: d.app.id, name: d.app.name, site: d.app.site ?? null, count: 0, last_at: d.created_at };
+    cur.count++;
+    if (d.created_at > cur.last_at) cur.last_at = d.created_at;
+    by.set(k, cur);
+  }
+  return [...by.values()].sort((a, b) => b.last_at.localeCompare(a.last_at)).slice(0, 50);
+}
+const toneView = () => ({
+  settings: S.tones,
+  builtin: { apps: TONE_APPS, sites: Object.entries(TONE_SITES).map(([key, [name, category]]) => ({ key, name, category })) },
+  seen: toneSeen(),
+});
+function toneResolve(appId: string | null, site: string | null): [string, { source: string; match: string | null }] {
+  const t = S.tones;
+  const pick = (v: ToneV) => (v === "default" ? t.default : v);
+  const rules = new Map(t.rules.map((r) => [r.match.toLowerCase(), r]));
+  const known = site && TONE_SITES[site] ? site : null;
+  if (known && rules.get(`site:${known}`)) return [pick(rules.get(`site:${known}`)!.tone), { source: "rule", match: rules.get(`site:${known}`)!.match }];
+  if (appId && rules.get(appId.trim().toLowerCase())) return [pick(rules.get(appId.trim().toLowerCase())!.tone), { source: "rule", match: rules.get(appId.trim().toLowerCase())!.match }];
+  if (known) return [pick(t.categories[TONE_SITES[known][1]]), { source: "site", match: `site:${known}` }];
+  const key = appId?.trim().toLowerCase();
+  const app = key ? TONE_APPS.find((a) => !a.prefix && a.id.toLowerCase() === key) ?? TONE_APPS.find((a) => a.prefix && key.startsWith(a.id.toLowerCase())) : undefined;
+  if (app) return [pick(t.categories[app.category]), { source: "category", match: app.category }];
+  return [t.default, { source: "default", match: null }];
+}
+function toneValidate(b: any): string | null {
+  if (!b || typeof b !== "object" || Array.isArray(b)) return "the body must be a JSON object";
+  const extra = Object.keys(b).filter((k) => !["default", "categories", "rules"].includes(k));
+  if (extra.length) return `unknown field: ${extra[0]}`;
+  if (!TONE_VALUES.includes(b.default) || b.default === "off" || b.default === "default") return 'default must be one of light, standard, formal, casual, plain ("off" is for a rule)';
+  for (const [k, v] of Object.entries(b.categories ?? {})) {
+    if (!["email", "chat", "code", "browser"].includes(k)) return "categories must be an object with only: email, chat, code, browser";
+    if (!TONE_VALUES.includes(v as ToneV)) return `categories.${k}: not a tone`;
+  }
+  if (!Array.isArray(b.rules)) return "rules must be a list";
+  if (b.rules.length > 200) return "at most 200 rules";
+  const seen = new Set<string>();
+  for (const [i, r] of (b.rules as any[]).entries()) {
+    if (typeof r?.match !== "string" || !r.match.trim() || r.match.trim().length > 200) return `rules[${i}].match: an app id or site:<key>, at most 200 characters`;
+    const m = r.match.trim().toLowerCase();
+    if (m.startsWith("site:") && !TONE_SITES[m.slice(5).trim()]) return `rules[${i}].match: unknown site (one of ${Object.keys(TONE_SITES).join(", ")})`;
+    if (seen.has(m)) return `rules[${i}].match: duplicate`;
+    seen.add(m);
+    if (!TONE_VALUES.includes(r.tone)) return `rules[${i}].tone: not a tone`;
+  }
+  return null;
+}
+async function toneRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M: string): Promise<boolean> {
+  res.setHeader("Cache-Control", "no-store");
+  if (S.tonesMode === "error") return send(res, 502, { error: "the app didn't answer (502)", detail: "the app didn't answer (502)", code: "bad_gateway" }), true;
+  if (S.tonesMode === "slow") await new Promise((r) => setTimeout(r, 2000));
+  if (url.pathname === "/api/dictation/tones/resolve" && M === "POST") {
+    const b = await readJson(req);
+    if (b.site != null && !TONE_SITES[b.site]) return send(res, 422, { error: "bad site", detail: `site must be one of: ${Object.keys(TONE_SITES).join(", ")}`, code: "bad_request" }), true;
+    const [style, tone] = toneResolve(typeof b.app_id === "string" ? b.app_id : null, b.site ?? null);
+    return send(res, 200, { style, tone }), true;
+  }
+  if (url.pathname !== "/api/dictation/tones") return false;
+  if (M === "GET") return send(res, 200, toneView()), true;
+  if (M === "PUT") {
+    const b = await readJson(req);
+    const bad = toneValidate(b);
+    if (bad) return send(res, 422, { error: bad, detail: bad, code: "bad_request" }), true;
+    S.tones = {
+      default: b.default,
+      categories: { email: "formal", chat: "casual", code: "plain", browser: "default", ...(b.categories ?? {}) },
+      rules: (b.rules as any[]).map((r) => ({ match: r.match.trim().toLowerCase().startsWith("site:") ? `site:${r.match.trim().slice(5).trim().toLowerCase()}` : r.match.trim(), name: typeof r.name === "string" && r.name.trim() ? r.name.trim() : null, tone: r.tone })),
+    };
+    emit("change", { topic: "settings", v: ++tonesVer + 10_000 });
+    return send(res, 200, toneView()), true;
+  }
+  return send(res, 405, { error: "method not allowed" }), true;
 }
 
 export function mockApi(): Plugin {

@@ -233,7 +233,8 @@ import Testing
         m.textModel = .noModel(reason: "")
         #expect(m.header.state == "Ready · no text model" && m.header.stateTone == .warn)
         let chip = m.header.rows.last!.first!
-        #expect(chip.text == "Clean up · Light · no text model" && chip.tone == .warn && chip.symbol == .warning)
+        #expect(chip.text == "Clean up · Per app · no text model" && chip.tone == .warn && chip.symbol == .warning,
+                "no dictate.conf yet: a new setup is Per app (P8.1 item 2)")
         m.textModel = .cloud
         #expect(m.header.stateTone == .warn)
         m.textModel = .ready(model: "x", source: "LM Studio")

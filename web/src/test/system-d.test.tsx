@@ -88,7 +88,7 @@ describe("#71 d · landing and tiles", () => {
       return tileNames();
     };
     expect(names("Dictionary")).toEqual(["Dictionary"]);
-    expect(names("Text & documents")).toEqual(["Text model", "Documents", "Prompts"]);
+    expect(names("Text & documents")).toEqual(["Text model", "Tone per app", "Documents", "Prompts"]);
     expect(names("Storage & access")).toEqual(["Retention", "Transcription defaults", "Access password", "API keys"]);
     expect(names("Connections")).toEqual(["Home Assistant", "LM Studio proxy"]);
   });

@@ -69,7 +69,7 @@ struct QAGS5ConfigTests {
 
     @Test func badValuesNeverFailTheLoadAndAreRewrittenOnSave() throws {
         let s = Scratch(); defer { s.cleanup() }
-        let p = s.write("PASSWORD=x\nCLEANUP=sometimes\nCLEANUP_STYLE=casual\nCLEANUP_TIMEOUT_SEC=soon\n# keep me\n")
+        let p = s.write("PASSWORD=x\nCLEANUP=sometimes\nCLEANUP_STYLE=chatty\nCLEANUP_TIMEOUT_SEC=soon\n# keep me\n")
         var c = try DictateConfig.load(path: p)
         try c.save(path: p)
         let text = try String(contentsOfFile: p, encoding: .utf8)

@@ -43,7 +43,7 @@ export function shortcutLabel(info: DictateInfo | null, hostMac: boolean): strin
   return (mac ? macChord(raw) : linuxChord(raw)) || null;
 }
 
-const STYLES: readonly DictationStyle[] = ["light", "standard", "formal"];
+const STYLES: readonly DictationStyle[] = ["light", "standard", "formal", "casual", "plain", "auto"];
 const NO_MODELS: never[] = [];
 
 /**
