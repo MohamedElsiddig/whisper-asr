@@ -26,6 +26,8 @@ import Foundation
     public let take: TakeCoordinator
     public let recorder: AudioRecorder
     public let paster: Paster
+    /// P8.1 item 3: reads the selection for the edit key.
+    public let selection: SelectionReader
     public let hotkeys: HotKeyCenter
     public let permissions: PermissionMonitor
     public let watcher: FileChangeWatcher
@@ -45,7 +47,9 @@ import Foundation
                 probe: any PermissionProbe = SystemPermissionProbe(), pasteboard: (any Pasteboard)? = nil,
                 poster: (any KeyPoster)? = nil, hotKeyBackend: (any HotKeyBackend)? = nil,
                 singleKeyBackend: (any SingleKeyBackend)? = nil, singleKeyTimer: HotKeyCenter.After? = nil,
-                interruptions: SystemInterruptions? = nil,
+                interruptions: SystemInterruptions? = nil, accessibility: (any AccessibilitySelection)? = nil,
+                modifierFlags: (@MainActor () -> UInt64)? = nil, selectionSleep: (@Sendable (Double) async -> Void)? = nil,
+                inputIdle: (@MainActor () -> Double)? = nil,
                 transport: any HTTPTransport = URLSessionTransport.shared, clock: any TakeClock = SystemClock(),
                 keyRepeatDelay: Double? = nil, pollInterval: Double = 1.0, restoreDelay: Double = Paster.defaultRestoreDelay,
                 tickInterval: Double = 0.1) {
@@ -57,6 +61,11 @@ import Foundation
         recorder = AudioRecorder(capture: capture, devices: devices, permissions: probe, tickInterval: tickInterval, log: log)
         paster = Paster(pasteboard: pasteboard, poster: poster, canPost: { PermissionSnapshot(probe).canPaste },
                         restoreDelay: restoreDelay, log: log)
+        selection = SelectionReader(ax: accessibility ?? SystemAccessibilitySelection(), pasteboard: pasteboard,
+                                    poster: poster,
+                                    flags: modifierFlags ?? { CGEventSource.flagsState(.combinedSessionState).rawValue },
+                                    sleep: selectionSleep ?? { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) },
+                                    inputIdle: inputIdle ?? SelectionReader.systemInputIdle, log: log)
         hotkeys = HotKeyCenter(backend: hotKeyBackend, singleKeyBackend: singleKeyBackend, after: singleKeyTimer, log: log)
         self.interruptions = interruptions ?? SystemInterruptions()
         self.interruptions.onInterrupt = { [weak hotkeys] why in hotkeys?.resetSingleKeys(why) }
@@ -74,6 +83,8 @@ import Foundation
         watcher = FileChangeWatcher(paths: [paths.shortcuts, paths.config], interval: pollInterval) { reload?($0) }
         reload = { [weak self] path in self?.reload(path) }
         recorder.take = take
+        take.selection = selection
+        selection.beforeCopy = { [weak paster] in paster?.flushPendingRestore() }
         paster.afterDecision = { [weak self] in self?.permissions.refresh() }
         recorder.onMicrophoneUndetermined = { [weak self] in self?.permissions.refresh() }
         // S2 review S5: a device that changes or vanishes mid-take ends the take with what it has (transcribed),

@@ -23,11 +23,22 @@ public enum PasteboardWrite: Equatable, Sendable {
     /// Replace the contents with `text`; `transient` marks it for clipboard managers to skip.
     func write(_ text: String, transient: Bool) -> PasteboardWrite
     func restore(_ items: [PasteboardItem]) -> Bool
+    /// The plain-text string on it now (P8.1 item 3: the ⌘C selection read).
+    var string: String? { get }
+    /// Review W4: the snapshot, or nil when some type gave no data (a lazy / promised type that can't be copied):
+    /// such a clipboard can't be put back faithfully, so it is left alone rather than restored half.
+    func completeSnapshot() -> [PasteboardItem]?
+}
+
+extension Pasteboard {
+    public func completeSnapshot() -> [PasteboardItem]? { snapshot() }
 }
 
 @MainActor public protocol KeyPoster: AnyObject {
     /// Post ⌘V to the focused app. False when the events could not be created.
     func postCommandV() -> Bool
+    /// P8.1 item 3: post ⌘C (the selection read's fallback). False when the events could not be created.
+    func postCommandC() -> Bool
 }
 
 /// NSPasteboard.general.
@@ -39,6 +50,8 @@ public enum PasteboardWrite: Equatable, Sendable {
     public init(_ pb: NSPasteboard = .general) { self.pb = pb }
 
     public var changeCount: Int { pb.changeCount }
+
+    public var string: String? { pb.string(forType: .string) }
 
     public func snapshot() -> [PasteboardItem] {
         (pb.pasteboardItems ?? []).map { item in
@@ -53,6 +66,19 @@ public enum PasteboardWrite: Equatable, Sendable {
         if transient { item.setData(Data(), forType: Self.transientType) }
         pb.clearContents()
         return pb.writeObjects([item]) ? .written : .refused(cleared: true)
+    }
+
+    public func completeSnapshot() -> [PasteboardItem]? {
+        var out: [PasteboardItem] = []
+        for item in pb.pasteboardItems ?? [] {
+            var entries: PasteboardItem = []
+            for t in item.types {
+                guard let d = item.data(forType: t) else { return nil }
+                entries.append((type: t.rawValue, data: d))
+            }
+            out.append(entries)
+        }
+        return out
     }
 
     public func restore(_ items: [PasteboardItem]) -> Bool {
@@ -71,9 +97,14 @@ public enum PasteboardWrite: Equatable, Sendable {
 @MainActor public final class CGEventKeyPoster: KeyPoster {
     public init() {}
 
-    public func postCommandV() -> Bool {
+    public func postCommandV() -> Bool { post("V") }
+
+    public func postCommandC() -> Bool { post("C") }
+
+    /// ⌘ + `key`, down and up, at the HID tap.
+    private func post(_ key: String) -> Bool {
         let src = CGEventSource(stateID: .combinedSessionState)
-        let v = CGKeyCode(KeyCodes.code(for: "V")!)
+        let v = CGKeyCode(KeyCodes.code(for: key)!)
         guard let down = CGEvent(keyboardEventSource: src, virtualKey: v, keyDown: true),
               let up = CGEvent(keyboardEventSource: src, virtualKey: v, keyDown: false) else { return false }
         down.flags = .maskCommand
@@ -124,7 +155,11 @@ public enum PasteboardWrite: Equatable, Sendable {
         // A paste while the last restore is pending: the owner's items are still the ones we kept, unless
         // someone changed the pasteboard after our write.
         let kept: [PasteboardItem]? = saved != nil && pasteboard.changeCount == ours ? saved : nil
-        let original: [PasteboardItem]? = restore ? (kept ?? pasteboard.snapshot()) : kept
+        var original: [PasteboardItem]? = kept
+        if restore && kept == nil {
+            original = pasteboard.completeSnapshot()
+            if original == nil { log("paste: the clipboard holds data that can't be copied — it won't be put back after the paste") }
+        }
         if case let .refused(cleared) = pasteboard.write(text, transient: restore) {
             log("paste: the clipboard refused the text\(cleared ? "" : " (nothing was changed)")")
             if cleared {
@@ -179,6 +214,15 @@ public enum PasteboardWrite: Equatable, Sendable {
         cancelRestore()                                   // a pending restore must not overwrite the cleaned text
         ours = pasteboard.changeCount
         log("copy: left on the clipboard (press ⌘V)")
+    }
+
+    /// Review W4: a restore still waiting (the last paste's 0.4 s) is done NOW — before somebody else (the edit's ⌘C
+    /// read) snapshots the pasteboard, so the snapshot holds the owner's items, never our transient carrier.
+    public func flushPendingRestore() {
+        guard let task = pendingRestore else { return }
+        task.cancel()
+        pendingRestore = nil
+        finishRestore(ours)
     }
 
     private func cancelRestore() {

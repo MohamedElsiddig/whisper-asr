@@ -1,5 +1,6 @@
 // Whisper Dictate (macOS) — ~/.local/state/whisper-asr/shortcuts.json
-// (`{mode, requested, chords: {dictate, translate}, hold_available, written_at}`); dictate_core.py
+// (`{mode, requested, chords: {dictate, translate, edit?}, hold_available, written_at}`; P8.1 item 3 adds the optional
+// `edit`, absent = ⌃⌥E); dictate_core.py
 // `read_shortcuts_state`. Absent, unreadable or half-written means toggle with the default chords.
 // Writers (owner, 29 Oct, option A): the installer AND, on the Mac, the app itself — Settings → Shortcuts and the
 // menu's Shortcut Mode `save` the same shape (0600, atomic; `hold_available` is always true on the Mac: Carbon
@@ -22,9 +23,8 @@ public struct ShortcutsState: Equatable, Sendable {
     /// The chord for `name`, falling back to the Mac default when missing, not valid on macOS, or refused as a
     /// hot key (`Chord.hotKeyRefusal`: ⌘V, ⇧D … from a hand edit or another writer).
     public func chord(_ name: TakeMode) -> Chord {
-        let fallback = name == .translate ? Chord.defaultTranslate : Chord.defaultDictate
         if let text = chords[name.rawValue], let c = try? Chord.parse(text), c.hotKeyRefusal == nil { return c }
-        return try! Chord.parse(fallback)
+        return try! Chord.parse(name.defaultChord)
     }
 
     /// A chord in the file that is valid but refused as a hot key (and replaced by the default), with why.
@@ -33,15 +33,23 @@ public struct ShortcutsState: Equatable, Sendable {
         return (text, why)
     }
 
-    /// The two chords to register. Translate falls back to its default when it would be the same hot key as
+    /// The chords to register. Translate falls back to its default when it would be the same hot key as
     /// dictate, and is nil when even the default clashes (dictate itself was set to ⌃⌥T): never two
-    /// registrations of one key.
-    public func resolved() -> (dictate: Chord, translate: Chord?) {
+    /// registrations of one key. P8.1 item 3: edit follows the same rule against both (its default ⌃⌥E, else nil).
+    public func resolved() -> (dictate: Chord, translate: Chord?, edit: Chord?) {
         let d = chord(.dictate)
-        let t = chord(.translate)
-        if !t.sameHotKey(as: d) { return (d, t) }
-        let fallback = try! Chord.parse(Chord.defaultTranslate)
-        return (d, fallback.sameHotKey(as: d) ? nil : fallback)
+        var t: Chord? = chord(.translate)
+        if t!.sameHotKey(as: d) {
+            let fallback = try! Chord.parse(Chord.defaultTranslate)
+            t = fallback.sameHotKey(as: d) ? nil : fallback
+        }
+        let taken = [d] + (t.map { [$0] } ?? [])
+        var e: Chord? = chord(.edit)
+        if taken.contains(where: { e!.sameHotKey(as: $0) }) {
+            let fallback = try! Chord.parse(Chord.defaultEdit)
+            e = taken.contains(where: { fallback.sameHotKey(as: $0) }) ? nil : fallback
+        }
+        return (d, t, e)
     }
 
     /// #59: the action's shortcut — a single key (`RightMeta`, `Fn`, `RightAlt`) or the chord `chord(_:)` reads.
@@ -50,14 +58,40 @@ public struct ShortcutsState: Equatable, Sendable {
         return .chord(chord(name))
     }
 
-    /// The two shortcuts to listen for (#59). Same rules as `resolved()` for chords; a translate single key that is
-    /// the Dictate key (a hand edit — Settings refuses it) falls back to ⌃⌥T (59e), and is nil when even that clashes.
-    public func resolvedShortcuts() -> (dictate: Shortcut, translate: Shortcut?) {
+    /// The shortcuts to listen for (#59). A translate shortcut that is the Dictate key (a hand edit — Settings
+    /// refuses it) falls back to ⌃⌥T (59e), and is nil when even that clashes. P8.1 item 3: the edit shortcut that
+    /// clashes with either falls back to ⌃⌥E, and is nil when even that clashes.
+    public func resolvedShortcuts() -> (dictate: Shortcut, translate: Shortcut?, edit: Shortcut?) {
         let d = shortcut(.dictate)
-        let t = shortcut(.translate)
-        if !t.clashes(with: d) { return (d, t) }
-        let fallback = Shortcut.chord(try! Chord.parse(Chord.defaultTranslate))
-        return (d, fallback.clashes(with: d) ? nil : fallback)
+        var t: Shortcut? = shortcut(.translate)
+        if t!.clashes(with: d) {
+            let fallback = Shortcut.chord(try! Chord.parse(Chord.defaultTranslate))
+            t = fallback.clashes(with: d) ? nil : fallback
+        }
+        let taken = [d] + (t.map { [$0] } ?? [])
+        var e: Shortcut? = shortcut(.edit)
+        if taken.contains(where: { e!.clashes(with: $0) }) {
+            let fallback = Shortcut.chord(try! Chord.parse(Chord.defaultEdit))
+            e = taken.contains(where: { fallback.clashes(with: $0) }) ? nil : fallback
+        }
+        return (d, t, e)
+    }
+
+    /// One action's resolved shortcut (nil = not registered: it clashes with another action).
+    public func resolvedShortcut(_ name: TakeMode) -> Shortcut? {
+        let r = resolvedShortcuts()
+        switch name {
+        case .dictate: return r.dictate
+        case .translate: return r.translate
+        case .edit: return r.edit
+        }
+    }
+
+    /// The other actions' resolved shortcuts (the clash checks of Settings' recorder and the ▾ menu).
+    public func others(_ name: TakeMode) -> [TakeMode: Shortcut] {
+        var out: [TakeMode: Shortcut] = [:]
+        for m in TakeMode.allCases where m != name { if let s = resolvedShortcut(m) { out[m] = s } }
+        return out
     }
 
     /// 59e: the translate entry is the Dictate single key (refused; ⌃⌥T is used): the row's red line.
@@ -66,11 +100,19 @@ public struct ShortcutsState: Equatable, Sendable {
         return SingleKey.conflictMessage(t, takenBy: .dictate)
     }
 
-    /// True while either action is a single key. Diagnostics and tests only (HotKeyCenter decides the tap from
+    /// P8.1 item 3: the edit entry is the Dictate or Translate single key (refused; ⌃⌥E is used): the row's red line.
+    public var editSingleConflict: String? {
+        guard case let .single(e) = shortcut(.edit) else { return nil }
+        if case let .single(d) = shortcut(.dictate), d == e { return SingleKey.conflictMessage(e, takenBy: .dictate) }
+        if case let .single(t) = shortcut(.translate), t == e { return SingleKey.conflictMessage(e, takenBy: .translate) }
+        return nil
+    }
+
+    /// True while any action is a single key. Diagnostics and tests only (HotKeyCenter decides the tap from
     /// `resolvedShortcuts()` itself).
     public var usesSingleKey: Bool {
         let r = resolvedShortcuts()
-        return r.dictate.single != nil || r.translate?.single != nil
+        return r.dictate.single != nil || r.translate?.single != nil || r.edit?.single != nil
     }
 
     /// The same state with one chord changed (storage spelling, e.g. "Ctrl+Alt+D").
@@ -88,7 +130,7 @@ public struct ShortcutsState: Equatable, Sendable {
         return s
     }
 
-    /// The file's JSON: `{chords: {dictate, translate}, hold_available, mode, requested, written_at}`. Both chords
+    /// The file's JSON: `{chords: {dictate, translate, edit}, hold_available, mode, requested, written_at}`. Both chords
     /// are always written, each as `shortcut(_:)` reads it (a single key as `RightMeta` / `Fn` / `RightAlt`, #59): a missing, invalid or refused chord is written as that
     /// action's default. A translate chord that is the same key as dictate is written as stored (not `resolved()`):
     /// registration resolves the clash, and the owner's own choice is not rewritten behind their back. The app's
@@ -97,7 +139,8 @@ public struct ShortcutsState: Equatable, Sendable {
         var obj: [String: Any] = extra.mapValues(\.any)
         let ours: [String: Any] = [
             "mode": mode.rawValue, "requested": requested.rawValue,
-            "chords": ["dictate": shortcut(.dictate).storage, "translate": shortcut(.translate).storage],
+            "chords": ["dictate": shortcut(.dictate).storage, "translate": shortcut(.translate).storage,
+                       "edit": shortcut(.edit).storage],
             "hold_available": true, "written_at": now.rounded(),
         ]
         for (k, v) in ours { obj[k] = v }

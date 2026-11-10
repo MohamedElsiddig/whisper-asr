@@ -39,10 +39,12 @@ export const DICTATION_STATUSES: readonly { value: DictationFilters["status"]; l
   { value: "failed", label: "Failed" },
   { value: "running", label: "Running" },
 ];
+/** #74-1 (owner, 10 Nov): "All modes" — "Dictate and translate" was wrong once edits exist. */
 export const DICTATION_MODES: readonly { value: DictationFilters["mode"]; label: string }[] = [
-  { value: "", label: "Dictate and translate" },
+  { value: "", label: "All modes" },
   { value: "dictate", label: "Dictate" },
   { value: "translate", label: "Translate" },
+  { value: "edit", label: "Edit" },
 ];
 
 const oneOf = <T extends string>(v: string | null, list: readonly { value: T }[]): T | undefined =>
@@ -146,7 +148,33 @@ export function appOf(d: Pick<Dictation, "app" | "client">): string {
 
 export const targetName = (code: string | null | undefined) => (code ? langLabel(code) : "English");
 
-export const modeOf = (d: Pick<Dictation, "mode" | "target">) => (d.mode === "translate" ? `Translate → ${targetName(d.target ?? "en")}` : "Dictate");
+type EditStep = NonNullable<Dictation["steps"]["edit"]>;
+
+const OP_WORD: Record<string, string> = {
+  formal: "Formal",
+  casual: "Casual",
+  shorter: "Shorter",
+  longer: "Longer",
+  grammar: "Fix grammar",
+  bullets: "Bullet points",
+  cleanup: "Clean up",
+  free: "Your words",
+};
+/** #74 §3.2: the operation the server picked, in words (`Formal`, `Translate → Arabic`, `Your words`); "" = none yet. */
+export function opWord(e: Pick<EditStep, "op" | "target"> | null | undefined): string {
+  const op = e?.op;
+  if (!op) return "";
+  if (op === "translate") return `Translate → ${targetName(e?.target ?? "en")}`;
+  return OP_WORD[op] ?? op.replace(/[_-]/g, " ");
+}
+
+export const modeOf = (d: Pick<Dictation, "mode" | "target"> & { steps?: Dictation["steps"] }) => {
+  if (d.mode === "edit") {
+    const op = opWord(d.steps?.edit);
+    return op ? `Edit · ${op}` : "Edit";
+  }
+  return d.mode === "translate" ? `Translate → ${targetName(d.target ?? "en")}` : "Dictate";
+};
 
 /** `6.2 s` (one decimal; whole seconds keep `.0` off). */
 export function secOf(s: number | null | undefined): string {
@@ -176,6 +204,62 @@ const GUARD: Record<string, string> = {
   "guard:same": "it came back unchanged",
 };
 export const guardWords = (reason: string | null | undefined) => (reason ? GUARD[reason] ?? reason.replace(/^guard:/, "") : "it changed the meaning");
+
+/** #74 §3.2: an edit's guard (`reason`) in words; `guard:length` depends on what was asked. */
+const EDIT_GUARD: Record<string, string> = {
+  "guard:language": "the rewrite changed the language",
+  "guard:code": "the rewrite changed code",
+  "guard:list": "the rewrite wasn't a list",
+  "guard:echo": "the model echoed the instruction",
+  "guard:empty": "the model answered nothing",
+  unchanged: "the model changed nothing",
+  "tone:off": "clean-up is Off for this app",
+  "tone:plain-unchanged": "there was nothing to clean up",
+};
+
+/**
+ * #74 §3.2: why an edit did not change the text (a few words, they follow `Not changed`): not an edit, no text
+ * model, took too long, a guard — else the step's error code in words.
+ */
+export function editWhy(e: EditStep | null | undefined): string {
+  if (!e) return "not edited";
+  if (e.code === "not_an_edit") return "not an edit";
+  if (e.code === "no_text_model") return "no text model";
+  if (e.status === "timeout" || e.status === "client-timeout" || e.code === "timeout") return `took too long${e.sec ? ` (${Math.round(e.sec)} s)` : ""}`;
+  if (e.reason === "guard:length") return e.op === "shorter" ? "the rewrite wasn't shorter" : e.op === "longer" ? "the rewrite wasn't longer" : "the rewrite changed the length too much";
+  if (e.reason) return EDIT_GUARD[e.reason] ?? e.reason.replace(/^guard:/, "");
+  if (e.code || e.error) return codeWords(e.code, e.error);
+  return "not edited";
+}
+
+/** An edit step that changed the text (ok), and one that is running (the console's Re-run edit). */
+const editOk = (e: EditStep | undefined) => e?.status === "ok";
+const editRunning = (e: EditStep | undefined) => e?.status === "running";
+
+/**
+ * The edit's result was made after the take's paste: the console re-ran it, so the new text was never pasted
+ * (nothing is, on a re-run) — the status must not say Replaced over text that isn't in the document.
+ */
+function rerunAfterPaste(d: Dictation): boolean {
+  const e = d.steps?.edit;
+  const p = d.steps?.paste;
+  return !!(e?.at && p?.at && e.at > p.at && !e.kept_original);
+}
+
+/** #74 §3.2: why an edit was copied and not pasted (`Terminal is copy-only`, `the selection changed`, …). */
+function editCopiedWhy(d: Dictation): string {
+  const p = d.steps?.paste;
+  switch (p?.reason) {
+    case "terminal": return `${d.app?.name?.trim() || "Terminal"} is copy-only`;
+    case "moved": return "the selection changed";
+    case "readonly": return "the text was read-only";
+    case "access": return "Accessibility is off";
+  }
+  return p?.error?.trim() || (d.client === "mac" ? "Accessibility is off" : "copied to the clipboard");
+}
+
+const pasteKey = (d: Dictation, mac?: boolean) => (mac === false || d.client === "linux" ? "Ctrl+V" : "⌘V");
+const undoKey = (d: Dictation) => (d.client === "linux" ? "Ctrl+Z" : "⌘Z");
 
 /** Step / API error codes in words (≤ a few words: they sit after a status word). */
 const CODE: Record<string, string> = {
@@ -218,6 +302,7 @@ export function statusOf(d: Dictation, opts: { mac?: boolean } = {}): DictationS
   if (t?.status === "running" || (d.status === "running" && !d.text?.copy)) {
     return { tone: "busy", word: "Transcribing", why: d.worker_label ? `on ${d.worker_label}` : "" };
   }
+  if (d.mode === "edit") return editStatusOf(d, opts);
   // A failed client Retry keeps the old text (contract): only a take with no text at all is Failed.
   if (d.status === "failed" || !copyTextOf(d)) {
     const why = t?.status === "failed" ? codeWords(t.code, t.error) : "no speech was heard";
@@ -254,6 +339,26 @@ export function statusOf(d: Dictation, opts: { mac?: boolean } = {}): DictationS
   return { tone: "ok", word: "Pasted", why: "" };
 }
 
+/** #74 §3.2 Status: Replaced / Copied / Not changed / Failed / Editing, with the reason. */
+function editStatusOf(d: Dictation, opts: { mac?: boolean }): DictationStatusView {
+  const s = d.steps ?? ({} as Dictation["steps"]);
+  const e = s.edit;
+  const p = s.paste;
+  if (editRunning(e)) return { tone: "busy", word: "Editing", why: `re-running on ${e?.model || "the text model"}` };
+  const t = s.transcribe;
+  if (t?.status === "failed" || d.status === "failed" || !(d.text?.instruction ?? d.text?.spoken)) {
+    const why = t?.status === "failed" && t.code && t.code !== "failed" ? codeWords(t.code, t.error) : "no instruction heard";
+    return { tone: "bad", word: "Failed", why: `${why} · text unchanged` };
+  }
+  if (!editOk(e)) return { tone: "warn", word: "Not changed", why: `${editWhy(e)} · text unchanged` };
+  if (rerunAfterPaste(d) || (!p && !e?.kept_original)) return { tone: "ok", word: "Edited", why: rerunAfterPaste(d) ? "re-run here · not pasted, ready to copy" : "" };
+  if (e?.kept_original || p?.status === "copied") return { tone: "ok", word: "Copied", why: `${editCopiedWhy(d)} · paste with ${pasteKey(d, opts.mac)}` };
+  if (p?.status === "failed" || p?.status === "denied") {
+    return { tone: "warn", word: "Not pasted", why: `${p.error?.trim() || (p.status === "denied" ? "paste was denied" : "paste failed")} · result kept` };
+  }
+  return { tone: "ok", word: "Replaced", why: "" };
+}
+
 // ---------------------------------------------------------------- steps (icon + word + detail)
 /** `off`: a neutral dash — the owner's own choice (#73: a tone rule set to Off), never a warning. */
 export type StepTone = "ok" | "warn" | "bad" | "busy" | "off";
@@ -269,6 +374,7 @@ export interface StepView {
  * seconds); the row's strip is the short form.
  */
 export function stepsOf(d: Dictation, long = false): StepView[] {
+  if (d.mode === "edit") return editStepsOf(d, long);
   const s = d.steps ?? ({} as Dictation["steps"]);
   const out: StepView[] = [];
   const t = s.transcribe;
@@ -327,19 +433,83 @@ export function stepsOf(d: Dictation, long = false): StepView[] {
   return out;
 }
 
+/**
+ * #74 §3.2 Steps: `✓ Heard Turbo · ✓ Edited Formal · ✓ Replaced in Mail` (strip), and the long form —
+ * `Heard “make it formal” — Turbo · 0.6 s`, `Edited Formal — <model> · 2.1 s`, `Replaced in Mail with ⌘V — ⌘Z in
+ * Mail brings the original back`.
+ */
+function editStepsOf(d: Dictation, long: boolean): StepView[] {
+  const s = d.steps ?? ({} as Dictation["steps"]);
+  const out: StepView[] = [];
+  const t = s.transcribe;
+  if (t) {
+    const model = modelName(t.model ?? d.model);
+    const heard = d.text?.spoken;
+    if (t.status === "ok") {
+      const detail = long ? [heard ? `“${heard}”` : "", [model, secOf(t.sec)].filter(Boolean).join(" · ")].filter(Boolean).join(" — ") : model;
+      out.push({ key: "transcribe", tone: "ok", word: "Heard", detail });
+    } else if (t.status === "running") out.push({ key: "transcribe", tone: "busy", word: "Transcribing", detail: model });
+    else out.push({ key: "transcribe", tone: "bad", word: "Not heard", detail: codeWords(t.code, t.error) });
+  }
+  const e = s.edit;
+  const op = opWord(e);
+  if (e) {
+    const tail = [e.model ?? "", secOf(e.sec)].filter(Boolean).join(" · ");
+    if (e.status === "ok") {
+      const how = [tail, e.via === "copy" ? "selection read with ⌘C" : ""].filter(Boolean).join(" · ");
+      out.push({ key: "edit", tone: "ok", word: "Edited", detail: long ? [op, how].filter(Boolean).join(" — ") : op });
+    } else if (e.status === "running") {
+      out.push({ key: "edit", tone: "busy", word: "Editing", detail: long ? [op, e.model ?? ""].filter(Boolean).join(" — ") : op });
+    } else {
+      const why = editWhy(e);
+      const bad = e.status === "failed" || e.code === "no_text_model";
+      out.push({ key: "edit", tone: bad ? "bad" : "warn", word: "Not edited", detail: long ? [why, [op, tail].filter(Boolean).join(" · ")].filter(Boolean).join(" — ") : why });
+    }
+  }
+  const p = s.paste;
+  const app = d.app?.name?.trim();
+  if (e?.kept_original || p?.status === "copied") {
+    const why = editCopiedWhy(d);
+    out.push({ key: "paste", tone: "ok", word: "Copied", detail: long ? `${why} — the selection was left as it was` : why });
+  } else if (p?.status === "pasted") {
+    const via = p.via ? VIA[p.via] ?? p.via : "";
+    const where = app ? `in ${app}` : "over the selection";
+    const detail = long ? `${where}${via ? ` with ${via}` : ""} — ${undoKey(d)}${app ? ` in ${app}` : ""} brings the original back` : where;
+    out.push({ key: "paste", tone: "ok", word: "Replaced", detail });
+  } else if (p) {
+    out.push({ key: "paste", tone: "warn", word: "Not pasted", detail: p.error?.trim() || (p.status === "denied" ? "paste was denied" : "paste failed") });
+  }
+  const rt = s.retranscribe;
+  if (rt) {
+    if (rt.status === "running") out.push({ key: "retranscribe", tone: "busy", word: "Re-transcribing", detail: modelName(rt.model) });
+    else if (rt.status === "failed") out.push({ key: "retranscribe", tone: "warn", word: "Re-transcribe failed", detail: codeWords(rt.code, rt.error) });
+    else if (long) out.push({ key: "retranscribe", tone: "ok", word: "Re-transcribed", detail: `${modelName(rt.model)} · the instruction only` });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- the details' texts
 export interface TextRow {
-  key: "spoken" | "translated" | "cleaned";
+  key: "spoken" | "translated" | "cleaned" | "instruction" | "original" | "result";
   label: string;
   text: string | null;
   /** This is the text that reached the cursor (the green `pasted` tag). */
   pasted: boolean;
   /** Why there is no text (shown in its place, muted). */
   note: string;
+  /** #74: the Result's tag — `replaced` (green, it is in the document) or `copied` (neutral). */
+  tag?: "replaced" | "copied";
+  /** #74: the operation tag after the Instruction (`Formal`). */
+  op?: string;
+  /** #74: the row has no Copy (the Instruction). */
+  noCopy?: boolean;
+  /** #74: the Copy button's accessible name (`Copy the original`). */
+  copyLabel?: string;
 }
 
 /** Spec §2 Details: Spoken (· language) · Translated · <target> · Cleaned up, each with why a missing one is missing. */
 export function textRowsOf(d: Dictation): TextRow[] {
+  if (d.mode === "edit") return editTextRowsOf(d);
   const s = d.steps ?? ({} as Dictation["steps"]);
   const t = d.text;
   const rows: TextRow[] = [];
@@ -376,6 +546,37 @@ export function textRowsOf(d: Dictation): TextRow[] {
   return rows;
 }
 
+/** #74 §3.2 opened: Instruction (+ op tag) · Original + Copy · Result + `replaced`/`copied` + Copy (or why not). */
+function editTextRowsOf(d: Dictation): TextRow[] {
+  const s = d.steps ?? ({} as Dictation["steps"]);
+  const t = d.text;
+  const e = s.edit;
+  const instr = t?.instruction ?? t?.spoken ?? null;
+  const failed = s.transcribe?.status === "failed";
+  const rows: TextRow[] = [
+    {
+      key: "instruction",
+      label: "Instruction",
+      text: instr ? `“${instr}”` : null,
+      pasted: false,
+      note: failed ? `nothing heard — ${codeWords(s.transcribe?.code, s.transcribe?.error)}` : "no instruction heard",
+      op: opWord(e) || undefined,
+      noCopy: true,
+    },
+    { key: "original", label: "Original", text: t?.original ?? null, pasted: false, note: "the selected text wasn't kept", copyLabel: "Copy the original" },
+  ];
+  const result = editOk(e) ? t?.edited ?? null : null;
+  const after = rerunAfterPaste(d);
+  const tag: TextRow["tag"] = !result || after ? undefined : e?.kept_original || s.paste?.status === "copied" ? "copied" : s.paste?.status === "pasted" ? "replaced" : undefined;
+  const note =
+    editRunning(e) ? "editing…"
+    : editOk(e) ? "the result wasn't kept"
+    : failed || !instr ? "not changed — no instruction heard"
+    : `not changed — ${editWhy(e)}`;
+  rows.push({ key: "result", label: "Result", text: result, pasted: false, note, tag, copyLabel: "Copy the result" });
+  return rows;
+}
+
 function toneNote(c: NonNullable<Dictation["steps"]["cleanup"]>, d: Dictation): string {
   const tw = toneWords(c, d);
   return tw ? `${tw.short} (${tw.why})` : "Off for this app";
@@ -386,6 +587,7 @@ function toneNote(c: NonNullable<Dictation["steps"]["cleanup"]>, d: Dictation): 
  * else the translation's; "" on an older take or a step that didn't run.
  */
 export function toneMetaOf(d: Dictation): string {
+  if (d.mode === "edit") return "";
   const c = d.steps?.cleanup;
   if (c && (c.status === "ok" || c.status === "skipped")) {
     const tw = toneWords(c, d);
@@ -399,15 +601,30 @@ export function toneMetaOf(d: Dictation): string {
 /** The `Take` line: `Slack · Whisper Dictate 0.1.0 on Mac · 4.8 s audio` (+ audio deleted, + tries). */
 export function takeLine(d: Dictation, audioNote: string): string {
   const parts = [appOf(d), `Whisper Dictate${d.client_version ? ` ${d.client_version}` : ""} on ${clientName(d.client)}`];
-  if (d.audio_sec != null) parts.push(`${secOf(d.audio_sec)} audio`);
+  if (d.audio_sec != null) parts.push(`${secOf(d.audio_sec)} ${d.mode === "edit" ? "instruction audio" : "audio"}`);
   if (!d.audio_available) parts.push(audioNote);
   if (d.attempts > 1) parts.push(`${d.attempts} tries`);
   if (d.text?.truncated) parts.push("text cut at 20 000 characters");
   return parts.join(" · ");
 }
 
-/** The text a row's Copy copies (cleaned ?? translated ?? spoken), computed when an older answer has no `copy`. */
-export const copyTextOf = (d: Dictation): string | null => d.text?.copy ?? d.text?.cleaned ?? d.text?.translated ?? d.text?.spoken ?? null;
+/**
+ * The text a row's Copy copies (cleaned ?? translated ?? spoken), computed when an older answer has no `copy`.
+ * #74: an edit copies what the document says now — the result, else the original (never the instruction).
+ */
+export const copyTextOf = (d: Dictation): string | null =>
+  d.mode === "edit"
+    ? d.text?.copy ?? d.text?.edited ?? d.text?.original ?? null
+    : d.text?.copy ?? d.text?.cleaned ?? d.text?.translated ?? d.text?.spoken ?? null;
+
+/** #74: the edit's instruction for the meta chip and the Re-run edit box (the replacement one after a re-run). */
+export const instructionOf = (d: Dictation): string | null => (d.mode === "edit" ? d.text?.instruction ?? d.text?.spoken ?? null : null);
+
+/** #74: the same take drawn as "Editing" while the console's Re-run edit is out (the old result stays on screen). */
+export function withEditing(d: Dictation, model?: string | null): Dictation {
+  const e = d.steps?.edit;
+  return { ...d, steps: { ...d.steps, edit: { ...(e ?? { at: d.updated_at }), status: "running", model: model ?? e?.model ?? null } } };
+}
 
 /** A take is still being worked on: no re-run, re-clean or delete (the backend answers 409 running). */
 export const isBusy = (d: Dictation) => d.status === "running" || d.steps?.retranscribe?.status === "running" || d.steps?.transcribe?.status === "running";
@@ -478,6 +695,14 @@ export function dictationErrorText(code: string | null | undefined, fallback: st
     case "unknown_worker": return "That worker is unknown or switched off.";
     case "history_clearing": return "History is being cleared — try again in a moment.";
     case "not_found": return "This dictation was deleted.";
+    // #74 Re-run edit
+    case "not_an_edit": return "That isn't an edit — try “make it shorter”.";
+    case "instruction_required": return "Say or type how to change the text first.";
+    case "instruction_too_long": return "That instruction is too long (500 characters at most).";
+    case "original_gone": return "The original text wasn't kept, so the edit can't run again.";
+    case "mode_unsupported": return "That doesn't work on this kind of dictation.";
+    case "bad_target": return "That language isn't one the text model knows — try another.";
+    case "text_too_long": return "The original is too long to edit (20 000 characters at most).";
     default: return fallback;
   }
 }
@@ -486,3 +711,13 @@ export const errorCode = (e: unknown): string | null => {
   const b = (e as { body?: unknown } | null)?.body as { code?: unknown } | null | undefined;
   return b && typeof b.code === "string" ? b.code : null;
 };
+
+/** #74: a Re-run edit refusal in words (the clean-up words don't fit: "The clean-up timed out" would be wrong). */
+export function editErrorText(code: string | null | undefined, fallback: string): string {
+  switch (code) {
+    case "timeout": return "The edit took too long — nothing was changed.";
+    case "model_failed": return "The text model failed — nothing was changed.";
+    case "no_text_model": return "No local text model is set up — set one up in System → Wording → Text model.";
+    default: return dictationErrorText(code, fallback);
+  }
+}

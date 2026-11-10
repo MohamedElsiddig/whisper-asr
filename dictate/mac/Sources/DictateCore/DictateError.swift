@@ -40,6 +40,26 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
     /// 422 `dictionary_echo`). Nothing is pasted.
     case dictionaryEcho
 
+    // P8.1 item 3, edit by voice. The selection is never part of an error.
+    /// Nothing selected (AX empty and ⌘C copied nothing): no recording.
+    case noSelection
+    /// The focused field is a password field: nothing was read.
+    case secureField
+    /// Secure event input is on (another app protects typing): nothing was read.
+    case secureInput
+    /// The selection is longer than `EditRules.maxTextChars`: no recording.
+    case selectionTooLong
+    /// ⌘C fallback: the shortcut's keys were still held after 1.5 s (a ⌘C would arrive as ⌃⌥⌘C).
+    case keysHeld
+    /// Edit needs Accessibility (it reads the selection and pastes).
+    case editNeedsAccessibility
+    /// `422 not_an_edit`: the instruction is a question or a command, not a way to rewrite the text.
+    case notAnEdit
+    /// The edit took longer than EDIT_TIMEOUT_SEC (the server's 504, or the client gave up 2 s later).
+    case editTimeout(seconds: Int)
+    /// `/v1/text/edit` failed: `code` = the server's code (`no_text_model`, `model_failed`, …, or "" for none).
+    case editFailed(code: String, detail: String)
+
     /// The Linux state name for this failure.
     public var outcome: String {
         switch self {
@@ -55,6 +75,15 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
         case .translateFailed: return "translate-failed"
         case .pasteFailed: return "typing-failed"
         case .dictionaryEcho: return "dictionary-echo"
+        case .noSelection: return "edit-no-selection"
+        case .secureField: return "edit-secure-field"
+        case .secureInput: return "edit-secure-input"
+        case .selectionTooLong: return "edit-too-long"
+        case .keysHeld: return "edit-keys-held"
+        case .editNeedsAccessibility: return "edit-needs-accessibility"
+        case .notAnEdit: return "edit-not-an-edit"
+        case .editTimeout: return "edit-timeout"
+        case .editFailed: return "edit-failed"
         }
     }
 
@@ -65,7 +94,8 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
              .http, .noText, .pasteFailed:
             return true
         case .tooLarge, .noSpeech, .tooShort, .noAudio, .recorderFailed, .microphoneDenied, .translateFailed,
-             .dictionaryEcho:
+             .dictionaryEcho, .noSelection, .secureField, .secureInput, .selectionTooLong, .keysHeld, .editNeedsAccessibility,
+             .notAnEdit, .editTimeout, .editFailed:
             return false
         }
     }
@@ -107,6 +137,25 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
             return "could not paste or copy the text" + (detail.isEmpty ? "" : " (\(detail))")
         case .dictionaryEcho:
             return "Heard only your dictionary words — nothing pasted"
+        case .noSelection:
+            return "select some text first, then press the edit key and say the change"
+        case .secureField:
+            return "can't edit a password field — nothing was read"
+        case .secureInput:
+            return "secure input is on (an app is protecting what you type) — nothing was read"
+        case .selectionTooLong:
+            return "the selection is too long to edit (max \(EditRules.maxTextChars) characters)"
+        case .keysHeld:
+            return "release the keys, then try again (the selection is copied with ⌘C once they are up)"
+        case .editNeedsAccessibility:
+            return "edit by voice needs Accessibility — it reads the selection and pastes (System Settings → Privacy & Security → Accessibility)"
+        case .notAnEdit:
+            return "That isn't an edit — try 'make it shorter'"
+        case let .editTimeout(seconds):
+            return "the edit took longer than \(seconds) s — the text is unchanged"
+        case let .editFailed(code, detail):
+            if code == "no_text_model" { return "no text model — set one in Whisper ASR → System → Wording (the text is unchanged)" }
+            return "couldn't edit" + (detail.isEmpty ? "" : ": \(detail)") + " — the text is unchanged"
         }
     }
 

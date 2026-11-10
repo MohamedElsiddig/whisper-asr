@@ -10,6 +10,8 @@ import Observation
 @MainActor public struct DictateActions {
     public var startDictation: () -> Void = {}
     public var startTranslation: () -> Void = {}
+    /// P8.1 item 3: Edit Selection by Voice (the menu).
+    public var startEdit: () -> Void = {}
     public var cancel: () -> Void = {}
     public var testConnection: () -> Void = {}
     public var openSettings: (SettingsPage) -> Void = { _ in }
@@ -129,15 +131,17 @@ import Observation
     /// #59: the shortcuts as listened for (a chord or a single key).
     public var dictateShortcut: Shortcut { shortcuts.resolvedShortcuts().dictate }
     public var translateShortcut: Shortcut? { shortcuts.resolvedShortcuts().translate }
-    /// The single key that needs Input Monitoring (Dictate's, else Translate's).
-    public var singleKey: SingleKey? { dictateShortcut.single ?? translateShortcut?.single }
+    /// P8.1 item 3: the Edit selection shortcut (nil = not registered: it clashes).
+    public var editShortcut: Shortcut? { shortcuts.resolvedShortcuts().edit }
+    /// The single key that needs Input Monitoring (Dictate's, else Translate's, else Edit's).
+    public var singleKey: SingleKey? { dictateShortcut.single ?? translateShortcut?.single ?? editShortcut?.single }
     /// 59d: a single key is set and Input Monitoring is off.
     public var inputMonitoringMissing: Bool { singleKey != nil && !permissions.inputMonitoring }
 
     func problem(_ name: String) -> String? {
         guard let s = chordStatuses.first(where: { $0.name == name }) else { return nil }
         if s.single { return nil }                          // #59d: shown as Input Monitoring, not as a refusal
-        if name == "translate", s.chord.isEmpty { return s.message.isEmpty ? nil : "not registered" }
+        if name != "dictate", s.chord.isEmpty { return s.message.isEmpty ? nil : "not registered" }
         return ShortcutCapture.registrationMessage(registered: s.registered, status: s.status, display: s.display)
             .map { _ in s.status == HotKeyCenter.existsErr ? "used by another app" : "not registered" }
     }
@@ -145,10 +149,14 @@ import Observation
     /// The registration problem of a shortcut, worded for Settings → Shortcuts (nil = it works).
     public func shortcutProblem(_ name: TakeMode) -> String? {
         if name == .translate, let c = shortcuts.translateSingleConflict { return c }      // 59e
+        if name == .edit, let c = shortcuts.editSingleConflict { return c }
         guard let s = chordStatuses.first(where: { $0.name == name.rawValue }) else { return nil }
         if s.single { return nil }
         if name == .translate, s.chord.isEmpty, !s.message.isEmpty {
             return "Not registered: it is the same key as Dictate."
+        }
+        if name == .edit, s.chord.isEmpty, !s.message.isEmpty {
+            return "Not registered: it is the same key as another shortcut."
         }
         return ShortcutCapture.registrationMessage(registered: s.registered, status: s.status, display: s.display)
     }
@@ -168,6 +176,9 @@ import Observation
         i.fnUsage = fnUsage
         i.dictateProblem = problem("dictate")
         i.translateProblem = problem("translate")
+        i.edit = editShortcut?.display ?? "—"
+        i.editSingle = editShortcut?.single
+        i.editProblem = problem("edit")
         i.mode = shortcuts.mode
         i.target = config.translateTarget
         i.configError = configError

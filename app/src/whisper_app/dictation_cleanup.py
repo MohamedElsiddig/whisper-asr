@@ -36,7 +36,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt
 
 from .dictation_tones import EXPLICIT, load as load_tones, resolve
-from .dictations import app_from_headers
+from .dictations import app_from_headers, category_header
 from .text_models import TextModelError
 from .translate import MAX_TEXT_CHARS, NAMES, _engine, _model, _reason, _terms, clean_reply, terms_line
 from .vocabulary import PREFIX as VOCAB_PREFIX
@@ -413,9 +413,12 @@ def pick_tone(svc, style: str, headers, entry) -> tuple[str, dict]:
     if style != AUTO:
         return style, dict(EXPLICIT)
     app_id, site = app_from_headers(headers or {})
+    category = category_header(headers or {})
     if not (app_id or site) and entry is not None:
         app_id, site = entry["app_id"], entry["app_site"]
-    return resolve(load_tones(svc.db), app_id, site)
+    if category is None and entry is not None:
+        category = entry["app_category"]
+    return resolve(load_tones(svc.db), app_id, site, category)
 
 
 def _answer(text, cleaned, style, language, model, engine, t0, gpu, tone, reason=None) -> dict:

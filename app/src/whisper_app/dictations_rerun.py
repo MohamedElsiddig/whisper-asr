@@ -16,6 +16,7 @@ import os
 from types import SimpleNamespace
 
 from .audio_translate import TranslateFailed, translate_audio
+from .dictation_edit import EditRequest, edit
 from .dictation_cleanup import AUTO, CLOUD_REFUSED, NO_MODEL_MESSAGE, STYLES, CleanupRequest, cleanup
 from .dictations import DictationError, cap_text, scrub
 from .ids import now_iso
@@ -77,6 +78,8 @@ async def reclean(svc, entry_id: str, style: str | None, timeout_sec) -> dict:
         raise DictationError(404, "not_found", "dictation not found")
     if d.is_running(r):
         raise DictationError(409, "running", "this dictation is still being transcribed")
+    if r["mode"] == "edit":
+        raise DictationError(409, "mode_unsupported", "an edit entry has nothing to clean up")
     view = d.view_one(entry_id)
     text = (view["text"]["translated"] or view["text"]["spoken"]) if view else None
     if not text:
@@ -89,6 +92,32 @@ async def reclean(svc, entry_id: str, style: str | None, timeout_sec) -> dict:
     if err is not None:
         raise DictationError(err["status"], err["code"], err["message"] or "clean-up failed")
     d.note_cleanup(entry_id, ok, None)
+    return d.view_one(entry_id)
+
+
+# ---------------------------------------------------------------- re-run edit
+async def reedit(svc, entry_id: str, instruction: str | None) -> dict:
+    """Run the edit again on the stored original, with the stored instruction or a new one. The result replaces
+    `edited_text` and `steps.edit`; nothing is pasted anywhere."""
+    d = svc.dictations
+    r = d.row(entry_id)
+    if r is None:
+        raise DictationError(404, "not_found", "dictation not found")
+    if r["mode"] != "edit":
+        raise DictationError(409, "mode_unsupported", "only an edit entry can be re-run")
+    if d.is_running(r):
+        raise DictationError(409, "running", "this dictation is still being transcribed")
+    if not r["selection_text"]:
+        raise DictationError(409, "original_gone", "the original text was not stored")
+    view = d.view_one(entry_id)
+    used = " ".join((instruction or "").split()) or (view["text"]["spoken"] if view else None)
+    if not used:
+        raise DictationError(422, "instruction_required", "this edit has no instruction to run")
+    result = await edit(_shim(svc), EditRequest(text=r["selection_text"], instruction=used), entry=r)
+    ok, err = _body(result)
+    if err is not None:
+        raise DictationError(err["status"], err["code"], err["message"] or "edit failed")
+    d.note_edit(entry_id, None, ok, None, instruction=used, replace=True)
     return d.view_one(entry_id)
 
 
@@ -114,6 +143,8 @@ async def retranscribe(svc, entry_id: str, *, model: str | None, language: str |
             raise DictationError(422, "unknown_worker", f"unknown or disabled worker: {worker_id}")
         if is_cloud(w):
             raise DictationError(422, "cloud_not_allowed", "dictations always run on a local worker")
+    if do_cleanup and r["mode"] == "edit":
+        raise DictationError(409, "mode_unsupported", "an edit entry has nothing to clean up")
     if do_cleanup:
         _text_model_ready(svc)
     try:
@@ -184,6 +215,8 @@ async def _run(svc, entry_id: str, new_id: str, model: str, do_cleanup: bool, st
         "language": job.get("language"), "worker": job.get("worker_label")}.items() if v is not None}}
     if (paste := d.steps(entry).get("paste")) is not None:
         steps["paste"] = paste                              # what happened to the first take stays true
+    if entry["mode"] == "edit" and (edit_step := d.steps(entry).get("edit")) is not None:
+        steps["edit"] = edit_step                           # the instruction is new; the edit is not re-run
     translated = None
     if entry["mode"] == "translate":
         try:

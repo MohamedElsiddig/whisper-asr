@@ -200,7 +200,7 @@ check "the installer is POSIX sh (sh -n)" 'sh -n "$INST"'
 s=$(status)
 check "status is one JSON object" '[ "$(sget "$s" "Array.isArray(d) ? 0 : typeof d")" = "\"object\"" ]' "$s"
 check "not installed: installed/running/autostart false, shortcuts null, no permissions" \
-  '[ "$(sget "$s" "[d[\"installed\"], d[\"running\"], d[\"autostart\"], d[\"shortcuts\"], d[\"permissions\"], d[\"version\"]]")" = "[false, false, false, {\"dictate\": null, \"translate\": null}, null, null]" ]' "$s"
+  '[ "$(sget "$s" "[d[\"installed\"], d[\"running\"], d[\"autostart\"], d[\"shortcuts\"], d[\"permissions\"], d[\"version\"]]")" = "[false, false, false, {\"dictate\": null, \"edit\": null, \"translate\": null}, null, null]" ]' "$s"
 check "status: the Mac shape (no KDE, hold always possible, chords owned by nobody yet)" \
   '[ "$(sget "$s" "[d[\"kde_ok\"], d[\"kde_settings\"], d[\"hold_available\"], d[\"chords_owned\"], d[\"shortcut_mode\"], d[\"listener\"][\"state\"]]")" = "[false, false, true, \"none\", \"toggle\", \"off\"]" ]' "$s"
 check "status: the Command Line Tools are found, Launch at login defaults to on" \
@@ -271,7 +271,7 @@ s=$(status)
 check "status: installed, version + build number from Info.plist, address from dictate.conf" \
   '[ "$(sget "$s" "[d[\"installed\"], d[\"version\"], d[\"build\"], d[\"app_url\"]]")" = "[true, \"0.1.0\", \"202610300001\", \"http://192.168.1.50:9000\"]" ]' "$s"
 check "status: installed with no shortcuts.json yet publishes the Mac defaults" \
-  '[ "$(sget "$s" "d[\"shortcuts\"]")" = "{\"dictate\": \"Ctrl+Alt+D\", \"translate\": \"Ctrl+Alt+T\"}" ]' "$s"
+  '[ "$(sget "$s" "d[\"shortcuts\"]")" = "{\"dictate\": \"Ctrl+Alt+D\", \"edit\": \"Ctrl+Alt+E\", \"translate\": \"Ctrl+Alt+T\"}" ]' "$s"
 
 : > "$T/calls"
 inst step enable toolchain
@@ -389,7 +389,7 @@ check "merge: the file is one line, keys sorted (like the app writes it), 0600" 
   '[ "$(wc -l < "$SC" | tr -d " ")" = 1 ] && [ "$(stat -f %Lp "$SC")" = 600 ] && head -c 10 "$SC" | grep -q "^{\"chords\""'
 s=$(status)
 check "status: the stored chords (in the app's spelling) and the mode are published" \
-  '[ "$(sget "$s" "[d[\"shortcuts\"], d[\"shortcut_mode\"]]")" = "[{\"dictate\": \"Ctrl+Alt+K\", \"translate\": \"Fn\"}, \"toggle\"]" ]' "$s"
+  '[ "$(sget "$s" "[d[\"shortcuts\"], d[\"shortcut_mode\"]]")" = "[{\"dictate\": \"Ctrl+Alt+K\", \"edit\": \"Ctrl+Alt+E\", \"translate\": \"Fn\"}, \"toggle\"]" ]' "$s"
 
 # shared vectors (dictate/testdata/shortcuts.json): every writer keeps the keys it does not own
 n=$(js 'return readJSON(argv[0]).cases.length;' "$ROOT/dictate/testdata/shortcuts.json")
@@ -448,7 +448,7 @@ ienv DICTATE_SHORTCUT_MODE=sideways sh "$INST" step set_shortcuts shortcuts; rc=
 check "set_shortcuts with neither a pair nor a valid mode is refused" '[ "$rc" = 1 ] && has "$T/out" "ignoring an invalid shortcut mode" && has "$T/out" "ERROR set_shortcuts needs"' "$(cat "$T/out")"
 printf '%s\n' '{"chords":{"dictate":"Meta+C","translate":"RightAlt"},"mode":"hold","requested":"hold","hold_available":true,"written_at":1}' > "$SC"
 check "status: a chord the app refuses is published as the default it really uses; single keys as stored" \
-  '[ "$(sfield "[d[\"shortcuts\"], d[\"shortcut_mode\"]]")" = "[{\"dictate\": \"Ctrl+Alt+D\", \"translate\": \"RightAlt\"}, \"hold\"]" ]'
+  '[ "$(sfield "[d[\"shortcuts\"], d[\"shortcut_mode\"]]")" = "[{\"dictate\": \"Ctrl+Alt+D\", \"edit\": \"Ctrl+Alt+E\", \"translate\": \"RightAlt\"}, \"hold\"]" ]'
 # The app's own grammar (Chord.parse): what it registers is published, spelled the way it stores it.
 pub() {  # dictate translate -> the published pair
   js 'writeText(argv[0], JSON.stringify({chords: {dictate: argv[1], translate: argv[2]}, mode: "toggle", requested: "toggle", hold_available: true, written_at: 1})); return "";' "$SC" "$1" "$2" >/dev/null
@@ -461,14 +461,23 @@ for c in "Ctrl+Alt+Space|Ctrl+Alt+Space" "control+alt+space|Ctrl+Alt+Space" "Sup
   raw=${c%%|*}; want=${c#*|}
   got=$(pub "$raw" "Ctrl+Alt+T")
   wantj=$(js 'return JSON.stringify(argv[0]);' "$want")
-  check "status (app grammar): \"$raw\" is published as $want" '[ "$got" = "{\"dictate\": $wantj, \"translate\": \"Ctrl+Alt+T\"}" ]' "got $got"
+  check "status (app grammar): \"$raw\" is published as $want" '[ "$got" = "{\"dictate\": $wantj, \"edit\": \"Ctrl+Alt+E\", \"translate\": \"Ctrl+Alt+T\"}" ]' "got $got"
 done
 check "status (59e): a translate single key equal to dictate is published as ⌃⌥T" \
-  '[ "$(pub RightMeta " rightmeta ")" = "{\"dictate\": \"RightMeta\", \"translate\": \"Ctrl+Alt+T\"}" ]'
+  '[ "$(pub RightMeta " rightmeta ")" = "{\"dictate\": \"RightMeta\", \"edit\": \"Ctrl+Alt+E\", \"translate\": \"Ctrl+Alt+T\"}" ]'
 check "status: a translate chord that is dictate's hot key falls back to ⌃⌥T (Print = F13)" \
-  '[ "$(pub F13 Print)" = "{\"dictate\": \"F13\", \"translate\": \"Ctrl+Alt+T\"}" ]'
+  '[ "$(pub F13 Print)" = "{\"dictate\": \"F13\", \"edit\": \"Ctrl+Alt+E\", \"translate\": \"Ctrl+Alt+T\"}" ]'
 check "status: dictate set to ⌃⌥T and translate too -> translate has no key at all (null)" \
-  '[ "$(pub Ctrl+Alt+T Ctrl+Alt+T)" = "{\"dictate\": \"Ctrl+Alt+T\", \"translate\": null}" ]'
+  '[ "$(pub Ctrl+Alt+T Ctrl+Alt+T)" = "{\"dictate\": \"Ctrl+Alt+T\", \"edit\": \"Ctrl+Alt+E\", \"translate\": null}" ]'
+# P8.1 item 3: shortcuts.edit is published as the app resolves it (ShortcutsState.resolvedShortcuts).
+pube() {  # dictate translate edit -> the published shortcuts
+  js 'writeText(argv[0], JSON.stringify({chords: {dictate: argv[1], translate: argv[2], edit: argv[3]}, mode: "toggle", requested: "toggle", hold_available: true, written_at: 1})); return "";' "$SC" "$1" "$2" "$3" >/dev/null
+  sfield 'd["shortcuts"]'
+}
+check "status (P8.1 edit): a stored edit chord or single key is published" \
+  '[ "$(pube Ctrl+Alt+D Ctrl+Alt+T Ctrl+Alt+Space)" = "{\"dictate\": \"Ctrl+Alt+D\", \"edit\": \"Ctrl+Alt+Space\", \"translate\": \"Ctrl+Alt+T\"}" ] && [ "$(pube Ctrl+Alt+D Ctrl+Alt+T rightalt)" = "{\"dictate\": \"Ctrl+Alt+D\", \"edit\": \"RightAlt\", \"translate\": \"Ctrl+Alt+T\"}" ]'
+check "status (P8.1 edit): an edit chord that is another key falls back to ⌃⌥E, and to null when even that is taken" \
+  '[ "$(pube Ctrl+Alt+D Ctrl+Alt+T Ctrl+Alt+T)" = "{\"dictate\": \"Ctrl+Alt+D\", \"edit\": \"Ctrl+Alt+E\", \"translate\": \"Ctrl+Alt+T\"}" ] && [ "$(pube Ctrl+Alt+E Ctrl+Alt+T Ctrl+Alt+E)" = "{\"dictate\": \"Ctrl+Alt+E\", \"edit\": null, \"translate\": \"Ctrl+Alt+T\"}" ]'
 # Enable / Retry with what the card was shown can never overwrite a chord the app set.
 pub RightMeta "Ctrl+Alt+Space" >/dev/null; before=$(cat "$SC"); sleep 1
 inst step enable shortcuts
@@ -479,9 +488,9 @@ ienv DICTATE_CHORD_DICTATE="RightMeta" DICTATE_CHORD_TRANSLATE="Ctrl+Alt+T" sh "
 check "Enable/Retry with the shown pair is a no-op (same inode and mtime)" '[ "$(stat -f "%i %m" "$SC")" = "$before" ] && has "$T/out" "shortcuts kept"' "$(cat "$T/out")"
 printf '{"chords": {' > "$SC"
 check "status: a shortcuts.json the app can't parse -> null chords (the app keeps what it had)" \
-  '[ "$(sfield "d[\"shortcuts\"]")" = "{\"dictate\": null, \"translate\": null}" ]'
+  '[ "$(sfield "d[\"shortcuts\"]")" = "{\"dictate\": null, \"edit\": null, \"translate\": null}" ]'
 pub Ctrl+Alt+D Ctrl+Alt+T >/dev/null; chmod 000 "$SC"
-check "status: an unreadable shortcuts.json -> null chords" '[ "$(sfield "d[\"shortcuts\"]")" = "{\"dictate\": null, \"translate\": null}" ]'
+check "status: an unreadable shortcuts.json -> null chords" '[ "$(sfield "d[\"shortcuts\"]")" = "{\"dictate\": null, \"edit\": null, \"translate\": null}" ]'
 chmod 600 "$SC"
 # dictate.conf is read with the app's ShellConf rules (dictate/testdata/conf.json shell_values) ...
 cp "$CONF" "$T/conf.saved"
@@ -608,7 +617,7 @@ inst step open open_app; rc=$?
 check "open: not installed -> the card's sentence" '[ "$rc" = 1 ] && has "$T/out" "ERROR Whisper Dictate isn.t installed — use Enable dictation first."'
 s=$(status)
 check "status after uninstall: nothing installed, nothing published as a chord" \
-  '[ "$(sget "$s" "[d[\"installed\"], d[\"shortcuts\"], d[\"autostart\"]]")" = "[false, {\"dictate\": null, \"translate\": null}, false]" ]' "$s"
+  '[ "$(sget "$s" "[d[\"installed\"], d[\"shortcuts\"], d[\"autostart\"]]")" = "[false, {\"dictate\": null, \"edit\": null, \"translate\": null}, false]" ]' "$s"
 FAKE_BUNDLE_ID=local.example.other sh "$T/src/install.sh" >/dev/null 2>&1
 check "status: a bundle with another id is not 'installed'" '[ "$(sfield "d[\"installed\"]")" = false ]'
 rm -rf "$APP"

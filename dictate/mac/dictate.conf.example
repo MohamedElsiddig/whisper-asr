@@ -53,3 +53,12 @@ RESTORE_CLIPBOARD=on
 
 # Start Whisper Dictate when you log in (a LaunchAgent written by the console's Dictation card). on/off.
 LAUNCH_AT_LOGIN=on
+
+# Edit selection by voice (⌃⌥E, P8.1): select text, press the key, say how to change it ("make it formal",
+# "shorter", "translate to Arabic"). The edit is pasted over the selection only when the same text is still selected
+# in the same app (terminals and read-only text get it on the clipboard instead).
+# How long the text model may take (3–120 s); after that the text stays as it is.
+EDIT_TIMEOUT_SEC=30
+# When Accessibility can't see the selection (Chrome, Electron apps), copy it with ⌘C and put the clipboard back
+# at once. on/off.
+EDIT_COPY_FALLBACK=on

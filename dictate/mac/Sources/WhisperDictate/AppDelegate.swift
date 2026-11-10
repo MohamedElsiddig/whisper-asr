@@ -214,6 +214,8 @@ import Foundation
         statusMenu.handlers = StatusMenu.Handlers(
             dictate: { [weak self] in self?.session?.take.pressed(.menu(.dictate)) },
             translate: { [weak self] in self?.session?.take.pressed(.menu(.translate)) },
+            edit: { [weak self] in self?.session?.take.pressed(.menu(.edit)) },
+            copyEditOriginal: { [weak self] in self?.copyEditOriginal() },
             cancel: { [weak self] in _ = self?.session?.take.cancel() },
             tryAgain: { [weak self] in self?.testConnection() },
             copyLast: { [weak self] in self?.copy(self?.model?.lastText ?? "") },
@@ -265,6 +267,9 @@ import Foundation
         let r = session.hotkeys.shortcuts.resolvedShortcuts()
         i.dictateSingle = r.dictate.single
         i.translateSingle = r.translate?.single
+        i.editSingle = r.edit?.single
+        i.accessibility = session.permissions.snapshot.canPaste
+        i.hasEditOriginal = take.lastEditOriginal != nil
         let c = MenuContent.make(i)
         if c != statusMenu.content { statusMenu.update(c) }
     }
@@ -281,6 +286,8 @@ import Foundation
         case .pastedRaw, .copiedRaw, .cleanedCopied: if let t = take.last?.text { model.lastText = t }
         // Review S2: nothing was pasted, but the words are kept for Copy Last Transcript.
         case .failed(.dictionaryEcho): if let t = take.last?.transcript, !t.isEmpty { model.lastText = t }
+        // P8.1 item 3: the edited text is the last text (pasted or copied).
+        case .edited, .editCopied: if let t = take.last?.text, !t.isEmpty { model.lastText = t }
         default: break
         }
         if take.phase.isTerminal { recent?.invalidate() }       // #72-4: the new take shows on the next opening
@@ -313,7 +320,7 @@ import Foundation
         guard let model, let session else { return }
         model.follow(session.hotkeys)             // chords AND the mode: an open Settings window follows at once
         let r = session.hotkeys.shortcuts.resolvedShortcuts()
-        statusMenu.setChords(dictate: r.dictate.chord, translate: r.translate?.chord)
+        statusMenu.setChords(dictate: r.dictate.chord, translate: r.translate?.chord, edit: r.edit?.chord)
         refreshChrome()
     }
 
@@ -359,6 +366,7 @@ import Foundation
         var a = DictateActions()
         a.startDictation = { [weak self] in self?.session?.take.pressed(.menu(.dictate)) }
         a.startTranslation = { [weak self] in self?.session?.take.pressed(.menu(.translate)) }
+        a.startEdit = { [weak self] in self?.session?.take.pressed(.menu(.edit)) }
         a.cancel = { [weak self] in _ = self?.session?.take.cancel() }
         a.testConnection = { [weak self] in self?.testConnection() }
         a.openSettings = { [weak self] page in self?.settingsWindow?.show(page) }
@@ -414,7 +422,27 @@ import Foundation
             _ = take.retryCleanup()
         case .openWording:
             openWording()
+        case .copyOriginal:
+            // #74-3: copies, never pastes (⌘Z in the app is the undo); the pill says so for 2 s.
+            if let t = take.last?.editOriginal { copy(t); pill?.notice(Self.copiedNotice("original")) }
+        case .copyResult:
+            // The edited text, or (Not changed) the refused rewrite the app sent — copied, never pasted.
+            if let t = take.editResultText ?? take.editRejectedText, !t.isEmpty { copy(t); pill?.notice(Self.copiedNotice("result")) }
+        case .retryEdit:
+            retry(take)
         }
+    }
+
+    /// `Copied · original` (2 s) after the pill's Original / Result or the menu's Copy Last Edit Original.
+    static func copiedNotice(_ what: String) -> PillContent {
+        PillContent(title: "Copied", subtitle: what, glyph: .symbol(.edit), dwell: 2)
+    }
+
+    /// The menu's Copy Last Edit Original (memory only; copies, never pastes).
+    private func copyEditOriginal() {
+        guard let t = session?.take.lastEditOriginal else { return }
+        copy(t)
+        pill?.notice(Self.copiedNotice("original"))
     }
 
     // MARK: clean-up (GS-5)
@@ -472,6 +500,7 @@ import Foundation
     private func retry(_ take: TakeCoordinator) {
         guard !take.phase.isLive else { return }          // a second click while the retry is already sending
         if take.canRetryCleanup, take.retryCleanup() { return }   // GS-5: copies the cleaned text, never pastes twice
+        if take.canRetryEdit, take.retryEdit() { return }         // P8.1 item 3: the kept selection + instruction
         if case .failed(.translateFailed) = take.phase, take.retryTranslate() { return }
         if take.retry() { return }
         let mode = take.last?.mode ?? take.mode
@@ -507,6 +536,8 @@ import Foundation
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
         var a = DictationApp(id: app.bundleIdentifier, name: app.localizedName)
         a.pid = app.processIdentifier
+        // Category auto-detect (10 Nov): the category the app declares in its Info.plist. No permission; never logged.
+        a.category = app.bundleURL.flatMap { Bundle(url: $0)?.infoDictionary }.flatMap(DictationApp.category(fromInfo:))
         return a.id == nil && a.name == nil ? nil : a
     }
 

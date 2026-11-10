@@ -51,7 +51,9 @@ struct QAConfigTests {
         try c.save(path: p)
         // GS-5: a file written before the clean-up keys existed gains them (defaults, appended after one blank line,
         // like any missing shared key); every existing line stays byte for byte, and a second save changes nothing.
+        // P8.1 item 3: the Mac-only edit keys are appended the same way.
         let expected = Self.linuxModified + "\nCLEANUP=off\nCLEANUP_STYLE=light\nCLEANUP_TIMEOUT_SEC=15\n"
+            + "EDIT_TIMEOUT_SEC=30\nEDIT_COPY_FALLBACK=on\n"
         #expect(try String(contentsOfFile: p, encoding: .utf8) == expected, "byte for byte")
         var again = try DictateConfig.load(path: p)
         try again.save(path: p)

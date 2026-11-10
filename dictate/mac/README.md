@@ -226,6 +226,47 @@ the settings already loaded.
 - **Tests:** `Tests/DictateCoreTests/DictationHistoryTests.swift`, `Tests/DictateUITests/RecentDictationsTests.swift`,
   the self-test's menu checks; shared vectors (ids, client header, app labels, report bodies, the list → rows) in
   `dictate/testdata/dictation.json` for the Linux client.
+- **App category (10 Nov, "Category auto-detect"):** the frontmost app's `LSApplicationCategoryType` (its Info.plist,
+  no permission) rides as `X-Dictation-App-Category` wherever the app headers go (audio, clean-up / translate with
+  `auto`, edit). Same encoding as the app name; never logged. Vectors: `dictate/testdata/tones.json` `categories`.
+
+## Edit selection by voice (P8.1 item 3; contract = docs/API-CONTRACT.md "P8.1 — Edit by voice", design #74)
+
+- **The key:** a third shortcut, **Edit selection ⌃⌥E** (`shortcuts.json` `chords.edit`, always written; a #59 single
+  key allowed), following Press / Hold, hot key id 4, clash rules across all three (a clash falls back to ⌃⌥E, else no
+  key). Settings → Shortcuts has the third row, the header a `⌃⌥E ✎ Edit selection` chip; the menu has **Edit Selection
+  by Voice ⌃⌥E** (disabled, `Needs Accessibility`, without it) and **Copy Last Edit Original** after an edit.
+- **Reading the selection** (`DictateDevices/SelectionReader.swift`), at the press, before anything records: a
+  password field → `Can't edit a password field`, secure input on → `Secure input is on` (nothing read); Accessibility's selected text (+ whether it
+  can be set, + the element); else, with `EDIT_COPY_FALLBACK=on`, ⌘C once no modifier is held (≤ 1.5 s; a Hold take
+  does it at the release; × / esc stop the read), the clipboard read once it has been still for 40 ms, and the owner's
+  items put back at once (a pending paste restore is finished first; a clipboard with data that can't be copied —
+  a promise — is left alone rather than restored half). Nothing selected → `Select some text first`, over
+  20 000 characters → `Selection too long to edit`; no recording, no server call. The selection is memory only and
+  never logged (length and `via` only); an edit take's audio is never kept on disk.
+- **Flow:** `reading → listening → transcribing → editing → typing → done-edited | done-edit-copied | edit-unchanged |
+  <error>`. The instruction is uploaded with `X-Dictation-Mode: edit` (language always auto), then `POST /v1/text/edit`
+  `{text, instruction, timeout_sec}` + `X-Dictation-Id` + the app headers; the client gives up `EDIT_TIMEOUT_SEC` (30)
+  + 2 s later. A good answer is pasted with the dictation ⌘V path (clipboard restored) only when the same app is in
+  front (an app that couldn't be named at the press counts as moved), the same text is still selected (AX re-read;
+  for a ⌘C selection: no key press or click since the stop / the read, `CGEventSource.secondsSinceLastEventType`),
+  the app is not copy-only (terminals, `EditRules.copyOnlyApps`)
+  and the text is not read-only — otherwise it is copied (`Edited text copied · Terminal / Selection changed /
+  Read-only text · press ⌘V`). An instruction over 500 characters is cut at a word boundary (`Instruction shortened`).
+  Refusals (`Not changed` — with **Result** copying the refused rewrite when the app sends `rejected_text`, `That isn't an edit`, `Edit took too long` + Retry, `No text
+  model` + Set Up)) leave the document as it is. × / esc while editing drops the answer.
+- **Pill (#74-3):** purple bars / spinner / budget bar / pencil (the text model's colour); `Replaced · ⌘Z to undo`
+  with **Original** and **Result** (copy only, 8 s). **Retry edit** re-sends the kept selection + instruction.
+- **Report:** `delivered: edited`, `paste.reason` (`terminal | moved | readonly | access`) when copied instead,
+  `edit: {via: ax | copy, status?: kept-original | client-timeout}`; a refused edit reports only `edit.via`.
+- **Tests:** `Tests/DictateCoreTests/EditTests.swift`, `Tests/DictateDevicesTests/EditDevicesTests.swift`,
+  `Tests/DictateUITests/EditUITests.swift`, the self-test's `edit by voice` section; shared vectors in
+  `dictate/testdata/edit.json` (defaults, limits, copy-only apps, previews, answers, guard words, report bodies, and
+  the server's instruction map).
+- **Known limits:** apps where a paste is not one undo step; **clipboard managers may record the ⌘C copy of the selection**
+  (the target app writes it, so it can't be marked transient; turn `EDIT_COPY_FALLBACK=off` to avoid it); the console card's `set_shortcuts` (host helper) doesn't
+  set `edit` yet — the app's own Settings does; the installer's `merge` keeps it and its status publishes
+  `shortcuts.edit`.
 
 ## Build and install (G1-S4)
 

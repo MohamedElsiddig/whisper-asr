@@ -78,8 +78,10 @@ import Testing
 
     @Test func headerChipFollowsCleanup() {
         var i = StatusHeader.Input()
-        #expect(StatusHeader.make(i).rows.count == 3, "no chip while clean-up is off")
+        // #74-4: the fourth row is the edit chip alone while clean-up is off, then the clean-up chip comes first.
+        #expect(StatusHeader.make(i).rows.count == 4 && StatusHeader.make(i).rows[3].map(\.id) == ["edit"], "no chip while clean-up is off")
         i.cleanup = .on
+        #expect(StatusHeader.make(i).rows[3].map(\.id) == ["cleanup", "edit"])
         let chip = StatusHeader.make(i).rows.last!.first!
         #expect(chip.text == "Clean up · Light" && chip.tone == .accent && chip.symbol == .sparkle && chip.page == .cleanup)
         i.cleanup = .translateOnly

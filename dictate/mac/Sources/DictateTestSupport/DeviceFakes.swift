@@ -133,6 +133,10 @@ public final class FakeProbe: PermissionProbe, @unchecked Sendable {
 
     public func snapshot() -> [PasteboardItem] { items }
 
+    /// Review W4: a type that gives no data (a promise) makes the snapshot incomplete.
+    public var incompleteSnapshot = false
+    public func completeSnapshot() -> [PasteboardItem]? { incompleteSnapshot ? nil : items }
+
     public func write(_ text: String, transient: Bool) -> PasteboardWrite {
         guard !refuseBeforeClearing else { return .refused(cleared: false) }
         changeCount += 1
@@ -162,12 +166,84 @@ public final class FakeProbe: PermissionProbe, @unchecked Sendable {
 @MainActor public final class FakeKeyPoster: KeyPoster {
     public var fails = false
     public private(set) var posts = 0
+    /// P8.1 item 3: ⌘C posts, and what the app in front does with one (e.g. copy its selection to the pasteboard).
+    public private(set) var copies = 0
+    public var onCommandC: (@MainActor () -> Void)? = nil
     public init() {}
     public func postCommandV() -> Bool {
         guard !fails else { return false }
         posts += 1
         return true
     }
+    public func postCommandC() -> Bool {
+        guard !fails else { return false }
+        copies += 1
+        onCommandC?()
+        return true
+    }
+}
+
+/// P8.1 item 3: the Accessibility side of SelectionReader, faked (no AX call, no real app).
+public final class FakeAccessibility: AccessibilitySelection, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _trusted: Bool
+    private var _secureInput = false
+    private var _focus: AXFocusRead
+    private var _now: String?
+
+    public init(trusted: Bool = true, text: String? = nil, editable: Bool? = true, secure: Bool = false) {
+        _trusted = trusted
+        _focus = AXFocusRead(secure: secure, text: text, editable: editable, element: text == nil ? nil : ElementBox(NSObject()))
+        _now = text
+    }
+
+    /// Change what is selected / focused (`now` = what a re-read of the element says).
+    public func set(trusted: Bool? = nil, secureInput: Bool? = nil, focus: AXFocusRead? = nil, now: String?? = nil) {
+        lock.withLock {
+            if let trusted { _trusted = trusted }
+            if let secureInput { _secureInput = secureInput }
+            if let focus { _focus = focus }
+            if let now { _now = now }
+        }
+    }
+
+    public func isTrusted() -> Bool { lock.withLock { _trusted } }
+    public func secureEventInput() -> Bool { lock.withLock { _secureInput } }
+    public func readFocused() -> AXFocusRead { lock.withLock { _focus } }
+    public func selectedText(of element: ElementBox) -> String? { lock.withLock { _now } }
+}
+
+/// P8.1 item 3: a scripted selection for the take engine's tests (no Accessibility, no pasteboard).
+@MainActor public final class FakeSelection: SelectionSource {
+    public var ax: SelectionRead
+    public var copy: SelectionRead
+    public var still = true
+    public private(set) var reads = 0
+    public private(set) var copyReads = 0
+    public private(set) var stillChecks = 0
+    public private(set) var forgets = 0
+
+    public init(_ ax: SelectionRead = .empty, copy: SelectionRead = .empty) {
+        self.ax = ax
+        self.copy = copy
+    }
+
+    public static func text(_ t: String, editable: Bool? = true) -> FakeSelection {
+        FakeSelection(.found(EditSelection(text: t, via: .ax, editable: editable)))
+    }
+
+    public func read() async -> SelectionRead { reads += 1; return ax }
+    public func readByCopy() async -> SelectionRead { copyReads += 1; return copy }
+    /// Runs inside `stillSelected` before it answers (review C1: a cancel while the selection is re-read).
+    public var duringStill: (@MainActor () async -> Void)? = nil
+    public private(set) var lastQuietFor: Double? = nil
+    public func stillSelected(_ s: EditSelection, quietFor: Double) async -> Bool {
+        stillChecks += 1
+        lastQuietFor = quietFor
+        if let duringStill { await duringStill() }
+        return still
+    }
+    public func forget() { forgets += 1 }
 }
 
 /// Records registrations; `press`/`release` deliver events like Carbon would.

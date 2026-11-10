@@ -2424,6 +2424,8 @@ table.dt td.muted { color: var(--muted); }
 .dict .recdot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
 .dict .errline { flex-basis: 100%; font-size: 12px; color: var(--red); font-weight: 500; }
 .dict .rowhint { flex-basis: 100%; font-size: 12px; color: var(--muted); }
+/* #74-2: the Edit selection row without Accessibility (a word, not colour alone) */
+.dict .rowhint.warn { color: var(--amber); }
 .dict .pill.model.acc { background: var(--primary-soft); border-color: var(--primary-soft-border); color: var(--primary); }
 .dict .kv dt { align-self: center; }
 .dict .hint.dfoot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--border); padding: 9px 13px 11px; }
@@ -2787,13 +2789,14 @@ table.dt td.muted { color: var(--muted); }
 #p-history .sfield input { font-size: 13px; }
 #p-history .sfilt .sel { height: 32px; background-position: calc(100% - 13px) 14px, calc(100% - 9px) 14px; }
 #p-history .sfilt .sw-lab { font-size: 12px; color: var(--text-2); }
-#p-history .sfilt .clr { margin-left: auto; border: 0; background: none; padding: 4px 6px; border-radius: var(--r-chip);
+/* #74 item 9: every filter row's Clear (History and Dictation), not only History's */
+.sfilt .clr { margin-left: auto; border: 0; background: none; padding: 4px 6px; border-radius: var(--r-chip);
   font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; }
 @media (hover: hover) {
-  #p-history .sfilt .clr:hover { background: var(--inset); color: var(--text); }
+  .sfilt .clr:hover { background: var(--inset); color: var(--text); }
 }
 
-#p-history .sfilt .clr:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.sfilt .clr:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 /* A row that has matches reads as one unit; the snippet row under it belongs to it. */
 #p-history .dt tr.has-hits td { border-bottom: 0; }
 #p-history .dt tr.sn td { height: auto; padding: 0 13px 8px; border-bottom: 1px solid var(--row); white-space: normal; }
@@ -2873,7 +2876,7 @@ table.dt td.muted { color: var(--muted); }
   #p-history .sfilt .seg button { flex: 1; height: 34px; }
   #p-history .sfilt .sel { flex: 1 1 40%; height: 40px; min-width: 0; background-position: calc(100% - 13px) 18px, calc(100% - 9px) 18px; }
   #p-history .sfilt .sw-lab { min-height: 40px; }
-  #p-history .sfilt .clr { margin-left: 0; min-height: 40px; padding: 0 10px; }
+  .sfilt .clr { margin-left: 0; min-height: 40px; padding: 0 10px; }
   #p-history .smeta { flex-wrap: wrap; row-gap: 2px; }
   #p-history .smeta .right { margin-left: 0; flex-basis: 100%; }
 
@@ -2980,7 +2983,8 @@ table.dt td.muted { color: var(--muted); }
 @media (max-width: 700px) {
   /* The per-recording expander and the filter Clear are controls too: 40 px on a phone. */
   .srch .sg-more { min-height: 40px; }
-  #p-history .sfilt .clr { min-height: 40px; }
+  .sfilt .clr { min-height: 40px; }
+  #p-dictation .sfilt .clr { min-height: 44px; }
 }
 
 @media (max-width: 700px) {
@@ -4411,6 +4415,21 @@ table.dt td.muted { color: var(--muted); }
   .tpa-how > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
 
+
+/* ---- #74-1 A (owner, 10 Nov): edit entries on the Dictation page ------------------------------------------------ */
+.dk-meta > .ins { color: var(--text-2); font-weight: 600; display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.dk-meta > .ins svg.i { width: 13px; height: 13px; color: var(--primary); }
+.dk-tag.muted { background: var(--inset); color: var(--text-2); }
+.dk-op { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; margin-left: 8px; border-radius: 999px; background: var(--inset); border: 1px solid var(--border); font-size: 11.5px; font-weight: 600; color: var(--text-2); white-space: nowrap; vertical-align: 1px; }
+.dk-reedit label { flex: 1 1 360px; max-width: 560px; }
+.dk-reedit input { flex: 1; height: 30px; padding: 0 10px; border: 1px solid var(--btn-border); border-radius: var(--r-ctl); background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; font-weight: 400; min-width: 0; }
+.dk-reedit input:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.dk-reedit input[dir=rtl] { font-family: var(--arabic); }
+
+@media (max-width: 700px) {
+  .dk-reedit label { flex-basis: 100%; max-width: none; }
+  .dk-reedit input { height: 44px; font-size: 16px; }
+}
 
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the

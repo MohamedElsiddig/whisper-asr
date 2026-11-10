@@ -71,7 +71,7 @@ import Foundation
 
 /// One shortcut's registration, for the menu, the log and `--status`.
 public struct ChordStatus: Equatable, Sendable {
-    public var name: String                // "dictate" | "translate"
+    public var name: String                // "dictate" | "translate" | "edit"
     public var chord: String               // storage spelling "Ctrl+Alt+D", "" when not registered at all
     public var display: String             // "⌃⌥D"
     public var registered: Bool
@@ -104,6 +104,16 @@ public struct ChordStatus: Equatable, Sendable {
     public static let dictateID: UInt32 = 1
     public static let translateID: UInt32 = 2
     public static let escapeID: UInt32 = 3
+    /// P8.1 item 3: Edit selection (⌃⌥E).
+    public static let editID: UInt32 = 4
+
+    public static func id(_ m: TakeMode) -> UInt32 {
+        switch m {
+        case .dictate: return dictateID
+        case .translate: return translateID
+        case .edit: return editID
+        }
+    }
     /// Carbon's "already registered by someone else" (eventHotKeyExistsErr).
     public static let existsErr: Int32 = -9878
 
@@ -116,7 +126,7 @@ public struct ChordStatus: Equatable, Sendable {
     private let backend: any HotKeyBackend
     private let singleBackend: any SingleKeyBackend
     private let log: @Sendable (String) -> Void
-    private var registered: (dictate: Chord?, translate: Chord?) = (nil, nil)
+    private var registered: [TakeMode: Chord] = [:]
     private var installed = false
     private var observer: TakeObserverToken? = nil
     /// #59: the single keys being listened for, each with its lone-key rules.
@@ -206,26 +216,25 @@ public struct ChordStatus: Equatable, Sendable {
         take?.shortcutMode = state.mode
         // A chord the Mac refuses as a hot key (⌘V, ⇧D … from a hand edit or another writer) is skipped: the action
         // keeps its default (ShortcutsState.chord), the same rule as Settings' recorder.
-        for name in [TakeMode.dictate, .translate] {
+        for name in TakeMode.allCases {
             if let r = state.refusal(name) {
                 log("hotkeys: \(name.rawValue) \(r.chord) from shortcuts.json refused (\(r.why)) — using the default")
             }
         }
         let want = state.resolvedShortcuts()
+        let wants: [(TakeMode, Shortcut?)] = [(.dictate, want.dictate), (.translate, want.translate), (.edit, want.edit)]
         if !installed {
-            statuses = [failedStatus("dictate", want.dictate, "the hot key handler could not be installed"),
-                        failedStatus("translate", want.translate, "the hot key handler could not be installed")]
+            statuses = wants.map { failedStatus($0.0.rawValue, $0.1, "the hot key handler could not be installed") }
             syncSingleKeys(want)
             onStatusChange?(statuses)
             return
         }
         // Per shortcut: only one that changed (or failed last time) is touched, so a held key keeps its release
-        // while the other shortcut or the mode changes. Unregister first, then register (a swap of the two chords
+        // while another shortcut or the mode changes. Unregister first, then register (a swap of two chords
         // would otherwise collide with our own old registration).
         let old = Dictionary(uniqueKeysWithValues: statuses.map { ($0.name, $0) })
-        let dChange = changed(old["dictate"], registered.dictate, want.dictate)
-        let tChange = changed(old["translate"], registered.translate, want.translate)
-        guard dChange || tChange else {
+        let changes = wants.map { changed(old[$0.0.rawValue], registered[$0.0], $0.1) }
+        guard changes.contains(true) else {
             log("hotkeys: shortcuts unchanged (mode \(state.mode.rawValue))")
             // GS-5 owner bug: a mode-only change (the menu's Shortcut Mode, Settings, shortcuts.json) must still reach
             // every listener, or an open Settings window keeps showing the old mode.
@@ -233,27 +242,24 @@ public struct ChordStatus: Equatable, Sendable {
             if state != before || tap { onStatusChange?(statuses) }
             return
         }
-        if dChange { backend.unregister(id: Self.dictateID); registered.dictate = nil }
-        if tChange { backend.unregister(id: Self.translateID); registered.translate = nil }
-        let d: ChordStatus
-        switch (dChange, want.dictate) {
-        case (false, _): d = old["dictate"]!
-        case let (true, .chord(c)): d = register("dictate", Self.dictateID, c)
-        case let (true, .single(k)): d = singleStatus("dictate", k)
+        for (i, (m, _)) in wants.enumerated() where changes[i] {
+            backend.unregister(id: Self.id(m))
+            registered[m] = nil
         }
-        let t: ChordStatus
-        if !tChange {
-            t = old["translate"]!
-        } else if case let .chord(c)? = want.translate {
-            t = register("translate", Self.translateID, c)
-        } else if case let .single(k)? = want.translate {
-            t = singleStatus("translate", k)
-        } else {
-            t = ChordStatus(name: "translate", chord: "", display: "", registered: false, status: 0,
-                            message: "not registered: the translate shortcut is the same key as dictate (\(want.dictate.display))")
-            log("hotkeys: translate not registered (same key as dictate \(want.dictate.display))")
+        var next: [ChordStatus] = []
+        for (i, (m, w)) in wants.enumerated() {
+            if !changes[i], let o = old[m.rawValue] { next.append(o); continue }
+            switch w {
+            case let .chord(c)?: next.append(register(m, c))
+            case let .single(k)?: next.append(singleStatus(m.rawValue, k))
+            case nil:
+                let clash = m == .translate ? "dictate (\(want.dictate.display))" : "another action"
+                next.append(ChordStatus(name: m.rawValue, chord: "", display: "", registered: false, status: 0,
+                                        message: "not registered: the \(m.rawValue) shortcut is the same key as \(clash)"))
+                log("hotkeys: \(m.rawValue) not registered (same key as \(clash))")
+            }
         }
-        statuses = [d, t]
+        statuses = next
         syncSingleKeys(want)
         onStatusChange?(statuses)
     }
@@ -280,14 +286,15 @@ public struct ChordStatus: Equatable, Sendable {
     /// Start or stop the event tap for the single keys in `want`, and write the tap's state into their statuses.
     /// True = a status changed.
     @discardableResult
-    private func syncSingleKeys(_ want: (dictate: Shortcut, translate: Shortcut?)) -> Bool {
+    private func syncSingleKeys(_ want: (dictate: Shortcut, translate: Shortcut?, edit: Shortcut?)) -> Bool {
         var keys: [TakeMode: SingleKey] = [:]
         if let k = want.dictate.single { keys[.dictate] = k }
         if let k = want.translate?.single { keys[.translate] = k }
+        if let k = want.edit?.single { keys[.edit] = k }
         var next: [TakeMode: LoneKeyDetector] = [:]
         for (m, k) in keys { next[m] = detectors[m]?.key == k ? detectors[m]! : LoneKeyDetector(key: k) }
         // Fix round S4: the action's key changed (or went) mid-hold — that hold belongs to no key any more.
-        for m in [TakeMode.dictate, .translate] where next[m]?.key != detectors[m]?.key {
+        for m in TakeMode.allCases where next[m]?.key != detectors[m]?.key {
             if singleHoldTake == m { singleHoldTake = nil }
             if pendingHold == m { cancelPending() }
         }
@@ -374,10 +381,10 @@ public struct ChordStatus: Equatable, Sendable {
         if e == .reset {
             resetSingle("the key state was lost")
             let flags = currentFlags()
-            for m in [TakeMode.dictate, .translate] { detectors[m]?.seed(flags) }
+            for m in TakeMode.allCases { detectors[m]?.seed(flags) }
             return
         }
-        for m in [TakeMode.dictate, .translate] {
+        for m in TakeMode.allCases {
             guard var d = detectors[m] else { continue }
             let out = d.handle(e, at: now)
             detectors[m] = d
@@ -394,7 +401,7 @@ public struct ChordStatus: Equatable, Sendable {
         guard !detectors.isEmpty else { return }
         let flags = currentFlags()
         var fixed: [String] = []
-        for m in [TakeMode.dictate, .translate] {
+        for m in TakeMode.allCases {
             guard var d = detectors[m], d.down != d.isDown(flags) else { continue }
             let released = d.down && !d.isDown(flags)
             d.seed(flags)
@@ -496,8 +503,8 @@ public struct ChordStatus: Equatable, Sendable {
 
     /// Release everything (quit, relaunch).
     public func unregisterAll() {
-        for id in [Self.dictateID, Self.translateID, Self.escapeID] { backend.unregister(id: id) }
-        registered = (nil, nil)
+        for id in [Self.dictateID, Self.translateID, Self.escapeID, Self.editID] { backend.unregister(id: id) }
+        registered = [:]
         if singleBackend.isRunning { singleBackend.stop() }
         cancelPending()
         detectors = [:]
@@ -514,11 +521,11 @@ public struct ChordStatus: Equatable, Sendable {
         didSet { if escapeSuspended != oldValue { phaseChanged(take?.phase ?? .idle) } }
     }
 
-    /// Escape is a hot key only while listening (and the menu is closed).
+    /// Escape is a hot key only while listening or (P8.1 item 3) reading the selection or editing, and the menu is closed.
     public func phaseChanged(_ phase: TakePhase) {
         // Fix round W2: a hold take that left listening (stopped, cancelled, auto-stopped) is no longer the key's.
         if phase != .listening, singleHoldTake != nil { singleHoldTake = nil }
-        let want = phase == .listening && !escapeSuspended
+        let want = (phase == .listening || phase == .editing || phase == .reading) && !escapeSuspended
         guard want != escapeRegistered else { return }
         if want {
             let st = backend.register(id: Self.escapeID, keyCode: KeyCodes.code(for: "Escape")!, modifiers: 0)
@@ -536,13 +543,15 @@ public struct ChordStatus: Equatable, Sendable {
         switch id {
         case Self.dictateID: pressed ? take.pressed(.key(.dictate)) : take.released(.key(.dictate))
         case Self.translateID: pressed ? take.pressed(.key(.translate)) : take.released(.key(.translate))
+        case Self.editID: pressed ? take.pressed(.key(.edit)) : take.released(.key(.edit))
         case Self.escapeID:
             if pressed, take.phase == .listening { take.cancel() }
+            else if pressed, take.phase == .editing || take.phase == .reading { take.cancelEdit() }
         default: break
         }
     }
 
-    /// The `--status` / menu view: `{dictate: {...}, translate: {...}, mode}`.
+    /// The `--status` / menu view: `{dictate: {...}, translate: {...}, edit: {...}, mode}`.
     public var statusJSON: [String: Any] {
         var out: [String: Any] = ["mode": shortcuts.mode.rawValue]
         for s in statuses { out[s.name] = s.json }
@@ -551,12 +560,11 @@ public struct ChordStatus: Equatable, Sendable {
 
     // MARK: internals
 
-    private func register(_ name: String, _ id: UInt32, _ chord: Chord) -> ChordStatus {
-        let st = backend.register(id: id, keyCode: chord.keyCode, modifiers: chord.carbonModifiers)
+    private func register(_ m: TakeMode, _ chord: Chord) -> ChordStatus {
+        let name = m.rawValue
+        let st = backend.register(id: Self.id(m), keyCode: chord.keyCode, modifiers: chord.carbonModifiers)
         let ok = st == noErr
-        if ok {
-            if id == Self.dictateID { registered.dictate = chord } else { registered.translate = chord }
-        }
+        if ok { registered[m] = chord }
         let message = ok ? "" : Self.failureMessage(st, chord)
         log("hotkeys: register \(name) \(chord.display) status=\(st)\(ok ? "" : " (DEAD — \(message))")")
         return ChordStatus(name: name, chord: chord.storage, display: chord.display, registered: ok, status: st, message: message)

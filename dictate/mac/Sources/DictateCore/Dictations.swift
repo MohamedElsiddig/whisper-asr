@@ -37,12 +37,24 @@ public struct DictationApp: Equatable, Sendable {
     public var id: String?
     public var name: String?
     public var site: String?
+    /// The category the app declares about itself (Info.plist `LSApplicationCategoryType`, e.g.
+    /// `public.app-category.developer-tools`; API-CONTRACT "Category auto-detect"). Sent as `X-Dictation-App-Category`
+    /// with the other app headers; never logged.
+    public var category: String? = nil
     /// The process (for the site hint's Accessibility read only; never sent).
     public var pid: Int32? = nil
-    public init(id: String?, name: String?, site: String? = nil) {
+    public init(id: String?, name: String?, site: String? = nil, category: String? = nil) {
         self.id = id
         self.name = name
         self.site = site
+        self.category = category
+    }
+
+    /// `LSApplicationCategoryType` from a bundle's Info.plist (nil when missing, not a string, or blank).
+    public static func category(fromInfo info: [String: Any]?) -> String? {
+        guard let raw = info?["LSApplicationCategoryType"] as? String else { return nil }
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
     }
 }
 
@@ -65,6 +77,8 @@ public struct DictationTag: Equatable, Sendable {
 
     public static let appIDLimit = 200
     public static let appNameLimit = 120
+    /// The server keeps at most 80 characters of a declared category.
+    public static let appCategoryLimit = 80
 
     /// `mac/<version>`: the version as the contract allows it (≤ 32 of `[A-Za-z0-9._+-]`), else `dev`.
     public var client: String { "mac/\(Self.version(clientVersion))" }
@@ -86,12 +100,14 @@ public struct DictationTag: Equatable, Sendable {
         return h.merging(Self.appHeaders(app)) { a, _ in a }
     }
 
-    /// `X-Dictation-App-Id` / `-App-Name` (encoded labels) and `X-Dictation-Site` (only a key of the fixed site
-    /// list): on the audio upload, and (P8.1 item 2) on `/v1/text/cleanup` and `/v1/text/translate` with `style: auto`.
+    /// `X-Dictation-App-Id` / `-App-Name` / `-App-Category` (encoded labels) and `X-Dictation-Site` (only a key of the
+    /// fixed site list): on the audio upload, (P8.1 item 2) on `/v1/text/cleanup` and `/v1/text/translate` with
+    /// `style: auto`, and (item 3) on `/v1/text/edit`.
     public static func appHeaders(_ app: DictationApp?) -> [String: String] {
         var h: [String: String] = [:]
         if let v = app?.id.flatMap({ label($0, limit: appIDLimit) }) { h["X-Dictation-App-Id"] = v }
         if let v = app?.name.flatMap({ label($0, limit: appNameLimit) }) { h["X-Dictation-App-Name"] = v }
+        if let v = app?.category.flatMap({ label($0, limit: appCategoryLimit) }) { h["X-Dictation-App-Category"] = v }
         if let k = app?.site, SiteHint.keys.contains(k) { h["X-Dictation-Site"] = k }
         return h
     }
@@ -113,7 +129,10 @@ public struct DictationTag: Equatable, Sendable {
 // MARK: the outcome report (`POST /v1/dictations/{id}/report`)
 
 /// What reached the cursor or the clipboard.
-public enum DeliveredText: String, Sendable { case cleaned, translated, spoken, none }
+public enum DeliveredText: String, Sendable { case cleaned, translated, spoken, none
+    /// P8.1 item 3: the edit's result reached the document (pasted over the selection) or the clipboard.
+    case edited
+}
 
 /// The report body, once per terminal phase of a take whose upload was answered with an `X-Dictation-Id`.
 public struct DictationReport: Equatable, Sendable {
@@ -122,8 +141,19 @@ public struct DictationReport: Equatable, Sendable {
         case clientTimeout = "client-timeout"
         case asSpoken = "as-spoken"
     }
+    /// P8.1 item 3 `edit: {status}`: the client gave up waiting, or copied the result instead of pasting it.
+    public enum EditStatus: String, Sendable {
+        case clientTimeout = "client-timeout"
+        case keptOriginal = "kept-original"
+    }
 
-    public var paste: PasteStatus
+    /// Why a text was copied instead of pasted (`paste.reason`): terminal | moved | readonly | access.
+    public enum PasteReason: String, Sendable {
+        case terminal, moved, readonly, access
+    }
+
+    /// nil = no paste happened (an edit the client gave up on): the report carries no `paste` object.
+    public var paste: PasteStatus?
     /// `cmd-v` (pasted) · `clipboard` (copied) · nil (a failed paste).
     public var via: String?
     public var error: String?
@@ -131,8 +161,13 @@ public struct DictationReport: Equatable, Sendable {
     public var cleanup: CleanupStatus?
     public var cleanupSec: Double?
     public var totalSec: Double?
+    public var edit: EditStatus? = nil
+    /// `paste.reason` (with `copied`).
+    public var reason: PasteReason? = nil
+    /// `edit.via`: how the edit's selection was read (Accessibility or the ⌘C fallback).
+    public var editVia: SelectionVia? = nil
 
-    public init(paste: PasteStatus, via: String?, error: String? = nil, delivered: DeliveredText? = nil,
+    public init(paste: PasteStatus?, via: String?, error: String? = nil, delivered: DeliveredText? = nil,
                 cleanup: CleanupStatus? = nil, cleanupSec: Double? = nil, totalSec: Double? = nil) {
         self.paste = paste
         self.via = via
@@ -147,10 +182,20 @@ public struct DictationReport: Equatable, Sendable {
 
     /// The JSON object (keys sorted when serialised).
     public var json: [String: Any] {
-        var p: [String: Any] = ["status": paste.rawValue]
-        if let via { p["via"] = via }
-        if let error { p["error"] = String(error.prefix(Self.errorLimit)) }
-        var o: [String: Any] = ["paste": p]
+        var o: [String: Any] = [:]
+        if let paste {
+            var p: [String: Any] = ["status": paste.rawValue]
+            if let via { p["via"] = via }
+            if let reason { p["reason"] = reason.rawValue }
+            if let error { p["error"] = String(error.prefix(Self.errorLimit)) }
+            o["paste"] = p
+        }
+        if edit != nil || editVia != nil {
+            var e: [String: Any] = [:]
+            if let edit { e["status"] = edit.rawValue }
+            if let editVia { e["via"] = editVia.rawValue }
+            o["edit"] = e
+        }
         if let delivered { o["delivered"] = delivered.rawValue }
         if let cleanup {
             var c: [String: Any] = ["status": cleanup.rawValue]
@@ -177,6 +222,10 @@ public struct DictationReport: Equatable, Sendable {
         /// Seconds the client waited for the clean-up (with `cleanupClientTimeout`).
         public var cleanupSec: Double? = nil
         public var totalSec: Double? = nil
+        /// P8.1 item 3: the client gave up on `/v1/text/edit` with no answer from the app.
+        public var editClientTimeout = false
+        /// P8.1 item 3: how the edit take's selection was read (nil = not an edit, or nothing was read).
+        public var editVia: SelectionVia? = nil
 
         public init(phase: TakePhase, delivered: DeliveredText) {
             self.phase = phase
@@ -192,14 +241,30 @@ public struct DictationReport: Equatable, Sendable {
             r = DictationReport(paste: .pasted, via: "cmd-v", delivered: o.delivered)
         case .copied:
             r = DictationReport(paste: .copied, via: "clipboard", delivered: o.delivered)
+            r.reason = .access                       // no Accessibility / post-event access: left on the clipboard
         case .pastedRaw:
             r = DictationReport(paste: .pasted, via: "cmd-v", delivered: o.delivered == .cleaned ? .spoken : o.delivered)
         case .copiedRaw:
             r = DictationReport(paste: .copied, via: "clipboard", delivered: o.delivered == .cleaned ? .spoken : o.delivered)
+            r.reason = .access
         case .cleanedCopied:
             r = DictationReport(paste: .copied, via: "clipboard", delivered: .cleaned)
         case let .failed(.pasteFailed(detail)):
             r = DictationReport(paste: .failed, via: nil, error: detail.isEmpty ? "paste failed" : detail)
+        case .edited:
+            r = DictationReport(paste: .pasted, via: "cmd-v", delivered: .edited)
+        case let .editCopied(why):
+            r = DictationReport(paste: .copied, via: "clipboard", delivered: .edited)
+            r.reason = why.reportReason
+            // Copied by a rule (terminal, read-only, the selection moved): the document kept the original.
+            if why != .noAccess { r.edit = .keptOriginal }
+        case .failed(.editTimeout) where o.editClientTimeout:
+            r = DictationReport(paste: nil, via: nil, delivered: DeliveredText.none)
+            r.edit = .clientTimeout
+        case .editUnchanged, .failed(.notAnEdit), .failed(.editTimeout), .failed(.editFailed):
+            // The document is unchanged; the app knows why (steps.edit) — only how the selection was read is new.
+            guard o.editVia != nil else { return nil }
+            r = DictationReport(paste: nil, via: nil)
         default:
             return nil
         }
@@ -211,6 +276,7 @@ public struct DictationReport: Equatable, Sendable {
         default: break
         }
         r.totalSec = o.totalSec
+        r.editVia = o.editVia
         return r
     }
 }

@@ -15,6 +15,7 @@ public enum ChipSymbol: Equatable, Sendable {
     case check        // ✓
     case warning      // ⚠
     case sparkle      // ✦ (#58a clean-up chip)
+    case pencil       // ✎ (#74-4 edit selection chip)
     case none
 }
 
@@ -68,6 +69,10 @@ public struct StatusHeader: Equatable, Sendable {
         public var cleanupStyle = CleanupStyle.light
         /// Clean-up is on but the app has no usable text model (none, or the cloud): takes go in as spoken.
         public var cleanupNoModel = false
+        /// P8.1 item 3: the edit shortcut (`—` when not registered), its problem, and its single key.
+        public var edit = "⌃⌥E"
+        public var editProblem: String? = nil
+        public var editSingle: SingleKey? = nil
         public init() {}
     }
 
@@ -125,7 +130,8 @@ public struct StatusHeader: Equatable, Sendable {
         } else {
             switch i.phase {
             case .listening, .limitReached: (state, tone) = ("Recording", .ok)
-            case .transcribing, .typing: (state, tone) = ("Transcribing…", .ok)
+            case .transcribing, .typing, .reading: (state, tone) = ("Transcribing…", .ok)
+            case .editing: (state, tone) = ("Editing…", .ok)
             case .translating: (state, tone) = ("Translating…", .ok)
             case .cleaningUp: (state, tone) = ("Cleaning up…", .ok)
             default:
@@ -145,6 +151,9 @@ public struct StatusHeader: Equatable, Sendable {
             }
             rows.append([chip])
         }
+        // #74-4: `⌃⌥E ✎ Edit selection` after the clean-up chip (the header lists every shortcut).
+        let e = editChip(i)
+        if rows.count > 3 { rows[3].append(e) } else { rows.append([e]) }
         return StatusHeader(state: state, stateTone: tone, rows: rows)
     }
 
@@ -153,6 +162,21 @@ public struct StatusHeader: Equatable, Sendable {
         if !i.inputMonitoring { return ("· needs Input Monitoring", .permissions) }
         if k == .fn, !i.fnUsage.isDoNothing { return ("· set 🌐 key to Do Nothing", .shortcuts) }
         return nil
+    }
+
+    /// #74-4: `⌃⌥E ✎ Edit selection`; a problem in red, no Accessibility in amber (edit reads the selection and pastes).
+    static func editChip(_ i: Input) -> StatusChip {
+        if let p = i.editProblem {
+            return StatusChip(id: "edit", lead: i.edit, text: "· \(p)", tone: .error, symbol: .warning, page: .shortcuts)
+        }
+        if !i.permissions.canPaste {
+            return StatusChip(id: "edit", lead: i.edit, text: "Edit selection · needs Accessibility", tone: .warn,
+                              symbol: .warning, page: .permissions)
+        }
+        if let k = i.editSingle, let w = singleKeyWarning(k, i), i.dictateSingle == nil, i.translateSingle == nil {
+            return StatusChip(id: "edit", lead: i.edit, text: w.text, tone: .warn, symbol: .warning, page: w.page)
+        }
+        return StatusChip(id: "edit", lead: i.edit, text: "Edit selection", tone: .neutral, symbol: .pencil, page: .shortcuts)
     }
 
     /// #58a: `✦ Clean up · Light` (`· translate key` for translate-only); none while clean-up is off.

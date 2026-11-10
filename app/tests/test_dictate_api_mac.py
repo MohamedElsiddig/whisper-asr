@@ -311,3 +311,78 @@ async def test_two_actions_in_the_same_millisecond_keep_their_order(h, settings,
     a = (await h.client.get("/api/dictate")).json()["action"]
     assert a["id"] == r2.json()["id"] and a["action"] == "dictate_enable", a
     assert [s["key"] for s in a["steps"]][:2] == ["packages", "permission"]
+
+
+# ------------------------------------------------------------------ P8.1 item 3: the optional third shortcut (edit)
+async def test_mac_set_shortcuts_accepts_the_edit_chord(h, mac):
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+        "dictate": "Ctrl+Alt+d", "translate": "Ctrl+Alt+T", "edit": "Ctrl+Alt+e"}})
+    assert r.status_code == 202, r.text
+    assert mac.request(r.json()["id"])["shortcuts"] == {
+        "dictate": "Ctrl+Alt+D", "translate": "Ctrl+Alt+T", "edit": "Ctrl+Alt+E"}
+
+
+async def test_the_edit_chord_may_be_a_single_key(h, mac):
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+        "dictate": "Ctrl+Alt+D", "translate": "Ctrl+Alt+T", "edit": "RightAlt"}})       # a #59 single key
+    assert r.status_code == 202 and mac.request(r.json()["id"])["shortcuts"]["edit"] == "RightAlt"
+
+
+async def test_the_pair_alone_still_works_and_sends_no_edit_key(h, mac):
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+        "dictate": "Ctrl+Alt+D", "translate": "Ctrl+Alt+T"}})
+    assert r.status_code == 202 and "edit" not in mac.request(r.json()["id"])["shortcuts"]
+
+
+@pytest.mark.parametrize("dictate, translate, edit", [
+    ("Ctrl+Alt+D", "Ctrl+Alt+T", "Ctrl+Alt+D"),               # edit = dictate
+    ("Ctrl+Alt+D", "Ctrl+Alt+T", "Alt+Ctrl+t"),               # edit = translate, another spelling
+    ("RightMeta", "Fn", "rightmeta"),                         # single keys
+    ("F13", "Ctrl+Alt+T", "Print"),                           # one Carbon key code
+])
+async def test_the_third_chord_clashes_with_either_of_the_others(h, mac, dictate, translate, edit):
+    from whisper_app.host import CHORD_CLASH
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+        "dictate": dictate, "translate": translate, "edit": edit}})
+    assert r.status_code == 422 and r.json()["error"] == CHORD_CLASH
+    assert mac.requests() == []
+
+
+@pytest.mark.parametrize("edit, sentence", [
+    ("Alt+E", "⌥E is refused by macOS (⌥ or ⌥⇧ alone) — add ⌃ or ⌘."),
+    ("Meta+V", "⌘V is how Whisper Dictate pastes — pick another."),
+    ("Shift+E", "⇧E is how you type — add ⌃, ⌥ or ⌘."),
+])
+async def test_the_edit_chord_gets_the_mac_rules(h, mac, edit, sentence):
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+        "dictate": "Ctrl+Alt+D", "translate": "Ctrl+Alt+T", "edit": edit}})
+    assert r.status_code == 422 and r.json()["error"] == sentence and mac.requests() == []
+
+
+async def test_an_invalid_or_non_string_edit_chord_is_a_422(h, mac):
+    for edit in ("a", 5, ["x"]):
+        r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+            "dictate": "Ctrl+Alt+D", "translate": "Ctrl+Alt+T", "edit": edit}})
+        assert r.status_code == 422, edit
+    assert mac.requests() == []
+
+
+async def test_linux_accepts_the_edit_chord_too(h, settings):
+    fake = FakeHost(settings)
+    fake.alive()
+    fake.host(platform="linux")
+    ok = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+        "dictate": "Meta+Alt+D", "translate": "Meta+Alt+T", "edit": "Meta+Alt+E"}})
+    assert ok.status_code == 202, ok.text
+    clash = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+        "dictate": "Meta+Alt+D", "translate": "Meta+Alt+T", "edit": "meta+Alt+d"}})
+    assert clash.status_code == 422
+
+
+async def test_the_edit_chord_is_published_when_the_helper_sends_it(h, mac):
+    mac.dictate(**{**MAC_STATE, "shortcuts": {**MAC_STATE["shortcuts"], "edit": "Ctrl+Alt+E"}})
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["shortcuts"]["edit"] == "Ctrl+Alt+E" and body["chords"]["edit"] == "Ctrl+Alt+E"
+    mac.dictate(**MAC_STATE)
+    body = (await h.client.get("/api/dictate")).json()
+    assert "edit" not in body["shortcuts"] and "edit" not in body["chords"]

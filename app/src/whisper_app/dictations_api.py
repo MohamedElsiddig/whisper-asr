@@ -12,13 +12,13 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, model_validator, StrictBool, StrictFloat, StrictInt, StrictStr, ValidationError
 
 from . import dictations_rerun
 from .auth import request_key_id
 from .dictation_cleanup import ACCEPTED_STYLES, TIMEOUT_MAX_SEC, TIMEOUT_MIN_SEC
-from .dictations import (CLIENTS, DELIVERED, MODES, PASTE_STATUSES, PASTE_VIA, REPORT_CLEANUP, STATUSES,
-                         DictationError)
+from .dictations import (CLIENTS, DELIVERED, MODES, PASTE_STATUSES, PASTE_VIA, REPORT_CLEANUP, REPORT_EDIT, PASTE_REASONS, EDIT_VIA,
+                         STATUSES, DictationError)
 from .host_api import check_origin
 
 log = logging.getLogger(__name__)
@@ -37,6 +37,7 @@ class _Strict(BaseModel):
 class PasteReport(_Strict):
     status: Literal[*PASTE_STATUSES]
     via: Literal[*PASTE_VIA] | None = None
+    reason: Literal[*PASTE_REASONS] | None = None
     error: StrictStr | None = None
 
 
@@ -45,10 +46,22 @@ class CleanupReport(_Strict):
     sec: Number | None = None
 
 
+class EditReport(_Strict):
+    status: Literal[*REPORT_EDIT] | None = None
+    via: Literal[*EDIT_VIA] | None = None
+
+    @model_validator(mode="after")
+    def _something(self):
+        if self.status is None and self.via is None:
+            raise ValueError("edit needs a status or a via")
+        return self
+
+
 class Report(_Strict):
     paste: PasteReport | None = None
     delivered: Literal[*DELIVERED] | None = None
     cleanup: CleanupReport | None = None
+    edit: EditReport | None = None
     total_sec: Number | None = None
 
 
@@ -58,6 +71,10 @@ class RetranscribeBody(_Strict):
     worker_id: StrictStr | None = None
     cleanup: StrictBool | None = None
     style: Literal[*ACCEPTED_STYLES] | None = None
+
+
+class EditBody(_Strict):
+    instruction: StrictStr | None = None
 
 
 class CleanupBody(_Strict):
@@ -244,6 +261,18 @@ def build_router() -> APIRouter:
                 raise DictationError(422, "bad_request",
                                      f"timeout_sec must be from {TIMEOUT_MIN_SEC:g} to {TIMEOUT_MAX_SEC:g}")
             view = await dictations_rerun.reclean(svc, entry_id, body.style, body.timeout_sec)
+        except DictationError as e:
+            return _err(e.status, e.code, str(e))
+        return JSONResponse(view, headers=NO_STORE)
+
+    @r.post("/{entry_id}/edit")
+    async def reedit(request: Request, entry_id: str):
+        """Re-run the edit on the stored original (owner Q6: the result is stored, nothing is pasted)."""
+        svc = request.app.state.services
+        try:
+            _write_guard(request)
+            body = _parse(EditBody, await _object(request))
+            view = await dictations_rerun.reedit(svc, entry_id, body.instruction)
         except DictationError as e:
             return _err(e.status, e.code, str(e))
         return JSONResponse(view, headers=NO_STORE)

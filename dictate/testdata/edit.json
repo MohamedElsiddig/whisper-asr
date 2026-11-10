@@ -1,0 +1,758 @@
+{
+ "about": "P8.1 item 3 (edit by voice) client vectors (docs/API-CONTRACT.md 'P8.1 — Edit by voice', docs/P8.1-PLAN.md 'Item 3', design #74). Read by the Mac suite (dictate/mac/Tests/DictateCoreTests/EditTests.swift) and by the Linux client when it gains the edit key. Sample texts only. `defaults`: the edit shortcut per platform. `limits`: the server's text cap (code points), EDIT_TIMEOUT_SEC (client waits client_slack_sec longer) and the pill's selection preview length. `timeout_conf`: EDIT_TIMEOUT_SEC values -> seconds. `copy_only`: apps whose result is copied, never pasted (Mac bundle ids; Linux app ids). `previews`: the listening pill's `“first words…”`. `instruction_cap`: an instruction over max_instruction_chars is cut at the last word boundary (the pill says `Instruction shortened`). `answers`: /v1/text/edit replies -> the client's result (`kind`: edited | unchanged | not_an_edit | too_slow | failed) and the pill. `reasons`: a guard reason (+ op) -> the pill's line 2. an `unchanged` answer with `rejected_text` offers the pill's Result (copy only), never for guard:empty. `reports`: a finished edit take -> the /v1/dictations/{id}/report body. `ops`: the server's instruction map (copied from app/tests/data/edit_instructions.json; clients never parse instructions).",
+ "defaults": {
+  "mac": "Ctrl+Alt+E",
+  "mac_display": "⌃⌥E",
+  "linux": "Meta+Alt+E"
+ },
+ "limits": {
+  "max_text_chars": 20000,
+  "timeout_default": 30,
+  "timeout_min": 3,
+  "timeout_max": 120,
+  "client_slack_sec": 2,
+  "preview_chars": 30,
+  "max_instruction_chars": 500
+ },
+ "timeout_conf": [
+  {
+   "raw": null,
+   "seconds": 30
+  },
+  {
+   "raw": "",
+   "seconds": 30
+  },
+  {
+   "raw": "45",
+   "seconds": 45
+  },
+  {
+   "raw": "2",
+   "seconds": 3
+  },
+  {
+   "raw": "500",
+   "seconds": 120
+  },
+  {
+   "raw": "12.5",
+   "seconds": 12
+  },
+  {
+   "raw": "13.5",
+   "seconds": 14
+  },
+  {
+   "raw": "soon",
+   "seconds": 30
+  }
+ ],
+ "copy_only": {
+  "mac": [
+   "com.apple.Terminal",
+   "com.googlecode.iterm2",
+   "dev.warp.Warp-Stable",
+   "dev.warp.Warp",
+   "com.mitchellh.ghostty",
+   "net.kovidgoyal.kitty",
+   "org.alacritty",
+   "io.alacritty",
+   "org.kde.konsole",
+   "org.gnome.Terminal",
+   "com.github.wez.wezterm",
+   "co.zeit.hyper",
+   "org.tabby",
+   "com.raphaelamorim.rio"
+  ],
+  "linux": [
+   "org.kde.konsole",
+   "konsole",
+   "org.gnome.Terminal",
+   "gnome-terminal-server",
+   "kitty",
+   "Alacritty",
+   "org.alacritty",
+   "org.wezfurlong.wezterm",
+   "wezterm",
+   "hyper",
+   "tabby",
+   "rio"
+  ],
+  "not": [
+   "com.apple.mail",
+   "com.microsoft.VSCode",
+   "com.apple.Notes",
+   null
+  ]
+ },
+ "previews": [
+  {
+   "text": "hey can u send me the file by tmrw thx",
+   "pill": "“hey can u send me the file by…”"
+  },
+  {
+   "text": "short one",
+   "pill": "“short one”"
+  },
+  {
+   "text": "  two\n\nlines   here ",
+   "pill": "“two lines here”"
+  },
+  {
+   "text": "مرحبا كيف الحال",
+   "pill": "“مرحبا كيف الحال”"
+  }
+ ],
+ "answers": [
+  {
+   "name": "edited",
+   "status": 200,
+   "body": {
+    "text": "Could you send me the file by tomorrow? Thank you.",
+    "edited": true,
+    "op": "formal",
+    "target": null,
+    "model": "sample-7b-instruct",
+    "engine": "local",
+    "sec": 2.1,
+    "gpu": null,
+    "tone": null
+   },
+   "kind": "edited",
+   "text": "Could you send me the file by tomorrow? Thank you.",
+   "op": "formal"
+  },
+  {
+   "name": "edited text keeps its edge whitespace and line breaks",
+   "status": 200,
+   "body": {
+    "text": "\n- one\n- two\n",
+    "edited": true,
+    "op": "bullets"
+   },
+   "kind": "edited",
+   "text": "\n- one\n- two\n",
+   "op": "bullets"
+  },
+  {
+   "name": "a guard refused the rewrite",
+   "status": 200,
+   "body": {
+    "text": "the original",
+    "edited": false,
+    "reason": "guard:length",
+    "op": "shorter"
+   },
+   "kind": "unchanged",
+   "reason": "guard:length",
+   "op": "shorter",
+   "pill": {
+    "title": "Not changed",
+    "subtitle": "Rewrite wasn't shorter"
+   }
+  },
+  {
+   "name": "a guard refused, the app sent the refused rewrite",
+   "status": 200,
+   "body": {
+    "text": "the original",
+    "edited": false,
+    "reason": "guard:language",
+    "op": "casual",
+    "rejected_text": "le texte"
+   },
+   "kind": "unchanged",
+   "reason": "guard:language",
+   "op": "casual",
+   "rejected": "le texte",
+   "pill": {
+    "title": "Not changed",
+    "subtitle": "Changed the language",
+    "action": "Result"
+   }
+  },
+  {
+   "name": "guard:empty never offers Result",
+   "status": 200,
+   "body": {
+    "text": "the original",
+    "edited": false,
+    "reason": "guard:empty",
+    "op": "free",
+    "rejected_text": "x"
+   },
+   "kind": "unchanged",
+   "reason": "guard:empty",
+   "op": "free",
+   "rejected": null
+  },
+  {
+   "name": "the model changed nothing",
+   "status": 200,
+   "body": {
+    "text": "same",
+    "edited": false,
+    "reason": "unchanged",
+    "op": "grammar"
+   },
+   "kind": "unchanged",
+   "reason": "unchanged",
+   "op": "grammar",
+   "pill": {
+    "title": "Not changed",
+    "subtitle": "The model changed nothing"
+   }
+  },
+  {
+   "name": "not an edit",
+   "status": 422,
+   "body": {
+    "error": "That isn't an edit — try 'make it shorter'",
+    "code": "not_an_edit",
+    "detail": "That isn't an edit — try 'make it shorter'"
+   },
+   "kind": "not_an_edit",
+   "pill": {
+    "title": "That isn't an edit",
+    "subtitle": "Try “make it shorter”"
+   }
+  },
+  {
+   "name": "no text model",
+   "status": 409,
+   "body": {
+    "error": "No text model",
+    "code": "no_text_model",
+    "detail": "none set"
+   },
+   "kind": "failed",
+   "code": "no_text_model",
+   "pill": {
+    "title": "No text model",
+    "subtitle": "Set one in Wording · text unchanged"
+   }
+  },
+  {
+   "name": "the server's timeout",
+   "status": 504,
+   "body": {
+    "error": "Edit took longer than 30 s",
+    "code": "timeout",
+    "detail": "Edit took longer than 30 s"
+   },
+   "kind": "too_slow",
+   "pill": {
+    "title": "Edit took too long",
+    "subtitle": "Text unchanged · 30 s"
+   }
+  },
+  {
+   "name": "the model failed",
+   "status": 502,
+   "body": {
+    "error": "Couldn't edit — the text model failed",
+    "code": "model_failed",
+    "detail": "the text model failed"
+   },
+   "kind": "failed",
+   "code": "model_failed",
+   "pill": {
+    "title": "Couldn't edit",
+    "subtitle": "the text model failed"
+   }
+  },
+  {
+   "name": "an unknown language",
+   "status": 422,
+   "body": {
+    "error": "unsupported translation language",
+    "code": "bad_target",
+    "detail": "translate into one of: English, Arabic"
+   },
+   "kind": "failed",
+   "code": "bad_target"
+  },
+  {
+   "name": "an older app without the route",
+   "status": 404,
+   "body": {
+    "detail": "Not Found"
+   },
+   "kind": "failed",
+   "code": "no_edit_endpoint"
+  }
+ ],
+ "reasons": [
+  {
+   "reason": "guard:length",
+   "op": "shorter",
+   "words": "Rewrite wasn't shorter"
+  },
+  {
+   "reason": "guard:length",
+   "op": "longer",
+   "words": "Rewrite wasn't longer"
+  },
+  {
+   "reason": "guard:length",
+   "op": "formal",
+   "words": "Changed the length too much"
+  },
+  {
+   "reason": "guard:language",
+   "op": "casual",
+   "words": "Changed the language"
+  },
+  {
+   "reason": "guard:code",
+   "op": "grammar",
+   "words": "Changed code"
+  },
+  {
+   "reason": "guard:list",
+   "op": "bullets",
+   "words": "Wasn't a list"
+  },
+  {
+   "reason": "guard:echo",
+   "op": "free",
+   "words": "Echoed the instruction"
+  },
+  {
+   "reason": "guard:empty",
+   "op": "free",
+   "words": "Answered nothing"
+  },
+  {
+   "reason": "unchanged",
+   "op": "grammar",
+   "words": "The model changed nothing"
+  },
+  {
+   "reason": "tone:off",
+   "op": "cleanup",
+   "words": "Clean-up is off for this app"
+  },
+  {
+   "reason": "tone:plain-unchanged",
+   "op": "cleanup",
+   "words": "Nothing to clean up"
+  }
+ ],
+ "reports": [
+  {
+   "name": "pasted over the selection",
+   "outcome": "done-edited",
+   "via": "ax",
+   "body": {
+    "paste": {
+     "status": "pasted",
+     "via": "cmd-v"
+    },
+    "delivered": "edited",
+    "edit": {
+     "via": "ax"
+    }
+   }
+  },
+  {
+   "name": "a terminal: copied, the original kept",
+   "outcome": "done-edit-copied",
+   "copy_reason": "terminal",
+   "via": "ax",
+   "body": {
+    "paste": {
+     "status": "copied",
+     "via": "clipboard",
+     "reason": "terminal"
+    },
+    "delivered": "edited",
+    "edit": {
+     "status": "kept-original",
+     "via": "ax"
+    }
+   }
+  },
+  {
+   "name": "the selection moved",
+   "outcome": "done-edit-copied",
+   "copy_reason": "moved",
+   "via": "copy",
+   "body": {
+    "paste": {
+     "status": "copied",
+     "via": "clipboard",
+     "reason": "moved"
+    },
+    "delivered": "edited",
+    "edit": {
+     "status": "kept-original",
+     "via": "copy"
+    }
+   }
+  },
+  {
+   "name": "read-only text",
+   "outcome": "done-edit-copied",
+   "copy_reason": "read-only",
+   "via": "ax",
+   "body": {
+    "paste": {
+     "status": "copied",
+     "via": "clipboard",
+     "reason": "readonly"
+    },
+    "delivered": "edited",
+    "edit": {
+     "status": "kept-original",
+     "via": "ax"
+    }
+   }
+  },
+  {
+   "name": "no Accessibility to paste",
+   "outcome": "done-edit-copied",
+   "copy_reason": "no-access",
+   "via": "copy",
+   "body": {
+    "paste": {
+     "status": "copied",
+     "via": "clipboard",
+     "reason": "access"
+    },
+    "delivered": "edited",
+    "edit": {
+     "via": "copy"
+    }
+   }
+  },
+  {
+   "name": "the client gave up",
+   "outcome": "edit-timeout",
+   "client_timeout": true,
+   "via": "ax",
+   "body": {
+    "delivered": "none",
+    "edit": {
+     "status": "client-timeout",
+     "via": "ax"
+    }
+   }
+  },
+  {
+   "name": "a guard refused: only how the selection was read",
+   "outcome": "edit-unchanged",
+   "via": "copy",
+   "body": {
+    "edit": {
+     "via": "copy"
+    }
+   }
+  },
+  {
+   "name": "a dictation copied without Accessibility",
+   "outcome": "done-copied",
+   "mode": "dictate",
+   "body": {
+    "paste": {
+     "status": "copied",
+     "via": "clipboard",
+     "reason": "access"
+    },
+    "delivered": "spoken"
+   }
+  }
+ ],
+ "ops": [
+  {
+   "say": "make it formal",
+   "op": "formal"
+  },
+  {
+   "say": "Please make this more formal.",
+   "op": "formal"
+  },
+  {
+   "say": "can you make it a bit more professional",
+   "op": "formal"
+  },
+  {
+   "say": "formal",
+   "op": "formal"
+  },
+  {
+   "say": "Make it casual",
+   "op": "casual"
+  },
+  {
+   "say": "less formal please",
+   "op": "casual"
+  },
+  {
+   "say": "friendlier",
+   "op": "casual"
+  },
+  {
+   "say": "make it informal",
+   "op": "casual"
+  },
+  {
+   "say": "shorter",
+   "op": "shorter"
+  },
+  {
+   "say": "Make it a little shorter!",
+   "op": "shorter"
+  },
+  {
+   "say": "shorten this",
+   "op": "shorter"
+  },
+  {
+   "say": "more concise",
+   "op": "shorter"
+  },
+  {
+   "say": "make it longer",
+   "op": "longer"
+  },
+  {
+   "say": "expand it",
+   "op": "longer"
+  },
+  {
+   "say": "add more detail",
+   "op": "longer"
+  },
+  {
+   "say": "fix grammar",
+   "op": "grammar"
+  },
+  {
+   "say": "Fix the grammar and spelling.",
+   "op": "grammar"
+  },
+  {
+   "say": "proofread it",
+   "op": "grammar"
+  },
+  {
+   "say": "correct it",
+   "op": "grammar"
+  },
+  {
+   "say": "bullet points",
+   "op": "bullets"
+  },
+  {
+   "say": "make it into bullet points",
+   "op": "bullets"
+  },
+  {
+   "say": "put it in bullet points",
+   "op": "bullets"
+  },
+  {
+   "say": "make a list",
+   "op": "bullets"
+  },
+  {
+   "say": "clean it up",
+   "op": "cleanup"
+  },
+  {
+   "say": "tidy this up",
+   "op": "cleanup"
+  },
+  {
+   "say": "translate to Arabic",
+   "op": "translate",
+   "target": "ar"
+  },
+  {
+   "say": "Translate it into French please",
+   "op": "translate",
+   "target": "fr"
+  },
+  {
+   "say": "translate this to German",
+   "op": "translate",
+   "target": "de"
+  },
+  {
+   "say": "in Spanish",
+   "op": "translate",
+   "target": "es"
+  },
+  {
+   "say": "to English",
+   "op": "translate",
+   "target": "en"
+  },
+  {
+   "say": "translate to farsi",
+   "op": "translate",
+   "target": "fa"
+  },
+  {
+   "say": "رسمي",
+   "op": "formal"
+  },
+  {
+   "say": "خليها رسمية",
+   "op": "formal"
+  },
+  {
+   "say": "اجعلها بشكل رسمي لو سمحت",
+   "op": "formal"
+  },
+  {
+   "say": "اكثر احترافية",
+   "op": "formal"
+  },
+  {
+   "say": "عامي",
+   "op": "casual"
+  },
+  {
+   "say": "خليها غير رسمية",
+   "op": "casual"
+  },
+  {
+   "say": "اقصر",
+   "op": "shorter"
+  },
+  {
+   "say": "اختصرها",
+   "op": "shorter"
+  },
+  {
+   "say": "خليها أقصر شوي",
+   "op": "shorter"
+  },
+  {
+   "say": "أطول",
+   "op": "longer"
+  },
+  {
+   "say": "وسّعها",
+   "op": "longer"
+  },
+  {
+   "say": "صحح القواعد",
+   "op": "grammar"
+  },
+  {
+   "say": "صحح الإملاء",
+   "op": "grammar"
+  },
+  {
+   "say": "نقاط",
+   "op": "bullets"
+  },
+  {
+   "say": "حولها إلى نقاط",
+   "op": "bullets"
+  },
+  {
+   "say": "قائمة نقطية",
+   "op": "bullets"
+  },
+  {
+   "say": "نظفها",
+   "op": "cleanup"
+  },
+  {
+   "say": "رتبها",
+   "op": "cleanup"
+  },
+  {
+   "say": "ترجم إلى الإنجليزية",
+   "op": "translate",
+   "target": "en"
+  },
+  {
+   "say": "ترجمها للعربية",
+   "op": "translate",
+   "target": "ar"
+  },
+  {
+   "say": "بالعربي",
+   "op": "translate",
+   "target": "ar"
+  },
+  {
+   "say": "ترجمها بالفرنسي",
+   "op": "translate",
+   "target": "fr"
+  },
+  {
+   "say": "ترجم الى الالمانية",
+   "op": "translate",
+   "target": "de"
+  },
+  {
+   "say": "make it formal and add a greeting",
+   "op": "free"
+  },
+  {
+   "say": "make the second sentence a question",
+   "op": "free"
+  },
+  {
+   "say": "translate it into a simpler form",
+   "op": "free"
+  },
+  {
+   "say": "translate to Modern Standard Arabic",
+   "op": "free"
+  },
+  {
+   "say": "حولها للفصحى",
+   "op": "free"
+  },
+  {
+   "say": "بالفصحى",
+   "op": "free"
+  },
+  {
+   "say": "what is the capital of France",
+   "op": "free"
+  },
+  {
+   "say": "اكتب لي مقدمة",
+   "op": "free"
+  },
+  {
+   "say": "translate to klingon",
+   "op": "bad_target"
+  },
+  {
+   "say": "translate",
+   "op": "bad_target"
+  },
+  {
+   "say": "ترجم إلى الكلنغونية",
+   "op": "bad_target"
+  }
+ ],
+ "instruction_cap": [
+  {
+   "say": "make it formal",
+   "sent": "make it formal"
+  },
+  {
+   "say": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word",
+   "sent": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"
+  },
+  {
+   "say": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "sent": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "say": "ab cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "sent": "ab"
+  }
+ ]
+}

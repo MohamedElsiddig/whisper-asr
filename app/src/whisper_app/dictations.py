@@ -19,7 +19,7 @@ import unicodedata
 from datetime import datetime, timezone
 from urllib.parse import unquote
 
-from .dictation_tones import BUILTIN_SITES
+from .dictation_tones import BUILTIN_SITES, normalize_category
 from .ids import now_iso, parse_iso, ulid
 from .jobs import TASK_TRANSLATE, decode_cursor, encode_cursor
 from .translate import NAMES, _CREDS
@@ -33,12 +33,16 @@ MAX_APP_ID, MAX_APP_NAME = 200, 120
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 CLIENT_RE = re.compile(r"^([a-z]{1,16})/([A-Za-z0-9._+-]{1,32})$")
 CLIENTS = ("mac", "linux")
-MODES = ("dictate", "translate")
+MODES = ("dictate", "translate", "edit")
 STATUSES = ("running", "ok", "partial", "failed")
-DELIVERED = ("cleaned", "translated", "spoken", "none")
+DELIVERED = ("cleaned", "translated", "spoken", "edited", "none")
 PASTE_STATUSES = ("pasted", "copied", "denied", "failed")
 PASTE_VIA = ("cmd-v", "typed", "ctrl-v", "portal", "clipboard")
 REPORT_CLEANUP = ("client-timeout", "as-spoken")
+REPORT_EDIT = ("client-timeout", "kept-original")
+REJECTED_MAX = 4000                            # a stored refused rewrite is cut here
+PASTE_REASONS = ("terminal", "moved", "readonly", "access")   # why a result was copied, not pasted
+EDIT_VIA = ("ax", "copy")                                      # how the selection was read
 LIVE_JOB = ("queued", "running", "fetching")
 BATCH = 200                       # rows read per pass while the derived `status` filter is applied
 
@@ -98,14 +102,14 @@ class Take:
     """What the headers of one audio upload say (already validated; a bad header was ignored)."""
 
     def __init__(self, id_: str, client: str, version: str | None, mode: str, target: str | None,
-                 app_id: str | None, app_name: str | None, site: str | None = None):
+                 app_id: str | None, app_name: str | None, site: str | None = None, category: str | None = None):
         self.id, self.client, self.version, self.mode, self.target = id_, client, version, mode, target
-        self.app_id, self.app_name, self.site = app_id, app_name, site
+        self.app_id, self.app_name, self.site, self.category = app_id, app_name, site, category
 
     @property
     def display_name(self) -> str:
         who = {"mac": "Mac", "linux": "Linux"}.get(self.client, "Other")
-        return f"Dictation · {who} · {datetime.now().astimezone().strftime('%H:%M:%S')}"
+        return f"{'Edit' if self.mode == 'edit' else 'Dictation'} · {who} · {datetime.now().astimezone().strftime('%H:%M:%S')}"
 
 
 def parse_take(headers, *, translations: bool) -> Take | None:
@@ -148,7 +152,8 @@ def parse_take(headers, *, translations: bool) -> Take | None:
                              ("X-Dictation-App-Name", app_name, headers.get("x-dictation-app-name"))):
         if got is not None and value is None:
             log.info("dictation: header %s is not valid; ignored", name)
-    return Take(take_id, client, version, mode, target, app_id, app_name, site_header(headers))
+    return Take(take_id, client, version, mode, target, app_id, app_name, site_header(headers),
+                category_header(headers))
 
 
 def site_header(headers) -> str | None:
@@ -162,6 +167,12 @@ def site_header(headers) -> str | None:
         return key
     log.info("dictation: header X-Dictation-Site is not valid; ignored")
     return None
+
+
+def category_header(headers) -> str | None:
+    """`X-Dictation-App-Category`: the app's declared category, normalised; a bad value is ignored (never an error,
+    never logged)."""
+    return normalize_category(headers.get("x-dictation-app-category"))
 
 
 def app_from_headers(headers) -> tuple[str | None, str | None]:
@@ -202,12 +213,13 @@ class Dictations:
         self.svc = svc
         self.db = svc.db
         self.db.execute(SCHEMA)
-        if "app_site" not in {c["name"] for c in self.db.all("PRAGMA table_info(dictations)")}:
-            try:
-                self.db.execute("ALTER TABLE dictations ADD COLUMN app_site TEXT")   # P8.1 item 2 (additive)
-            except sqlite3.OperationalError as e:
-                if "duplicate column" not in str(e).lower():                          # another boot added it first
-                    raise
+        for col in ("app_site", "app_category", "selection_text", "edited_text"):
+            if col not in {c["name"] for c in self.db.all("PRAGMA table_info(dictations)")}:
+                try:
+                    self.db.execute(f"ALTER TABLE dictations ADD COLUMN {col} TEXT")   # P8.1 item 2 (additive)
+                except sqlite3.OperationalError as e:
+                    if "duplicate column" not in str(e).lower():                       # another boot added it first
+                        raise
         self.db.execute(INDEX)
         self.tasks: set = set()          # console re-transcribe runs (dictations_rerun.py)
 
@@ -336,6 +348,49 @@ class Dictations:
         self._write(entry_id, steps={**self.steps(r), "cleanup": step}, cleaned_text=text,
                     truncated=int(bool(r["truncated"]) or cut))
 
+    def note_edit(self, entry_id: str, selection: str | None, result: dict | None, error: dict | None,
+                  instruction: str | None = None, replace: bool = False) -> None:
+        """What `/v1/text/edit` answered. The selection is stored with every known call (so the console can re-run
+        it); the result only when it was an edit. `instruction` is the one the call used (stored on the step).
+        A late server answer never overwrites the client's `client-timeout` (it is kept under `server`) unless
+        `replace` (the console's Re-run edit)."""
+        r = self.row(entry_id)
+        if r is None:
+            return
+        at = now_iso()
+        sel, cut_sel = cap_text(selection)
+        cols = {"selection_text": sel} if sel and sel.strip() else {}          # a call that sent no usable text keeps the old one
+        step: dict = {"at": at}
+        if (old_via := (self.steps(r).get("edit") or {}).get("via")):
+            step["via"] = old_via                          # reported before the server's answer: kept
+        edited = None
+        cut = False
+        if result is None:
+            code = str((error or {}).get("code") or "error")[:60]
+            step.update(status="timeout" if code == "timeout" else "refused" if code == "not_an_edit" else "failed",
+                        code=code)
+            if (error or {}).get("error"):
+                step["error"] = scrub(error["error"])
+        else:
+            step["status"] = "ok" if result.get("edited") else "refused"
+            for k in ("sec", "op", "target", "model", "engine", "tone"):
+                if result.get(k) is not None:
+                    step[k] = result[k]
+            if not result.get("edited") and result.get("reason"):
+                step["reason"] = result["reason"]
+            if result.get("rejected_text"):                # kept short: steps are read on every list page
+                step["rejected_text"] = result["rejected_text"][:REJECTED_MAX]
+            if result.get("edited"):
+                edited, cut = cap_text(result.get("text"))
+        if instruction:
+            step["instruction"] = instruction
+        old = self.steps(r).get("edit") or {}
+        if old.get("status") == "client-timeout" and not replace:
+            late = {k: v for k, v in step.items() if k not in ("via", "instruction")}
+            step = {**old, "server": late}                  # the client gave up first: that stays the status
+        self._write(entry_id, steps={**self.steps(r), "edit": step}, edited_text=edited, **cols,
+                    truncated=int(bool(r["truncated"]) or cut_sel or cut))
+
     # --- the client's report ---
     def report(self, entry_id: str, key_id: str | None, body: dict) -> dict:
         r = self.visible(entry_id, key_id) if self.keep() else None
@@ -346,6 +401,8 @@ class Dictations:
             step = {"status": paste["status"], "at": at}
             if paste.get("via"):
                 step["via"] = paste["via"]
+            if paste.get("reason"):
+                step["reason"] = paste["reason"]
             if paste.get("error"):
                 step["error"] = scrub(paste["error"])
             if body.get("total_sec") is not None:
@@ -367,6 +424,18 @@ class Dictations:
                 if old.get("tone"):
                     step["tone"] = old["tone"]
                 steps["cleanup"] = step
+        if (ed := body.get("edit")) is not None:
+            old = steps.get("edit") or {}
+            if ed.get("via"):                               # how the selection was read (Accessibility / ⌘C)
+                steps["edit"] = old = {**old, "via": ed["via"]}
+                if "at" not in old:
+                    old["at"] = at
+            if ed.get("status") == "client-timeout":
+                # the server's answer won the race: a client timeout never overwrites a recorded ok / refused
+                if old.get("status") not in ("ok", "refused"):
+                    steps["edit"] = {**old, "status": "client-timeout", "at": at}
+            elif ed.get("status") == "kept-original":       # the client copied, it did not paste
+                steps["edit"] = {**old, "at": old.get("at") or at, "kept_original": True}   # status only if it had one
         if body.get("delivered") is not None:
             cols["delivered"] = body["delivered"]
         self._write(entry_id, steps=steps, **cols)
@@ -415,6 +484,8 @@ class Dictations:
             status = "running"
         elif spoken is None and translated is None:
             status = "failed"
+        elif r["mode"] == "edit" and (steps.get("edit") or {}).get("status") != "ok":
+            status = "partial"                  # instruction heard, but no edit reached the document
         elif (tr_step.get("status") == "failed"
               or (steps.get("cleanup") or {}).get("status") in ("failed", "client-timeout")
               or (steps.get("paste") or {}).get("status") in ("denied", "failed")):
@@ -422,17 +493,23 @@ class Dictations:
         else:
             status = "ok"
         language = job["language_detected"] or (job["language_req"] if job["language_req"] != "auto" else None)
-        app = ({"id": r["app_id"], "name": r["app_name"], "site": r["app_site"]}
+        app = ({"id": r["app_id"], "name": r["app_name"], "site": r["app_site"],
+                "category": r["app_category"]}
                if (r["app_id"] or r["app_name"] or r["app_site"]) else None)
+        text = {"spoken": spoken, "translated": translated, "cleaned": cleaned,
+                "copy": cleaned or translated or spoken, "delivered": r["delivered"],
+                "truncated": bool(r["truncated"])}
+        if r["mode"] == "edit":                 # item 3: instruction (spoken, or the console's replacement)
+            original, edited = r["selection_text"] or None, r["edited_text"] or None
+            text.update(instruction=(steps.get("edit") or {}).get("instruction") or spoken, original=original,
+                        edited=edited, copy=edited or original, translated=None, cleaned=None)
         return {
             "id": r["id"], "job_id": r["job_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
             "client": r["client"], "client_version": r["client_version"], "mode": r["mode"], "target": r["target"],
             "app": app, "status": status, "language": language, "audio_sec": job["audio_sec"],
             "audio_available": bool(job["audio_available"]), "model": job["model"],
             "worker_label": job["worker_label"],
-            "text": {"spoken": spoken, "translated": translated, "cleaned": cleaned,
-                     "copy": cleaned or translated or spoken, "delivered": r["delivered"],
-                     "truncated": bool(r["truncated"])},
+            "text": text,
             "steps": out_steps, "attempts": r["attempts"],
         }
 
@@ -480,10 +557,11 @@ class Dictations:
         if q:
             like = _like(q)
             where.append("(d.app_name LIKE ? ESCAPE '\\' OR d.app_site LIKE ? ESCAPE '\\' OR d.translated_text LIKE ? ESCAPE '\\'"
-                         " OR d.cleaned_text LIKE ? ESCAPE '\\' OR j.source_text LIKE ? ESCAPE '\\'"
+                         " OR d.cleaned_text LIKE ? ESCAPE '\\'"
+                         " OR d.selection_text LIKE ? ESCAPE '\\' OR d.edited_text LIKE ? ESCAPE '\\' OR j.source_text LIKE ? ESCAPE '\\'"
                          " OR EXISTS (SELECT 1 FROM segments s WHERE s.job_id=d.job_id AND s.filtered=0"
                          " AND s.text LIKE ? ESCAPE '\\'))")
-            params += [like] * 6
+            params += [like] * 8
         if client:
             where.append("d.client=?")
             params.append(client)
@@ -583,9 +661,9 @@ class Capture:
         t, at = self.take, now_iso()
         self.d.db.execute(
             "INSERT INTO dictations(id, job_id, client, client_version, mode, target, app_id, app_name, app_site,"
-            " api_key_id, delivered, steps, attempts, created_at, updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,'none',?,1,?,?)",
-            (t.id, job_id, t.client, t.version, t.mode, t.target, t.app_id, t.app_name, t.site, self.key_id,
+            " app_category, api_key_id, delivered, steps, attempts, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,'none',?,1,?,?)",
+            (t.id, job_id, t.client, t.version, t.mode, t.target, t.app_id, t.app_name, t.site, t.category, self.key_id,
              json.dumps(steps, ensure_ascii=False), at, at))
 
     def attach(self, job_id: str) -> None:
@@ -631,7 +709,7 @@ class Capture:
             return
         old = r["job_id"]
         d._write(self.take.id, steps=self.steps, job_id=self.job_id, translated_text=None, cleaned_text=None,
-                 truncated=0, delivered="none")
+                 selection_text=None, edited_text=None, truncated=0, delivered="none")
         if old != self.job_id:
             d.svc.delete(old)
 

@@ -45,7 +45,8 @@ struct PillView: View {
                 .layoutPriority(-1)
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 4)
-                if let a = c.action { action(a) }
+                if let a = c.action { action(a, compact: c.secondAction != nil) }
+                if let a = c.secondAction { action(a, compact: true) }
                 if c.dismissible {
                     Button(action: { model.onDismiss() }) {
                         Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
@@ -57,7 +58,7 @@ struct PillView: View {
                 }
             }
             .padding(.leading, c.glyph == .none ? 18 : 12)
-            .padding(.trailing, c.action == .stop ? 10 : 14)
+            .padding(.trailing, c.action == .stop ? 10 : c.secondAction != nil ? 10 : 14)
             .frame(width: Theme.pillSize.width, height: Theme.pillSize.height)
             if let p = c.progress {
                 // #58b: the clean-up's time budget (CLEANUP_TIMEOUT_SEC), purple, growing.
@@ -103,13 +104,15 @@ struct PillView: View {
                 .accessibilityHint("Discards the recording; nothing is typed. Shortcut: esc")
             } else {
                 switch c.glyph {
-                case .bars: LevelBars(levels: model.levels, tint: c.translating ? Theme.translateBlue.color : .primary)
+                // #74: an edit take's bars are the text model's purple; translate stays blue, dictate neutral.
+                case .bars: LevelBars(levels: model.levels, tint: c.translating ? Theme.translateBlue.color
+                                                                     : c.cleaning ? Theme.cleanupInk.color : .primary)
                 case .quiet: QuietDots()
                 case .spinner: Spinner(size: 18, tint: c.cleaning ? Theme.cleanupInk.color : .primary)
                 case let .symbol(s):
                     Image(systemName: s.systemName)
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(s == .sparkle ? Theme.cleanupInk.color : Color.primary)   // neutral: the words say what happened
+                        .foregroundStyle(s == .sparkle || s == .edit ? Theme.cleanupInk.color : Color.primary)   // neutral: the words say what happened
                         .accessibilityLabel(Self.symbolLabel(s))
                 case .none: EmptyView()
                 }
@@ -118,7 +121,8 @@ struct PillView: View {
         .frame(width: Theme.cancelButton, height: Theme.cancelButton)
     }
 
-    @ViewBuilder func action(_ a: PillAction) -> some View {
+    /// `compact`: two buttons share the 300 pt pill (#74-3 `Replaced · [Original] [Result]`): 10 pt padding each.
+    @ViewBuilder func action(_ a: PillAction, compact: Bool = false) -> some View {
         switch a {
         case .stop:
             Button(action: { model.onAction(.stop) }) {
@@ -137,7 +141,7 @@ struct PillView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.primary)
                     .fixedSize()
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, compact ? 10 : 14)
                     .frame(height: 30)
                     .background(Capsule(style: .circular).fill(Theme.pillButton.color))
                     .overlay(Capsule(style: .circular).strokeBorder(Theme.hudRim.color, lineWidth: 1))
@@ -159,6 +163,8 @@ struct PillView: View {
         case .asSpoken: return "As spoken"
         case .info: return "Information"
         case .dictionary: return "Dictionary"
+        case .edit: return "Edited"
+        case .lock: return "Password field"
         }
     }
 }
@@ -386,6 +392,8 @@ final class PillPanel: NSPanel {
             guard let self else { return }
             // GS-5: × on a running Retry clean-up drops it (the text stays as spoken).
             if self.take.cleanupRetrying { _ = self.take.cancelRetryCleanup() }
+            // P8.1 item 3: × while editing drops the edit (the text stays as it is).
+            if self.take.phase == .editing || self.take.phase == .reading { _ = self.take.cancelEdit(); return }
             self.stopDwell()
             self.apply(self.model.dismiss())
         }
@@ -421,6 +429,14 @@ final class PillPanel: NSPanel {
         i.textModel = take.last?.cleanupModel ?? app.textModelName
         i.cleanupRetry = take.cleanupRetrying
         i.cleaned = take.last?.cleaned ?? false
+        // P8.1 item 3
+        i.selectionPreview = take.selectionPreview
+        i.instruction = take.editInstruction
+        i.editKey = app.editShortcut?.display ?? "the edit key"
+        i.editTimeout = Double(take.takeSettings.editTimeoutSec)
+        i.hasRejectedText = take.editRejectedText != nil
+        i.instructionShortened = take.instructionShortened
+        if take.mode == .edit { i.textModel = take.editModel ?? app.textModelName }
         i.phaseSeconds = ProcessInfo.processInfo.systemUptime - phaseStarted
         if take.phase == .listening, let n = micNotice() {
             i.micNotice = n.line

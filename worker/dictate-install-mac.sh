@@ -90,6 +90,7 @@ PERM_WAIT="${DICTATE_PERMISSIONS_WAIT_SEC:-5}"
 # Owner decision 4 (29 Oct): ⌃⌥D / ⌃⌥T on the Mac, stored in the Linux grammar (Meta = ⌘, Alt = ⌥).
 DEFAULT_D="Ctrl+Alt+D"
 DEFAULT_T="Ctrl+Alt+T"
+DEFAULT_E="Ctrl+Alt+E"                   # P8.1 item 3: Edit selection (the app's Chord.defaultEdit)
 DEFAULT_SHORTCUT_MODE=toggle
 # The same sentence as app/src/whisper_app/host.py CHORD_CLASH and worker/dictate-install.sh.
 CHORD_CLASH="That combination is already used by Dictate/Translate — choose another."
@@ -493,7 +494,7 @@ function clashes(a, b) {
 }
 function run(argv) {
   var out = [];
-  if (argv[0] === "status") {   /* shortcuts permissions conf default-dictate default-translate */
+  if (argv[0] === "status") {   /* shortcuts permissions conf default-dictate default-translate default-edit */
     var s = readObj(argv[1]); out.push("shortcuts=" + s.state);
     var o = s.state === "ok" ? s.obj : (s.state === "missing" ? {} : null);
     if (o !== null) {
@@ -501,6 +502,12 @@ function run(argv) {
       var m = (typeof o.mode === "string" ? o.mode : "").toLowerCase();
       var d = shortcut(c.dictate, argv[4]), t = shortcut(c.translate, argv[5]), tr = t;
       if (clashes(t, d)) { tr = shortcut(null, argv[5]); if (clashes(tr, d)) tr = null; }
+      /* P8.1 item 3 (ShortcutsState.resolvedShortcuts): edit falls back to its default when it is the key of another
+         action, and has no key at all when even the default is taken. */
+      var taken = tr ? [d, tr] : [d], e = shortcut(c.edit, argv[6]);
+      function anyClash(x) { return taken.some(function (y) { return clashes(x, y); }); }
+      if (anyClash(e)) { e = shortcut(null, argv[6]); if (anyClash(e)) e = null; }
+      out.push("edit_json=" + (e ? JSON.stringify(e.storage) : "null"));
       out.push("mode=" + (m === "hold" || m === "toggle" ? m : ""), "dictate_json=" + JSON.stringify(d.storage),
                "translate_json=" + (tr ? JSON.stringify(tr.storage) : "null"), "dictate=" + plain(d.storage),
                "translate=" + (tr ? plain(tr.storage) : ""));
@@ -545,10 +552,10 @@ function run(argv) {
 jxa() { "$OSA" -l JavaScript -e "$JXA" "$@" 2>/dev/null; }
 
 read_state() {  # -> S_* (shortcuts.json as the app resolves it), P_* (permissions.json), C_* (dictate.conf); one call
-  S_FILE=missing; S_MODE=""; S_DICTATE=""; S_TRANSLATE=""; S_DICTATE_JSON=null; S_TRANSLATE_JSON=null
+  S_FILE=missing; S_MODE=""; S_DICTATE=""; S_TRANSLATE=""; S_DICTATE_JSON=null; S_TRANSLATE_JSON=null; S_EDIT_JSON=null
   P_FILE=missing; P_PID=""; P_MIC=""; P_AX=""; P_IM=""; P_RESTART=0
   C_FILE=missing; C_URL_JSON=null; C_TT=""; C_LAL=1; C_CLEANUP_JSON=null
-  _rs=$(jxa status "$SHORTCUTS" "$PERMS" "$CONF" "$DEFAULT_D" "$DEFAULT_T") \
+  _rs=$(jxa status "$SHORTCUTS" "$PERMS" "$CONF" "$DEFAULT_D" "$DEFAULT_T" "$DEFAULT_E") \
     || { S_FILE=unreadable; P_FILE=unreadable; C_FILE=unreadable; return 0; }
   _nl='
 '
@@ -559,6 +566,7 @@ read_state() {  # -> S_* (shortcuts.json as the app resolves it), P_* (permissio
       shortcuts=*) S_FILE=${_kv#*=} ;; mode=*) S_MODE=${_kv#*=} ;;
       dictate=*) S_DICTATE=${_kv#*=} ;; translate=*) S_TRANSLATE=${_kv#*=} ;;
       dictate_json=*) S_DICTATE_JSON=${_kv#*=} ;; translate_json=*) S_TRANSLATE_JSON=${_kv#*=} ;;
+      edit_json=*) S_EDIT_JSON=${_kv#*=} ;;
       permissions=*) P_FILE=${_kv#*=} ;; perm_pid=*) P_PID=${_kv#*=} ;;
       microphone=*) P_MIC=${_kv#*=} ;; accessibility=*) P_AX=${_kv#*=} ;; input_monitoring=*) P_IM=${_kv#*=} ;;
       restart_needed=*) P_RESTART=${_kv#*=} ;;
@@ -573,6 +581,7 @@ read_state() {  # -> S_* (shortcuts.json as the app resolves it), P_* (permissio
   case "$C_LAL" in 0) ;; *) C_LAL=1 ;; esac
   json_ok "$S_DICTATE_JSON" || S_DICTATE_JSON=null
   json_ok "$S_TRANSLATE_JSON" || S_TRANSLATE_JSON=null
+  json_ok "$S_EDIT_JSON" || S_EDIT_JSON=null
   json_ok "$C_URL_JSON" || C_URL_JSON=null
   case "$C_CLEANUP_JSON" in '{"mode":"'*'"}'|'{"mode":"'*'}') ;; *) C_CLEANUP_JSON=null ;; esac
   return 0
@@ -924,9 +933,9 @@ status_json() {
   _mode=${S_MODE:-$DEFAULT_SHORTCUT_MODE}
   # What the app registers (ShortcutsState): the file as the app resolves it; no file = the defaults once the app is
   # installed; a file that can't be read or parsed = unknown (the app keeps whatever it had), so null.
-  _d=null; _t=null
+  _d=null; _t=null; _e=null
   if [ "$S_FILE" = ok ] || { [ "$S_FILE" = missing ] && [ "$_inst" = 1 ]; }; then
-    _d=$S_DICTATE_JSON; _t=$S_TRANSLATE_JSON
+    _d=$S_DICTATE_JSON; _t=$S_TRANSLATE_JSON; _e=$S_EDIT_JSON
   fi
   _owned=none; [ "$_run" = 1 ] && _owned=app
   _perm=null
@@ -934,9 +943,9 @@ status_json() {
     _perm="{\"microphone\": \"$(perm_word "$P_MIC")\", \"accessibility\": \"$(perm_word "$P_AX")\", \"input_monitoring\": \"$(perm_word "$P_IM")\", \"restart_needed\": $(jbool "$P_RESTART")}"
   fi
   _cleanup=null; [ "$C_FILE" = ok ] && _cleanup=$C_CLEANUP_JSON
-  printf '{"installed": %s, "version": %s, "build": %s, "running": %s, "autostart": %s, "launch_at_login": %s, "shortcuts": {"dictate": %s, "translate": %s}, "kde_ok": false, "kde_settings": false, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "shortcut_mode": "%s", "hold_available": true, "chords_owned": "%s", "listener": {"state": "off", "devices": 0, "reason": "the Mac app registers its own shortcuts"}, "permissions": %s, "toolchain": %s, "cleanup": %s}\n' \
+  printf '{"installed": %s, "version": %s, "build": %s, "running": %s, "autostart": %s, "launch_at_login": %s, "shortcuts": {"dictate": %s, "translate": %s, "edit": %s}, "kde_ok": false, "kde_settings": false, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "shortcut_mode": "%s", "hold_available": true, "chords_owned": "%s", "listener": {"state": "off", "devices": 0, "reason": "the Mac app registers its own shortcuts"}, "permissions": %s, "toolchain": %s, "cleanup": %s}\n' \
     "$(jbool $_inst)" "$(jstr "$_ver")" "$(jstr "$_build")" "$(jbool $_run)" "$(jbool $_auto)" "$(jbool "$C_LAL")" \
-    "$_d" "$_t" "$C_URL_JSON" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_tt" "$_mode" "$_owned" \
+    "$_d" "$_t" "$_e" "$C_URL_JSON" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_tt" "$_mode" "$_owned" \
     "$_perm" "$(jbool $_tc)" "$_cleanup"
 }
 

@@ -207,9 +207,9 @@ struct ShortcutField: View {
             }
             .buttonStyle(.plain)
             .help(listening ? "Press the new keys · esc cancels" : "Click, then press the new keys")
-            .accessibilityLabel("\(name == .dictate ? "Dictate" : "Translate") shortcut, \(spoken)")
+            .accessibilityLabel("\(name.title) shortcut, \(spoken)")
             .accessibilityHint("Press to record a new shortcut")
-            // The mockup's clear button, inside the field: back to the default (⌃⌥D / ⌃⌥T).
+            // The mockup's clear button, inside the field: back to the default (⌃⌥D / ⌃⌥T / ⌃⌥E).
             Button(action: reset) {
                 Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(.tertiary)
             }
@@ -233,20 +233,27 @@ struct ShortcutsPage: View {
     @Bindable var editor: ShortcutEditor
 
     var body: some View {
-        let d = app.dictateShortcut, t = app.translateShortcut
+        let d = app.dictateShortcut, t = app.translateShortcut, e = app.editShortcut
         SettingsGroup(title: "Shortcuts") {
             Row(title: "Dictate", hint: UIText.dictateHint(d),
                 error: editor.messages[.dictate] ?? app.shortcutProblem(.dictate), note: app.shortcutNotes[.dictate]) {
-                control(.dictate, d, other: t)
+                control(.dictate, d)
             }
             singleKeyRows(.dictate, d.single)
             RowDivider()
             Row(title: "Translate",
                 hint: UIText.translateHint(t, target: TranslateTargets.name(app.config.translateTarget)),
                 error: editor.messages[.translate] ?? app.shortcutProblem(.translate), note: app.shortcutNotes[.translate]) {
-                control(.translate, t, other: d)
+                control(.translate, t)
             }
             singleKeyRows(.translate, t?.single)
+            RowDivider()
+            // #74-4: the third shortcut, same recorder, ▾ menu and clash rules as the other two.
+            Row(title: "Edit selection", hint: UIText.editHint(e, accessibility: app.permissions.canPaste),
+                error: editor.messages[.edit] ?? app.shortcutProblem(.edit), note: app.shortcutNotes[.edit]) {
+                control(.edit, e)
+            }
+            singleKeyRows(.edit, e?.single)
             RowDivider()
             Row(title: "Shortcut mode", hint: UIText.modeHint(app.shortcuts.mode, shortcut: d)) {
                 Picker("", selection: Binding(get: { app.shortcuts.mode }, set: { app.actions.setMode($0) })) {
@@ -268,12 +275,13 @@ struct ShortcutsPage: View {
     }
 
     /// The 128 pt field + the 26 pt ▾ (59a variant A).
-    func control(_ name: TakeMode, _ s: Shortcut?, other: Shortcut?) -> some View {
-        let def = name == .dictate ? Chord.defaultDictate : Chord.defaultTranslate
+    func control(_ name: TakeMode, _ s: Shortcut?) -> some View {
+        let def = name.defaultChord
+        let others = app.shortcuts.others(name)
         return HStack(spacing: 4) {
             ShortcutField(name: name, shortcut: s, editor: editor, isDefault: s?.storage == def,
                           reset: { editor.messages[name] = app.actions.setShortcut(name, def) })
-            ShortcutOptionsButton(name: name, items: ShortcutMenu.items(for: name, current: s ?? .chord(try! Chord.parse(def)), other: other)) { a in
+            ShortcutOptionsButton(name: name, items: ShortcutMenu.items(for: name, current: s ?? .chord(try! Chord.parse(def)), others: others)) { a in
                 if let storage = ShortcutMenu.storage(a, for: name) {
                     editor.stop()
                     editor.messages[name] = app.actions.setShortcut(name, storage)
@@ -284,10 +292,18 @@ struct ShortcutsPage: View {
         }
     }
 
+    /// The first action (in row order) that uses a single key: the Input Monitoring row shows under it once.
+    static func firstSingle(_ app: DictateModel) -> TakeMode? {
+        if app.dictateShortcut.single != nil { return .dictate }
+        if app.translateShortcut?.single != nil { return .translate }
+        if app.editShortcut?.single != nil { return .edit }
+        return nil
+    }
+
     /// 59d Input Monitoring (once, under the first single key) and 59c the 🌐 setting (when this key is Fn).
     @ViewBuilder func singleKeyRows(_ name: TakeMode, _ k: SingleKey?) -> some View {
         if let k {
-            if app.inputMonitoringMissing && app.singleKey == k && (name == .dictate || app.dictateShortcut.single == nil) {
+            if app.inputMonitoringMissing && app.singleKey == k && Self.firstSingle(app) == name {
                 WarningSubRow(title: PermissionsContent.imOffTitle, detail: PermissionsContent.imOffDetail(k),
                               button: PermissionButton.allowInputMonitoring.title) { app.actions.requestInputMonitoring() }
             }

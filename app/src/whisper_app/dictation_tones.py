@@ -22,6 +22,11 @@ DEFAULT_TONE = "light"
 MAX_RULES, MAX_MATCH, MAX_NAME = 200, 200, 120
 SITE_RE = re.compile(r"^[a-z0-9-]{1,32}$")
 SEEN_DAYS, SEEN_LIMIT = 90, 50
+MAX_CATEGORY = 80
+CATEGORY_RE = re.compile(r"[^a-z0-9;._ -]")
+# declared app category (Mac LSApplicationCategoryType, Linux .desktop Categories) -> built-in category
+DECLARED = {"developer-tools": "code", "development": "code", "social-networking": "chat", "chat": "chat",
+            "instantmessaging": "chat", "email": "email"}
 
 # the sites the Mac matches from a browser window title (dictate/testdata/tones.json `sites`); only the key is sent
 BUILTIN_SITES = {
@@ -71,6 +76,28 @@ BUILTIN_APPS: list[dict] = [
 ]
 _EXACT = {a["id"].casefold(): a["category"] for a in BUILTIN_APPS if not a["prefix"]}
 _PREFIX = [(a["id"].casefold(), a["category"]) for a in BUILTIN_APPS if a["prefix"]]
+
+
+def normalize_category(raw) -> str | None:
+    """A declared category as stored: trimmed, lower-case, only [a-z0-9;._ -], at most 80 characters; None when
+    empty or not text. Never raises."""
+    if not isinstance(raw, str):
+        return None
+    out = CATEGORY_RE.sub("", raw.strip().lower())[:MAX_CATEGORY].strip()
+    return out or None
+
+
+def declared_category(category: str | None) -> tuple[str, str] | None:
+    """(built-in category, the declared name matched) for a normalised declared category, else None. Mac gives one
+    `public.app-category.<name>`; Linux gives `A;B;C;` (the first known token wins)."""
+    cat = normalize_category(category)
+    if not cat:
+        return None
+    for token in cat.split(";"):
+        token = token.strip().removeprefix("public.app-category.")
+        if token in DECLARED:
+            return DECLARED[token], token
+    return None
 
 
 class ToneError(Exception):
@@ -159,9 +186,11 @@ def save(db, settings: dict) -> None:
 
 
 # ---------------------------------------------------------------- resolution
-def resolve(settings: dict, app_id: str | None, site: str | None) -> tuple[str, dict]:
+def resolve(settings: dict, app_id: str | None, site: str | None,
+            category: str | None = None) -> tuple[str, dict]:
     """(the tone, {source, match}) for one take. First match wins: a rule for `site:<key>`, a rule for the app id,
-    the site's built-in category, the app's built-in category, the default tone. `default` follows the default tone
+    the site's built-in category, the app's built-in category, the app's declared category (`declared`), the
+    default tone. `default` follows the default tone
     and is never returned itself."""
     base = settings["default"]
 
@@ -178,6 +207,8 @@ def resolve(settings: dict, app_id: str | None, site: str | None) -> tuple[str, 
         return pick(settings["categories"][cat]), {"source": "site", "match": f"site:{site}"}
     if cat := builtin_category(app_id):
         return pick(settings["categories"][cat]), {"source": "category", "match": cat}
+    if d := declared_category(category):
+        return pick(settings["categories"][d[0]]), {"source": "declared", "match": d[1]}
     return base, {"source": "default", "match": None}
 
 
@@ -194,10 +225,10 @@ def seen(db) -> list[dict]:
     """Distinct apps of the last 90 days' dictation entries (newest first, at most 50): one indexed range read."""
     since = (datetime.now(timezone.utc) - timedelta(days=SEEN_DAYS)).isoformat(timespec="milliseconds").replace(
         "+00:00", "Z")
-    rows = db.all("SELECT app_id, MAX(app_name) AS name, app_site AS site, COUNT(*) AS n, MAX(created_at) AS last_at"
+    rows = db.all("SELECT app_id, MAX(app_name) AS name, app_site AS site, MAX(app_category) AS category, COUNT(*) AS n, MAX(created_at) AS last_at"
                   " FROM dictations WHERE created_at>=? AND (app_id IS NOT NULL OR app_site IS NOT NULL)"
                   " GROUP BY app_id, app_site ORDER BY last_at DESC LIMIT ?", (since, SEEN_LIMIT))
-    return [{"app_id": r["app_id"], "name": r["name"], "site": r["site"], "count": r["n"], "last_at": r["last_at"]}
+    return [{"app_id": r["app_id"], "name": r["name"], "site": r["site"], "category": r["category"], "count": r["n"], "last_at": r["last_at"]}
             for r in rows]
 
 

@@ -76,6 +76,14 @@ public enum UIText {
         return "Into \(target) · on its own only — \(k.comboExample)."
     }
 
+    /// #74-4: the Edit selection row's hint; without Accessibility it says what is missing (it reads the selection
+    /// and pastes).
+    public static func editHint(_ s: Shortcut?, accessibility: Bool) -> String {
+        if !accessibility { return "Needs Accessibility — it reads the selection and pastes." }
+        guard case let .single(k)? = s else { return "Select text, press, say how to change it." }
+        return "Select text, press, say the change · on its own only — \(k.comboExample)."
+    }
+
     /// #59b: the footer under the Shortcuts card, markdown (*italic* as in the mockup).
     public static func shortcutsFooter(_ dictate: Shortcut) -> String {
         let hold = "Hold to talk: *\(modeHint(.hold, shortcut: dictate))*"

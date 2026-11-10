@@ -9,7 +9,9 @@ import {
   copyTextOf,
   defaultRetxModel,
   dictationErrorText,
+  editErrorText,
   errorCode,
+  instructionOf,
   isBusy,
   isRtl,
   modeOf,
@@ -20,8 +22,10 @@ import {
   textRowsOf,
   toneMetaOf,
   whenOf,
+  withEditing,
   type RetxChoice,
   type StepView,
+  type TextRow,
 } from "../lib/dictations";
 import { hrefFor } from "../lib/router";
 import { PortalMenu, useProviderMenu } from "./ExportBar";
@@ -90,23 +94,32 @@ export function DictationEntry({
 }) {
   const uid = useId();
   const detId = `dk-det-${uid}`;
-  const st = statusOf(d, { mac: ctx.mac });
+  const isEdit = d.mode === "edit";
+  const [work, setWork] = useState<"retx" | "clean" | "edit" | "delete" | null>(null);
+  // #74 §3.4 Re-running: the take reads "Editing" while the console's Re-run edit is out; the old result stays.
+  const shown = work === "edit" ? withEditing(d) : d;
+  const st = statusOf(shown, { mac: ctx.mac });
   const text = copyTextOf(d);
-  const busy = isBusy(d);
-  const steps = stepsOf(d);
+  const busy = isBusy(d) || work === "edit";
+  const steps = stepsOf(shown);
+  const instruction = instructionOf(d);
   const [copied, setCopied] = useState<string | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [retx, setRetx] = useState(false);
   const choices = ctx.choices(d);
   const [model, setModel] = useState<ModelKey>(() => defaultRetxModel(choices));
   const [cleanAgain, setCleanAgain] = useState(true);
-  const [work, setWork] = useState<"retx" | "clean" | "delete" | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  /** #74 Re-run edit…: the inline row and its (editable) instruction. */
+  const [reedit, setReedit] = useState(false);
+  const [instr, setInstr] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
   const m = useProviderMenu();
   const delBtn = useRef<HTMLButtonElement>(null);
   const retxBtn = useRef<HTMLButtonElement>(null);
   const modelSel = useRef<HTMLSelectElement>(null);
+  const reeditBtn = useRef<HTMLButtonElement>(null);
+  const instrBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
   // The model list arrives after the first render (workers / health): keep the pick valid, Large-v3 first.
@@ -118,14 +131,27 @@ export function DictationEntry({
   useEffect(() => {
     if (retx) modelSel.current?.focus();
   }, [retx]);
+  useEffect(() => {
+    if (reedit) instrBox.current?.focus();
+  }, [reedit]);
+  // After a re-run lands the button is enabled again only once `work` clears: focus it then, not before.
+  const focusReedit = useRef(false);
+  useEffect(() => {
+    if (work === null && focusReedit.current) {
+      focusReedit.current = false;
+      reeditBtn.current?.focus();
+    }
+  }, [work]);
 
   // #73: a take cleaned with Per app re-resolves from its app with the current rules (the server keeps `auto` when no
   // style is sent); a resolved Off is never replayed as a style.
   const lastAuto = !!d.steps?.cleanup?.auto || (d.steps?.cleanup?.tone != null && d.steps.cleanup.tone.source !== "explicit");
   const lastStyle = asStyle(d.steps?.cleanup?.style) ?? ctx.cleanupStyle ?? "light";
   // the "Clean up again" tick: the app's current style, else how this take was cleaned (Per app stays Per app)
-  const cleanStyle: DictationStyle | null =
-    ctx.cleanupStyle ?? (lastAuto ? "auto" : d.steps?.cleanup?.status === "ok" ? asStyle(d.steps.cleanup.style) ?? "light" : null);
+  // #74: an edit entry has nothing to clean up (the backend answers 409 mode_unsupported) — no tick, no Re-run clean-up.
+  const cleanStyle: DictationStyle | null = isEdit
+    ? null
+    : ctx.cleanupStyle ?? (lastAuto ? "auto" : d.steps?.cleanup?.status === "ok" ? asStyle(d.steps.cleanup.style) ?? "light" : null);
   const noAudio = !d.audio_available;
 
   async function copy(key: string, value: string | null) {
@@ -144,8 +170,41 @@ export function DictationEntry({
   function openRetx() {
     onToggle(true);
     setConfirmDel(false);
+    setReedit(false);
     setErr(null);
     setRetx(true);
+  }
+
+  function openReedit() {
+    onToggle(true);
+    setConfirmDel(false);
+    setRetx(false);
+    setErr(null);
+    setInstr(instruction ?? "");
+    setReedit(true);
+  }
+
+  const closeReedit = () => {
+    setReedit(false);
+    reeditBtn.current?.focus();
+  };
+
+  /** #74: re-run the edit on the stored original with the (edited) instruction — copy only, nothing is pasted. */
+  async function rerunEdit() {
+    const v = instr.trim();
+    if (!v || work) return;
+    setWork("edit");
+    setErr(null);
+    try {
+      const next = await api.rerunEdit(d.id, { instruction: v });
+      setReedit(false);
+      onUpdate(next);
+      focusReedit.current = true;
+    } catch (e) {
+      setErr(editErrorText(errorCode(e), `Couldn't re-run the edit: ${e instanceof Error ? e.message : String(e)}`));
+    } finally {
+      setWork(null);
+    }
   }
 
   async function retranscribe() {
@@ -206,7 +265,10 @@ export function DictationEntry({
     return `No text — ${why}. ${d.audio_available ? `${audio} is kept.` : `${audio} was deleted too.`}`;
   })();
 
-  const meta = [appOf(d), clientName(d.client), modeOf(d), secOf(d.audio_sec)].filter(Boolean);
+  const meta = [appOf(d), clientName(d.client), modeOf(shown), secOf(d.audio_sec)].filter(Boolean);
+  const noOriginal = isEdit && !d.text?.original;
+  const noTextModel = isEdit && d.steps?.edit?.code === "no_text_model";
+  const rowCopyLabel = isEdit ? (d.text?.edited && d.steps?.edit?.status === "ok" ? "Copy the result" : "Copy the original") : null;
   // #73 phone: the step strip is hidden, so the tone word joins the meta line after the app (CSS shows it ≤700 px)
   const toneMeta = toneMetaOf(d);
 
@@ -214,7 +276,7 @@ export function DictationEntry({
     <button
       type="button"
       className={`btn sm${copied === "row" ? " dk-ok" : ""}`}
-      aria-label={copied === "row" ? "Copied" : `Copy: ${text.slice(0, 40)}`}
+      aria-label={copied === "row" ? "Copied" : rowCopyLabel ?? `Copy: ${text.slice(0, 40)}`}
       onClick={() => void copy("row", text)}
     >
       <Icon name={copied === "row" ? "check" : "copy"} />
@@ -247,6 +309,10 @@ export function DictationEntry({
           {text ?? noTextWhy}
         </button>
         <div className="dk-meta">
+          {/* #74-1 A: an edit is marked by its instruction, first on the meta line (the pencil is decoration) */}
+          {isEdit && instruction && (
+            <span className="ins"><Icon name="pencil" />“{instruction}”</span>
+          )}
           {meta.map((x, i) => (
             <Fragment key={i}>
               <span>{x}</span>
@@ -277,12 +343,19 @@ export function DictationEntry({
         {m.open && (
           <PortalMenu anchor={m.toggle} onClose={() => m.setOpen(false)} width={220}>
             <div className="menu pmenu" role="menu" ref={m.menu} onKeyDown={m.onMenuKey} aria-label="More for this dictation">
+              {isEdit && (
+                <button type="button" role="menuitem" disabled={busy || noOriginal} onClick={() => { m.setOpen(false); openReedit(); }}>
+                  <Icon name="pencil" />Re-run edit…
+                </button>
+              )}
               <button type="button" role="menuitem" disabled={noAudio || busy} onClick={() => { m.setOpen(false); openRetx(); }}>
-                <Icon name="restart" />Re-transcribe…
+                <Icon name="restart" />{isEdit ? "Re-transcribe instruction…" : "Re-transcribe…"}
               </button>
-              <button type="button" role="menuitem" disabled={!text || busy || !!work} onClick={() => { m.setOpen(false); void reclean(); }}>
-                <Icon name="spark" />Re-run clean-up
-              </button>
+              {!isEdit && (
+                <button type="button" role="menuitem" disabled={!text || busy || !!work} onClick={() => { m.setOpen(false); void reclean(); }}>
+                  <Icon name="spark" />Re-run clean-up
+                </button>
+              )}
               <a role="menuitem" href={hrefFor.job(d.job_id)} onClick={() => m.setOpen(false)}>
                 <Icon name="note" />Open recording
               </a>
@@ -296,6 +369,7 @@ export function DictationEntry({
                   m.setOpen(false);
                   onToggle(true);
                   setRetx(false);
+                  setReedit(false);
                   setConfirmDel(true);
                 }}
               >
@@ -310,15 +384,27 @@ export function DictationEntry({
       {open && (
         <div className="dk-det" role="region" aria-label="Dictation details" id={detId}>
           <dl className="kv">
-            {textRowsOf(d).map((r) => (
-              <TextRowView key={r.key} label={r.label} text={r.text} pasted={r.pasted} note={r.note} copied={copied === r.key} onCopy={() => void copy(r.key, r.text)} />
+            {textRowsOf(shown).map((r) => (
+              <TextRowView key={r.key} row={r} copied={copied === r.key} onCopy={() => void copy(r.key, r.text)} />
             ))}
             <dt>Steps</dt>
-            <dd className="block"><Steps list={stepsOf(d, true)} long /></dd>
+            <dd className="block"><Steps list={stepsOf(shown, true)} long /></dd>
             <dt>Take</dt>
             <dd><span className="sub">{takeLine(d, ctx.audioNote)}</span></dd>
           </dl>
           <div className="dk-dacts">
+            {isEdit && (
+              <button
+                ref={reeditBtn}
+                type="button"
+                className="btn sm"
+                disabled={busy || noOriginal}
+                aria-expanded={reedit}
+                onClick={() => (reedit ? closeReedit() : openReedit())}
+              >
+                <Icon name="pencil" />{work === "edit" ? "Editing…" : "Re-run edit…"}
+              </button>
+            )}
             <button
               ref={retxBtn}
               type="button"
@@ -327,12 +413,16 @@ export function DictationEntry({
               aria-expanded={retx}
               onClick={() => (retx ? setRetx(false) : openRetx())}
             >
-              <Icon name="restart" />Re-transcribe…
+              <Icon name="restart" />{isEdit ? "Re-transcribe instruction…" : "Re-transcribe…"}
             </button>
-            <button type="button" className="btn sm" disabled={!text || busy || !!work} onClick={() => void reclean()}>
-              <Icon name="spark" />{work === "clean" ? "Cleaning…" : "Re-run clean-up"}
-            </button>
+            {!isEdit && (
+              <button type="button" className="btn sm" disabled={!text || busy || !!work} onClick={() => void reclean()}>
+                <Icon name="spark" />{work === "clean" ? "Cleaning…" : "Re-run clean-up"}
+              </button>
+            )}
             <a className="btn sm ghost" href={hrefFor.job(d.job_id)}>Open recording</a>
+            {noTextModel && <span className="dk-why">Re-run needs a text model — <a href={hrefFor.systemSection("text-model")}>set one up in Wording</a></span>}
+            {noOriginal && <span className="dk-why">Re-run edit needs the original text — it wasn&apos;t kept.</span>}
             {noAudio && <span className="dk-why">Re-transcribe needs the audio — {ctx.audioNote} (<a href={hrefFor.systemSection("retention")}>Storage &amp; access → Retention</a>)</span>}
             <span className="sp" />
             <button
@@ -343,6 +433,7 @@ export function DictationEntry({
               aria-expanded={confirmDel}
               onClick={() => {
                 setRetx(false);
+                setReedit(false);
                 setConfirmDel((c) => !c);
               }}
             >
@@ -350,11 +441,51 @@ export function DictationEntry({
             </button>
           </div>
           {err && <p className="dk-err" role="alert">{err}</p>}
+          {reedit && (
+            <form
+              className="dk-retx dk-reedit"
+              role="group"
+              aria-label="Re-run edit"
+              aria-busy={work === "edit" || undefined}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void rerunEdit();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  closeReedit();
+                }
+              }}
+            >
+              <label>
+                Instruction
+                <input
+                  ref={instrBox}
+                  type="text"
+                  value={instr}
+                  maxLength={500}
+                  dir={isRtl(instr) ? "rtl" : undefined}
+                  disabled={work === "edit"}
+                  onChange={(e) => setInstr(e.target.value)}
+                />
+              </label>
+              <span className="dk-note">
+                Runs on the original with the text model. Nothing is pasted — the new result replaces this one, ready to copy.
+              </span>
+              <span className="cb">
+                <button type="button" className="btn sm" onClick={closeReedit}>Cancel</button>
+                <button type="submit" className="btn sm primary" disabled={!instr.trim() || work === "edit"}>
+                  {work === "edit" ? "Editing…" : "Re-run edit"}
+                </button>
+              </span>
+            </form>
+          )}
           {retx && (
             <div
               className="dk-retx"
               role="group"
-              aria-label="Re-transcribe"
+              aria-label={isEdit ? "Re-transcribe instruction" : "Re-transcribe"}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   e.stopPropagation();
@@ -379,7 +510,9 @@ export function DictationEntry({
                 </label>
               )}
               <span className="dk-note">
-                Runs on {ctx.workerName} from the kept audio. Nothing is pasted — the new text replaces this one, ready to copy.
+                {isEdit
+                  ? `Runs on ${ctx.workerName} from the kept audio. Re-transcribes the instruction only — the edit is not run again.`
+                  : `Runs on ${ctx.workerName} from the kept audio. Nothing is pasted — the new text replaces this one, ready to copy.`}
               </span>
               <span className="cb">
                 <button type="button" className="btn sm" onClick={() => { setRetx(false); retxBtn.current?.focus(); }}>Cancel</button>
@@ -416,7 +549,8 @@ export function DictationEntry({
   );
 }
 
-function TextRowView({ label, text, pasted, note, copied, onCopy }: { label: string; text: string | null; pasted: boolean; note: string; copied: boolean; onCopy: () => void }) {
+function TextRowView({ row, copied, onCopy }: { row: TextRow; copied: boolean; onCopy: () => void }) {
+  const { label, text, pasted, note, tag, op, noCopy, copyLabel } = row;
   return (
     <>
       <dt>{label}</dt>
@@ -424,9 +558,11 @@ function TextRowView({ label, text, pasted, note, copied, onCopy }: { label: str
         <span className={`dk-t${text ? "" : " none"}`} dir={isRtl(text) ? "rtl" : undefined}>
           {text ?? note}
           {text && pasted && <span className="dk-tag">pasted</span>}
+          {text && tag && <span className={`dk-tag${tag === "copied" ? " muted" : ""}`}>{tag}</span>}
+          {text && op && <span className="dk-op">{op}</span>}
         </span>
-        {text && (
-          <button type="button" className={`btn sm ghost${copied ? " dk-ok" : ""}`} aria-label={copied ? `${label}: copied` : `Copy ${label}`} onClick={onCopy}>
+        {text && !noCopy && (
+          <button type="button" className={`btn sm ghost${copied ? " dk-ok" : ""}`} aria-label={copied ? `${label}: copied` : copyLabel ?? `Copy ${label}`} onClick={onCopy}>
             <Icon name={copied ? "check" : "copy"} />
             {copied ? "Copied" : "Copy"}
           </button>

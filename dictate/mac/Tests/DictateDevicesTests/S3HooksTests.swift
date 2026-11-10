@@ -200,13 +200,13 @@ import Testing
         #expect(s.hotkeys.statuses.first?.display == "⌃⇧D" && s.hotkeys.statuses.first?.registered == true)
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: s.paths.shortcuts))) as! [String: Any]
         #expect(json["mode"] as? String == "hold" && json["requested"] as? String == "hold")
-        #expect((json["chords"] as? [String: String]) == ["dictate": "Ctrl+Shift+D", "translate": "Ctrl+Alt+T"])
+        #expect((json["chords"] as? [String: String]) == ["dictate": "Ctrl+Shift+D", "translate": "Ctrl+Alt+T", "edit": "Ctrl+Alt+E"])
         #expect(json["hold_available"] as? Bool == true && (json["written_at"] as? NSNumber)?.doubleValue == 1_800_000_000)
         let mode = (try FileManager.default.attributesOfItem(atPath: s.paths.shortcuts)[.posixPermissions] as? NSNumber)?.intValue
         #expect(mode == 0o600)
         #expect(ShortcutsState.load(path: s.paths.shortcuts) == {
             var x = st; x.holdAvailable = true; x.writtenAt = 1_800_000_000
-            x.chords = ["dictate": "Ctrl+Shift+D", "translate": "Ctrl+Alt+T"]; return x }())
+            x.chords = ["dictate": "Ctrl+Shift+D", "translate": "Ctrl+Alt+T", "edit": "Ctrl+Alt+E"]; return x }())
         s.stop()
     }
 

@@ -27,6 +27,7 @@ from . import dictations_api
 from .dictations import SOURCE as DICTATION_SOURCE, parse_take
 from .services import IngestError, Services
 from .dictation_cleanup import CleanupRequest, cleanup
+from .dictation_edit import EditRequest, edit as edit_text
 from .translate import TranslateRequest, translate
 from .audio_translate import TranslateFailed, _drop as drop_take, translate_audio
 
@@ -249,12 +250,15 @@ def _error_of(status: int, body: dict) -> dict:
     return {"code": code, "error": body.get("error") if isinstance(body.get("error"), str) else None}
 
 
-def _note(svc: Services, entry, kind: str, result, t0: float, style: str | None = None) -> None:
+def _note(svc: Services, entry, kind: str, result, t0: float, style: str | None = None,
+          selection: str | None = None, instruction: str | None = None) -> None:
     """Store what a /text/* call answered in its dictation entry. Never changes or fails the answer."""
     try:
         ok, err = _text_result(result)
         if kind == "translate":
             svc.dictations.note_translate(entry["id"], ok, err, time.monotonic() - t0, style)
+        elif kind == "edit":
+            svc.dictations.note_edit(entry["id"], selection, ok, err, instruction=instruction)
         else:
             svc.dictations.note_cleanup(entry["id"], ok, err)
     except Exception as e:                                  # noqa: BLE001 - history never breaks the take
@@ -308,6 +312,21 @@ def build_router(prefix: str) -> APIRouter:
         result = await cleanup(request, body, entry)
         if entry is not None:
             _note(svc, entry, "cleanup", result, t0)
+        return result
+
+    @r.post("/text/edit")
+    async def text_edit(request: Request, body: EditRequest):
+        """P8.1 item 3: rewrite a selected text by a spoken instruction (docs/API-CONTRACT.md "P8.1 — Edit by
+        voice"). Same auth as `/text/cleanup`; the answer is text only, the server never runs anything."""
+        svc = request.app.state.services
+        if not _authorized(request):
+            return oai_error(401, "invalid API key", code="invalid_api_key")
+        entry, t0 = svc.dictations.known(request.headers, request_key_id(request)), time.monotonic()
+        result = await edit_text(request, body, entry)
+        if entry is not None:
+            used = " ".join(body.instruction.split()) if isinstance(body.instruction, str) else None
+            _note(svc, entry, "edit", result, t0, selection=body.text if isinstance(body.text, str) else None,
+                  instruction=used or None)
         return result
 
     # P8.1: the dictation apps' three calls (docs/API-CONTRACT.md "Client routes"); same gate as the audio routes

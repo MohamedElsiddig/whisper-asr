@@ -65,7 +65,7 @@
                "TRANSLATE_TARGET": "en", "AUTO_STOP_SILENCE": "on", "SILENCE_SEC": "2.5", "SILENCE_RMS": "0.01",
                "SHOW_MIC_BUBBLE": "on"},
     "app_url": {"linux": "http://127.0.0.1:8010", "mac": "http://127.0.0.1:9000"},
-    "mac": {"MIC_DEVICE": "", "RESTORE_CLIPBOARD": "on", "LAUNCH_AT_LOGIN": "on"}
+    "mac": {"MIC_DEVICE": "", "RESTORE_CLIPBOARD": "on", "LAUNCH_AT_LOGIN": "on", "EDIT_TIMEOUT_SEC": "30", "EDIT_COPY_FALLBACK": "on"}
   },
   "files": [
     {"name": "every shared key, quoted and commented",
@@ -140,7 +140,7 @@
     "mac_saved_expect": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "new pass's", "MODEL": "large-v3",
                          "LANGUAGE": "ar", "MAX_SECONDS": "120", "TRANSLATE_TARGET": "ar", "AUTO_STOP_SILENCE": "on",
                          "SILENCE_SEC": "1.5", "SILENCE_RMS": "0.02", "SHOW_MIC_BUBBLE": "off"},
-    "mac_saved_mac": {"MIC_DEVICE": "BuiltInMicrophoneDevice", "RESTORE_CLIPBOARD": "off", "LAUNCH_AT_LOGIN": "on"},
+    "mac_saved_mac": {"MIC_DEVICE": "BuiltInMicrophoneDevice", "RESTORE_CLIPBOARD": "off", "LAUNCH_AT_LOGIN": "on", "EDIT_TIMEOUT_SEC": "30", "EDIT_COPY_FALLBACK": "on"},
     "kept_lines": ["PASTE_PORTAL=off", "PASTE_CHORD=shift+insert", "CUSTOM_THING=\"keep me\"   # trailing comment",
                    "not an assignment line", "# Linux-only: the KDE portal paste."]
   }

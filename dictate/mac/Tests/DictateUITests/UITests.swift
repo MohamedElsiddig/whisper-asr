@@ -188,7 +188,8 @@ func pill(_ p: TakePhase, _ f: (inout PillInput) -> Void = { _ in }) -> PillCont
         let h = StatusHeader.make(i)
         #expect(h.state == "Ready" && h.stateTone == .ok)
         #expect(h.rows.map { $0.map(\.text) } == [["Connected · large-v3-turbo · 96 ms"], ["Microphone", "Accessibility · copies instead"],
-                                                  ["· Press to start and stop", "→ English"]])
+                                                  ["· Press to start and stop", "→ English"],
+                                                  ["Edit selection · needs Accessibility"]])     // #74-4: the edit chip
         #expect(h.rows[2].map(\.lead) == ["⌃⌥D", "⌃⌥T"] && h.rows[1][1].tone == .warn && h.rows[1][1].page == .permissions)
         i.mode = .hold
         i.target = "ar"

@@ -160,7 +160,8 @@ const planSteps = (kind: "enable" | "turn_off" | "uninstall", mac = false): Dict
     status: i === 0 ? "running" : "pending",
   }));
 
-type ShortcutKey = "dictate" | "translate";
+/** #74-2: a third row, Edit selection (`chords.edit`, optional — an older app does not publish it). */
+type ShortcutKey = "dictate" | "translate" | "edit";
 type Edit = { key: ShortcutKey; step: "recording" | "apply" | "conflict"; chord: string };
 type Pending = { id: string; kind: DictateActionInput["action"] };
 /** A chord the helper accepted, shown until a fresh read confirms it (dictate.json is rewritten at finish). */
@@ -202,6 +203,19 @@ type Settle = {
 
 /** The helper stores "dictate_enable"; the card compares the plain verb. */
 const kindOf = (a: string | null | undefined) => (a ?? "").replace(/^dictate_/, "");
+
+/** The rows whose stored chords collide (any two of the three; `edit` only when there is one). */
+function clashingRows(p: Record<ShortcutKey, string | null>): ShortcutKey[] {
+  const keys: ShortcutKey[] = ["dictate", "translate", "edit"];
+  const out = new Set<ShortcutKey>();
+  for (let i = 0; i < keys.length; i++)
+    for (let j = i + 1; j < keys.length; j++)
+      if (p[keys[i]] && p[keys[j]] && chordsClash(p[keys[i]], p[keys[j]])) {
+        out.add(keys[i]);
+        out.add(keys[j]);
+      }
+  return keys.filter((k) => out.has(k));
+}
 
 /**
  * A chord the API published, or `null`. An empty or blank value is **no chord**: treating it as one would draw
@@ -788,21 +802,27 @@ export function DictationCard() {
    * refuses a single key as a chord (422). `chords` is additive: an older helper and the Mac omit it, so it then
    * means exactly `shortcuts`.
    */
-  const storedPairs = { dictate: chordOf(info.shortcuts.dictate), translate: chordOf(info.shortcuts.translate) };
+  const storedPairs = { dictate: chordOf(info.shortcuts.dictate), translate: chordOf(info.shortcuts.translate), edit: chordOf(info.shortcuts.edit) };
   /**
    * W2: fall back on the **field's presence**, never on nullish-ness. The contract is "absent `chords` ⇒
    * `chords == shortcuts`" *and* "a null raw chord stays null" — `??` would turn a published `chords: {dictate:
    * null}` back into the single key in force (`"RightCtrl"`) and post it as a chord (422), the exact regression
    * `chords` exists to prevent.
    */
-  const rawChord = (k: ShortcutKey) => chordOf(info.chords ? info.chords[k] : info.shortcuts[k]);
-  const rawPairs = { dictate: rawChord("dictate"), translate: rawChord("translate") };
+  // #74: `edit` is newer than `chords` — a helper that publishes `chords` without it still has `shortcuts.edit`.
+  const rawChord = (k: ShortcutKey) => chordOf(info.chords && (k !== "edit" || "edit" in info.chords) ? info.chords[k] : info.shortcuts[k]);
+  const rawPairs = { dictate: rawChord("dictate"), translate: rawChord("translate"), edit: rawChord("edit") };
+  /**
+   * #74-2: the app has the Edit selection shortcut — it publishes `shortcuts.edit` (a chord, or null = Not set).
+   * An older app/helper omits the key: no third row (its Change would post a shortcut the app can't run).
+   */
+  const hasEdit = "edit" in info.shortcuts || (!!info.chords && "edit" in info.chords);
   const defaults = mac ? MAC_DEFAULT_CHORDS : DEFAULT_CHORDS;
   /** How a stored value reads on this machine: Apple glyphs on the Mac (`⌃⌥D`), a single key's label on Linux (`Right Ctrl`), else the stored chord. */
   const show = (c: string) => (mac ? macChord(c) : linuxChord(c));
-  const chords = storedPairs.dictate && storedPairs.translate
+  const chords = (storedPairs.dictate && storedPairs.translate
     ? `${show(storedPairs.dictate)} · ${show(storedPairs.translate)}`
-    : `${show(defaults.dictate)} · ${show(defaults.translate)}`;
+    : `${show(defaults.dictate)} · ${show(defaults.translate)}`) + (storedPairs.edit ? ` · ${show(storedPairs.edit)}` : "");
 
   const view: "installing" | "removing" | "stopping" | "error" | "notset" | "off" | "ready" =
     busyKind === "enable" ? "installing"
@@ -850,13 +870,14 @@ export function DictationCard() {
     if (rawPairs.dictate && rawPairs.translate) {
       // Decision A: a stored pair that shares one chord is refused here, before the request — the backend 422s it
       // and KDE would leave one of the two keys dead. Nothing to apply: say it on the rows that collide.
-      if (chordsClash(rawPairs.dictate, rawPairs.translate)) {
+      const clashing = clashingRows(rawPairs);
+      if (clashing.length) {
         setErr("");
         setEditErr("");
-        setClashRows(["dictate", "translate"]);
+        setClashRows(clashing);
         return;
       }
-      body.shortcuts = { dictate: rawPairs.dictate, translate: rawPairs.translate };
+      body.shortcuts = { dictate: rawPairs.dictate, translate: rawPairs.translate, ...(rawPairs.edit ? { edit: rawPairs.edit } : {}) };
     }
     await post(body);
   };
@@ -906,26 +927,28 @@ export function DictationCard() {
 
   const applyRec = async () => {
     if (!edit || edit.step !== "apply") return;
-    const other: ShortcutKey = edit.key === "dictate" ? "translate" : "dictate";
     // A chord the helper just accepted is not in `info` yet (dictate.json is republished at finish, throttled to
     // 5 s): sending the stale one here would silently revert the chord that was just applied on the other row.
     // A default is only safe when there is nothing to migrate (Turn off cleared both, or a first-time record);
     // during the upgrade it would overwrite the chord still bound to the visible menu entry.
-    const otherChord = saved[other]?.chord ?? rawPairs[other] ?? (upgrade ? null : defaults[other]);
-    if (!otherChord) {
+    const chordFor = (k: "dictate" | "translate") =>
+      edit.key === k ? edit.chord : saved[k]?.chord ?? rawPairs[k] ?? (upgrade ? null : defaults[k]);
+    const dictate = chordFor("dictate");
+    const translate = chordFor("translate");
+    if (!dictate || !translate) {
       setEditErr("Enable dictation first — it registers both shortcuts and keeps your chords.");
       return;
     }
-    // Decision A (2026-10-27): the two rows may not hold one chord. Not even a request goes out — KDE would keep
-    // one grab and silently drop the other. The draft stays on the row (Apply/Cancel), with the sentence beside it.
-    if (chordsClash(edit.chord, otherChord)) {
+    // #74: Edit selection is optional — sent when it is the row being changed or the card knows its chord.
+    const editChord = edit.key === "edit" ? edit.chord : saved.edit?.chord ?? rawPairs.edit;
+    const others = ([dictate, translate, editChord] as (string | null)[]).filter((c, i) => c && (["dictate", "translate", "edit"] as const)[i] !== edit.key);
+    // Decision A (2026-10-27): no two rows may hold one chord (three since #74). Not even a request goes out — KDE
+    // would keep one grab and silently drop the other. The draft stays on the row (Apply/Cancel), with the sentence.
+    if (others.some((c) => chordsClash(edit.chord, c))) {
       setEditErr(CHORD_CLASH);
       return;
     }
-    const pair = edit.key === "dictate"
-      ? { dictate: edit.chord, translate: otherChord }
-      : { dictate: otherChord, translate: edit.chord };
-    await post({ action: "set_shortcuts", shortcuts: pair }, true);
+    await post({ action: "set_shortcuts", shortcuts: { dictate, translate, ...(editChord ? { edit: editChord } : {}) } }, true);
   };
 
   const onRecKey = (ev: React.KeyboardEvent) => {
@@ -1158,10 +1181,15 @@ export function DictationCard() {
                   >
                     Change
                   </button>
-                  {e?.step === "conflict" && (
+                  {e?.step === "conflict" ? (
                     <span className="errline">
                       {mac ? "That combination is taken by another app — try another." : "That combination is taken by KWin — try another."}
                     </span>
+                  ) : key === "edit" && (
+                    // #74-2: without Accessibility the Mac can't read the selection or paste over it
+                    mac && (info.permissions?.accessibility === "denied" || info.permissions?.accessibility === "not_determined")
+                      ? <span className="rowhint warn">needs Accessibility — it reads the selection and pastes</span>
+                      : <span className="rowhint">Select text, press, say how to change it</span>
                   )}
                 </>
               )}
@@ -1210,13 +1238,13 @@ export function DictationCard() {
   const errLine = err && <div className="perr flat" role="alert">{err}</div>;
 
   const rmSentence = mac
-    ? "Removes the app, its login item and the two shortcuts. Your settings are kept unless you tick the box."
-    : "Removes the app, its menu entry, the two shortcuts and autostart. Your settings are kept unless you tick the box.";
+    ? `Removes the app, its login item and the ${hasEdit ? "three" : "two"} shortcuts. Your settings are kept unless you tick the box.`
+    : `Removes the app, its menu entry, the ${hasEdit ? "three" : "two"} shortcuts and autostart. Your settings are kept unless you tick the box.`;
 
   // ---- G2-S2 (#55e): the Mac rows
   const mode = modeDraft ?? info.shortcut_mode ?? "toggle";
   const dictateShown = show(storedPairs.dictate ?? defaults.dictate);
-  const singleKey = isMacSingleKey(storedPairs.dictate) || isMacSingleKey(storedPairs.translate);
+  const singleKey = isMacSingleKey(storedPairs.dictate) || isMacSingleKey(storedPairs.translate) || isMacSingleKey(storedPairs.edit);
   const modeHint = mode === "hold"
     ? `Hold ${dictateShown} and speak — let go to stop.`
     : `Press ${dictateShown} to start, press again to stop.`;
@@ -1366,6 +1394,7 @@ export function DictationCard() {
           <dl className="kv">
             {chordRow("dictate", "Dictate")}
             {chordRow("translate", `Translate → ${target}`)}
+            {hasEdit && chordRow("edit", "Edit selection")}
             {mac && (
               <>
                 <dt><label htmlFor="dict-mode">Shortcut mode</label></dt>

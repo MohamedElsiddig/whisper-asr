@@ -35,6 +35,14 @@ public enum ShortcutCapture {
     /// Is `storage` usable for `name`, next to the other shortcut? (The system check — is another app holding it —
     /// comes after, from the registration's status: `registrationMessage`.)
     public static func check(_ storage: String, for name: TakeMode, other: Chord?) -> Verdict {
+        check(storage, for: name, others: other.map { [otherName(name): $0] } ?? [:])
+    }
+
+    /// The one other action of the two-shortcut API (dictate ↔ translate; edit is checked against dictate there).
+    static func otherName(_ name: TakeMode) -> TakeMode { name == .dictate ? .translate : .dictate }
+
+    /// P8.1 item 3: `check` against every other action's chord.
+    public static func check(_ storage: String, for name: TakeMode, others: [TakeMode: Chord]) -> Verdict {
         let chord: Chord
         do { chord = try Chord.parse(storage) } catch {
             let parts = storage.split(separator: "+").map(String.init)
@@ -49,8 +57,10 @@ public enum ShortcutCapture {
         }
         // W5/B3: the same rule HotKeyCenter applies to shortcuts.json (`Chord.hotKeyRefusal`).
         if let why = chord.hotKeyRefusal { return .refused(why) }
-        if let other, chord.sameHotKey(as: other) {
-            return .refused("That's already the \(name == .dictate ? "Translate" : "Dictate") shortcut — try another.")
+        for m in TakeMode.allCases where m != name {
+            if let o = others[m], chord.sameHotKey(as: o) {
+                return .refused("That's already the \(m.title) shortcut — try another.")
+            }
         }
         return .accepted(chord)
     }
@@ -63,13 +73,18 @@ public enum ShortcutCapture {
     /// #59: `check` for any shortcut — a single key (`RightMeta`, `Fn`, `RightAlt`) is refused only when it is the other
     /// action's key (59e); a chord next to a single key never clashes; chord vs chord is `check` unchanged.
     public static func checkShortcut(_ storage: String, for name: TakeMode, other: Shortcut?) -> ShortcutVerdict {
+        checkShortcut(storage, for: name, others: other.map { [otherName(name): $0] } ?? [:])
+    }
+
+    /// P8.1 item 3: `checkShortcut` against every other action's shortcut.
+    public static func checkShortcut(_ storage: String, for name: TakeMode, others: [TakeMode: Shortcut]) -> ShortcutVerdict {
         if let k = SingleKey(storage: storage) {
-            if case let .single(o)? = other, o == k {
-                return .refused(SingleKey.conflictMessage(k, takenBy: name == .dictate ? .translate : .dictate))
+            for m in TakeMode.allCases where m != name {
+                if case let .single(o)? = others[m], o == k { return .refused(SingleKey.conflictMessage(k, takenBy: m)) }
             }
             return .accepted(.single(k))
         }
-        switch check(storage, for: name, other: other?.chord) {
+        switch check(storage, for: name, others: others.compactMapValues(\.chord)) {
         case let .accepted(c): return .accepted(.chord(c))
         case let .refused(why): return .refused(why)
         }
@@ -100,7 +115,11 @@ public enum ShortcutMenu {
     /// `Record a Shortcut…` · `Single key` · Right Command ⌘ · Fn / Globe 🌐 · Right Option ⌥ · `Use Default ⌃⌥D`.
     /// The other action's single key is greyed with `Dictate · ⌘` (59e); the current one has the ✓.
     public static func items(for name: TakeMode, current: Shortcut, other: Shortcut?) -> [Item] {
-        let otherName = name == .dictate ? "Translate" : "Dictate"
+        items(for: name, current: current, others: other.map { [ShortcutCapture.otherName(name): $0] } ?? [:])
+    }
+
+    /// P8.1 item 3: the ▾ menu with every other action's single key greyed.
+    public static func items(for name: TakeMode, current: Shortcut, others: [TakeMode: Shortcut]) -> [Item] {
         var out: [Item] = [
             .action(title: "Record a Shortcut…", key: "", checked: false, enabled: true, action: .record,
                     voiceOver: "Record a Shortcut"),
@@ -108,12 +127,14 @@ public enum ShortcutMenu {
             .header("Single key"),
         ]
         for k in SingleKey.allCases {
-            let taken = other?.single == k
+            let owner = TakeMode.allCases.first { $0 != name && others[$0]?.single == k }
+            let taken = owner != nil
+            let otherName = owner?.title ?? ""
             out.append(.action(title: k.menuTitle, key: taken ? "\(otherName) · \(k.glyph)" : k.glyph,
                                checked: current.single == k, enabled: !taken, action: .single(k),
                                voiceOver: taken ? "\(k.voiceOver), already the \(otherName) key" : k.voiceOver))
         }
-        let def = name == .dictate ? Chord.defaultDictate : Chord.defaultTranslate
+        let def = name.defaultChord
         let defDisplay = (try? Chord.parse(def))?.display ?? def
         out += [.separator,
                 .action(title: "Use Default", key: defDisplay, checked: false, enabled: true, action: .useDefault,
@@ -126,7 +147,7 @@ public enum ShortcutMenu {
         switch a {
         case .record: return nil
         case let .single(k): return k.storage
-        case .useDefault: return name == .dictate ? Chord.defaultDictate : Chord.defaultTranslate
+        case .useDefault: return name.defaultChord
         }
     }
 }

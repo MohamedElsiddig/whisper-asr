@@ -26,7 +26,7 @@ import Foundation
     public static func modeAfterChoosing(_ s: Shortcut, current: ShortcutsState) -> ShortcutMode? {
         guard s.single != nil, current.mode == .toggle else { return nil }
         let r = current.resolvedShortcuts()
-        guard r.dictate.single == nil, r.translate?.single == nil else { return nil }
+        guard r.dictate.single == nil, r.translate?.single == nil, r.edit?.single == nil else { return nil }
         return .hold
     }
 
@@ -36,9 +36,7 @@ import Foundation
     public func set(_ name: TakeMode, _ storage: String) -> String? {
         note = nil
         let current = session.hotkeys.shortcuts
-        let resolved = current.resolvedShortcuts()
-        let other = name == .dictate ? resolved.translate : resolved.dictate
-        switch ShortcutCapture.checkShortcut(storage, for: name, other: other) {
+        switch ShortcutCapture.checkShortcut(storage, for: name, others: current.others(name)) {
         case let .refused(why):
             return why
         case let .accepted(shortcut):
@@ -64,10 +62,10 @@ import Foundation
         }
     }
 
-    /// ⌃⌥D / ⌃⌥T, keeping the mode.
+    /// ⌃⌥D / ⌃⌥T / ⌃⌥E, keeping the mode.
     public func reset() {
         var s = ShortcutsState().with(mode: session.hotkeys.shortcuts.mode)
-        s.chords = ["dictate": Chord.defaultDictate, "translate": Chord.defaultTranslate]
+        s.chords = ["dictate": Chord.defaultDictate, "translate": Chord.defaultTranslate, "edit": Chord.defaultEdit]
         _ = write(s)
     }
 

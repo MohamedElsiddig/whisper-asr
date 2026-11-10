@@ -23,6 +23,8 @@ public struct Chord: Equatable, Sendable {
     /// Owner decision 4 (29 Oct): ⌃⌥D dictate / ⌃⌥T translate on the Mac.
     public static let defaultDictate = "Ctrl+Alt+D"
     public static let defaultTranslate = "Ctrl+Alt+T"
+    /// P8.1 item 3 (owner, 10 Nov): ⌃⌥E edit the selection by voice.
+    public static let defaultEdit = "Ctrl+Alt+E"
 
     static let modifierWords: [String: Mod] = ["meta": .meta, "super": .meta, "win": .meta, "ctrl": .ctrl,
                                               "control": .ctrl, "alt": .alt, "shift": .shift]

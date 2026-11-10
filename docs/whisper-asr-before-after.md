@@ -10,20 +10,20 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 - **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
 - **Waiting for your test:** cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); #50 remote worker setup.
 - **Just finished:** #71 System tab overhaul — tested by you on the Mac (9 Nov, "perfect"); pushed to GitHub, the laptop pulls and redeploys next (8c80ca6, 9 Nov): tiles + one open section per tab, one Workers tile, one status chip, switches, Storage and Text as tiles, phone picker. QA walked 60 views (desktop/phone, light/dark, Linux and offline variants); the laptop gets it after your test and the push. The Mac also has the laptop's 7–9 Nov work live and its Wyoming ports back.
-- **Now:** P8.1 item 3 edit by voice (plan). Then items 4–5 → P4 → P9 → P5.
+- **Now:** designs for item 4 assistant key (#75) and item 5 streaming preview (#76). Then P4 → P9 → P5.
 
 ## Status legend
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 71 |
+| Done & tested | Live, and your test is recorded | 72 |
 | Done (live) | Live and checked by QA, no owner test recorded | 22 |
 | Built – awaiting owner test | Built and deployed, your test still owed | 1 |
 | In progress | Being built, designed or investigated now | 0 |
 | Designed – not built | Mockup approved, no code yet | 0 |
-| Planned | In the plan, nothing built | 7 |
+| Planned | In the plan, nothing built | 8 |
 | Dropped | Dropped or parked by your decision | 9 |
-| **Total** |  | **110** |
+| **Total** |  | **112** |
 
 ## Phase plan
 
@@ -256,7 +256,7 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | A51 | Documents list attendees, title, date, action-item owners | not yet: P5 | ⬜ |
 | A52 | A handoff note so another session can continue | 10 › Handoff note | ✅ |
 | A53 | Voice assistant key | not yet: P8.1 | ⬜ |
-| A54 | Edit selected text by voice | not yet: P8.1 | ⬜ |
+| A54 | Edit selected text by voice | P8.1 item 3 — you tested 10 Nov | ✅ |
 | A55 | Clean up in the right tone for each app | P8.1 item 2 — you tested 10 Nov | ✅ |
 | A56 | Streaming dictation | not yet: P8.1 | ⬜ |
 | A57 | Dictation history | P8.1 item 1 — you tested 10 Nov | ✅ |
@@ -296,7 +296,9 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 |---|---|---|---|---|
 | Dictation history, re-transcribe | Each dictation was an anonymous "API" job; clean-up text, paste result and failed takes were lost | Every dictation kept even when a step fails: own Dictation page (copy, re-transcribe, re-run clean-up, delete, clear), Keep dictation history switch, Mac menu Recent Dictations (click copies), failed take kept as Retry Last Take; you tested 10 Nov (Arabic take in Slack, pasted) | P8.1, #72 (72-1 B, 72-2–72-4), 9 Nov | Done & tested |
 | Tone per app | One clean-up style for every app | Style "Per app": email Formal, chat Casual, code & terminals Plain (no AI), browsers by site (Gmail, Slack…); your own rules incl. Off; code-safety check; tone shown on each take; Tone per app section in Text & documents; you tested 10 Nov ("working fine") | P8.1, #73 (73-1 A, 73-2–73-5), 10 Nov | Done & tested |
-| Edit by voice, assistant key, streaming | — | "make it formal" rewrites the selection; spoken commands; text appears while you speak | P8.1 items 3–5 | Planned |
+| Edit by voice | — | Select text, press ⌃⌥E, say "make it formal" / "shorter" / "translate to Arabic": the selection is rewritten (local text model, safety checks, ⌘Z undo, Copy original); edits in Dictation history with Re-run edit; new apps auto-detected by their declared type; you tested 10 Nov ("all good") | P8.1 item 3, #74 (74-1 A, 74-2–74-4), 10 Nov | Done & tested |
+| Assistant key, streaming preview | — | spoken commands ("summarise my last recording"); words in the pill while you speak | P8.1 items 4–5 (planned, designs next) | Planned |
+| Mini app on a remote server | APP_URL in a config file only; password only; self-signed https rejected | Server + API key in Settings with Test, approve a self-signed certificate once, standalone installer | P8.1 item 6 (owner 10 Nov, after streaming) | Planned |
 | Speakers | — | Count and name speakers, remember voices, echo removal, "this is me" | P4 | Planned |
 | Notes & Collaboration | — | Notes workspace, AI Summary tab, ask your note, follow-up email draft, Share link, consent notice, resume a recording, connectors (Slack, Linear/GitHub) after approval | P9 | Planned |
 | Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?" from the dictation mini app, which detects the meeting (mic in use by Zoom/Teams/Meet, calendar event); documents with attendees and action-item owners | P5 | Planned |

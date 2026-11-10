@@ -37,6 +37,7 @@ class Shortcuts(BaseModel):
     model_config = ConfigDict(extra="forbid")
     dictate: str
     translate: str
+    edit: str | None = None            # P8.1 item 3: the optional third action (absent = keep / the default)
 
 
 class ActionBody(BaseModel):
@@ -133,7 +134,10 @@ def build_router() -> APIRouter:
             # canonical_chord: `f8`/`print` are accepted, but the installer writes X-KDE-Shortcuts verbatim, so
             # send the spelling KDE expects. This is the one place a chord enters — for enable and set_shortcuts.
             shortcuts = {}
-            for key, raw in (("dictate", body.shortcuts.dictate), ("translate", body.shortcuts.translate)):
+            pairs = [("dictate", body.shortcuts.dictate), ("translate", body.shortcuts.translate)]
+            if body.shortcuts.edit is not None:
+                pairs.append(("edit", body.shortcuts.edit))
+            for key, raw in pairs:
                 chord = canonical_chord(raw, platform)
                 if not valid_chord(chord, platform):
                     return _err(422, chord_error(chord, platform))
@@ -144,7 +148,8 @@ def build_router() -> APIRouter:
             # Owner decision 2026-10-27 (A): the two chords must differ — KDE silently drops one of two identical
             # grabs, so the pair is refused here (before a request is written) and again by the installer. Checked
             # after the per-chord validation, so a malformed chord still gets the invalid-shortcut sentence.
-            if chords_clash(shortcuts["dictate"], shortcuts["translate"], platform):
+            chosen = list(shortcuts.values())
+            if any(chords_clash(a, b, platform) for i, a in enumerate(chosen) for b in chosen[i + 1:]):
                 return _err(422, clash_error())
         autostart = body.autostart
         if body.action == "enable" and autostart is None:

@@ -36,8 +36,8 @@ export const DICTATION_BUSY_POLL_MS = 5000;
 type Phase = "loading" | "ready" | "error";
 
 /** `Right ⌥` / `⌃⌥D` / `Right Alt`: the dictate shortcut as the owner presses it, never the stored `RightAlt`. */
-export function shortcutLabel(info: DictateInfo | null, hostMac: boolean): string | null {
-  const raw = info?.shortcuts?.dictate;
+export function shortcutLabel(info: DictateInfo | null, hostMac: boolean, which: "dictate" | "edit" = "dictate"): string | null {
+  const raw = info?.shortcuts?.[which];
   if (!raw) return null;
   const mac = info?.platform === "darwin" || (info?.platform !== "linux" && hostMac);
   return (mac ? macChord(raw) : linuxChord(raw)) || null;
@@ -274,6 +274,19 @@ export function DictationPage() {
       <SysError onRetry={() => void load()}>
         Couldn&apos;t load dictations: {err}{/[.!?]$/.test(err ?? "") ? "" : "."}
       </SysError>
+    );
+  } else if (!items.length && f.mode === "edit" && !dictationFiltered({ ...f, mode: "" })) {
+    // #74 §3.4: Mode = Edit and no edits yet — say how to make one, with the real key (never the stored spelling)
+    const editKey = shortcutLabel(info, platform !== "linux", "edit");
+    body = (
+      <div className="sempty">
+        <div className="ic"><Icon name="pencil" /></div>
+        <h3>No edits yet</h3>
+        <p>
+          Select some text in any app, press {editKey ? <b>{editKey}</b> : "your Edit selection shortcut"} and say how to change it — “make it formal”, “shorter”, “translate to Arabic”.
+        </p>
+        <button type="button" className="btn" onClick={clearFilters}>Clear filters</button>
+      </div>
     );
   } else if (!items.length && filtered) {
     body = (

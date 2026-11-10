@@ -1490,10 +1490,12 @@ const LIVE_OTHERS = ["أيوه واضح، تمام.", "I think Sara can own it, 
 // ------------------------------------------------------------------ #72 dictation history ([sample] takes)
 type Dict = {
   id: string; job_id: string; created_at: string; updated_at: string; client: "mac" | "linux" | "other"; client_version: string | null;
-  mode: "dictate" | "translate"; target: string | null; app: { id: string | null; name: string | null; site?: string | null } | null;
+  mode: "dictate" | "translate" | "edit"; target: string | null; app: { id: string | null; name: string | null; site?: string | null } | null;
   status: "running" | "ok" | "partial" | "failed"; language: string | null; audio_sec: number | null; audio_available: boolean;
   model: string | null; worker_label: string | null;
-  text: { spoken: string | null; translated: string | null; cleaned: string | null; copy: string | null; delivered: "cleaned" | "translated" | "spoken" | "none"; truncated: boolean };
+  text: { spoken: string | null; translated: string | null; cleaned: string | null; copy: string | null; delivered: "cleaned" | "translated" | "spoken" | "edited" | "none"; truncated: boolean;
+    /** #74 edit entries: the instruction, the selection, the rewrite. */
+    instruction?: string | null; original?: string | null; edited?: string | null };
   steps: Record<string, any>; attempts: number;
 };
 let dictVer = 0;
@@ -1505,17 +1507,22 @@ function dictStatus(d: Dict): Dict["status"] {
   const s = d.steps;
   if (s.transcribe?.status === "running" || s.retranscribe?.status === "running") return "running";
   if (d.text.spoken == null && d.text.translated == null) return "failed";
+  if (d.mode === "edit" && s.edit?.status !== "ok") return "partial";
   if (s.translate?.status === "failed" || ["failed", "client-timeout"].includes(s.cleanup?.status) || ["denied", "failed"].includes(s.paste?.status)) return "partial";
   return "ok";
 }
 function dictOut(d: Dict): Dict {
+  if (d.mode === "edit") {
+    const instruction = d.steps.edit?.instruction ?? d.text.spoken;
+    return { ...d, text: { ...d.text, instruction, translated: null, cleaned: null, copy: d.text.edited ?? d.text.original ?? null }, status: dictStatus(d) };
+  }
   const copy = d.text.cleaned ?? d.text.translated ?? d.text.spoken;
   return { ...d, text: { ...d.text, copy }, status: dictStatus(d) };
 }
 /** Eight [sample] takes, the review set of design/whisper-ui/tools/p72-sample.cjs in the contract's shape. */
 function seedDictations(now = Date.now()): Dict[] {
   const at = (m: number) => iso(now - m * 60_000);
-  const D = (o: Partial<Dict> & { id: string; mins: number; spoken?: string | null; translated?: string | null; cleaned?: string | null; delivered?: Dict["text"]["delivered"] }): Dict => {
+  const D = (o: Partial<Dict> & { id: string; mins: number; spoken?: string | null; translated?: string | null; cleaned?: string | null; delivered?: Dict["text"]["delivered"]; original?: string | null; edited?: string | null }): Dict => {
     const created = at(o.mins);
     const t = (k: string, extra: object) => ({ at: created, ...extra });
     const steps: Record<string, any> = {};
@@ -1525,7 +1532,8 @@ function seedDictations(now = Date.now()): Dict[] {
       client: o.client ?? "mac", client_version: "0.1.0", mode: o.mode ?? "dictate", target: o.target ?? null,
       app: o.app === undefined ? { id: null, name: null } : o.app, status: "ok", language: o.language ?? "en", audio_sec: o.audio_sec ?? 4,
       audio_available: o.audio_available ?? true, model: o.model === undefined ? "large-v3-turbo" : o.model, worker_label: "This Mac",
-      text: { spoken: o.spoken ?? null, translated: o.translated ?? null, cleaned: o.cleaned ?? null, copy: null, delivered: o.delivered ?? "spoken", truncated: false },
+      text: { spoken: o.spoken ?? null, translated: o.translated ?? null, cleaned: o.cleaned ?? null, copy: null, delivered: o.delivered ?? "spoken", truncated: false,
+        ...(o.mode === "edit" ? { original: o.original ?? null, edited: o.edited ?? null } : {}) },
       steps, attempts: 1,
     };
   };
@@ -1568,6 +1576,25 @@ function seedDictations(now = Date.now()): Dict[] {
     D({ id: "smp-t5", mins: 41, app: { id: "com.1password.1password", name: "1Password" }, audio_sec: 1.8,
       spoken: "studio wifi notes",  delivered: "spoken",
       steps: { transcribe: { status: "ok", sec: 0.4, model: "turbo" }, cleanup: { status: "skipped", style: "off", reason: "tone:off", auto: true, tone: { source: "rule", match: "com.1password.1password" } }, paste: { status: "pasted", via: "cmd-v" } } }),
+    // #74: edit-by-voice takes ([sample]) — replaced, copied (terminal), guard, not an edit, no text model, Arabic
+    D({ id: "smp-e1", mins: 1, mode: "edit", app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 1.6, delivered: "edited",
+      spoken: "make it formal", original: "hey can u send me the file by tmrw thx", edited: "Could you please send me the file by tomorrow? Thank you.",
+      steps: { transcribe: { status: "ok", sec: 0.6, model: "turbo" }, edit: { status: "ok", op: "formal", model: "sample-7b-instruct", engine: "local", sec: 2.1 }, paste: { status: "pasted", via: "cmd-v" } } }),
+    D({ id: "smp-e2", mins: 9, mode: "edit", app: { id: "com.apple.Terminal", name: "Terminal" }, audio_sec: 1.2, delivered: "edited",
+      spoken: "shorter", original: "this commit fixes the bug where the dictation page did not show the clear button styles", edited: "Fix unstyled Clear button on the Dictation page",
+      steps: { transcribe: { status: "ok", sec: 0.5, model: "turbo" }, edit: { status: "ok", op: "shorter", model: "sample-7b-instruct", engine: "local", sec: 1.4 }, paste: { status: "copied", via: "clipboard", reason: "terminal", error: "Terminal is copy-only" } } }),
+    D({ id: "smp-e3", mins: 18, mode: "edit", app: { id: "com.tinyspeck.slackmacgap", name: "Slack" }, audio_sec: 1.1,
+      spoken: "make it shorter", original: "ok thanks",
+      steps: { transcribe: { status: "ok", sec: 0.4, model: "turbo" }, edit: { status: "refused", op: "shorter", reason: "guard:length", model: "sample-7b-instruct", sec: 1.2 } } }),
+    D({ id: "smp-e4", mins: 37, mode: "edit", app: { id: "com.apple.Notes", name: "Notes" }, audio_sec: 2.0,
+      spoken: "what time is it in Tokyo", original: "Flight lands 06:40 local",
+      steps: { transcribe: { status: "ok", sec: 0.7, model: "turbo" }, edit: { status: "refused", code: "not_an_edit", error: "That isn't an edit — try 'make it shorter'" } } }),
+    D({ id: "smp-e5", mins: 64, mode: "edit", app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 1.4,
+      spoken: "fix the grammar", original: "their going to the meeting tomorow",
+      steps: { transcribe: { status: "ok", sec: 0.5, model: "turbo" }, edit: { status: "failed", code: "no_text_model", error: "no local text model" } } }),
+    D({ id: "smp-e6", mins: 80, mode: "edit", app: { id: "net.whatsapp.WhatsApp", name: "WhatsApp" }, audio_sec: 1.9, delivered: "edited", language: "en",
+      spoken: "translate to Arabic", original: "See you at the station at six", edited: "نشوفك في المحطة الساعة ستة",
+      steps: { transcribe: { status: "ok", sec: 0.6, model: "turbo" }, edit: { status: "ok", op: "translate", target: "ar", model: "sample-7b-instruct", engine: "local", sec: 1.8 }, paste: { status: "pasted", via: "cmd-v" } } }),
     D({ id: "smp-t6", mins: 52, app: { id: "com.apple.iWork.Pages", name: "Pages" }, audio_sec: 4.0,
       spoken: "chapter two starts on the train", cleaned: "Chapter two starts on the train.", delivered: "cleaned",
       steps: { transcribe: { status: "ok", sec: 0.8, model: "turbo" }, cleanup: { status: "ok", style: "light", sec: 1.6, model: "sample-7b-instruct", auto: true, tone: { source: "default", match: null } }, paste: { status: "pasted", via: "cmd-v" } } }),
@@ -1586,7 +1613,7 @@ async function dictationRoutes(req: IncomingMessage, res: ServerResponse, url: U
     const limit = Math.max(1, Math.min(100, Number(p.get("limit") ?? 50) || 50));
     const off = Number(p.get("cursor") ?? 0) || 0;
     const all = S.dictations.map(dictOut).filter((d) =>
-      (!q || [d.text.spoken, d.text.translated, d.text.cleaned, d.app?.name, d.app?.site].some((x) => x?.toLowerCase().includes(q))) &&
+      (!q || [d.text.spoken, d.text.translated, d.text.cleaned, d.text.original, d.text.edited, d.app?.name, d.app?.site].some((x) => x?.toLowerCase().includes(q))) &&
       (!p.get("status") || d.status === p.get("status")) && (!p.get("client") || d.client === p.get("client")) &&
       (!p.get("mode") || d.mode === p.get("mode")) && (!p.get("since") || d.created_at >= p.get("since")!));
     all.sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -1601,7 +1628,7 @@ async function dictationRoutes(req: IncomingMessage, res: ServerResponse, url: U
     bumpDictations();
     return send(res, 200, { deleted: n }), true;
   }
-  const m = path.match(/^\/api\/dictations\/([^/]+)(?:\/(retranscribe|cleanup))?$/);
+  const m = path.match(/^\/api\/dictations\/([^/]+)(?:\/(retranscribe|cleanup|edit))?$/);
   const d = m ? S.dictations.find((x) => x.id === decodeURIComponent(m[1])) : undefined;
   if (!m || !d) return dictErr(res, 404, "not_found", "dictation not found");
   if (!m[2] && M === "GET") return send(res, 200, dictOut(d)), true;
@@ -1615,6 +1642,7 @@ async function dictationRoutes(req: IncomingMessage, res: ServerResponse, url: U
     const b = await readJson(req);
     if (dictStatus(d) === "running") return dictErr(res, 409, "running", "it is running");
     if (!d.audio_available) return dictErr(res, 409, "audio_gone", "the audio was deleted by retention");
+    if (b.cleanup && d.mode === "edit") return dictErr(res, 409, "mode_unsupported", "an edit entry has nothing to clean up");
     const model = typeof b.model === "string" ? b.model : "large-v3";
     if (!["turbo", "large-v3", "parakeet-v2", "turbo-ar"].includes(model)) return dictErr(res, 422, "bad_model", "unknown model");
     if (model === "parakeet-v2" && d.language !== "en") return dictErr(res, 409, "english_only", "Parakeet v2 is English only");
@@ -1635,8 +1663,27 @@ async function dictationRoutes(req: IncomingMessage, res: ServerResponse, url: U
     }, 3000);
     return send(res, 202, dictOut(d)), true;
   }
+  // #74: Re-run edit — on the stored original, nothing is pasted (a sample rewrite after a short wait)
+  if (m[2] === "edit" && M === "POST") {
+    const b = await readJson(req);
+    if (d.mode !== "edit") return dictErr(res, 409, "mode_unsupported", "only an edit entry can be re-run");
+    if (dictStatus(d) === "running") return dictErr(res, 409, "running", "it is running");
+    if (!d.text.original) return dictErr(res, 409, "original_gone", "the original text was not stored");
+    const instruction = typeof b.instruction === "string" ? b.instruction.trim().replace(/\s+/g, " ") : (d.steps.edit?.instruction ?? d.text.spoken ?? "");
+    if (!instruction) return dictErr(res, 422, "instruction_required", "this edit has no instruction to run");
+    if (/^(what|when|who|why|how|open|run)\b/i.test(instruction)) return dictErr(res, 422, "not_an_edit", "That isn't an edit — try 'make it shorter'");
+    await new Promise((r) => setTimeout(r, 1200));
+    const op = /formal/i.test(instruction) ? "formal" : /short/i.test(instruction) ? "shorter" : /grammar/i.test(instruction) ? "grammar" : "free";
+    const src = d.text.original;
+    d.text.edited = op === "shorter" ? src.split(/\s+/).slice(0, 6).join(" ") : src.charAt(0).toUpperCase() + src.slice(1).replace(/[.]?$/, ".");
+    d.steps.edit = { status: "ok", at: iso(Date.now()), op, model: "sample-7b-instruct", engine: "local", sec: 1.2, ...(instruction !== d.text.spoken ? { instruction } : {}) };
+    d.updated_at = iso(Date.now());
+    bumpDictations();
+    return send(res, 200, dictOut(d)), true;
+  }
   if (m[2] === "cleanup" && M === "POST") {
     const b = await readJson(req);
+    if (d.mode === "edit") return dictErr(res, 409, "mode_unsupported", "an edit entry has nothing to clean up");
     const src = d.text.translated ?? d.text.spoken;
     if (!src) return dictErr(res, 409, "no_text", "the entry has no text");
     if (dictStatus(d) === "running") return dictErr(res, 409, "running", "it is running");

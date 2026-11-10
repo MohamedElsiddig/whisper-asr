@@ -125,7 +125,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
         errs = exc.errors()
         first = errs[0] if errs else {}
         msg = f"{'.'.join(str(x) for x in first.get('loc', [])[1:])}: {first.get('msg', 'invalid request')}"
-        if request.url.path.endswith("/text/cleanup"):
+        if request.url.path.endswith(("/text/cleanup", "/text/edit")):
             # GS-3 (review S6): the dictation clean-up keeps its own contract shape for every refusal
             return JSONResponse({"error": msg, "code": "bad_request", "detail": msg}, status_code=422)
         if openai_api.is_openai_path(request.url.path):

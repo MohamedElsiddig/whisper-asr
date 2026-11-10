@@ -71,7 +71,8 @@ struct HotKeyTests {
         #expect(b.installs == 1)
         #expect(b.registered[1]?.keyCode == 0x02 && b.registered[1]?.modifiers == 0x1000 | 0x0800)
         #expect(b.registered[2]?.keyCode == 0x11 && b.registered[2]?.modifiers == 0x1800)
-        #expect(c.statuses.map(\.display) == ["⌃⌥D", "⌃⌥T"] && c.statuses.map(\.chord) == ["Ctrl+Alt+D", "Ctrl+Alt+T"])
+        #expect(c.statuses.map(\.display) == ["⌃⌥D", "⌃⌥T", "⌃⌥E"] && c.statuses.map(\.chord) == ["Ctrl+Alt+D", "Ctrl+Alt+T", "Ctrl+Alt+E"])
+        #expect(b.registered[HotKeyCenter.editID]?.keyCode == 0x0E && b.registered[HotKeyCenter.editID]?.modifiers == 0x1800)
         let json = c.statusJSON
         #expect(json["mode"] as? String == "toggle")
         #expect((json["dictate"] as? [String: Any])?["registered"] as? Bool == true)
@@ -114,7 +115,7 @@ struct HotKeyTests {
         b.installStatus = -50
         let c = HotKeyCenter(backend: b)
         c.apply(ShortcutsState())
-        #expect(b.registered.isEmpty && c.statuses.count == 2 && c.statuses.allSatisfy { !$0.registered })
+        #expect(b.registered.isEmpty && c.statuses.count == 3 && c.statuses.allSatisfy { !$0.registered })
     }
 
     @Test func pressReleaseRouteToTheTakeAndEscOnlyWhileListening() async {
@@ -350,7 +351,7 @@ struct WatcherTests {
                               probe: FakeProbe(), pasteboard: FakePasteboard(), poster: FakeKeyPoster(), hotKeyBackend: b)
         s.start()
         s.start()
-        #expect(b.installs == 1 && b.registered.count == 2 && FileManager.default.fileExists(atPath: dir + "/p.json"))
+        #expect(b.installs == 1 && b.registered.count == 3 && FileManager.default.fileExists(atPath: dir + "/p.json"))
         b.press(1)
         #expect(s.take.phase == .listening)
         s.stop()

@@ -79,3 +79,50 @@ export const D8 = dict({
 });
 
 export const SAMPLES: Dictation[] = [D1, D2, D3, D4, D5, D6, D7, D8];
+
+// ---- #74 edit by voice: [sample] edit entries in the contract's shape ("P8.1 — Edit by voice")
+type EditInput = Omit<DictInput, "text" | "mode"> & { instruction?: string | null; original?: string | null; edited?: string | null; delivered?: Dictation["text"]["delivered"] };
+/** An edit entry as the backend builds it: `copy` = edited ?? original, `translated`/`cleaned` null. */
+export function editDict(o: EditInput): Dictation {
+  const { instruction = "make it formal", original = "hey can u send me the file by tmrw thx", edited = null, delivered = edited ? "edited" : "none", ...rest } = o;
+  const d = dict({ ...rest, mode: "edit" });
+  return {
+    ...d,
+    text: { spoken: instruction, translated: null, cleaned: null, copy: edited ?? original, delivered, truncated: false, instruction, original, edited },
+  };
+}
+const es = (o: object) => ({ at: at(1), ...o });
+const late = (o: object) => ({ at: at(0), ...o });
+
+export const E_REPLACED = editDict({
+  id: "smp-e1", mins: 2, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 1.6,
+  edited: "Could you please send me the file by tomorrow? Thank you.",
+  steps: { transcribe: es({ status: "ok", sec: 0.6, model: "turbo" }), edit: es({ status: "ok", op: "formal", model: "sample-7b-instruct", engine: "local", sec: 2.1 }), paste: late({ status: "pasted", via: "cmd-v" }) } as Dictation["steps"],
+});
+export const E_TERMINAL = editDict({
+  id: "smp-e2", mins: 9, app: { id: "com.apple.Terminal", name: "Terminal" }, audio_sec: 1.2, instruction: "shorter",
+  original: "this commit fixes the bug where the clear button had no styles", edited: "Fix the unstyled Clear button",
+  steps: { transcribe: es({ status: "ok", sec: 0.5, model: "turbo" }), edit: es({ status: "ok", op: "shorter", model: "sample-7b-instruct", sec: 1.4, via: "copy" }), paste: late({ status: "copied", via: "clipboard", reason: "terminal" }) } as Dictation["steps"],
+});
+export const E_GUARD = editDict({
+  id: "smp-e3", mins: 18, app: { id: "com.tinyspeck.slackmacgap", name: "Slack" }, audio_sec: 1.1, status: "partial", instruction: "make it shorter", original: "ok thanks",
+  steps: { transcribe: es({ status: "ok", sec: 0.4, model: "turbo" }), edit: es({ status: "refused", op: "shorter", reason: "guard:length", model: "sample-7b-instruct", sec: 1.2 }) } as Dictation["steps"],
+});
+export const E_NOT_EDIT = editDict({
+  id: "smp-e4", mins: 37, app: { id: "com.apple.Notes", name: "Notes" }, audio_sec: 2.0, status: "partial", instruction: "what time is it in Tokyo", original: "Flight lands 06:40 local",
+  steps: { transcribe: es({ status: "ok", sec: 0.7, model: "turbo" }), edit: es({ status: "refused", code: "not_an_edit", error: "That isn't an edit" }) } as Dictation["steps"],
+});
+export const E_NO_MODEL = editDict({
+  id: "smp-e5", mins: 64, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 1.4, status: "partial", instruction: "fix the grammar", original: "their going to the meeting tomorow",
+  steps: { transcribe: es({ status: "ok", sec: 0.5, model: "turbo" }), edit: es({ status: "failed", code: "no_text_model", error: "no local text model" }) } as Dictation["steps"],
+});
+export const E_ARABIC = editDict({
+  id: "smp-e6", mins: 80, app: { id: "net.whatsapp.WhatsApp", name: "WhatsApp" }, audio_sec: 1.9, instruction: "translate to Arabic",
+  original: "See you at the station at six", edited: "نشوفك في المحطة الساعة ستة",
+  steps: { transcribe: es({ status: "ok", sec: 0.6, model: "turbo" }), edit: es({ status: "ok", op: "translate", target: "ar", model: "sample-7b-instruct", sec: 1.8 }), paste: late({ status: "pasted", via: "cmd-v" }) } as Dictation["steps"],
+});
+export const E_NOT_HEARD = editDict({
+  id: "smp-e7", mins: 95, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 0.8, status: "failed", instruction: null, original: "Thanks for the update",
+  steps: { transcribe: es({ status: "failed", code: "failed" }) } as Dictation["steps"],
+});
+export const EDITS = [E_REPLACED, E_TERMINAL, E_GUARD, E_NOT_EDIT, E_NO_MODEL, E_ARABIC, E_NOT_HEARD];

@@ -8,6 +8,11 @@
 //                     └→ cancelled → idle                ├→ cleaning-up → typing → done-pasted | done-copied   (GS-5)
 //                                                        │       └→ (failed / too slow) typing → done-pasted-raw | done-copied-raw
 //                                                        └→ <error outcome> (nothing-heard, app-unreachable, dictionary-echo, …)
+// P8.1 item 3, edit by voice (the edit key):
+//   idle → reading (the selection: AX, else ⌘C) → listening (the instruction) → transcribing → editing (/v1/text/edit)
+//        → typing → done-edited (pasted over the selection) | done-edit-copied (terminal, read-only, moved, no access)
+//        | edit-unchanged (a guard) | <error> (edit-no-selection, edit-secure-field, edit-timeout, edit-not-an-edit, …)
+//   A Hold take whose selection Accessibility can't see reads it with ⌘C at the release (the keys are down until then).
 // Clean-up (plan §4.4): the dictate key with CLEANUP=on, the translate key with CLEANUP=on|translate-only (English:
 // a /v1/text/cleanup call; other targets: the style rides on /v1/text/translate, no extra state). Every clean-up
 // failure pastes the transcript AS SPOKEN (owner decision 2) and keeps it for Retry clean-up, which only copies.
@@ -54,7 +59,29 @@ public enum PasteOutcome: String, Sendable {
     func copy(_ text: String) throws(DictateError)
 }
 
-public enum TakeMode: String, Sendable { case dictate, translate }
+public enum TakeMode: String, CaseIterable, Sendable {
+    case dictate, translate
+    /// P8.1 item 3: edit the selected text by voice (⌃⌥E).
+    case edit
+
+    /// The action's name in Settings, the header and the clash messages.
+    public var title: String {
+        switch self {
+        case .dictate: return "Dictate"
+        case .translate: return "Translate"
+        case .edit: return "Edit selection"
+        }
+    }
+
+    /// The action's default chord on the Mac.
+    public var defaultChord: String {
+        switch self {
+        case .dictate: return Chord.defaultDictate
+        case .translate: return Chord.defaultTranslate
+        case .edit: return Chord.defaultEdit
+        }
+    }
+}
 public enum ShortcutMode: String, Sendable { case toggle, hold }
 
 /// What pressed or released.
@@ -77,6 +104,16 @@ public struct TakeObserverToken: Hashable, Sendable {
 
 public enum TakePhase: Equatable, Sendable {
     case idle, listening, limitReached, transcribing, translating, typing
+    /// P8.1 item 3: reading the selection (at the press; a Hold take's ⌘C fallback at the release).
+    case reading
+    /// P8.1 item 3: the text model is editing the selection.
+    case editing
+    /// The edit was pasted over the selection (⌘Z in the app undoes it).
+    case edited
+    /// The edit was copied, not pasted (the document is unchanged).
+    case editCopied(EditCopyReason)
+    /// A guard refused the rewrite (`edited: false`): the document is unchanged.
+    case editUnchanged(reason: String, op: String?)
     /// GS-5: the text model is cleaning the transcript (also a Retry clean-up).
     case cleaningUp
     case pasted, copied
@@ -101,6 +138,11 @@ public enum TakePhase: Equatable, Sendable {
         case .pastedRaw: return "done-pasted-raw"
         case .copiedRaw: return "done-copied-raw"
         case .cleanedCopied: return "done-cleaned-copied"
+        case .reading: return "reading"
+        case .editing: return "editing"
+        case .edited: return "done-edited"
+        case .editCopied: return "done-edit-copied"
+        case .editUnchanged: return "edit-unchanged"
         case let .failed(e): return e.outcome
         }
     }
@@ -108,14 +150,15 @@ public enum TakePhase: Equatable, Sendable {
     /// A press is refused only while a take is live.
     public var isLive: Bool {
         switch self {
-        case .listening, .limitReached, .transcribing, .translating, .typing, .cleaningUp: return true
+        case .listening, .limitReached, .transcribing, .translating, .typing, .cleaningUp, .reading, .editing: return true
         default: return false
         }
     }
 
     public var isTerminal: Bool {
         switch self {
-        case .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied, .failed: return true
+        case .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied, .failed, .edited, .editCopied, .editUnchanged:
+            return true
         default: return false
         }
     }
@@ -135,6 +178,10 @@ public struct TakeResult: Equatable, Sendable {
     public var cleaned = false
     /// The text model that cleaned it (from the reply), when known.
     public var cleanupModel: String? = nil
+    /// P8.1 item 3: the selection the edit started from (memory only; the pill's Original, the menu's Copy Last Edit
+    /// Original) and the operation the app picked.
+    public var editOriginal: String? = nil
+    public var editOp: String? = nil
     public var error: DictateError? { if case let .failed(e) = phase { return e }; return nil }
 }
 
@@ -202,6 +249,38 @@ public struct TakeResult: Equatable, Sendable {
     private var cleanupGaveUp: Double? = nil
     /// The user chose As spoken while the clean-up ran.
     private var chosenAsSpoken = false
+
+    // MARK: P8.1 item 3 edit by voice (memory only; the selection is never logged — its length and `via` only)
+
+    /// Reads the selection (nil = no Accessibility wiring: the edit key is refused with "Needs Accessibility").
+    public var selection: (any SelectionSource)? = nil
+    /// The selection of the current (or last) edit take, the spoken instruction and the edited text.
+    public private(set) var editSelection: EditSelection? = nil
+    public private(set) var editInstruction: String? = nil
+    public private(set) var editResultText: String? = nil
+    public private(set) var editOp: String? = nil
+    public private(set) var editModel: String? = nil
+    /// The original of the last edit that produced a result this session (the menu's Copy Last Edit Original).
+    public private(set) var lastEditOriginal: String? = nil
+    /// Tests: how long the client waits for the edit (nil = EDIT_TIMEOUT_SEC + 2 s).
+    public var editDeadline: Double? = nil
+    /// The pill's `“first words…”` while listening for the instruction.
+    public var selectionPreview: String? { editSelection.map { EditRules.preview($0.text) } }
+    /// The edit take is a Hold take (its keys are down while it reads and records).
+    private var editHeld = false
+    /// The Hold key was released while the selection was still being read: nothing is recorded.
+    private var editReleasedEarly = false
+    /// A Hold take with no Accessibility selection: ⌘C runs at the release, before the upload.
+    private var pendingCopy = false
+    /// The client gave up on the edit with no answer from the app (the report's `client-timeout`).
+    private var editGaveUp = false
+    /// Review W2: when the recording stopped (or Retry edit was pressed) — any key or click after it means the ⌘C
+    /// selection may have moved.
+    private var editQuietSince = 0.0
+    /// The text model's refused rewrite (`rejected_text` with `edited: false`): the pill's Result copies it.
+    public private(set) var editRejectedText: String? = nil
+    /// S8: the spoken instruction was longer than the server takes and was cut at a word boundary.
+    public private(set) var instructionShortened = false
 
     /// Applies to the next take (a running take keeps the config it started with).
     public var config: DictateConfig
@@ -285,6 +364,16 @@ public struct TakeResult: Equatable, Sendable {
         return false
     }
 
+    /// P8.1 item 3: the pill's Retry on `Edit took too long` / a failed edit: the kept selection and instruction are
+    /// sent again (memory only, same take id); nothing is recorded or transcribed again.
+    public var canRetryEdit: Bool {
+        guard mode == .edit, editSelection != nil, editInstruction != nil, case let .failed(e) = phase else { return false }
+        switch e {
+        case .editTimeout, .editFailed: return true
+        default: return false
+        }
+    }
+
     /// GS-5: the pill's Retry on `Pasted as spoken`: clean the kept transcript again and copy it.
     public var canRetryCleanup: Bool {
         switch phase {
@@ -333,6 +422,7 @@ public struct TakeResult: Equatable, Sendable {
         guard holdOwner == trigger else { return }       // only the press that started the take may end it
         holdOwner = nil
         if phase == .listening { stop(.holdRelease) }
+        else if phase == .reading { editReleasedEarly = true }     // P8.1 item 3: let go before the selection was read
     }
 
     /// One microphone level (RMS 0…1). Drives the silence auto-stop and the max-seconds limit.
@@ -431,6 +521,38 @@ public struct TakeResult: Equatable, Sendable {
         transition(.translating)
         let gen = nextGeneration()
         work = Task { await self.translatePending(gen) }
+        return true
+    }
+
+    /// P8.1 item 3 Retry edit: re-send `/v1/text/edit` with the kept selection + instruction (current APP_URL /
+    /// PASSWORD, as every Retry), then apply the paste rules again.
+    @discardableResult
+    public func retryEdit() -> Bool {
+        guard canRetryEdit else { return false }
+        history = []
+        workStartedAt = clock.now()
+        editQuietSince = clock.now()
+        editRejectedText = nil
+        resetReportFacts()
+        _ = refreshConnection()
+        transition(.editing)
+        let gen = nextGeneration()
+        work = Task { await self.runEdit(gen) }
+        return true
+    }
+
+    /// P8.1 item 3: × / esc while the text model edits — the answer is ignored and the text stays as it is.
+    @discardableResult
+    public func cancelEdit() -> Bool {
+        // Review W6: also while the selection is being read (a Hold take's ⌘C read after the recording).
+        guard phase == .editing || phase == .reading else { return false }
+        work?.cancel()
+        _ = nextGeneration()
+        selection?.forget()
+        history.append("cancelled")
+        phase = .idle
+        log("edit: cancelled — the text is unchanged")
+        changed()
         return true
     }
 
@@ -565,7 +687,8 @@ public struct TakeResult: Equatable, Sendable {
         if phase.isLive { log("hold: \(m.rawValue) arrived while \(phase.name); ignored"); return }
         settle()
         start(m)
-        holdOwner = phase == .listening ? trigger : nil
+        holdOwner = phase == .listening || phase == .reading ? trigger : nil
+        if phase == .reading { editHeld = holdOwner != nil }
     }
 
     // MARK: the take
@@ -592,7 +715,16 @@ public struct TakeResult: Equatable, Sendable {
         siteTask?.cancel()
         siteTask = nil
         resetReportFacts()
+        resetEdit()
         Task { [vocabulary, client] in await vocabulary.prefetch(client) }
+        if m == .edit { return startEdit() }
+        beginRecording()
+    }
+
+    /// The microphone starts and the take listens (a dictate / translate take at once; an edit take once its
+    /// selection is read).
+    private func beginRecording() {
+        let m = mode
         do {
             try recorder.start(deviceUID: takeConfig.micDevice)
         } catch {
@@ -609,6 +741,103 @@ public struct TakeResult: Equatable, Sendable {
         if let app = takeApp, let hint = siteHint, SiteHint.isBrowser(app.id) {
             siteTask = Task.detached(priority: .userInitiated) { await hint(app) }
         }
+    }
+
+    // MARK: P8.1 item 3 — reading the selection
+
+    private func resetEdit() {
+        selection?.forget()
+        editSelection = nil
+        editInstruction = nil
+        editResultText = nil
+        editOp = nil
+        editModel = nil
+        editHeld = false
+        editReleasedEarly = false
+        pendingCopy = false
+        editGaveUp = false
+        editRejectedText = nil
+        instructionShortened = false
+    }
+
+    /// The edit key: read the selection first (before the pill can take anything), then record the instruction.
+    private func startEdit() {
+        guard let source = selection else {
+            log("edit: no selection reader (Accessibility wiring missing)")
+            return finish(.failed(.editNeedsAccessibility), text: "")
+        }
+        transition(.reading)
+        let gen = generation
+        work = Task { await self.readSelection(source, gen) }
+    }
+
+    private func readSelection(_ source: any SelectionSource, _ gen: Int) async {
+        let r = await source.read()
+        guard gen == generation, phase == .reading else { return }
+        switch r {
+        case let .found(s):
+            if accept(s) { beginEditRecording() }
+            return
+        case .secure: return editRefused(.secureField)
+        case .secureInput: return editRefused(.secureInput)
+        case .noAccess: return editRefused(.editNeedsAccessibility)
+        case .empty, .keysHeld: break
+        }
+        guard takeConfig.editCopyFallback else {
+            log("edit: Accessibility found no selection (the ⌘C fallback is off)")
+            return editRefused(.noSelection)
+        }
+        if editHeld && !editReleasedEarly {
+            // Hold: the shortcut's keys are down while the instruction is spoken; ⌘C would arrive as ⌃⌥⌘C now.
+            pendingCopy = true
+            log("edit: Accessibility found no selection — reading it with ⌘C at the release")
+            return beginEditRecording()
+        }
+        let c = await source.readByCopy()
+        guard gen == generation, phase == .reading else { return }
+        if copyResult(c) { beginEditRecording() }
+    }
+
+    /// The ⌘C read's outcome: true = a usable selection is kept.
+    private func copyResult(_ c: SelectionRead) -> Bool {
+        switch c {
+        case let .found(s): return accept(s)
+        case .secure: editRefused(.secureField)
+        case .secureInput: editRefused(.secureInput)
+        case .noAccess: editRefused(.editNeedsAccessibility)
+        case .keysHeld: editRefused(.keysHeld)
+        case .empty: editRefused(.noSelection)
+        }
+        return false
+    }
+
+    /// Keep the selection when it can be edited; else end the take (nothing recorded, nothing sent).
+    private func accept(_ s: EditSelection) -> Bool {
+        if EditRules.isEmptySelection(s.text) { editRefused(.noSelection); return false }
+        if EditRules.isTooLong(s.text) { editRefused(.selectionTooLong); return false }
+        editSelection = s
+        log("edit: selection read (\(s.text.count) characters, via \(s.via.rawValue)\(s.editable == false ? ", read-only" : ""))")
+        return true
+    }
+
+    private func beginEditRecording() {
+        if editReleasedEarly {
+            // A Hold take let go before the selection was read: like a too-short hold, nothing happens.
+            log("edit: released before the selection was read — nothing recorded")
+            selection?.forget()
+            history.append("cancelled")
+            phase = .idle
+            changed()
+            return
+        }
+        beginRecording()
+    }
+
+    /// A refused edit take: nothing was recorded or sent; the pill says why.
+    private func editRefused(_ e: DictateError) {
+        log("edit: \(e.outcome) — nothing recorded")
+        selection?.forget()
+        finish(.failed(e), text: "")
     }
 
     /// The site hint, once ready (before the audio upload). A key outside the fixed list is dropped.
@@ -633,8 +862,9 @@ public struct TakeResult: Equatable, Sendable {
         holdOwner = nil
         frozen = max(0, clock.now() - startedAt)
         workStartedAt = clock.now()
+        editQuietSince = clock.now()
         let audio = recorder.stop()
-        transition(.transcribing)
+        transition(pendingCopy ? .reading : .transcribing)
         log(String(format: "recording stopped after %.1fs (%@, mode %@)", frozen, reason.rawValue, mode.rawValue))
         let gen = generation
         work = Task { await self.process(audio, gen) }
@@ -645,11 +875,21 @@ public struct TakeResult: Equatable, Sendable {
     private func process(_ audio: RecordedAudio, _ gen: Int) async {
         if audio.wav.count <= 44 { return fail(.noAudio, audio: nil, gen) }
         if audio.wav.count < WAV.minBytes { return fail(.tooShort, audio: nil, gen) }
+        if mode == .edit && pendingCopy {
+            // P8.1 item 3, Hold: the keys are up now — read the selection with ⌘C before anything is uploaded.
+            pendingCopy = false
+            let c = await selection?.readByCopy() ?? .noAccess
+            guard gen == generation else { return }
+            guard copyResult(c) else { return }
+            transition(.transcribing)
+        }
         await send(audio, gen)
     }
 
     private func send(_ audio: RecordedAudio, _ gen: Int) async {
-        let client = self.client
+        var client = self.client
+        // P8.1 item 3: the instruction may be Arabic while the text is English — always auto-detected.
+        if mode == .edit { client.language = "auto" }
         let prompt = await vocabulary.current(client)
         guard gen == generation else { return }
         let viaText = mode == .translate && TranslateTargets.usesTextModel(target)
@@ -679,6 +919,14 @@ public struct TakeResult: Equatable, Sendable {
                 lastTranscript = text                    // kept for Copy (the pill, Copy Last Transcript)
                 return fail(.dictionaryEcho, audio: nil, gen)
             }
+            if mode == .edit {
+                lastTranscript = text
+                let cut = EditRules.shortenInstruction(text)
+                instructionShortened = cut != text
+                editInstruction = cut
+                log("edit: instruction heard (\(text.count) characters\(instructionShortened ? ", shortened to \(cut.count)" : ""))")
+                return await runEdit(gen)
+            }
             let kind: DeliveredText = mode == .translate ? .translated : .spoken
             if viaText {
                 lastTranscript = text
@@ -695,6 +943,86 @@ public struct TakeResult: Equatable, Sendable {
             log("POST \(task.path) failed: \(error.outcome)")
             fail(error, audio: audio, gen)
         }
+    }
+
+    // MARK: P8.1 item 3 — the edit and the paste rules
+
+    private func runEdit(_ gen: Int) async {
+        guard let sel = editSelection, let instruction = editInstruction else { return fail(.noSelection, audio: nil, gen) }
+        if phase != .editing { transition(.editing) }
+        let a = await client.edit(sel.text, instruction: instruction, timeoutSec: takeConfig.editTimeoutSec,
+                                  deadline: editDeadline, dictationID: takeID, app: takeApp)
+        guard gen == generation else { return }
+        switch a.result {
+        case let .edited(text, op, model):
+            editOp = op
+            editModel = model
+            editResultText = text
+            lastEditOriginal = sel.text
+            log("POST \(AppClient.editPath) -> edited (op \(op ?? "?"), \(sel.text.count) → \(text.count) characters)")
+            await applyEdit(text, sel, instruction, gen)
+        case let .unchanged(reason, op, rejected):
+            editOp = op
+            editRejectedText = rejected
+            log("POST \(AppClient.editPath) -> not changed (\(reason), op \(op ?? "?")) — the text is unchanged")
+            selection?.forget()
+            finish(.editUnchanged(reason: reason, op: op), text: "", transcript: instruction)
+        case .notAnEdit:
+            log("POST \(AppClient.editPath) -> not_an_edit — the text is unchanged")
+            fail(.notAnEdit, audio: nil, gen)
+        case .tooSlow:
+            editGaveUp = !a.answered
+            log("POST \(AppClient.editPath) -> too slow (\(a.answered ? "the app's 504" : "no answer")) — the text is unchanged")
+            fail(.editTimeout(seconds: takeConfig.editTimeoutSec), audio: nil, gen)
+        case let .failed(code, detail):
+            log("POST \(AppClient.editPath) failed (\(code.isEmpty ? "no code" : code)) — the text is unchanged")
+            fail(.editFailed(code: code, detail: detail), audio: nil, gen)
+        }
+    }
+
+    /// Plan §2.5: paste over the selection only when it is safe; otherwise copy (the document stays as it is).
+    private func applyEdit(_ text: String, _ sel: EditSelection, _ instruction: String, _ gen: Int) async {
+        var why: EditCopyReason? = nil
+        if EditRules.isCopyOnly(takeApp?.id) {
+            why = .terminal
+        } else if sel.editable == false {
+            why = .readOnly
+        } else if !sameAppInFront() {
+            why = .moved
+        } else if let selection {
+            let still = await selection.stillSelected(sel, quietFor: max(0, clock.now() - editQuietSince))
+            // Review C1: a cancel (or a newer take) while the selection was re-read must never paste, whatever the
+            // answer; and the app in front is checked again after the wait.
+            guard gen == generation, phase == .editing else { return }
+            if !still || !sameAppInFront() { why = .moved }
+        }
+        deliveredKind = .edited
+        transition(.typing)
+        if let why {
+            do { try paster.copy(text) } catch {
+                return fail(error, audio: nil, gen)
+            }
+            log("edit: copied, not pasted (\(why.rawValue)) — \(text.count) characters")
+            selection?.forget()
+            return finish(.editCopied(why), text: text, transcript: instruction)
+        }
+        do {
+            let how = try await paster.deliver(text, restoreClipboard: takeConfig.restoreClipboard)
+            guard gen == generation else { return }
+            log("edit: \(how == .pasted ? "pasted over the selection" : "copied (no Accessibility)") — \(text.count) characters")
+            selection?.forget()
+            finish(how == .pasted ? .edited : .editCopied(.noAccess), text: text, transcript: instruction)
+        } catch {
+            guard gen == generation else { return }
+            fail(error, audio: nil, gen)
+        }
+    }
+
+    /// The app at the press is still in front. Review W5: an unknown app at the press (nil) is never pasted into.
+    private func sameAppInFront() -> Bool {
+        guard let at = takeApp?.pid else { return false }
+        guard let frontmostApp else { return true }          // no lookup wired (tests that don't care)
+        return frontmostApp()?.pid == at
     }
 
     private func translatePending(_ gen: Int) async {
@@ -814,6 +1142,11 @@ public struct TakeResult: Equatable, Sendable {
                         model: String? = nil) {
         last = TakeResult(mode: mode, target: target, phase: end, text: text, transcript: transcript,
                           duration: frozen, stopReason: stopReason, cleaned: cleaned, cleanupModel: model)
+        if mode == .edit {
+            last?.editOriginal = editSelection?.text
+            last?.editOp = editOp
+            if model == nil { last?.cleanupModel = editModel }
+        }
         transition(end)
         sendReport(end)
     }
@@ -824,6 +1157,7 @@ public struct TakeResult: Equatable, Sendable {
         cleanupGaveUp = nil
         chosenAsSpoken = false
         deliveredKind = .spoken
+        editGaveUp = false
     }
 
     /// One report per terminal phase, fire and forget (2 s), only when the app keeps an entry for the take. It never
@@ -835,12 +1169,14 @@ public struct TakeResult: Equatable, Sendable {
         o.cleanupSec = cleanupGaveUp
         o.asSpoken = chosenAsSpoken
         o.totalSec = max(0, clock.now() - workStartedAt)
+        o.editClientTimeout = editGaveUp
+        if mode == .edit { o.editVia = editSelection?.via }
         guard let r = DictationReport.make(o) else { return }
         let client = self.client
         reports.removeAll { $0.isCancelled }
         reports.append(Task { [weak self] in
             let ok = await client.report(id: id, r)
-            self?.log("report: \(r.paste.rawValue)\(r.delivered.map { ", delivered \($0.rawValue)" } ?? "") — \(ok ? "stored" : "not stored")")
+            self?.log("report: \(r.paste?.rawValue ?? "no paste")\(r.reason.map { " (\($0.rawValue))" } ?? "")\(r.edit.map { ", edit \($0.rawValue)" } ?? "")\(r.editVia.map { ", via \($0.rawValue)" } ?? "")\(r.delivered.map { ", delivered \($0.rawValue)" } ?? "") — \(ok ? "stored" : "not stored")")
         })
     }
 
@@ -853,7 +1189,8 @@ public struct TakeResult: Equatable, Sendable {
 
     /// Keep the failed take on disk with its id (replaces the previous one).
     private func keepFailedTake(_ audio: RecordedAudio) {
-        guard let store = failedStore, let id = takeID else { return }
+        // P8.1 item 3: an edit take's selection is memory only, so its audio is not kept on disk either.
+        guard mode != .edit, let store = failedStore, let id = takeID else { return }
         do {
             try store.save(FailedTake(id: id, audio: audio, mode: mode, target: mode == .translate ? target : nil))
             log("failed take kept on disk for Retry (\(String(format: "%.1f", audio.seconds)) s)")

@@ -433,9 +433,12 @@ extension AppClient {
 
 private func UIOneLine(_ s: String) -> String { s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
-/// The first of (the answer, the deadline, a cancellation) resumes the clean-up call; the others are dropped.
-final class CleanupRace: @unchecked Sendable {
-    typealias R = AppClient.CleanupAnswer
+/// The clean-up call's race (kept under its old name).
+typealias CleanupRace = ReplyRace<AppClient.CleanupAnswer>
+
+/// The first of (the answer, the deadline, a cancellation) resumes a text-model call (clean-up, P8.1 edit); the
+/// others are dropped.
+final class ReplyRace<R: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var cont: CheckedContinuation<R, Never>? = nil
     private var early: R? = nil

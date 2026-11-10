@@ -275,6 +275,6 @@ public enum FnUsage: Equatable, Sendable {
 extension SingleKey {
     /// 59e: `Right ⌘ is already the Dictate key — pick another.`
     public static func conflictMessage(_ k: SingleKey, takenBy: TakeMode) -> String {
-        "\(k.display) is already the \(takenBy == .dictate ? "Dictate" : "Translate") key — pick another."
+        "\(k.display) is already the \(takenBy.title) key — pick another."
     }
 }

@@ -112,7 +112,8 @@
    "body": {
     "paste": {
      "status": "copied",
-     "via": "clipboard"
+     "via": "clipboard",
+     "reason": "access"
     },
     "delivered": "translated",
     "total_sec": 5.0
@@ -174,7 +175,8 @@
    "body": {
     "paste": {
      "status": "copied",
-     "via": "clipboard"
+     "via": "clipboard",
+     "reason": "access"
     },
     "delivered": "translated",
     "total_sec": 4.0

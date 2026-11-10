@@ -4839,6 +4839,7 @@ keeps code-like text exactly (new guard `guard:code`). `auto` on `/api/dictation
 | Header | Value | Sent on |
 |---|---|---|
 | `X-Dictation-App-Id` / `X-Dictation-App-Name` | as item 1 | now **also** on `/text/cleanup` and `/text/translate` when `style` is `auto` |
+| `X-Dictation-App-Category` | declared app category, see "Category auto-detect" | audio routes and the text calls |
 | `X-Dictation-Site` | a key from `dictate/testdata/tones.json` `sites` (`[a-z0-9-]{1,32}`), matched on the client from the browser window title; the title itself is never sent | audio routes and the text calls (Mac only; only when the frontmost app is a known browser and a site matched) |
 
 A bad value is ignored (log line with the header name only). The entry stores the site in `app.site` (additive,
@@ -4909,8 +4910,155 @@ resolved `off`, `reason: "tone:off"`; counts as `ok`). `GET /api/dictations?q=` 
    no app id (→ the default tone). Never a window title.
 3. No site hint on Linux (no title read). GTK Settings parity with the approved Mac picker.
 
+### Category auto-detect (10 Nov)
+An app that is not an owner rule or a built-in one is classed by the category it declares about itself.
+- **Header** `X-Dictation-App-Category` (optional) on `/v1|/openai/v1/text/cleanup`, `/text/translate` and the audio routes: Mac
+  `LSApplicationCategoryType` (`public.app-category.developer-tools`) or the Linux `.desktop` `Categories=` string
+  (`Development;IDE;`). Normalised (trimmed, lower-case, only `a-z 0-9 ; . _ - space`, at most 80 characters); a bad value
+  is ignored (never an error) and the value is never logged.
+- **Resolution:** after owner rules, the site category and the app's built-in category, before the default tone. Mapping
+  (first known `;` token wins, the `public.app-category.` prefix is dropped): `developer-tools` / `development` → code,
+  `social-networking` / `chat` / `instantmessaging` → chat, `email` → email (the owner's tone for that category applies, so
+  Plain / Casual / Formal by default); anything else → the default tone. `tone` = `{source: "declared", match: <the token>}`.
+- **Stored** on the entry as `app.category` (additive, `null` when absent; column `dictations.app_category`). A text call
+  without the header on a known entry reuses the entry's category.
+- `GET /api/dictation/tones` `seen[]` gains `category` (the stored string, for "auto-detected: Developer Tools");
+  `POST /api/dictation/tones/resolve` accepts `category`.
+- **Mac task:** read the frontmost app's `LSApplicationCategoryType` from its bundle Info.plist and send it with the app headers
+  (audio and text calls, `auto` only on the text calls); omit when missing.
+- **Linux task:** read `Categories=` from the app's `.desktop` file (matched by the app id) and send it the same way; omit when
+  there is no desktop file.
+
 ### Build notes (S1, 10 Nov)
 - **`tone` on answers:** `/text/cleanup` always carries it (`source: "explicit"` for an explicit style); `/text/translate` carries it only when a style was sent. A site match gives `source: "site"`, `match: "site:<key>"`; a category match gives `match: <category>`. `steps.cleanup.auto: true` is stored when the call was `auto`, so a re-clean without a style re-resolves from the entry's app with the current rules (a stored `off` is never replayed as a style).
 - **`plain`:** removes the standalone fillers `um` `uh` `erm` `hmm` (stretched spellings too) and Arabic `امم` `اه`, never `يعني`. An immediate repeat is removed only for a short English function word of at most 3 letters (`the the`, `I I`, `to to`) or when any non-Arabic word is said 3 or more times in a row (collapsed to one). Arabic-script repeats (`شوية شوية`, `خلاص خلاص`) and meaningful English repeats (`bye bye`, `had had`, `no no`) stay. A filler that ended a sentence hands its full stop to the word before it, replacing a trailing `, ; : ، ؛`. Nothing to remove, or an input of only fillers, answers the input unchanged with `cleaned: false, reason: "tone:plain-unchanged"` (an all-filler take therefore pastes the fillers; stored as `ok`, not a refusal).
 - **`guard:code`:** code-like = an inner symbol (a dot counts only when it is not abbreviation-shaped such as `e.g.` / `U.S.` / `a.m.` and not a number or price such as `3.5` / `$5.00`), inner capitals, letters mixed with digits (ordinals and times like `3rd`, `5pm` excepted), or backtick spans. Sentence punctuation, markdown stars / `_emphasis_` and wrapping or closing brackets are ignored at a token's edges. Comparison is by set (a dropped duplicate is fine); a camelCase-only token may change case (`iPhone` / `IPhone`), every symbol, digit or backtick token must be exact. A refusal pastes the input (`guard:code`).
 - **Settings:** an unreadable stored `dictation_tone` reads as the defaults and logs one line without values. `POST /api/dictation/tones/resolve` answers 422 for a non-string `app_id` or `site`.
+
+## P8.1 — Edit by voice (item 3; contract S0 2026-11-10, owner "all recommend"; backend built at S1 2026-11-10, web and Mac not yet; plan = docs/P8.1-PLAN.md "Item 3")
+
+The client reads the selected text, records a spoken instruction, transcribes it with
+`/v1/audio/transcriptions` (`X-Dictation-Mode: edit`), then asks `/v1/text/edit` for the rewrite. The server only
+returns text; it never runs or opens anything.
+
+### `POST /v1/text/edit` (also `/openai/v1/text/edit`)
+Auth = `/v1/text/cleanup`'s (password middleware + `API_KEY`; a `wak_` key with the `v1` scope). Local text models
+only (cloud → `409 no_text_model`).
+```jsonc
+// request — unknown fields 422 bad_request
+{ "text": "hey can u send me the file by tmrw thx",      // the selection, ≤ 20 000 chars, sent as selected
+  "instruction": "make it formal",                         // the transcript, ≤ 500 chars
+  "language": "auto",                                      // optional hint for the selection, as /text/cleanup
+  "timeout_sec": 30 }                                      // optional, 3–120, default 30 (server deadline)
+// 200 — edited
+{ "text": "Could you please send me the file by tomorrow? Thank you.", "edited": true,
+  "op": "formal", "target": null, "model": "sample-7b-instruct", "engine": "local", "sec": 2.1,
+  "gpu": { … }, "tone": null }                             // tone only for op "cleanup" (item 2 shape)
+// 200 — not changed (a guard): the document must stay as it is
+{ "text": "<the input>", "edited": false, "reason": "guard:length", "op": "shorter", … }
+```
+- `op`: `formal` · `casual` · `shorter` · `longer` · `grammar` · `bullets` · `translate` (with `target`, a
+  `/v1/text/translate` code) · `cleanup` (the item-2 per-app tone; `X-Dictation-App-Id` / `-Site` as item 2) ·
+  `free` (anything else, the general prompt). The mapping table is `dictate/testdata/edit.json` (EN + AR).
+- `reason` (`edited: false`): `guard:empty` · `guard:echo` · `guard:length` · `guard:language` · `guard:code` ·
+  `guard:list` · `unchanged` · `tone:off` / `tone:plain-unchanged` (op `cleanup`).
+- Errors `{error, code, detail}`: `422 text_required` · `422 instruction_required` · `413 text_too_long` ·
+  `413 instruction_too_long` · `422 bad_target` · `422 bad_language` · `422 bad_timeout` · `422 bad_request` · `422 not_an_edit`
+  ("That isn't an edit — try 'make it shorter'") · `409 no_text_model` · `502 model_failed` · `504 timeout`.
+- Nothing is logged but lengths, `op` and `reason`. With a known `X-Dictation-Id` and history on, the selection,
+  the result and `steps.edit` are stored on the entry (below); otherwise nothing is stored.
+
+### History (additive to "P8.1 — Dictation history")
+- `X-Dictation-Mode` accepts `edit` on `/audio/transcriptions`; the entry's job is the instruction.
+- `Dictation.mode` gains `edit`; `text` gains `instruction`, `original`, `edited`; `text.copy` = edited ?? original;
+  `steps.edit = {status: ok|refused|failed|timeout|client-timeout, at, sec, op, target, model, engine, reason, code, tone}`;
+  `delivered` gains `edited`.
+- `POST /v1/dictations/{id}/report` accepts `delivered: "edited"` and `edit: {status: "client-timeout" |
+  "kept-original"}`; `paste` as today.
+- `GET /api/dictations?mode=edit`; `q` searches the original and the result too.
+- `POST /api/dictations/{id}/edit` `{instruction?: string}` → `200 Dictation` (re-runs on the stored original;
+  nothing is pasted) · GS errors above · `409 mode_unsupported` (not an edit entry) · `409 original_gone`.
+  `/cleanup` on an edit entry → `409 mode_unsupported`.
+
+### Built notes (S1, 2026-11-10)
+- Module `app/src/whisper_app/dictation_edit.py`; vectors for the instruction map are in `app/tests/data/edit_instructions.json`
+  (the shared client copy `dictate/testdata/edit.json` is made when the Mac task starts).
+- `translate` script guard: Arabic-script targets (`ar`, `fa`, `ur`) need an Arabic share of at least 0.5, every other
+  target at most 0.2. A bare `polish` is an edit, not a language ("to Polish" is). A one-word unknown language after
+  "translate" is `422 bad_target`; a longer remainder ("translate it into a simpler form") is `free`. Modern
+  Standard Arabic asks (`MSA`, فصحى) are `free` (the locked prompt keeps a dialect otherwise).
+- `text` of a non-edit entry is unchanged (no `instruction` / `original` / `edited` keys); on an edit entry
+  `text.spoken` stays the transcript and `translated` / `cleaned` are `null`. `steps.edit.instruction` exists only when
+  Re-run edit used a different instruction than the spoken one; `steps.edit.kept_original: true` marks a client copy.
+- The selection is stored by every `/text/edit` call with a known id (also a refused or failed one, so Re-run edit
+  works); a call with no usable text keeps the stored one. Status: `ok` = the edit step is `ok`; any other edit step
+  (or none yet) is `partial`; a failed or denied paste is `partial`.
+- A client Retry of the instruction (same `X-Dictation-Id`) clears the stored original, result and `steps.edit`.
+- Re-transcribe of an edit entry keeps `steps.edit` and the texts; `cleanup: true` there is `409 mode_unsupported`.
+
+### Review fixes (S1, 2026-11-10)
+- The selection is framed by a **random per-request delimiter** (`<<<TEXT-xxxxxxxx` … `TEXT-xxxxxxxx>>>`, 8 hex
+  characters the selection does not contain), so a selection that says `TEXT>>>` cannot close it.
+- New reason `guard:overlap` (any op except translate / cleanup): the reply keeps under 30 % of the input's content
+  words (25 % for `shorter`; a `free` reply that changed script is exempt as a possible translation). It holds for
+  short selections too, where the length rules do not. `guard:echo` also fires when the reply repeats a run of five words
+  of the locked prompt that the selection does not contain.
+- `steps.edit.instruction` is stored on every `/text/edit` call that has a known id (the instruction the call used);
+  `text.instruction` shows it (else the transcript). Re-run edit without a body uses the **current transcript**.
+- A late `/text/edit` answer never overwrites a client `client-timeout`: the step keeps that status and the server's
+  outcome sits under `steps.edit.server`. The console's Re-run edit replaces the step.
+- `edit.status: "kept-original"` with no recorded edit stores `kept_original: true` with no `status`.
+- A whitespace-only selection is never stored. Bare `translate` / `ترجم` is `422 bad_target` ("Say which language to
+  translate into"). The Arabic words فصل / فصلها / رتب are free instructions (ambiguous).
+- `language` on `/text/edit` is validated and otherwise ignored (a hint kept for symmetry with `/text/cleanup`).
+  Dialect-versus-MSA is enforced by the locked prompt only; no guard can tell the two apart.
+
+### Rejected rewrite and the third shortcut (S1, 2026-11-10; Mac coordination)
+- When a guard refuses an answer (`edited: false`, any `guard:*` reason except `guard:empty`; also a refused `cleanup`)
+  the `/v1/text/edit` answer carries `rejected_text`: the model's reply with the preamble and echoed frame removed,
+  capped at 20 000 characters. It is for the client's "Not changed — Copy result" only: `text` stays the original, it is
+  never pasted, and it is never `text.copy`. Absent for `unchanged`, `not_an_edit`, an empty reply, errors and
+  timeouts. With a known `X-Dictation-Id` it is stored as `steps.edit.rejected_text` (cut at 4 000 characters, since
+  steps are read on every list page); the next successful edit or re-run removes it.
+- `POST /api/dictate/actions` `set_shortcuts` / `enable`: `shortcuts` takes an optional `edit` next to the required
+  `dictate` and `translate`. It gets the same canonical spelling, validation and Mac rules, and the three chords must
+  all differ (`422` with the existing clash sentence). It is sent to the helper only when given. `GET /api/dictate`
+  publishes `shortcuts.edit` and `chords.edit` only when the helper reports them.
+
+### Report additions (S1, 2026-11-10; web / Mac coordination)
+- `POST /v1/dictations/{id}/report` `paste.reason` (optional, any paste status): why a result was copied instead of
+  pasted: `terminal` (copy-only app) · `moved` (the app or selection changed) · `readonly` (read-only text) · `access`
+  (no paste permission). Stored as `steps.paste.reason`. Unknown value → `422 bad_request`.
+- `edit.via` (optional): how the client read the selection, `ax` (Accessibility) or `copy` (the ⌘C fallback). It goes
+  in the report's `edit` object, alone or with `status` (`edit` now needs at least one of the two). Stored as
+  `steps.edit.via`; it is kept when `/v1/text/edit` answers later, and by Re-run edit. Unknown value → `422`.
+
+### Shortcut
+`shortcuts.json` `chords.edit` (optional; default Mac `Ctrl+Alt+E`, Linux `Meta+Alt+E`; a #59 single key allowed);
+the helper's `set_shortcuts` accepts an optional `edit`, the three must not clash (`422`, existing message);
+`dictate.json` publishes `shortcuts.edit`.
+
+### Mac task (this machine)
+1. `TakeMode.edit`; `HotKeyCenter.editID = 4`; `ShortcutsState` reads/writes `chords.edit` (resolve/clash rules
+   for three actions); Settings → Shortcuts third row; menu item **Edit Selection by Voice**.
+2. `SelectionReader` (DictateDevices): secure check, AX selected text + editable + element, ⌘C fallback after
+   modifiers release with immediate clipboard restore; `KeyPoster.postCommandC`. Never log the text.
+3. Take flow: `reading → listening → transcribing → editing → typing → done-edited | done-edit-copied |
+   edit-unchanged | <error>`; `X-Dictation-Mode: edit`; `AppClient.edit(text:instruction:timeout:)` with
+   `X-Dictation-Id` (+ app headers); client deadline `EDIT_TIMEOUT_SEC + 2 s` (default 30, 3–120).
+4. Paste rules of plan §2.5 (same pid/selection, editable, terminal copy-only list from `edit.json`); report
+   `delivered`, `paste`, `edit.status`.
+5. Pill states / buttons per the approved mockup (Copy original, Copy result, Retry edit).
+6. Tests with `FakeApp.swift` + a fake `SelectionReader` / `Pasteboard` / `KeyPoster`.
+
+### Linux task (LAPTOP-B, after the owner's go)
+1. Third action `edit` in `dictate_core.py` (`TakeEngine`), `chords.edit` default `Meta+Alt+E` (KDE kglobalaccel
+   in Toggle, the evdev listener in Hold).
+2. Selection = the **primary selection**: Wayland `wl-paste --primary --no-newline` (KDE Plasma, wlroots and GNOME
+   support `zwp_primary_selection`), X11 `xclip -selection primary -o`, both 2 s bounded. No Ctrl+C fallback
+   (owner Q4). Password fields don't export primary in GTK or Qt. A stale primary (text no longer highlighted)
+   is a known limit; the pill shows the first words, "Editing: “…”", so the user can Escape.
+3. Replace: the existing delivery chain (portal / wtype / xdotool Ctrl+V) types or pastes over the live
+   selection. Konsole, GNOME Terminal, kitty and Alacritty (app id from item 2's KWin/X11 lookup) are copy-only.
+4. Same headers, report and pill states as the Mac; shared vectors `dictate/testdata/edit.json`; GTK Settings row
+   parity with the approved Mac design.

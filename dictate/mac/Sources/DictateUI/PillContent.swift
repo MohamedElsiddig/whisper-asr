@@ -40,6 +40,8 @@ public enum PillTone: Equatable, Sendable { case normal, muted, error }
 /// #58b glyphs: the sparkle marks cleaned text, the struck lines raw text, the book the dictionary guard.
 public enum PillSymbol: String, Equatable, Sendable {
     case sparkle, asSpoken, info, dictionary
+    /// P8.1 item 3 (#74-3): the edit's pencil (purple, the text model's colour) and the password field's lock.
+    case edit, lock
 
     /// The SF Symbol the app draws.
     public var systemName: String {
@@ -48,6 +50,8 @@ public enum PillSymbol: String, Equatable, Sendable {
         case .asSpoken: return "text.badge.xmark"
         case .info: return "info.circle"
         case .dictionary: return "book.closed"
+        case .edit: return "pencil.line"
+        case .lock: return "lock"
         }
     }
 }
@@ -67,12 +71,19 @@ public enum PillAction: Equatable, Sendable {
     case retryCleanup
     /// GS-5 no text model → the console's System → Wording.
     case openWording
+    /// P8.1 item 3 `Replaced`: copy the original / the edited text (never pastes; ⌘Z in the app is the undo).
+    case copyOriginal
+    case copyResult
+    /// P8.1 item 3: send the kept selection + instruction to `/v1/text/edit` again.
+    case retryEdit
 
     public var label: String {
         switch self {
         case .stop: return "Stop"
         case .copy: return "Copy"
-        case .retry, .retryCleanup: return "Retry"
+        case .retry, .retryCleanup, .retryEdit: return "Retry"
+        case .copyOriginal: return "Original"
+        case .copyResult: return "Result"
         case .openSettings, .openMicrophone: return "Open"
         case .pasteAsSpoken: return "As spoken"
         case .openWording: return "Set Up"
@@ -90,6 +101,9 @@ public enum PillAction: Equatable, Sendable {
         case .pasteAsSpoken: return "Paste as spoken"
         case .retryCleanup: return "Retry clean-up — copies the cleaned text"
         case .openWording: return "Set up a text model in Whisper ASR → System → Wording"
+        case .copyOriginal: return "Copy the original text"
+        case .copyResult: return "Copy the edited text"
+        case .retryEdit: return "Retry the edit — the text stays as it is until it works"
         }
     }
 }
@@ -125,6 +139,16 @@ public struct PillInput: Equatable, Sendable {
     public var cleanupRetry = false
     /// The delivered text is the clean-up (`Done · cleaned up`).
     public var cleaned = false
+    /// P8.1 item 3: the selection's first words (`“hey can u send me the file…”`, never more), the spoken instruction,
+    /// the edit key as shown (`⌃⌥E`) and EDIT_TIMEOUT_SEC (the purple budget bar while editing).
+    public var selectionPreview: String? = nil
+    public var instruction: String? = nil
+    public var editKey: String = "⌃⌥E"
+    public var editTimeout: Double = Double(EditRules.defaultTimeoutSec)
+    /// The app sent the refused rewrite (`rejected_text`): `Not changed` offers Result (copy only).
+    public var hasRejectedText = false
+    /// The instruction was cut to the server's 500 characters (S8).
+    public var instructionShortened = false
 
     public init(phase: TakePhase) { self.phase = phase }
 }
@@ -144,6 +168,8 @@ public struct PillContent: Equatable, Sendable {
     public var translating: Bool
     /// A small × next to the action hides the pill (the "Settings changed" retry offer).
     public var dismissible = false
+    /// P8.1 item 3 (#74-3, owner: two compact buttons in the 300 pt pill): `Replaced · [Original] [Result]`.
+    public var secondAction: PillAction? = nil
     /// GS-5: the clean-up's spinner and budget bar are purple.
     public var cleaning = false
     /// 0…1 of the clean-up's time budget used (the purple bar under `Cleaning up…`); nil = no bar.
@@ -167,6 +193,8 @@ public struct PillContent: Equatable, Sendable {
     public static let doneHide = 5.0
     public static let pasteHide = 8.0
     public static let errorHide = 8.0
+    /// P8.1 item 3: a refusal before anything was recorded (no selection, a password field, …) shows for 2 s.
+    public static let noticeHide = 2.0
     /// Transcribing longer than this says the app is busy (Linux WAITING_AFTER).
     public static let waitingAfter = 20.0
     /// The microphone notice replaces line 2 for this long at the start of a take.
@@ -203,8 +231,40 @@ public struct PillContent: Equatable, Sendable {
             return transcribing(i)
         case .translating:
             return translatingContent(i)
+        case .reading:
+            var c = PillContent(title: "Edit selection", subtitle: "Reading the selection…", glyph: .spinner,
+                                tooltip: "Reading the selected text — × or esc stops; nothing is sent.")
+            c.cleaning = true
+            c.dismissible = true                       // review W6: × / esc cancel the read (and the take)
+            return c
+        case .editing:
+            return editingContent(i)
+        case .edited:
+            var c = PillContent(title: "Replaced", subtitle: "⌘Z to undo", glyph: .symbol(.edit), action: .copyOriginal,
+                                dwell: pasteHide, tooltip: "The edited text replaced the selection — ⌘Z in the app brings the original back.")
+            c.secondAction = .copyResult
+            c.cleaning = true
+            return c
+        case let .editCopied(why):
+            var c = PillContent(title: "Edited text copied", subtitle: editCopiedLine(why), glyph: .symbol(.edit),
+                                action: .copy, dwell: pasteHide, tooltip: editCopiedTooltip(why))
+            c.cleaning = true
+            return c
+        case let .editUnchanged(reason, op):
+            // #74-3 state 8: Result copies the refused rewrite (never pastes); only when the app sent it.
+            let result = i.hasRejectedText && reason != "guard:empty"
+            return PillContent(title: "Not changed", subtitle: EditRules.reasonWords(reason, op: op), glyph: .symbol(.info),
+                               action: result ? .copyResult : nil, dwell: errorHide,
+                               tooltip: "The text model's rewrite was refused — the text is unchanged."
+                                   + (result ? " Result copies the refused rewrite." : ""))
         case .typing:
             // A paste takes milliseconds: keep what the pill said while the text was being made.
+            if i.mode == .edit {
+                var c = editingContent(i)
+                c.dismissible = false
+                c.progress = nil
+                return c
+            }
             if i.mode == .translate && TranslateTargets.usesTextModel(i.target) { return translatingContent(i) }
             if i.cleanupStyle != nil {
                 var c = cleaningContent(i)
@@ -246,7 +306,11 @@ public struct PillContent: Equatable, Sendable {
 
     static func listening(_ i: PillInput) -> PillContent {
         var second: String
-        if i.mode == .translate {
+        if i.mode == .edit {
+            // #74-3 state 1: `Edit · “first words…”`; the countdown replaces the words.
+            second = "Edit"
+            if i.quiet == nil, let p = i.selectionPreview { second += " · \(p)" }
+        } else if i.mode == .translate {
             // 45d: while the auto-stop counts, the target name gives way to the countdown.
             second = "Translate"
             if i.quiet == nil { second += " → \(TranslateTargets.name(i.target))" }
@@ -262,6 +326,43 @@ public struct PillContent: Equatable, Sendable {
         }
         return PillContent(title: UIText.mmss(i.elapsed), subtitle: second, glyph: i.quiet == nil ? .bars : .quiet,
                            action: .stop, tooltip: tip, cancellable: true, translating: i.mode == .translate)
+            .tinted(edit: i.mode == .edit)
+    }
+
+    /// The edit take's bars are purple (the text model's colour, #74 owner answer 5).
+    func tinted(edit: Bool) -> PillContent {
+        var c = self
+        if edit { c.cleaning = true }
+        return c
+    }
+
+    /// #74-3 state 3: `Editing…` / `“make it formal” · <model>`, purple spinner and budget bar, × cancels.
+    static func editingContent(_ i: PillInput) -> PillContent {
+        let said = i.instructionShortened ? "Instruction shortened" : i.instruction.map { EditRules.preview($0) } ?? "the instruction"
+        var c = PillContent(title: "Editing…", subtitle: "\(said) · \(shortModel(i.textModel))", glyph: .spinner,
+                            tooltip: "Editing with the text model\(i.textModel.map { " (\($0))" } ?? ""). × or esc stops it — the text stays as it is.")
+        c.cleaning = true
+        c.dismissible = true
+        c.progress = min(1, max(0, i.phaseSeconds / max(1, i.editTimeout)))
+        return c
+    }
+
+    static func editCopiedLine(_ why: EditCopyReason) -> String {
+        switch why {
+        case .terminal: return "Terminal · press ⌘V"
+        case .readOnly: return "Read-only text · press ⌘V"
+        case .moved: return "Selection changed · press ⌘V"
+        case .noAccess: return "Accessibility is off · press ⌘V"
+        }
+    }
+
+    static func editCopiedTooltip(_ why: EditCopyReason) -> String {
+        switch why {
+        case .terminal: return "Terminals are copy-only (a pasted line break could run a command). The edited text is on the clipboard."
+        case .readOnly: return "The selected text can't be changed there. The edited text is on the clipboard."
+        case .moved: return "Another app came to the front or the selection changed, so nothing was pasted. The edited text is on the clipboard."
+        case .noAccess: return "Without Accessibility nothing can be pasted. The edited text is on the clipboard."
+        }
     }
 
     static func transcribing(_ i: PillInput) -> PillContent {
@@ -270,6 +371,9 @@ public struct PillContent: Equatable, Sendable {
             return PillContent(title: "Limit reached", subtitle: "Transcribing \(audio) of audio", glyph: .spinner)
         }
         let second: String
+        if i.mode == .edit && i.phaseSeconds < waitingAfter && i.stopReason != .limit {
+            return PillContent(title: "Transcribing…", subtitle: "the instruction · \(audio) of audio", glyph: .spinner)
+        }
         if i.phaseSeconds >= waitingAfter {
             second = "still waiting — the app is busy"
         } else if i.stopReason == .silence {
@@ -379,6 +483,9 @@ public struct PillContent: Equatable, Sendable {
             return error("Error", "HTTP \(code)" + (detail.isEmpty ? "" : " · \(detail)"))
         case .noText:
             return error("Error", "the app's reply had no text")
+        case .noSpeech where i.mode == .edit, .tooShort where i.mode == .edit:
+            return PillContent(title: "Didn't hear an instruction", subtitle: "Text unchanged", tone: .muted, dwell: errorHide,
+                               tooltip: "Nothing was heard — select the text again, press \(i.editKey) and say the change.")
         case .noSpeech, .tooShort:
             return PillContent(title: "Nothing heard", subtitle: "\(UIText.humanDuration(i.elapsed)) of audio — try again",
                                tone: .muted, action: .retry, dwell: errorHide)
@@ -395,6 +502,37 @@ public struct PillContent: Equatable, Sendable {
             return error("Couldn't translate", reason)
         case let .pasteFailed(detail):
             return error("Couldn't type", detail.isEmpty ? "the clipboard refused the text" : detail)
+        case .noSelection:
+            return PillContent(title: "Select some text first", subtitle: "Then press \(i.editKey) and say the change",
+                               glyph: .symbol(.info), dwell: noticeHide)
+        case .secureField:
+            return PillContent(title: "Can't edit a password field", subtitle: "Nothing was read", glyph: .symbol(.lock),
+                               dwell: noticeHide)
+        case .secureInput:
+            return PillContent(title: "Secure input is on", subtitle: "Nothing was read", glyph: .symbol(.lock),
+                               dwell: noticeHide, tooltip: "An app is protecting what you type (a password prompt, a terminal's Secure Keyboard Entry). Nothing was read.")
+        case .selectionTooLong:
+            return PillContent(title: "Selection too long to edit", subtitle: "Max 20 000 characters", glyph: .symbol(.info),
+                               dwell: noticeHide)
+        case .keysHeld:
+            return PillContent(title: "Release the keys", subtitle: "then try again", glyph: .symbol(.info), dwell: noticeHide,
+                               tooltip: "The selection is copied with ⌘C once the shortcut's keys are up.")
+        case .editNeedsAccessibility:
+            return PillContent(title: "Needs Accessibility", subtitle: "Edit reads the selection and pastes",
+                               glyph: .symbol(.info), action: .openSettings(.permissions), dwell: errorHide,
+                               tooltip: UIText.oneLine(e.message))
+        case .notAnEdit:
+            return PillContent(title: "That isn't an edit", subtitle: "Try “make it shorter”", glyph: .symbol(.info),
+                               dwell: errorHide, tooltip: "Say how to change the selected text — a question or a command is refused. The text is unchanged.")
+        case let .editTimeout(seconds):
+            return PillContent(title: "Edit took too long", subtitle: "Text unchanged · \(seconds) s", tone: .error,
+                               action: .retryEdit, dwell: errorHide, tooltip: UIText.oneLine(e.message))
+        case let .editFailed(code, detail):
+            if code == "no_text_model" {
+                return PillContent(title: "No text model", subtitle: "Set one in Wording · text unchanged", tone: .error,
+                                   action: .openWording, dwell: errorHide, tooltip: UIText.oneLine(e.message))
+            }
+            return error("Couldn't edit", detail.isEmpty ? "text unchanged" : detail, .retryEdit)
         case .dictionaryEcho:
             // #58b state 8: nothing typed (always on, even with Clean up off).
             // Review S2: Copy keeps the words reachable (nothing was typed).

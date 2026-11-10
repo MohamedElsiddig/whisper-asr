@@ -497,7 +497,7 @@ async def test_the_report_keeps_the_tone(h, wav, monkeypatch):
 async def test_the_site_is_stored_on_the_entry_and_searchable(h, wav):
     await say(h, wav, headers=tag(**hdr(SAFARI, "gmail")))
     e = await get_entry(h)
-    assert e["app"] == {"id": SAFARI, "name": None, "site": "gmail"}
+    assert e["app"] == {"id": SAFARI, "name": None, "site": "gmail", "category": None}
     items = (await h.client.get("/api/dictations?q=gmai")).json()["items"]
     assert [i["id"] for i in items] == [ID]
     assert (await h.client.get("/api/dictations?q=slack")).json()["items"] == []
@@ -733,3 +733,64 @@ async def test_the_site_column_add_survives_a_second_boot(h):
     Dictations(h.svc)
     Dictations(h.svc)
     assert sum(1 for c in h.svc.db.all("PRAGMA table_info(dictations)") if c["name"] == "app_site") == 1
+
+
+# ---------------------------------------------------------------- declared category (10 Nov)
+@pytest.mark.parametrize("declared,expected,match", [
+    ("public.app-category.developer-tools", "plain", "developer-tools"),
+    ("Development;IDE;", "plain", "development"),
+    ("public.app-category.social-networking", "casual", "social-networking"),
+    ("Network;Chat;", "casual", "chat"),
+    ("Network;InstantMessaging;", "casual", "instantmessaging"),
+    ("Network;Email;", "formal", "email"),
+])
+def test_declared_category_mapping(declared, expected, match):
+    got = tones.resolve(tones.defaults(), "com.example.unknown", None, declared)
+    assert got == (expected, {"source": "declared", "match": match})
+
+
+@pytest.mark.parametrize("declared", ["public.app-category.productivity", "Office;", "", None, "\x00\x01"])
+def test_other_declared_categories_use_the_default(declared):
+    assert tones.resolve(tones.defaults(), "com.example.unknown", None, declared) == (
+        "light", {"source": "default", "match": None})
+
+
+def test_rules_and_built_ins_beat_the_declared_category():
+    dev = "public.app-category.developer-tools"
+    assert tones.resolve(tones.defaults(), MAIL, None, dev)[1] == {"source": "category", "match": "email"}
+    assert tones.resolve(tones.defaults(), SAFARI, "gmail", dev)[1]["source"] == "site"
+    assert tones.resolve(tones.defaults(), SAFARI, None, dev)[1] == {"source": "category", "match": "browser"}
+    s = tones.validate({"rules": [rule("com.example.unknown", "formal")]})
+    assert tones.resolve(s, "com.example.unknown", None, dev) == ("formal", {"source": "rule", "match": "com.example.unknown"})
+
+
+def test_the_owner_tone_for_a_category_applies_to_declared():
+    s = tones.validate({"categories": {"code": "standard"}})
+    assert tones.resolve(s, "x", None, "Development;")[0] == "standard"
+
+
+def test_normalize_category_caps_and_cleans(caplog):
+    assert tones.normalize_category("  Development;IDE;  ") == "development;ide;"
+    assert len(tones.normalize_category("a" * 500)) == 80
+    assert tones.normalize_category("<b>x</b>") == "bxb" and tones.normalize_category(5) is None
+    with caplog.at_level("INFO"):
+        t = parse_take({"x-dictation-id": ID, "x-dictation-app-category": "Development;"}, translations=False)
+    assert t.category == "development;" and "evelopment" not in caplog.text
+
+
+async def test_auto_uses_the_declared_category_and_stores_it(h, monkeypatch, wav):
+    await configure(h, monkeypatch, echo)
+    r = await clean(h, headers={**hdr("com.example.ide"), "X-Dictation-App-Category":
+                                "public.app-category.developer-tools"})
+    b = r.json()
+    assert (b["style"], b["tone"]) == ("plain", {"source": "declared", "match": "developer-tools"})
+    bad = await clean(h, headers={**hdr("com.example.ide"), "X-Dictation-App-Category": "\x7f" * 5})
+    assert bad.status_code == 200 and bad.json()["tone"]["source"] == "default"
+    await say(h, wav, headers=tag(**hdr("com.example.ide"), **{"X-Dictation-App-Category": "Development;IDE;"}))
+    assert (await get_entry(h))["app"]["category"] == "development;ide;"
+    seen = (await h.client.get("/api/dictation/tones")).json()["seen"]
+    assert seen[0]["category"] == "development;ide;"
+    r = await h.client.post("/api/dictation/tones/resolve", json={"app_id": "com.example.ide", "category": "Chat;"})
+    assert r.json() == {"style": "casual", "tone": {"source": "declared", "match": "chat"}}
+    r = await h.client.post("/api/dictation/tones/resolve", json={"category": 5})
+    assert r.status_code == 422

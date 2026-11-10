@@ -530,7 +530,7 @@ class HostHelper:
         # request leaves the key out and the installer keeps the installed chord — hidden entry, else the pair
         # remembered in shortcuts.json, else the defaults.
         if action in ("dictate_shortcuts", "dictate_enable") and shortcuts:
-            body["shortcuts"] = {"dictate": shortcuts["dictate"], "translate": shortcuts["translate"]}
+            body["shortcuts"] = {k: shortcuts[k] for k in ("dictate", "translate", "edit") if shortcuts.get(k)}
         if action in ("dictate_enable", "dictate_shortcuts") and mode:
             body["mode"] = mode
         if action in ("dictate_enable", "dictate_autostart"):
@@ -683,6 +683,8 @@ class HostHelper:
         if mode not in SHORTCUT_MODES:
             mode = DEFAULT_SHORTCUT_MODE
         chords = {"dictate": s(sc.get("dictate")), "translate": s(sc.get("translate"))}
+        if "edit" in sc:                              # P8.1 item 3: published only when the helper sends it
+            chords["edit"] = s(sc.get("edit"))
         # The stored pair (31 Oct): `shortcuts` is the shortcut in force — a chord, or the app's single key on both
         # platforms — and the card's editor posts a *chord* back, which the Linux API refuses when the key in force
         # is a single key (`valid_chord("RightCtrl")` is false -> 422). So the helper also publishes `chords`, the
@@ -691,6 +693,8 @@ class HostHelper:
         # same fact — so `chords == shortcuts`, per key. A null stored chord stays null.
         raw = d.get("chords") if isinstance(d.get("chords"), dict) else sc
         stored = {"dictate": s(raw.get("dictate")), "translate": s(raw.get("translate"))}
+        if "edit" in raw:
+            stored["edit"] = s(raw.get("edit"))
         owned = d.get("chords_owned")
         if owned not in CHORD_OWNERS:
             owned = ("listener" if mode == "hold"

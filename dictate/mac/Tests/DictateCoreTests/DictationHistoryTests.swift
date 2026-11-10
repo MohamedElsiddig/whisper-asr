@@ -266,7 +266,7 @@ struct DictationTakeTests {
         await r.dictate()
         await r.take.waitForReports()
         #expect(r.take.phase == .copied)
-        #expect(NSDictionary(dictionary: reportJSON(t.reports[0])["paste"] as! [String: Any]).isEqual(to: ["status": "copied", "via": "clipboard"]))
+        #expect(NSDictionary(dictionary: reportJSON(t.reports[0])["paste"] as! [String: Any]).isEqual(to: ["status": "copied", "via": "clipboard", "reason": "access"]))
 
         let t2 = DictationTransport()
         let r2 = rig(t2)

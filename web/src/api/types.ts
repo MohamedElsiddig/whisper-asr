@@ -1219,6 +1219,11 @@ export interface DictateAction {
 export interface DictateShortcuts {
   dictate: string | null;
   translate: string | null;
+  /**
+   * P8.1 item 3 (#74): "Edit selection" (`chords.edit`; default Mac `Ctrl+Alt+E`, Linux `Meta+Alt+E`). Optional:
+   * an older helper/app does not publish it, and then the row says "Not set".
+   */
+  edit?: string | null;
 }
 /** GET /api/dictate: what is installed on the host, plus the newest installer action. */
 export interface DictateInfo {
@@ -1292,8 +1297,11 @@ export type DictateActionKind =
 /** POST /api/dictate/actions — only the fields the action understands are sent. */
 export interface DictateActionInput {
   action: DictateActionKind;
-  /** `set_shortcuts` needs both; `enable` passes the current pair so a repair keeps them. */
-  shortcuts?: { dictate: string; translate: string };
+  /**
+   * `set_shortcuts` needs both; `enable` passes the current pair so a repair keeps them. #74: `edit` is optional
+   * (sent when the card knows one); the three must not clash (422).
+   */
+  shortcuts?: { dictate: string; translate: string; edit?: string };
   /** `set_autostart`, or `enable` (defaults to on). */
   autostart?: boolean;
   /** `uninstall` only: also delete `~/.config/whisper-asr/dictate.conf`. */
@@ -1844,7 +1852,10 @@ export interface ApiKeyNew {
 // ---- P8.1 (#72): dictation history. docs/API-CONTRACT.md "P8.1 — Dictation history".
 export type DictationStatus = "running" | "ok" | "partial" | "failed";
 export type DictationClient = "mac" | "linux" | "other";
-export type DictationMode = "dictate" | "translate";
+/** P8.1 item 3 (#74) adds `edit`: an instruction spoken over selected text. */
+export type DictationMode = "dictate" | "translate" | "edit";
+/** #74: the operation `/v1/text/edit` picked for an instruction (`free` = anything else, the general prompt). */
+export type EditOp = "formal" | "casual" | "shorter" | "longer" | "grammar" | "bullets" | "translate" | "cleanup" | "free";
 /** P8.1 item 2 adds casual, plain and auto (auto = re-resolve from the entry's app with the current rules). */
 export type DictationStyle = "light" | "standard" | "formal" | "casual" | "plain" | "auto";
 export interface DictationSteps {
@@ -1870,8 +1881,26 @@ export interface DictationSteps {
   paste?: {
     status: "pasted" | "copied" | "denied" | "failed"; at: string;
     via?: "cmd-v" | "typed" | "ctrl-v" | "portal" | "clipboard"; error?: string | null; total_sec?: number;
+    /** #74 spec §8 (not in the contract yet; `error` carries the words today): why an edit was copied, not pasted. */
+    reason?: "terminal" | "moved" | "readonly" | "access" | string;
   };
   retranscribe?: { status: "running" | "ok" | "failed"; at: string; model: string; job_id?: string; code?: string; error?: string };
+  /**
+   * #74 (contract "P8.1 — Edit by voice"): the rewrite of an edit entry. `refused` = not changed (a guard `reason`,
+   * or `code: "not_an_edit"`); `timeout` = the server's deadline; `client-timeout` = the app's. `running` is not sent
+   * by the backend today (Re-run edit answers synchronously) — the console shows Editing while its request is out.
+   */
+  edit?: {
+    status: "running" | "ok" | "refused" | "failed" | "timeout" | "client-timeout"; at: string;
+    sec?: number; op?: EditOp | string; target?: string | null; model?: string | null; engine?: string | null;
+    reason?: string; code?: string; error?: string; tone?: ToneInfo | null;
+    /** Only when Re-run edit used another instruction than the spoken one. */
+    instruction?: string;
+    /** The client copied the result instead of pasting it. */
+    kept_original?: boolean;
+    /** Spec §8 (not in the contract yet): `copy` = the selection was read with ⌘C. */
+    via?: string;
+  };
 }
 export interface Dictation {
   id: string;
@@ -1896,10 +1925,14 @@ export interface Dictation {
     spoken: string | null;
     translated: string | null;
     cleaned: string | null;
-    /** cleaned ?? translated ?? spoken: what a Copy button copies. */
+    /** cleaned ?? translated ?? spoken (an edit: edited ?? original): what a Copy button copies. */
     copy: string | null;
-    delivered: "cleaned" | "translated" | "spoken" | "none";
+    delivered: "cleaned" | "translated" | "spoken" | "edited" | "none";
     truncated: boolean;
+    /** #74, edit entries only: the instruction (spoken, or the one Re-run edit used), the selection, the rewrite. */
+    instruction?: string | null;
+    original?: string | null;
+    edited?: string | null;
   };
   steps: DictationSteps;
   attempts: number;
@@ -1927,6 +1960,10 @@ export interface DictationRetranscribeBody {
   worker_id?: string;
   cleanup?: boolean;
   style?: DictationStyle;
+}
+/** #74: POST /api/dictations/{id}/edit — re-runs the edit on the stored original; nothing is pasted. */
+export interface DictationEditBody {
+  instruction?: string;
 }
 export interface DictationCleanupBody {
   style?: DictationStyle;

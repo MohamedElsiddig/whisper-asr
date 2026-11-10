@@ -100,6 +100,13 @@ public final class FakeApp: @unchecked Sendable {
         public var dictationsBody: String? = nil
         /// `POST /v1/dictations/{id}/report` (nil = 200 when history is on, else 404).
         public var reportStatus: Int? = nil
+        /// P8.1 item 3 `POST /v1/text/edit`: `editBody` overrides the JSON; otherwise 200 {text: editText ?? "Edited: <input>",
+        /// edited: true, op: editOp}; `editDelay` seconds before answering.
+        public var editStatus = 200
+        public var editBody: String? = nil
+        public var editText: String? = nil
+        public var editOp = "formal"
+        public var editDelay: Double = 0
         public init() {}
     }
 
@@ -166,6 +173,7 @@ public final class FakeApp: @unchecked Sendable {
                 let resp = self.respond(req)
                 let sc = self.script
                 let delay = req.path == "/v1/text/cleanup" ? sc.cleanupDelay
+                    : req.path == "/v1/text/edit" ? sc.editDelay
                     : (req.method, req.path) == ("PUT", "/api/textmodel") ? sc.textModelPutDelay
                     : req.path == "/api/textmodel/models" ? sc.textModelListDelay : 0
                 let send: @Sendable () -> Void = { c.send(content: Self.encode(resp), completion: .contentProcessed { _ in c.cancel() }) }
@@ -248,6 +256,13 @@ public final class FakeApp: @unchecked Sendable {
             let body = try! JSONSerialization.data(withJSONObject: ["text": out, "cleaned": true,
                                                                     "style": req.json?["style"] ?? "light", "model": "sample-text-model"])
             return json(s.cleanupStatus, String(decoding: body, as: UTF8.self))
+        case ("POST", "/v1/text/edit"):
+            if let b = s.editBody { return json(s.editStatus, b) }
+            let input = (req.json?["text"] as? String) ?? ""
+            let body = try! JSONSerialization.data(withJSONObject: [
+                "text": s.editText ?? "Edited: \(input)", "edited": true, "op": s.editOp, "target": NSNull(),
+                "model": "sample-text-model", "engine": "local", "sec": 0.1, "gpu": NSNull(), "tone": NSNull()])
+            return json(s.editStatus, String(decoding: body, as: UTF8.self))
         case ("GET", "/api/textmodel"):
             return json(200, s.textModelBody)
         case ("PUT", "/api/textmodel"):

@@ -47,12 +47,104 @@ final class LineBox: @unchecked Sendable {
         hotkeys()
         permissions()
         await session()
+        await editByVoice()
         await replyCap()
         packaging()
         await windows()
         print("\n\(passed) passed, \(failed.count) failed")
         if !failed.isEmpty { print("failed: " + failed.joined(separator: "; ")) }
         return failed.isEmpty ? 0 : 1
+    }
+
+    /// P8.1 item 3: edit by voice end to end — the device session (⌃⌥E as hot key id 4), the SelectionReader with a fake
+    /// Accessibility side and its ⌘C fallback on the fake pasteboard, the fake app's /v1/text/edit, the ⌘V paste.
+    func editByVoice() async {
+        print("edit by voice (fake app on 127.0.0.1)")
+        let app = FakeApp()
+        app.update { $0.transcript = "make it formal"; $0.editText = "Could you send me the file by tomorrow?" }
+        guard let url = try? await app.start() else { check("fake app starts", false); return }
+        defer { app.stop() }
+        let dir = scratch + "/edit"
+        let paths = DeviceSession.Paths(config: dir + "/config/dictate.conf", shortcuts: dir + "/state/shortcuts.json",
+                                        permissions: nil)
+        try? AtomicFile.write(Data("APP_URL=\(url)\nRESTORE_CLIPBOARD=on\n".utf8), to: paths.config)
+        let cfg = (try? DictateConfig.load(path: paths.config)) ?? DictateConfig()
+        let lines = LineBox()
+        let capture = FakeCapture()
+        let pb = FakePasteboard(text: "owner's clipboard")
+        let poster = FakeKeyPoster()
+        let backend = FakeHotKeyBackend()
+        let ax = FakeAccessibility(text: "hey can u send me the file by tmrw thx", editable: true)
+        let s = DeviceSession(config: cfg, paths: paths, logger: DeviceLogger(path: nil, sink: lines.add),
+                              capture: capture, devices: FakeDevices.standard, probe: FakeProbe(), pasteboard: pb,
+                              poster: poster, hotKeyBackend: backend, accessibility: ax, modifierFlags: { 0 },
+                              selectionSleep: { _ in await Task.yield() }, inputIdle: { .infinity }, transport: URLSessionTransport(),
+                              keyRepeatDelay: 0.5, pollInterval: 0.05, restoreDelay: 0.01, tickInterval: 0.02)
+        s.take.frontmostApp = { var a = DictationApp(id: "com.apple.mail", name: "Mail"); a.pid = 42; return a }
+        s.start()
+        check("⌃⌥E is registered as hot key id 4", backend.registered[HotKeyCenter.editID]?.keyCode == 0x0E)
+
+        func editTake() async {
+            backend.press(HotKeyCenter.editID); backend.release(HotKeyCenter.editID)
+            await s.take.waitForWork()                       // the selection is read, the microphone opens
+            await capture.feed(speech(8000))
+            backend.press(HotKeyCenter.editID); backend.release(HotKeyCenter.editID)
+            await s.take.waitForWork()
+        }
+
+        await editTake()
+        check("⌃⌥E: reading → listening → transcribing → editing → typing → done-edited",
+              s.take.history == ["reading", "listening", "transcribing", "editing", "typing", "done-edited"], "\(s.take.history)")
+        let audio = app.requests(path: "/v1/audio/transcriptions").last
+        check("the instruction is uploaded with X-Dictation-Mode: edit", audio?.header("x-dictation-mode") == "edit")
+        let edit = app.requests(path: "/v1/text/edit").last
+        check("/v1/text/edit gets the selection as selected and the instruction",
+              edit?.json?["text"] as? String == "hey can u send me the file by tmrw thx"
+                && edit?.json?["instruction"] as? String == "make it formal" && edit?.json?["timeout_sec"] as? Int == 30)
+        check("…with the take id and the app headers", edit?.header("x-dictation-id") == s.take.takeID
+              && edit?.header("x-dictation-app-id") == "com.apple.mail")
+        check("the result is pasted over the selection with ⌘V", poster.posts == 1 && s.take.last?.text == "Could you send me the file by tomorrow?")
+        await s.paster.pendingRestore?.value
+        check("…and the owner's clipboard comes back", pb.string == "owner's clipboard")
+        check("Copy Last Edit Original has the original", s.take.lastEditOriginal == "hey can u send me the file by tmrw thx")
+        await s.take.waitForReports()
+        let report = app.requests.last { $0.path.hasSuffix("/report") }
+        check("the report says pasted, delivered edited", (report?.json?["delivered"] as? String) == "edited"
+              && ((report?.json?["paste"] as? [String: Any])?["status"] as? String) == "pasted")
+        check("the selection is never in the log", !lines.text.contains("tmrw"), lines.text)
+
+        // The ⌘C fallback: Accessibility answers nothing; the app copies its selection on ⌘C; the clipboard is put back.
+        ax.set(focus: AXFocusRead(), now: .some(nil))
+        poster.onCommandC = { pb.otherAppCopies("selected via copy") }
+        let copiesBefore = poster.copies
+        await editTake()
+        check("⌘C fallback: one ⌘C, the selection read, the owner's clipboard put back before anything else",
+              poster.copies == copiesBefore + 1 && (app.requests(path: "/v1/text/edit").last?.json?["text"] as? String) == "selected via copy",
+              "\(s.take.history)")
+        check("…and the result is pasted", s.take.phase == .edited)
+
+        // A password field: nothing read, nothing recorded.
+        ax.set(secureInput: true)
+        let starts = capture.startedWith.count
+        backend.press(HotKeyCenter.editID); backend.release(HotKeyCenter.editID)
+        await s.take.waitForWork()
+        check("secure input: Secure input is on, nothing recorded",
+              s.take.phase == .failed(.secureInput) && capture.startedWith.count == starts)
+        ax.set(secureInput: false, focus: AXFocusRead())
+        poster.onCommandC = nil
+        backend.press(HotKeyCenter.editID); backend.release(HotKeyCenter.editID)
+        await s.take.waitForWork()
+        check("no selection (AX empty, ⌘C copies nothing): Select some text first",
+              s.take.phase == .failed(.noSelection) && capture.startedWith.count == starts)
+
+        // A terminal is copy-only.
+        ax.set(focus: AXFocusRead(text: "ls -la", editable: true, element: ElementBox(NSObject())), now: .some("ls -la"))
+        s.take.frontmostApp = { var a = DictationApp(id: "com.apple.Terminal", name: "Terminal"); a.pid = 7; return a }
+        let posts = poster.posts
+        await editTake()
+        check("Terminal: the edit is copied, never pasted", s.take.phase == .editCopied(.terminal) && poster.posts == posts
+              && pb.string == "Could you send me the file by tomorrow?")
+        s.stop()
     }
 
     /// G1-S4: what the bundle build and the menu bar rely on (offscreen drawing only, no window, no status item).
@@ -128,9 +220,13 @@ final class LineBox: @unchecked Sendable {
     func recentMenu(_ app: FakeApp, _ url: String) async {
         let menu = StatusMenu()
         let titles = menu.menu.items.map(\.title)
-        check("the menu has Recent Dictations › after Copy Last Transcript, no Last transcript quote",
+        // #74-4: Copy Last Edit Original sits between them (hidden until an edit gave a result).
+        check("the menu has Recent Dictations › after Copy Last Transcript (and Copy Last Edit Original), no Last transcript quote",
               menu.recent.submenu === menu.recentMenu && !titles.contains("Last transcript")
-                && (titles.firstIndex(of: "Recent Dictations") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 1, "\(titles)")
+                && (titles.firstIndex(of: "Copy Last Edit Original") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 1
+                && (titles.firstIndex(of: "Recent Dictations") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 2, "\(titles)")
+        check("#74-4: Edit Selection by Voice follows Translate", (titles.firstIndex(of: MenuContent.editTitle) ?? -1)
+                == (titles.firstIndex(of: "Translate into English") ?? -9) + 1, "\(titles)")
         check("before the first read it says Loading…", menu.recentMenu.items.first?.title == "Loading…" && menu.recentMenu.items.first?.isEnabled == false)
         let ok = #"{"id": "self-test-0001", "created_at": "2026-11-09T13:21:00Z", "status": "ok", "client": "mac", "app": {"id": "com.apple.mail", "name": "Mail"}, "text": {"copy": "[sample] Hi Sara"}, "steps": {}}"#
         let bad = #"{"id": "self-test-0002", "created_at": "2026-11-09T12:37:00Z", "status": "failed", "client": "mac", "app": null, "text": {"copy": null}, "steps": {"transcribe": {"status": "failed", "code": "worker_offline"}}}"#
@@ -358,7 +454,9 @@ final class LineBox: @unchecked Sendable {
         let t = backend.registered[HotKeyCenter.translateID]
         check("⌃⌥D registers key 0x02 with ⌃⌥ (0x1800)", d?.keyCode == 0x02 && d?.modifiers == 0x1800)
         check("⌃⌥T registers key 0x11 with ⌃⌥", t?.keyCode == 0x11 && t?.modifiers == 0x1800)
-        check("both report registered", center.statuses.map(\.registered) == [true, true])
+        let e = backend.registered[HotKeyCenter.editID]
+        check("⌃⌥E (P8.1 item 3) registers key 0x0E with ⌃⌥ as id 4", e?.keyCode == 0x0E && e?.modifiers == 0x1800)
+        check("all three report registered", center.statuses.map(\.registered) == [true, true, true])
         let calls = backend.registerCalls
         center.apply(ShortcutsState())
         check("unchanged chords are not re-registered", backend.registerCalls == calls)
@@ -435,7 +533,7 @@ final class LineBox: @unchecked Sendable {
         var pill: [String] = []
         s.take.onChange = { pill.append($0.phase.name) }
         s.start()
-        check("start registers both shortcuts", s.hotkeys.statuses.allSatisfy(\.registered) && backend.registered.count == 2)
+        check("start registers the three shortcuts", s.hotkeys.statuses.allSatisfy(\.registered) && backend.registered.count == 3)
         check("start writes permissions.json", FileManager.default.fileExists(atPath: paths.permissions!))
 
         func takeOnce(_ id: UInt32, samples: Int = 8000) async {

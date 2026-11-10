@@ -2,7 +2,7 @@
 
   GET  /api/dictation/tones          {settings, builtin, seen}
   PUT  /api/dictation/tones          a full ToneSettings → the same shape as GET (422 bad_request, 403 cross_origin)
-  POST /api/dictation/tones/resolve  {app_id?, site?} → {style, tone}   (no model call)
+  POST /api/dictation/tones/resolve  {app_id?, site?, category?} → {style, tone}   (no model call)
 
 Console routes (the access password); no `/v1` route: the clients never read the rules. A save writes the
 `dictation_tone` setting, which tells every open console through the `settings` change topic.
@@ -59,16 +59,19 @@ def build_router() -> APIRouter:
         svc = request.app.state.services
         try:
             body = await _object(request)
-            if set(body) - {"app_id", "site"}:
-                raise tones.ToneError("only app_id and site are accepted")
+            if set(body) - {"app_id", "site", "category"}:
+                raise tones.ToneError("only app_id, site and category are accepted")
             app_id, site = body.get("app_id"), body.get("site")
             if app_id is not None and (not isinstance(app_id, str) or len(app_id) > MAX_APP_ID):
                 raise tones.ToneError(f"app_id must be a string of at most {MAX_APP_ID} characters")
             if site is not None and (not isinstance(site, str) or site not in tones.BUILTIN_SITES):
                 raise tones.ToneError(f"site must be one of: {', '.join(tones.BUILTIN_SITES)}")
+            category = body.get("category")
+            if category is not None and not isinstance(category, str):
+                raise tones.ToneError("category must be a string")
         except tones.ToneError as e:
             return _err(422, "bad_request", str(e))
-        style, tone = tones.resolve(tones.load(svc.db), app_id or None, site)
+        style, tone = tones.resolve(tones.load(svc.db), app_id or None, site, category)
         return JSONResponse({"style": style, "tone": tone}, headers=NO_STORE)
 
     return r

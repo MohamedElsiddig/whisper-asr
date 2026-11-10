@@ -159,9 +159,13 @@ struct ChipView: View {
                 case .check: Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
                 case .warning: Image(systemName: "exclamationmark.triangle").font(.system(size: 10, weight: .semibold))
                 case .sparkle: Image(systemName: "sparkles").font(.system(size: 10, weight: .semibold))
-                case .none: EmptyView()
+                case .none, .pencil: EmptyView()
                 }
                 if !chip.lead.isEmpty { Text(chip.lead).font(.system(size: 11.5, weight: .bold)).padding(.trailing, 2) }
+                // #74-4: `⌃⌥E ✎ Edit selection` — the pencil sits between the key and the words.
+                if chip.symbol == .pencil {
+                    Image(systemName: "pencil.line").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true)
+                }
                 Text(chip.text).font(.system(size: 11.5, weight: chip.tone == .neutral ? .regular : .medium))
                     .lineLimit(1).fixedSize()
             }

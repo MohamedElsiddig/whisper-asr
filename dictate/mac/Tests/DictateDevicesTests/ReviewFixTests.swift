@@ -19,7 +19,7 @@ struct ReviewFixDeviceTests {
         b.refuse = [:]
         c.apply(s)
         #expect(b.registered[1]?.keyCode == 0x11 && b.registered[2]?.keyCode == 0x02)
-        #expect(c.statuses.map(\.display) == ["⌃⌥T", "⌃⌥D"] && c.statuses.allSatisfy { $0.registered })
+        #expect(c.statuses.map(\.display) == ["⌃⌥T", "⌃⌥D", "⌃⌥E"] && c.statuses.allSatisfy { $0.registered })
     }
 
     @Test func aDeadTranslateIsRetriedWithoutTouchingDictate() {
@@ -27,13 +27,13 @@ struct ReviewFixDeviceTests {
         b.refuse[0x11] = HotKeyCenter.existsErr                 // someone else owns ⌃⌥T
         let c = HotKeyCenter(backend: b)
         c.apply(ShortcutsState())
-        #expect(b.registerCalls == 2 && c.statuses[0].registered && !c.statuses[1].registered)
+        #expect(b.registerCalls == 3 && c.statuses[0].registered && !c.statuses[1].registered && c.statuses[2].registered)
         c.apply(ShortcutsState())
-        #expect(b.registerCalls == 3, "only translate is tried again")
+        #expect(b.registerCalls == 4, "only translate is tried again")
         #expect(b.registered[1]?.keyCode == 0x02 && c.statuses[0].registered)
         b.refuse = [:]
         c.apply(ShortcutsState())
-        #expect(c.statuses.allSatisfy { $0.registered } && b.registerCalls == 4)
+        #expect(c.statuses.allSatisfy { $0.registered } && b.registerCalls == 5)
     }
 
     @Test func dictateChangeKeepsTheTranslateStatus() {
@@ -44,7 +44,7 @@ struct ReviewFixDeviceTests {
         var s = ShortcutsState()
         s.chords = ["dictate": "Ctrl+Alt+K"]
         c.apply(s)
-        #expect(b.registerCalls == 3 && c.statuses[1] == before && b.registered[1]?.keyCode == 0x28)
+        #expect(b.registerCalls == 4 && c.statuses[1] == before && b.registered[1]?.keyCode == 0x28)
     }
 
     @Test func translateClashWhenDictateMovesOntoIt() {

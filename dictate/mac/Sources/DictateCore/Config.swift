@@ -5,7 +5,9 @@
 //     keys CLEANUP CLEANUP_STYLE CLEANUP_TIMEOUT_SEC (bad values fall back to off / light / 15, never an error;
 //     P8.1 item 2: CLEANUP_STYLE also takes casual, plain and auto = Per app, the default of a new setup)
 //     (APP_URL and PASSWORD are per machine in practice; the format is the same);
-//   * Mac-only keys: MIC_DEVICE (CoreAudio UID, empty = system default), RESTORE_CLIPBOARD, LAUNCH_AT_LOGIN;
+//   * Mac-only keys: MIC_DEVICE (CoreAudio UID, empty = system default), RESTORE_CLIPBOARD, LAUNCH_AT_LOGIN, and
+//     (P8.1 item 3, #74 owner: dictate.conf only, no Settings row) EDIT_TIMEOUT_SEC (3–120, default 30) and
+//     EDIT_COPY_FALLBACK (the ⌘C selection read when Accessibility finds none; default on);
 //   * Linux-only keys (PASTE_PORTAL, PASTE_CHORD), unknown keys and comments are kept untouched on save
 //     (and never added by the Mac), exactly as the Linux app keeps the Mac-only keys.
 // Mode 0600: a group/world-accessible file is refused on load; save writes 0600 atomically.
@@ -40,6 +42,9 @@ public struct DictateConfig: Equatable, Sendable {
     public var micDevice = ""
     public var restoreClipboard = true
     public var launchAtLogin = true
+    /// P8.1 item 3: the edit's server deadline (the client waits 2 s more) and the ⌘C fallback switch.
+    public var editTimeoutSec = EditRules.defaultTimeoutSec
+    public var editCopyFallback = true
     /// False when the file did not exist (defaults); not a config value.
     public var exists = false
 
@@ -57,7 +62,7 @@ public struct DictateConfig: Equatable, Sendable {
     public static let sharedKeys = ["APP_URL", "PASSWORD", "MODEL", "LANGUAGE", "MAX_SECONDS", "TRANSLATE_TARGET",
                                     "AUTO_STOP_SILENCE", "SILENCE_SEC", "SILENCE_RMS", "SHOW_MIC_BUBBLE",
                                     "CLEANUP", "CLEANUP_STYLE", "CLEANUP_TIMEOUT_SEC"]
-    public static let macKeys = ["MIC_DEVICE", "RESTORE_CLIPBOARD", "LAUNCH_AT_LOGIN"]
+    public static let macKeys = ["MIC_DEVICE", "RESTORE_CLIPBOARD", "LAUNCH_AT_LOGIN", "EDIT_TIMEOUT_SEC", "EDIT_COPY_FALLBACK"]
     /// Read and written only by the Linux app; the Mac never adds, changes or drops them.
     public static let linuxKeys = ["PASTE_PORTAL", "PASTE_CHORD"]
     public static var ownedKeys: [String] { sharedKeys + macKeys }
@@ -113,6 +118,8 @@ public struct DictateConfig: Equatable, Sendable {
         cfg.cleanup = CleanupMode.parse(values["CLEANUP"])
         cfg.cleanupStyle = CleanupStyle.parse(values["CLEANUP_STYLE"])
         cfg.cleanupTimeoutSec = CleanupTimeout.parse(values["CLEANUP_TIMEOUT_SEC"])
+        cfg.editTimeoutSec = EditRules.parseTimeout(values["EDIT_TIMEOUT_SEC"])
+        cfg.editCopyFallback = ShellConf.parseBool(values["EDIT_COPY_FALLBACK"], default: true)
         if let raw = values["MAX_SECONDS"] {
             guard let n = parseInt(raw) else {
                 throw ConfigError("MAX_SECONDS in \(path) must be a number of seconds (0 = no limit)")
@@ -163,6 +170,7 @@ public struct DictateConfig: Equatable, Sendable {
             throw ConfigError("SILENCE_RMS in \(path) must be above 0 and at most 1")
         }
         cleanupTimeoutSec = CleanupTimeout.clamp(Double(cleanupTimeoutSec))
+        editTimeoutSec = EditRules.clampTimeout(Double(editTimeoutSec))
     }
 
     // MARK: writing
@@ -179,6 +187,7 @@ public struct DictateConfig: Equatable, Sendable {
             "CLEANUP_TIMEOUT_SEC": String(cleanupTimeoutSec),
             "MIC_DEVICE": micDevice, "RESTORE_CLIPBOARD": ShellConf.boolValue(restoreClipboard),
             "LAUNCH_AT_LOGIN": ShellConf.boolValue(launchAtLogin),
+            "EDIT_TIMEOUT_SEC": String(editTimeoutSec), "EDIT_COPY_FALLBACK": ShellConf.boolValue(editCopyFallback),
         ]
     }
 
