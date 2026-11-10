@@ -365,8 +365,15 @@ class JobStore:
         return d
 
     def list(self, *, q: str = "", status: str | None = None, language: str | None = None, since: str | None = None,
-             limit: int = 50, cursor: str | None = None) -> tuple[list[dict], str | None]:
+             limit: int = 50, cursor: str | None = None,
+             exclude_sources: tuple[str, ...] = (), source: str | None = None) -> tuple[list[dict], str | None]:
         where, params = [], []
+        if source:                                             # P8.1: only this source (applied before paging)
+            where.append("source=?")
+            params.append(source)
+        if exclude_sources:                                    # P8.1: MCP never lists dictation jobs
+            where.append(f"source NOT IN ({','.join('?' * len(exclude_sources))})")
+            params += list(exclude_sources)
         if q:
             like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             where.append("(filename LIKE ? ESCAPE '\\' OR prompt LIKE ? ESCAPE '\\' OR EXISTS ("

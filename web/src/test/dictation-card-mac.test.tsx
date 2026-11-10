@@ -68,7 +68,7 @@ describe("G2-S2: the Mac card", () => {
     expect(screen.getByRole("button", { name: "Open app" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Turn off" })).toBeEnabled();
     expect([...document.querySelectorAll(".dict .kv:not(.dict-rm) dt")].map((d) => d.textContent)).toEqual([
-      "Dictate", "Translate → English", "Shortcut mode", "Clean up", "Permissions", "Launch at login",
+      "Dictate", "Translate → English", "Shortcut mode", "Clean up", "Permissions", "Launch at login", "Dictation history",
     ]);
     expect(within(dd("Dictate")!).getByText("⌃⌥D")).toBeInTheDocument();
     expect(within(dd("Translate → English")!).getByText("⌃⌥T")).toBeInTheDocument();

@@ -1,6 +1,6 @@
 // Whisper Dictate (macOS) — #55a (approved 29 Oct): the status item (seven Voice-bars template icons) and its
-// menu — `Whisper Dictate · <state>`, Start Dictation ⌃⌥D, Translate into <target> ⌃⌥T, the last transcript +
-// Copy Last Transcript, Shortcut Mode ›, Open Whisper ASR, Settings… ⌘,, Quit Whisper Dictate ⌘Q; Stop and
+// menu — `Whisper Dictate · <state>`, Start Dictation ⌃⌥D, Translate into <target> ⌃⌥T, Copy Last Transcript +
+// Recent Dictations › (#72-4, 9 Nov: replaces the "Last transcript" quote), Shortcut Mode ›, Open Whisper ASR, Settings… ⌘,, Quit Whisper Dictate ⌘Q; Stop and
 // Transcribe + Cancel esc while recording; Can't reach the app + Try Again while the app does not answer. The
 // words come from DictateUI.MenuContent; the items are kept and updated in place, so an open menu ticks.
 import AppKit
@@ -20,6 +20,8 @@ import DictateUI
         var restart: () -> Void = {}
         var openConsole: () -> Void = {}
         var openSettings: () -> Void = {}
+        /// #72-4: the Recent Dictations submenu (copy a row, Open Dictation History…, Turn On…, Try Again).
+        var recent: (RecentDictationsAction) -> Void = { _ in }
     }
 
     let menu = NSMenu()
@@ -38,11 +40,13 @@ import DictateUI
     let pasteAsSpoken = NSMenuItem(title: "Paste as Spoken", action: #selector(onPasteAsSpoken), keyEquivalent: "")
     let translate = NSMenuItem(title: "Translate into English", action: #selector(onTranslate), keyEquivalent: "")
     let lastSep = NSMenuItem.separator()
-    let lastHeader = NSMenuItem(title: "Last transcript", action: nil, keyEquivalent: "")
-    let lastQuote = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let copyLast = NSMenuItem(title: "Copy Last Transcript", action: #selector(onCopyLast), keyEquivalent: "")
     /// Owner B2 (B): while a failed take can be retried.
     let retryLast = NSMenuItem(title: "Retry Last Take", action: #selector(onRetryLast), keyEquivalent: "")
+    /// #72-4: `Recent Dictations ›` (last 5, click copies, never pastes).
+    let recent = NSMenuItem(title: RecentDictationsMenu.title, action: nil, keyEquivalent: "")
+    let recentMenu = NSMenu()
+    private(set) var recentContent: RecentDictationsMenu? = nil
     let modeSep = NSMenuItem.separator()
     let mode = NSMenuItem(title: "Shortcut Mode", action: nil, keyEquivalent: "")
     let modeToggle = NSMenuItem(title: UIText.modeTitle(.toggle), action: #selector(onModeToggle), keyEquivalent: "")
@@ -68,10 +72,10 @@ import DictateUI
         cancel.attributedTitle = title
         cancel.setAccessibilityLabel("Cancel, esc")
         for i in [tryAgain, dictate, cancel, pasteAsSpoken, translate, copyLast, retryLast, modeToggle, modeHold, restart, console, settings] { i.target = self }
-        for i in [header, offlineTitle, offlineDetail, lastHeader, lastQuote] { i.isEnabled = false }
-        lastHeader.attributedTitle = NSAttributedString(string: "Last transcript", attributes: [
-            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold),
-            .foregroundColor: NSColor.secondaryLabelColor])
+        for i in [header, offlineTitle, offlineDetail] { i.isEnabled = false }
+        recentMenu.autoenablesItems = false
+        recent.submenu = recentMenu
+        updateRecent(RecentDictationsMenu.make(.loading))
         let sub = NSMenu()
         sub.autoenablesItems = false
         sub.addItem(modeToggle)
@@ -83,7 +87,7 @@ import DictateUI
         modeKeySep.isHidden = true
         mode.submenu = sub
         for i in [header, offlineTitle, offlineDetail, tryAgain, NSMenuItem.separator(), dictate, cancel, pasteAsSpoken, translate,
-                  lastSep, lastHeader, lastQuote, retryLast, copyLast, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
+                  lastSep, retryLast, copyLast, recent, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
                   console, settings, NSMenuItem.separator(), quit] {
             menu.addItem(i)
         }
@@ -148,11 +152,10 @@ import DictateUI
         Self.setTitle(translate, c.translate, key: c.translateKeyText)
         cancel.isHidden = !c.showCancel
         pasteAsSpoken.isHidden = !c.showPasteAsSpoken
-        let last = c.lastQuote != nil
-        for i in [lastHeader, lastQuote, copyLast] { i.isHidden = !last }
+        // #72-4: the quote is gone; Copy Last Transcript stays (the fast path) and Recent Dictations › is always there.
+        copyLast.isHidden = c.lastQuote == nil
         retryLast.isHidden = !c.showRetry
-        lastSep.isHidden = !(last || c.showRetry)
-        lastQuote.title = c.lastQuote ?? ""
+        lastSep.isHidden = false
         modeSep.isHidden = !c.showShortcutMode
         mode.isHidden = !c.showShortcutMode
         modeToggle.state = c.mode == .toggle ? .on : .off
@@ -182,6 +185,87 @@ import DictateUI
         }
     }
 
+    // MARK: #72-4 Recent Dictations ›
+
+    /// Rebuild the submenu (also while it is open: Loading… turns into the rows in place).
+    func updateRecent(_ m: RecentDictationsMenu) {
+        guard m != recentContent else { return }
+        recentContent = m
+        recentMenu.removeAllItems()
+        for e in m.entries { recentMenu.addItem(Self.item(e, target: self)) }
+    }
+
+    static let rowWidth: CGFloat = 400
+
+    static func item(_ e: RecentDictationsMenu.Entry, target: StatusMenu) -> NSMenuItem {
+        let font = NSFont.menuFont(ofSize: 0)
+        switch e {
+        case .separator:
+            return .separator()
+        case let .header(t):
+            let i = NSMenuItem(title: t, action: nil, keyEquivalent: "")
+            i.isEnabled = false
+            i.attributedTitle = NSAttributedString(string: t, attributes: [
+                .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold),
+                .foregroundColor: NSColor.secondaryLabelColor])
+            return i
+        case let .note(t, error):
+            let i = NSMenuItem(title: t, action: nil, keyEquivalent: "")
+            i.isEnabled = false
+            let s = NSMutableAttributedString()
+            if error { s.append(NSAttributedString(string: "● ", attributes: [.font: font, .foregroundColor: NSColor.systemRed])) }
+            s.append(NSAttributedString(string: t, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
+            i.attributedTitle = s
+            i.setAccessibilityLabel(t)
+            return i
+        case let .action(a, t):
+            let i = RecentItem(title: t, action: #selector(onRecent(_:)), keyEquivalent: "")
+            i.target = target
+            i.recentAction = a
+            return i
+        case let .row(r):
+            let i = RecentItem(title: r.line, action: r.enabled ? #selector(onRecent(_:)) : nil, keyEquivalent: "")
+            i.target = target
+            i.recentAction = .copy(id: r.id)
+            i.isEnabled = r.enabled
+            i.attributedTitle = rowTitle(r)
+            i.setAccessibilityLabel(r.accessibilityLabel)
+            return i
+        }
+    }
+
+    /// `13:21  Hi Sara, thanks for the notes…        Mail` — the time in tabular digits, the line inside a bidi
+    /// isolate (an Arabic line reads right to left without moving the time or the app), the app (or a red `Failed`)
+    /// at a right tab stop.
+    static func rowTitle(_ r: RecentDictationRow) -> NSAttributedString {
+        let font = NSFont.menuFont(ofSize: 0)
+        let style = NSMutableParagraphStyle()
+        style.tabStops = [NSTextTab(textAlignment: .left, location: 46), NSTextTab(textAlignment: .right, location: rowWidth)]
+        style.lineBreakMode = .byClipping
+        let muted = NSColor.secondaryLabelColor
+        let text: NSColor = r.enabled ? .labelColor : .disabledControlTextColor
+        let t = NSMutableAttributedString(string: r.time, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .regular), .foregroundColor: muted,
+            .paragraphStyle: style])
+        let isolate = r.rtl ? "\u{2067}" : "\u{2068}"          // RLI / FSI … PDI
+        t.append(NSAttributedString(string: "\t" + isolate + r.line + "\u{2069}", attributes: [
+            .font: font, .foregroundColor: text, .paragraphStyle: style]))
+        if r.failed {
+            t.append(NSAttributedString(string: "\tFailed", attributes: [
+                .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold),
+                .foregroundColor: NSColor.systemRed, .paragraphStyle: style]))
+        } else if let app = r.app {
+            t.append(NSAttributedString(string: "\t" + app, attributes: [
+                .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: muted, .paragraphStyle: style]))
+        }
+        return t
+    }
+
+    @objc private func onRecent(_ sender: NSMenuItem) {
+        guard let a = (sender as? RecentItem)?.recentAction else { return }
+        handlers.recent(a)
+    }
+
     @objc private func onDictate() { handlers.dictate() }
     @objc private func onTranslate() { handlers.translate() }
     @objc private func onCancel() { handlers.cancel() }
@@ -201,4 +285,9 @@ import DictateUI
     func menuNeedsUpdate(_ menu: NSMenu) { onOpen() }
     func menuWillOpen(_ menu: NSMenu) { onWillOpen() }
     func menuDidClose(_ menu: NSMenu) { onDidClose() }
+}
+
+/// A submenu item that knows what it does.
+final class RecentItem: NSMenuItem {
+    var recentAction: RecentDictationsAction? = nil
 }

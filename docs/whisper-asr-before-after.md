@@ -10,18 +10,18 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 - **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
 - **Waiting for your test:** cloud transcription (add a Groq or OpenAI worker, one job, Run on This Mac); #50 remote worker setup.
 - **Just finished:** #71 System tab overhaul — tested by you on the Mac (9 Nov, "perfect"); pushed to GitHub, the laptop pulls and redeploys next (8c80ca6, 9 Nov): tiles + one open section per tab, one Workers tile, one status chip, switches, Storage and Text as tiles, phone picker. QA walked 60 views (desktop/phone, light/dark, Linux and offline variants); the laptop gets it after your test and the push. The Mac also has the laptop's 7–9 Nov work live and its Wyoming ports back.
-- **Next:** your test of P6 + Mac Parakeet, then one ≤ 30 s real call per provider with your keys. BUG-13 on the laptop. Then P8.1 (Linux first) → live screen updates → P4 → P9 → P5.
+- **Waiting for your test:** P8.1 item 1 dictation history — dictate a few takes, open **Dictation** in the sidebar, try Copy / Re-transcribe, and the Mac menu **Recent Dictations ›**. Next after that: P8.1 item 2 (tone per app) → P4 → P9 → P5.
 
 ## Status legend
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 65 |
+| Done & tested | Live, and your test is recorded | 69 |
 | Done (live) | Live and checked by QA, no owner test recorded | 22 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 5 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 2 |
 | In progress | Being built, designed or investigated now | 0 |
 | Designed – not built | Mockup approved, no code yet | 0 |
-| Planned | In the plan, nothing built | 8 |
+| Planned | In the plan, nothing built | 7 |
 | Dropped | Dropped or parked by your decision | 9 |
 | **Total** |  | **109** |
 
@@ -40,8 +40,8 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | P3.7 More accurate model | Large-v3 + Turbo per worker and per job, Compare, This machine card, mic picker | QA passed 22 Oct (Compare tested in P7, 23 Oct); you tested (confirmed 6 Nov) | ✅ |
 | P3.8 Vocabulary, search, clean-up | Vocabulary, quiet speech, search by words and meaning, link import, Clean up, line editing | Built 23–24 Oct; you tested (confirmed 6 Nov) | ✅ |
 | P4 Speakers | Speaker labels, voice fingerprints, echo removal | After P8.1 | ⬜ |
-| P5 Meet and Teams | Meeting import with real names, calendars, "Record this call?", action items | After P9 | ⬜ |
-| P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); built, QA-passed and live on the Mac 6 Nov | 🟡 |
+| P5 Meet and Teams | Meeting import with real names, calendars, "Record this call?", action items; started from the dictation mini app (Whisper Dictate, Mac and Linux), which detects a meeting and offers to record it (owner, 9 Nov) | After P9 | ⬜ |
+| P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); built, QA-passed and live on the Mac 6 Nov | ✅ |
 | P7 Laptop and merge | Laptop app + CUDA worker from this repo, Turbo/Large-v3, VRAM, password, stats-only dashboard | 23 Oct; you tested 23 Oct | ✅ |
 | P8 Dictation anywhere | Whisper Dictate on the Mac and Linux: hotkey, hold-to-talk, translate, clean-up | Mac you tested 1 Nov; Linux you tested 2 Nov | ✅ |
 | P8.1 Dictation extras | Dictation history, tone per app, edit by voice, assistant key, streaming | After P6 | ⬜ |
@@ -173,10 +173,10 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Cloud module (Groq + OpenAI) | Local only | Separate module for Groq and OpenAI; keys never logged; audio split under 25 MB; a resume is never billed twice | P6, #67 1A/3A/9A | Built – awaiting owner test |
-| Cloud worker type | — | Groq / OpenAI as a worker type with a free key Test; never the system default or a fallback | P6, #67 1A/2A | Built – awaiting owner test |
-| Cloud job routing | — | Only "default for new transcriptions"; never used by Live, dictation, Home Assistant, MCP or /v1; estimated cost per job; clear failure with Run on This Mac | P6, #67 2A/4A–7A | Built – awaiting owner test |
-| Cloud screens | — | All 15 approved (6 Nov): cloud row in Workers, Add worker → cloud service, grouped worker picker with the privacy note, job cost and failure states | P6, #67 (67a1–67e, 67e = A) | Built – awaiting owner test |
+| Cloud module (Groq + OpenAI) | Local only | Separate module for Groq and OpenAI; keys never logged; audio split under 25 MB; a resume is never billed twice; you tested 9 Nov (10.5 min on Groq Turbo in 2.6 s, ≈ $0.01 estimate; Run on This Mac not exercised — it only shows on a waiting/failed cloud job) | P6, #67 1A/3A/9A | Done & tested |
+| Cloud worker type | — | Groq / OpenAI as a worker type with a free key Test; never the system default or a fallback; you added Groq, Test passed, removed it (9 Nov) | P6, #67 1A/2A | Done & tested |
+| Cloud job routing | — | Only "default for new transcriptions"; never used by Live, dictation, MCP or /v1 (Home Assistant using cloud: requested 9 Nov, parked — revisit if HA moves off the GPU laptop); estimated cost per job; clear failure with Run on This Mac; you tested 9 Nov (10.5 min on Groq Turbo in 2.6 s, ≈ $0.01 estimate; Run on This Mac not exercised — it only shows on a waiting/failed cloud job) | P6, #67 2A/4A–7A | Done & tested |
+| Cloud screens | — | All 15 approved (6 Nov): cloud row in Workers, Add worker → cloud service, grouped worker picker with the privacy note, job cost and failure states (Add/Test/Remove checked by you 9 Nov; job cost + Run on This Mac still to test); you tested 9 Nov (10.5 min on Groq Turbo in 2.6 s, ≈ $0.01 estimate; Run on This Mac not exercised — it only shows on a waiting/failed cloud job) | P6, #67 (67a1–67e, 67e = A) | Done & tested |
 
 ## 10. Security & setup
 
@@ -259,7 +259,7 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | A54 | Edit selected text by voice | not yet: P8.1 | ⬜ |
 | A55 | Clean up in the right tone for each app | not yet: P8.1 | ⬜ |
 | A56 | Streaming dictation | not yet: P8.1 | ⬜ |
-| A57 | Dictation history | not yet: P8.1 | ⬜ |
+| A57 | Dictation history | P8.1 item 1 built and live 9 Nov — your test next | 🟡 |
 | A58 | Clean up never pastes a dictionary list; says when no text model | 6 › Dictation clean-up | ✅ |
 | A59 | Echo detection on calls without headphones | not yet: P4 | ⬜ |
 | A60 | "This is me" and several people around one mic | not yet: P4 | ⬜ |
@@ -281,7 +281,7 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | A76 | Laptop: Restart/Stop instead of "Set up"; warn when open on the network | not yet: small follow-up | ⬜ |
 | A77 | Remember people's voices; a rename sticks | not yet: P4 | ⬜ |
 | A78 | Calendar link + calendars for title and attendees | not yet: P5 | ⬜ |
-| A79 | Offer "Record this call?" when a call starts, with a consent notice | not yet: P5 | ⬜ |
+| A79 | Offer "Record this call?" when a call starts, with a consent notice | not yet: P5 — the mini app detects the call (owner, 9 Nov) | ⬜ |
 | A80 | OpenCode Go works from this app | 3 › Document provider | ✅ |
 | A81 | Simpler layout (#52) | 8 › One page per recording | ✅ |
 | A82 | System page opens on This machine; pages jump to the top | 8 › System page | ✅ |
@@ -294,11 +294,11 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 
 | Item | Before | After (planned) | Ref | Status |
 |---|---|---|---|---|
-| Dictation history, re-transcribe | — | Every dictation kept, even if a later step fails | P8.1 | Planned |
+| Dictation history, re-transcribe | Each dictation was an anonymous "API" job; clean-up text, paste result and failed takes were lost | Every dictation kept even when a step fails: own Dictation page (copy, re-transcribe, re-run clean-up, delete, clear), Keep dictation history switch, Mac menu Recent Dictations (click copies), failed take kept as Retry Last Take | P8.1, #72 (72-1 B, 72-2–72-4), 9 Nov | Built – awaiting owner test |
 | Tone per app, edit by voice, assistant key, streaming | — | Formal for email, casual for chat; "make it formal" rewrites the selection; spoken commands; text appears while you speak | P8.1 | Planned |
 | Speakers | — | Count and name speakers, remember voices, echo removal, "this is me" | P4 | Planned |
 | Notes & Collaboration | — | Notes workspace, AI Summary tab, ask your note, follow-up email draft, Share link, consent notice, resume a recording, connectors (Slack, Linear/GitHub) after approval | P9 | Planned |
-| Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?"; documents with attendees and action-item owners | P5 | Planned |
+| Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?" from the dictation mini app, which detects the meeting (mic in use by Zoom/Teams/Meet, calendar event); documents with attendees and action-item owners | P5 | Planned |
 | Small items | — | "thinking" level per task, keys checked as you type, an optional visible on/off switch for the far-field boost | OpenWhispr sweep, #70 | Planned |
 | Laptop Restart/Stop button | Shows "Set up" when the worker already runs | Restart / Stop, plus a warning when the app is open on the network | small follow-up | Planned |
 | Desktop app | Console in a browser tab | Native window on the Mac and Linux | P12 (parked) | Planned |

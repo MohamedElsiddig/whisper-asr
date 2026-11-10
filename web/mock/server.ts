@@ -4,6 +4,7 @@
  *
  * Review hooks:
  *   GET /__mock/reset?scenario=running|done|empty&providers=all|none&loaded=1|0&freeze=1
+ *   #72: &dict=empty|off|offkept|error|slow (the Dictation page's states)
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
@@ -141,7 +142,7 @@ function job(p: Partial<Job> & { filename: string; created: number; dur: number 
 
 // ------------------------------------------------------------------ state
 function defaultSettings() {
-  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false };
+  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false, dictation_history: true };
 }
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 
@@ -163,6 +164,9 @@ function sweep(next: Record<RetKey, number | null>, apply: boolean) {
 }
 const S = {
   jobs: [] as Job[],
+  /** #72: the dictation takes ([sample]); `?dict=` on /__mock/reset picks a state. */
+  dictations: [] as Dict[],
+  dictMode: "ok" as "ok" | "error" | "slow",
   providers: [] as Provider[],
   settings: defaultSettings(),
   loaded: true,
@@ -745,6 +749,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       callJ.hidden_count = { you: you.length, others: 0 };
     }
     S.settings = defaultSettings();
+    // #72: dict=empty | off (history off, nothing kept) | offkept (off, takes kept) | error (500) | slow (2 s)
+    const dict = url.searchParams.get("dict");
+    S.dictations = dict === "empty" || dict === "off" ? [] : seedDictations();
+    S.dictMode = dict === "error" ? "error" : dict === "slow" ? "slow" : "ok";
+    if (dict === "off" || dict === "offkept") S.settings.dictation_history = false;
     emit("health", health());
     emit("host", hostInfo());
     send(res, 200, { ok: true, jobs: S.jobs.length, providers: S.providers.length });
@@ -823,6 +832,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       }
       if (b.default_language) next.default_language = b.default_language;
       if (typeof b.filler_filter === "boolean") next.filler_filter = b.filler_filter;
+      if ("dictation_history" in b) {
+        if (typeof b.dictation_history !== "boolean") return send(res, 422, { error: "dictation_history must be a boolean" }), true;
+        next.dictation_history = b.dictation_history;
+      }
       if (typeof b.live_default === "boolean") next.live_default = b.live_default;
       if (["faster", "balanced", "accurate"].includes(b.live_latency)) next.live_latency = b.live_latency;
       for (const k of ["final_model", "live_model"] as const)
@@ -1307,6 +1320,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       next_cursor: one ? null : off + limit < matches.length ? String(off + limit) : null,
     }), true;
   }
+  // #72 (P8.1): dictation history — docs/API-CONTRACT.md "P8.1 — Dictation history".
+  if (path === "/api/dictations" || path.startsWith("/api/dictations/")) return dictationRoutes(req, res, url, M);
   if (path === "/api/jobs") {
     const q = (url.searchParams.get("q") ?? "").toLowerCase();
     const st = url.searchParams.get("status");
@@ -1463,11 +1478,156 @@ function promptOut(kind: string) {
 const LIVE_YOU = ["طيب، خلينا نبدأ بالـ agenda.", "So the first item is the onboarding flow.", "تمام، بس لازم يكون عندنا checklist واضحة.", "I'll send a proposal by Thursday.", "خلينا نحط موعد مراجعة يوم الأحد.", "تمام، أنا راح أرسل الدعوة."];
 const LIVE_OTHERS = ["أيوه واضح، تمام.", "I think Sara can own it, she did the last one.", "Agreed. Let's write it down.", "Launch end of next month if QA goes well.", "Sunday works for me.", "Great. Anything else?"];
 
+// ------------------------------------------------------------------ #72 dictation history ([sample] takes)
+type Dict = {
+  id: string; job_id: string; created_at: string; updated_at: string; client: "mac" | "linux" | "other"; client_version: string | null;
+  mode: "dictate" | "translate"; target: string | null; app: { id: string | null; name: string | null } | null;
+  status: "running" | "ok" | "partial" | "failed"; language: string | null; audio_sec: number | null; audio_available: boolean;
+  model: string | null; worker_label: string | null;
+  text: { spoken: string | null; translated: string | null; cleaned: string | null; copy: string | null; delivered: "cleaned" | "translated" | "spoken" | "none"; truncated: boolean };
+  steps: Record<string, any>; attempts: number;
+};
+let dictVer = 0;
+function bumpDictations() {
+  emit("change", { topic: "dictations", v: ++dictVer });
+}
+/** Derived on read, like the backend (contract: "Derived status"). */
+function dictStatus(d: Dict): Dict["status"] {
+  const s = d.steps;
+  if (s.transcribe?.status === "running" || s.retranscribe?.status === "running") return "running";
+  if (d.text.spoken == null && d.text.translated == null) return "failed";
+  if (s.translate?.status === "failed" || ["failed", "client-timeout"].includes(s.cleanup?.status) || ["denied", "failed"].includes(s.paste?.status)) return "partial";
+  return "ok";
+}
+function dictOut(d: Dict): Dict {
+  const copy = d.text.cleaned ?? d.text.translated ?? d.text.spoken;
+  return { ...d, text: { ...d.text, copy }, status: dictStatus(d) };
+}
+/** Eight [sample] takes, the review set of design/whisper-ui/tools/p72-sample.cjs in the contract's shape. */
+function seedDictations(now = Date.now()): Dict[] {
+  const at = (m: number) => iso(now - m * 60_000);
+  const D = (o: Partial<Dict> & { id: string; mins: number; spoken?: string | null; translated?: string | null; cleaned?: string | null; delivered?: Dict["text"]["delivered"] }): Dict => {
+    const created = at(o.mins);
+    const t = (k: string, extra: object) => ({ at: created, ...extra });
+    const steps: Record<string, any> = {};
+    for (const [k, v] of Object.entries(o.steps ?? {})) steps[k] = t(k, v as object);
+    return {
+      id: o.id, job_id: o.job_id ?? `01JMOCKDICT${o.id.slice(-2).toUpperCase()}`, created_at: created, updated_at: created,
+      client: o.client ?? "mac", client_version: "0.1.0", mode: o.mode ?? "dictate", target: o.target ?? null,
+      app: o.app === undefined ? { id: null, name: null } : o.app, status: "ok", language: o.language ?? "en", audio_sec: o.audio_sec ?? 4,
+      audio_available: o.audio_available ?? true, model: o.model === undefined ? "large-v3-turbo" : o.model, worker_label: "This Mac",
+      text: { spoken: o.spoken ?? null, translated: o.translated ?? null, cleaned: o.cleaned ?? null, copy: null, delivered: o.delivered ?? "spoken", truncated: false },
+      steps, attempts: 1,
+    };
+  };
+  return [
+    D({ id: "smp-d1", mins: 4, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 6.2,
+      spoken: "um hi Sara thanks for the notes I'll send the revised budget by Thursday", cleaned: "Hi Sara, thanks for the notes. I'll send the revised budget by Thursday.", delivered: "cleaned",
+      steps: { transcribe: { status: "ok", sec: 1.1, model: "turbo" }, cleanup: { status: "ok", style: "light", sec: 2.4 }, paste: { status: "pasted", via: "cmd-v" } } }),
+    D({ id: "smp-d2", mins: 11, app: { id: "com.tinyspeck.slackmacgap", name: "Slack" }, audio_sec: 4.8,
+      spoken: "can we move the stand-up to ten thirty tomorrow, the client call runs over",
+      steps: { transcribe: { status: "ok", sec: 0.9, model: "turbo" }, cleanup: { status: "client-timeout", style: "light", sec: 15 }, paste: { status: "pasted", via: "cmd-v" } } }),
+    D({ id: "smp-d3", mins: 26, mode: "translate", target: "en", app: { id: "com.apple.Notes", name: "Notes" }, language: "ar", audio_sec: 5.5, model: "large-v3",
+      spoken: "ذكّرني أتصل بالبنك بخصوص التحويل يوم الأحد", translated: "Remind me to call the bank about the transfer on Sunday.", delivered: "translated",
+      steps: { transcribe: { status: "ok", sec: 1.6, model: "large-v3" }, translate: { status: "ok", path: "text_model", sec: 1.2 }, paste: { status: "copied", via: "clipboard", error: "Accessibility is off" } } }),
+    D({ id: "smp-d4", mins: 48, app: { id: "com.apple.Safari", name: "Safari" }, language: null, audio_sec: 9.1, model: null, delivered: "none",
+      steps: { transcribe: { status: "failed", code: "worker_offline", error: "the worker was offline" } } }),
+    D({ id: "smp-d5", mins: 95, client: "linux", app: null, audio_sec: 3.2, spoken: "docker compose logs app follow",
+      steps: { transcribe: { status: "ok", sec: 0.7, model: "turbo" }, cleanup: { status: "refused", style: "light", reason: "guard:length" }, paste: { status: "pasted", via: "typed" } } }),
+    D({ id: "smp-d6", mins: 60 * 19 + 12, mode: "translate", target: "ar", app: { id: "com.apple.MobileSMS", name: "Messages" }, audio_sec: 3.9,
+      spoken: "I'll be ten minutes late, start without me", translated: "سأتأخر عشر دقائق، ابدؤوا بدوني", delivered: "translated",
+      steps: { transcribe: { status: "ok", sec: 0.8, model: "turbo" }, translate: { status: "ok", sec: 1.9 }, paste: { status: "pasted", via: "cmd-v" } } }),
+    D({ id: "smp-d7", mins: 60 * 21 + 40, app: { id: "com.1password.1password", name: "1Password" }, audio_sec: 2.6,
+      spoken: "Shared vault for the studio team", cleaned: "Shared vault for the studio team.", delivered: "none",
+      steps: { transcribe: { status: "ok", sec: 0.6, model: "turbo" }, cleanup: { status: "ok", style: "light", sec: 1.8 }, paste: { status: "failed", error: "secure input field" } } }),
+    D({ id: "smp-d8", mins: 60 * 24 * 9, app: { id: "com.apple.Notes", name: "Notes" }, audio_sec: 7.4, audio_available: false,
+      spoken: "groceries oat milk eggs coffee beans and the good bread", cleaned: "Groceries: oat milk, eggs, coffee beans and the good bread.", delivered: "cleaned",
+      steps: { transcribe: { status: "ok", sec: 1.2, model: "turbo" }, cleanup: { status: "ok", style: "light", sec: 2.1 }, paste: { status: "pasted", via: "cmd-v" } } }),
+  ];
+}
+const dictErr = (res: ServerResponse, status: number, code: string, error: string) => (send(res, status, { error, detail: error, code }), true);
+
+async function dictationRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M: string): Promise<boolean> {
+  res.setHeader("Cache-Control", "no-store");
+  if (S.dictMode === "error") return dictErr(res, 500, "error", "the database is locked");
+  if (S.dictMode === "slow") await new Promise((r) => setTimeout(r, 2000));
+  const path = url.pathname;
+  if (path === "/api/dictations" && M === "GET") {
+    const p = url.searchParams;
+    const q = (p.get("q") ?? "").toLowerCase();
+    const limit = Math.max(1, Math.min(100, Number(p.get("limit") ?? 50) || 50));
+    const off = Number(p.get("cursor") ?? 0) || 0;
+    const all = S.dictations.map(dictOut).filter((d) =>
+      (!q || [d.text.spoken, d.text.translated, d.text.cleaned, d.app?.name].some((x) => x?.toLowerCase().includes(q))) &&
+      (!p.get("status") || d.status === p.get("status")) && (!p.get("client") || d.client === p.get("client")) &&
+      (!p.get("mode") || d.mode === p.get("mode")) && (!p.get("since") || d.created_at >= p.get("since")!));
+    all.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return send(res, 200, { items: all.slice(off, off + limit), next_cursor: off + limit < all.length ? String(off + limit) : null, keep_history: S.settings.dictation_history !== false, total: S.dictations.length }), true;
+  }
+  if (path === "/api/dictations/clear" && M === "POST") {
+    const b = await readJson(req);
+    if (b.confirm !== true) return dictErr(res, 400, "confirm_required", "send {\"confirm\": true}");
+    if (S.dictations.some((d) => dictStatus(d) === "running")) return dictErr(res, 409, "running", "a dictation is running");
+    const n = S.dictations.length;
+    S.dictations = [];
+    bumpDictations();
+    return send(res, 200, { deleted: n }), true;
+  }
+  const m = path.match(/^\/api\/dictations\/([^/]+)(?:\/(retranscribe|cleanup))?$/);
+  const d = m ? S.dictations.find((x) => x.id === decodeURIComponent(m[1])) : undefined;
+  if (!m || !d) return dictErr(res, 404, "not_found", "dictation not found");
+  if (!m[2] && M === "GET") return send(res, 200, dictOut(d)), true;
+  if (!m[2] && M === "DELETE") {
+    if (dictStatus(d) === "running") return dictErr(res, 409, "running", "it is running");
+    S.dictations = S.dictations.filter((x) => x !== d);
+    bumpDictations();
+    return send(res, 204), true;
+  }
+  if (m[2] === "retranscribe" && M === "POST") {
+    const b = await readJson(req);
+    if (dictStatus(d) === "running") return dictErr(res, 409, "running", "it is running");
+    if (!d.audio_available) return dictErr(res, 409, "audio_gone", "the audio was deleted by retention");
+    const model = typeof b.model === "string" ? b.model : "large-v3";
+    if (!["turbo", "large-v3", "parakeet-v2", "turbo-ar"].includes(model)) return dictErr(res, 422, "bad_model", "unknown model");
+    if (model === "parakeet-v2" && d.language !== "en") return dictErr(res, 409, "english_only", "Parakeet v2 is English only");
+    if (model === "large-v3" && S.lv3 !== "installed") return dictErr(res, 409, "model_not_installed", "Large-v3 isn't downloaded");
+    d.steps.retranscribe = { status: "running", at: iso(Date.now()), model, job_id: ulid() };
+    d.updated_at = iso(Date.now());
+    bumpDictations();
+    setTimeout(() => {
+      const spoken = d.text.spoken ?? "Sample text from the re-transcription.";
+      d.text = { ...d.text, spoken: spoken.charAt(0).toUpperCase() + spoken.slice(1).replace(/[.]?$/, "."), cleaned: b.cleanup ? d.text.cleaned : null };
+      if (!b.cleanup) delete d.steps.cleanup;
+      d.steps.transcribe = { status: "ok", at: iso(Date.now()), sec: 2.3, model };
+      d.steps.retranscribe = { status: "ok", at: iso(Date.now()), model };
+      d.model = model;
+      d.language = d.language ?? "en";
+      d.updated_at = iso(Date.now());
+      bumpDictations();
+    }, 3000);
+    return send(res, 202, dictOut(d)), true;
+  }
+  if (m[2] === "cleanup" && M === "POST") {
+    const b = await readJson(req);
+    const src = d.text.translated ?? d.text.spoken;
+    if (!src) return dictErr(res, 409, "no_text", "the entry has no text");
+    if (dictStatus(d) === "running") return dictErr(res, 409, "running", "it is running");
+    const style = typeof b.style === "string" ? b.style : "light";
+    d.text.cleaned = src.charAt(0).toUpperCase() + src.slice(1).replace(/[.]?$/, ".");
+    d.steps.cleanup = { status: "ok", at: iso(Date.now()), style, sec: 1.4, model: "qwen3-4b" };
+    d.updated_at = iso(Date.now());
+    bumpDictations();
+    return send(res, 200, dictOut(d)), true;
+  }
+  return dictErr(res, 422, "bad_request", "unsupported request");
+}
+
 export function mockApi(): Plugin {
   seedPrompts(true);
   seedWorkers();
   seed("running");
   seedProviders("all");
+  S.dictations = seedDictations();
   startLoops();
   const mw = (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     handle(req, res)

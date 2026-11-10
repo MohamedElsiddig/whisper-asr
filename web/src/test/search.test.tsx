@@ -262,14 +262,14 @@ describe("jump from a search hit (change 35d)", () => {
   });
 });
 describe("nav and phone tabs (change 52a)", () => {
-  it("shows Transcribe · History then Settings: System · API on both navs", () => {
+  it("shows Transcribe · History · Dictation then Settings: System · API on both navs (#72-1 B)", () => {
     render(
       <>
         <Sidebar page="history" />
         <MobileTabs page="history" />
       </>,
     );
-    const labels = ["Transcribe", "History", "System", "API"];
+    const labels = ["Transcribe", "History", "Dictation", "System", "API"];
     const nav = screen.getByRole("navigation", { name: "Pages" });
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(labels);
     expect(nav).toHaveTextContent("Settings");
@@ -279,7 +279,8 @@ describe("nav and phone tabs (change 52a)", () => {
     expect(grp.nextElementSibling).toHaveAttribute("href", "#/system");
     const tabs = screen.getByRole("navigation", { name: "Pages (compact)" });
     expect(within(tabs).getAllByRole("link").map((a) => a.textContent)).toEqual(labels);
-    expect(within(tabs).getAllByRole("link")).toHaveLength(4);
+    expect(within(tabs).getAllByRole("link")).toHaveLength(5);
+    expect(within(tabs).getByRole("link", { name: "Dictation" })).toHaveAttribute("href", "#/dictation");
     expect(within(tabs).getByRole("link", { name: "History" })).toHaveAttribute("aria-current", "page");
   });
 
@@ -294,8 +295,11 @@ describe("nav and phone tabs (change 52a)", () => {
     expect(within(screen.getByRole("navigation", { name: "Pages (compact)" })).getByRole("link", { name: "History" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("four tabs share 390 px evenly; the strip scrolls rather than overflowing the page", () => {
+  it("five tabs (#72-1) each take what their word needs at 390 px; the strip scrolls rather than overflowing the page", () => {
     expect(css).toMatch(/\.mtabs a \{[^}]*flex: 1 1 0/);
+    // #72: the later phone rule sizes each tab to its word, so `Transcribe` is never clipped next to four others
+    const last = [...css.matchAll(/\.mtabs a \{([^}]*)\}/g)].map((m) => m[1]).filter((b) => /flex:/.test(b)).pop();
+    expect(last).toMatch(/flex: 1 1 auto/);
     expect(css).toMatch(/\.mtabs \{[^}]*overflow-x: auto/);
   });
 });

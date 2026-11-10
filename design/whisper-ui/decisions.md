@@ -1040,3 +1040,17 @@ Open questions (after d): (1) ~~IA option~~ answered: C, modified → 1b = d (ap
 behaviour rows are the *Transcription defaults* tile on Storage & access (71-8) — OK there? (3) ~~Dictation to Connections~~ moot (C keeps it on Machines & models).
 (4) 44 px phone targets for all of System? (5) Phone picker (71-10) or keep the 3-row strip above d's tiles? (6) ~~Tile name "This Mac's worker"~~ moot: one Workers tile, details inside the row (71-5).
 Bug seen during the audit (not a design change): Worker → Host reads `this Mac · · 0 GB unified` while the worker is offline (`System.tsx` L64).
+
+## #72 — Dictation history (P8.1 item 1) — 9 Nov — **all approved by the owner (72-1 = B, 72-2, 72-3, 72-4); ready to build**
+Plan `docs/P8.1-PLAN.md` → Item 1 (owner answers 9 Nov: history on by default + *Keep dictation history* switch; existing
+retention; no cap; hidden from MCP; Mac *Recent dictations ›* last 5, click copies; old `api` jobs untouched; web placement = this
+review). Spec `mockups/p72-dictation-history.md`, prototype `changes/72-dictation-history.js`, Mac facsimile `mockups/p72-mac-menu.html`,
+captures `review-out/p72/` (`tools/p72-review.cjs`, `tools/p72-mac-shot.cjs`, sample `tools/p72-sample.cjs`). Base = the current web
+source (#71 built) in a `VITE_MOCK=1` Vite in Docker; read-only; the 8 dictation takes are **[sample]**. Design only: nothing built or committed.
+
+| # | Change | Effort · impact | Decision | Owner's note |
+|---|---|---|---|---|
+| 72-1 | **Web placement (pick one).** A · History Source filter `Dictation` (text, app, status in the row, Copy) + a **Dictation** panel on the job page · **B (recommended)** · its own **Dictation** page in the sidebar under History (`#/dictation`, phone tab 3 of 5): search + Mac/Linux + status + mode filters, rows text-first with step strip, Copy + ⋯, the row opens in place (texts with Copy, steps, Re-transcribe… with model choice, Re-run clean-up, Delete), *Clear dictation history…* with confirm; History hides dictation rows by default · C · *Recent dictations* (last 20, Copy, ⋯) under the Dictation card in System → Dictation, *See all in History ›*. | M · high | awaiting | **approved B** (owner, 9 Nov: "looks fine proceed") |
+| 72-2 | **Keep dictation history** switch: a `Dictation history` row in the Dictation card after *Launch at login* (#71-7 switch, on by default; "every take, even when clean-up or paste fails · audio 7 days (Retention)"; off keeps what is already stored). With any option. | S · medium | awaiting | **approved** (owner, 9 Nov: "yes") |
+| 72-3 | **Entry anatomy + states** (with any option): one status word (Pasted · Copied · Pasted as spoken · Not pasted · Failed · Re-transcribing) + reason; step strip with icons; Copy → Copied 2 s; empty / history off / error / loading per #71-11; delete and clear confirms. | M · high | awaiting | **approved** (owner, 9 Nov: "yes"; Re-transcribe defaults to Large-v3, clean-up ticked, switching off keeps stored takes; empty state shows the real key e.g. Right ⌥, not "RightAlt") |
+| 72-4 | **Mac menu**: *Last transcript* + quote replaced by **Recent Dictations ›** (after *Copy Last Transcript*, which stays): 5 rows (time · one line · app), failed row disabled with a red `Failed`, `Open Dictation History…`; click copies (never pastes), pill `Copied · Mail 13:21`; loading / empty / off / unreachable states. | S · medium | awaiting | **approved** (owner, 9 Nov: "yes approved") |

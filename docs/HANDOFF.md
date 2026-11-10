@@ -23,12 +23,28 @@
 > **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
+## P8.1 item 1 — dictation history: BUILT and live on the Mac (9 Nov), owner test next
+Commit 719da7a. App container redeployed (verify-live PASS); Whisper Dictate reinstalled and restarted (owner: reinstall without asking).
+Backend + /v1/dictations + /api/dictations + Dictation page (#72 B) + Keep dictation history switch + Mac Recent Dictations menu.
+QA: 11 scenarios PASS on an isolated instance (real recordings, fake text model). App 3898, web 1948, Mac core 295 / UI 202 / self-test 99.
+Minor follow-ups (not blockers): /v1/text/cleanup 422 bad_style is recorded as a failed step (contract says not stored); a Retry without
+the client header names the job "Dictation · Other"; history-off takes stay as source=dictation jobs that Clear dictation history doesn't remove.
+**LAPTOP-B:** the Linux GTK side waits for the owner's go (contract "Linux task" note; shared vectors in dictate/testdata/dictation.json).
+
 ## LAPTOP-B next (9 Nov): pull #71 System tab overhaul and redeploy
 The Mac built, QA'd and deployed the owner-approved #71 System tab overhaul (decisions.md #71; Mac commit 8c80ca6, live and verify-live PASS; web 83 files / 1850 tests). Web UI only — no backend, worker or compose change.
 1. `git pull --ff-only`
 2. `make redeploy-app` then `make verify-live` (must PASS; never `docker compose -f …`).
 3. Open System at https://<laptop app> and check: tiles on the left with one section open beside it; crumb "System / <tab> · <section>"; This machine shows the Linux/NVIDIA host and "GPU memory (VRAM)"; one Workers tile with the GPU worker row; Connections shows Home Assistant and LM Studio proxy with the real listeners (wide tables not clipped); phone width shows one section picker.
 4. Report under "## Laptop results" (screenshots welcome; no real IPs/host names in the repo). Bugs → "## Bugs for the Mac".
+
+## PARKED (owner, 9 Nov) — P6 addition: Home Assistant may use cloud transcription
+Owner: "for cloud job routing and transcription it should be used by Home Assistant as well — this is in P6." This reverses the
+6 Nov P6 rule (CLOUD-PLAN: Wyoming listeners never use the cloud; a listener pointing at a cloud worker is a 422). Scope to plan
+(architect → design-review → build; Mac builds app/API/web, the live HA check is LAPTOP REQUIRED): a Wyoming STT listener's
+"Runs on" may pick a cloud worker and/or use cloud as a fallback when the local worker is offline/busy; per-request cost;
+privacy notice; key never logged; tests with fake providers only. **Owner, 9 Nov: both, per listener** — creating a new listener or editing an existing one, choose "Runs on" a cloud worker (always cloud) or "cloud as backup" (local first, cloud when the local worker is offline/busy). Speech-to-text listeners only (Speak/TTS stays local); privacy note + per-listener cost shown (recommended defaults, owner may still change).
+**Parked 9 Nov (owner agreed):** listeners live in the laptop app, so "cloud as backup" rarely helps; local 4070 + far-field boost + Arabic dialect model are better; privacy/cost per command. Revisit if HA moves to a machine without a GPU. No code was written.
 
 ## Deploy guard (8 Nov): `make redeploy-app` + `make verify-live`
 
@@ -2134,6 +2150,10 @@ and P7 are done.
   (open/done), stored locally in the app DB — no external task system, no outbound calls, no bot joining. The
   existing P5 rows keep their scope: ICS first then Google Calendar / Microsoft 365 / Apple Calendar (via the
   future macOS helper), primary calendar only, local capture.
+  **Owner, 9 Nov:** P5 is started from the dictation mini app (Whisper Dictate, Mac menu bar + Linux tray), not only the
+  console: the mini app detects a meeting (another app using the mic — Zoom/Teams/Meet/browser — and/or a calendar event
+  now) and offers "Record this call?" with the consent notice, then records mic + call audio into a normal job. Mac side
+  built here, Linux GTK side by LAPTOP-B (same split as P8.1). Not tied to P12 (parked desktop app).
 - **P9 — Notes & Collaboration (owner, 29 Oct: moved right after P4 — order now P8 → P8.1 → P4 → P9 → P5 → P6).** A notes workspace with folders (Personal / Meetings /
   Videos); a **meeting note auto-created** from a calendar event or a finished job (title, attendees, transcript,
   action items); **Templates & Actions** (saved templates plus actions such as extract action items or

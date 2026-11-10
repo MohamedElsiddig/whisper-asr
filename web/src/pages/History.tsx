@@ -19,6 +19,9 @@ import {
   isFiltered,
   modelFallbackOf,
   modelLabelOf,
+  hiddenByDefault,
+  jobSourceQuery,
+  looksLikeDictation,
   passesLocalFilters,
   sinceFor,
   sourceOf,
@@ -281,7 +284,7 @@ export function HistoryPage() {
     const id = ++jobReq.current;
     setState("loading");
     api
-      .jobs({ q: f.q.trim() || undefined, language: f.lang || undefined, status: f.status || undefined, since, limit: 50 })
+      .jobs({ q: f.q.trim() || undefined, language: f.lang || undefined, status: f.status || undefined, since, limit: 50, ...jobSourceQuery(f) })
       .then((r) => {
         if (id !== jobReq.current) return;
         setRows(Array.isArray(r.items) ? r.items : []);
@@ -293,9 +296,9 @@ export function HistoryPage() {
         setErr(e instanceof Error ? e.message : String(e));
         setState("error");
       });
-    // `since` is derived from `f.range`; keep the dependency list on the five request inputs.
+    // `since` is derived from `f.range`; keep the dependency list on the request inputs (#72: Dictation is server-side).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [f.q, f.lang, f.status, f.range]);
+  }, [f.q, f.lang, f.status, f.range, f.source === "dictation"]);
 
   // ---- the words: POST /api/search whenever the query has a real word in it.
   useEffect(() => {
@@ -394,11 +397,13 @@ export function HistoryPage() {
    * response. A name match with no spoken hit stays, with no snippets under it.
    */
   const candidates = useMemo(() => {
-    const out: { job: Job | null; group: SearchGroup | null }[] = view.map((j) => ({ job: j, group: groupOf.get(j.id) ?? null }));
+    // #72-1: a dictation take hidden by default is not a "match the filters hide" either — it isn't in play at all.
+    const inPlay = view.filter((j) => !hiddenByDefault(j, f));
+    const out: { job: Job | null; group: SearchGroup | null }[] = inPlay.map((j) => ({ job: j, group: groupOf.get(j.id) ?? null }));
     const seen = new Set(view.map((j) => j.id));
-    for (const g of groups) if (!seen.has(g.job_id)) out.push({ job: null, group: g });
+    for (const g of groups) if (!seen.has(g.job_id) && !(!f.source && looksLikeDictation(g.filename))) out.push({ job: null, group: g });
     return out;
-  }, [view, groups, groupOf]);
+  }, [view, groups, groupOf, f]);
 
   /**
    * The two filters the API cannot answer are applied here. A job row answers them; a search-only row cannot
@@ -425,7 +430,7 @@ export function HistoryPage() {
     const id = ++jobReq.current;
     setState("more");
     try {
-      const r = await api.jobs({ q: f.q.trim() || undefined, language: f.lang || undefined, status: f.status || undefined, since, limit: 50, cursor });
+      const r = await api.jobs({ q: f.q.trim() || undefined, language: f.lang || undefined, status: f.status || undefined, since, limit: 50, cursor, ...jobSourceQuery(f) });
       if (id !== jobReq.current) return;
       setRows((x) => [...x, ...(r.items ?? []).filter((j) => !x.some((y) => y.id === j.id))]);
       setCursor(r.next_cursor ?? null);

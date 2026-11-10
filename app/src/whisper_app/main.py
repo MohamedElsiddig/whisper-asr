@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import (__version__, api, api_keys_api, cleanup, dictate_api, edits, gpu_share_api, host_api, imports, lm_proxy_api,
+from . import (__version__, api, api_keys_api, cleanup, dictate_api, dictations_api, edits, gpu_share_api, host_api, imports, lm_proxy_api,
                openai_api, search_api, textmodel_api, tts_api, vocabulary_api, worker_dashboard, worker_setup,
                workers_api, wyoming_api)
 from .auth import AccessAuthMiddleware, is_loopback
@@ -88,6 +88,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.include_router(worker_dashboard.build_router())   # app-issued dashboard session (2026-10-27)
     app.include_router(host_api.build_router())
     app.include_router(dictate_api.build_router())     # change 42i: /api/dictate (dictation setup card)
+    app.include_router(dictations_api.build_router())  # P8.1: /api/dictations (dictation history)
     app.include_router(vocabulary_api.build_router())
     app.include_router(search_api.build_router())
     app.include_router(search_api.build_console_router())   # P3.8 S7: /api/index/* (the Search page's strip)

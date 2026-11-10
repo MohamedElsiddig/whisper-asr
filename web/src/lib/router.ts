@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { dictationHref, parseDictationFilters, type DictationFilters } from "./dictations";
 import { historyHref, parseHistoryFilters, type HistoryFilters } from "./history";
 import { parseSystemQuery, systemUrl, tabOfSection, type SystemSectionId, type SystemTabAlias } from "./systemSections";
 
@@ -7,7 +8,7 @@ import { parseSystemQuery, systemUrl, tabOfSection, type SystemSectionId, type S
  * History — it lights **History** in the nav. Compare and Clean up are tabs of it, not pages; the Search page
  * folded into History. The old hashes keep working through `legacyRedirect`.
  */
-export type Page = "transcribe" | "history" | "job" | "system" | "api";
+export type Page = "transcribe" | "history" | "dictation" | "job" | "system" | "api";
 
 /**
  * Design change 32a: the System page's sections (`#/system?tab=<id>`); #33 appended `text`.
@@ -58,6 +59,8 @@ export interface Route {
   filtered?: boolean;
   /** Change 41: `&by=meaning` — the meaning mode is on for this link. */
   by?: boolean;
+  /** #72: the Dictation page's filters (`#/dictation?q=…&client=…&status=…&mode=…&range=…`). */
+  dictation?: Partial<DictationFilters>;
 }
 
 const parseAt = (raw: string | null): number | null => {
@@ -91,6 +94,10 @@ export function parseHash(hash: string): Route {
   if (path.startsWith("/history") || path.startsWith("/search")) {
     return { page: "history", jobId: null, t: null, ...parseHistoryFilters(rawQuery) };
   }
+  // #72 (option B): every dictation take, on its own page.
+  if (path === "/dictation" || path.startsWith("/dictation/")) {
+    return { page: "dictation", jobId: null, t: null, dictation: parseDictationFilters(rawQuery) };
+  }
   if (path.startsWith("/system")) {
     const q = parseSystemQuery(rawQuery);
     return { page: "system", jobId: null, t: null, ...(q.tab ? { tab: q.tab } : {}), ...(q.sec ? { sec: q.sec } : {}) };
@@ -105,6 +112,9 @@ const atQuery = (t: number) => `?t=${Number(t.toFixed(1))}`;
 export const hrefFor = {
   transcribe: "#/",
   history: "#/history",
+  /** #72: the Dictation page; `filteredDictation` keeps its filters. */
+  dictation: "#/dictation",
+  filteredDictation: (f: Partial<DictationFilters>) => dictationHref(f),
   system: "#/system",
   api: "#/api-docs",
   /** Change 35d: `at` opens the job at that second (search jump). */

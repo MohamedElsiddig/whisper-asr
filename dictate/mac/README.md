@@ -124,8 +124,8 @@ the settings already loaded.
 
 - **Menu-bar extra (#55a):** seven template icons (idle, recording, transcribing, translating, cleaning — used from
   GS-5 —, error until the next press, ⊘ while the app does not answer). Menu: `Whisper Dictate · <state>`,
-  Start Dictation / Stop and Transcribe + Cancel (esc), Translate into <target>, Last transcript + Copy Last
-  Transcript (memory only), Shortcut Mode › Press to Start and Stop / Hold to Talk, Restart Whisper Dictate to
+  Start Dictation / Stop and Transcribe + Cancel (esc), Translate into <target>, Copy Last Transcript (memory only)
+  + Recent Dictations › (P8.1, below; it replaced the "Last transcript" quote), Shortcut Mode › Press to Start and Stop / Hold to Talk, Restart Whisper Dictate to
   finish (only when macOS needs it, enabled when idle), Open Whisper ASR, Settings… ⌘,, Quit ⌘Q; offline:
   `Can't reach the app` + `127.0.0.1:9000 — is Whisper ASR running?` + Try Again. The connection is
   `GET /api/health` at launch, every 30 s while it answers, every 10 s while it does not, and after a take.
@@ -197,6 +197,35 @@ the settings already loaded.
   recording, no prompt); `design/whisper-ui/review-out/p55-built/compare.html` pairs them with the mockups.
   `--render-p59 <dir>` draws the #59 single-key states (840 × 620 and 840 × 480, light + dark) into
   `design/whisper-ui/review-out/p59-built/`.
+
+## Dictation history (P8.1 item 1, S5; contract = docs/API-CONTRACT.md "P8.1 — Dictation history", menu = #72-4)
+
+- **Take id + headers:** each take gets a UUID v4 at `listening`. The audio upload (`/v1/audio/transcriptions` or
+  `/translations`) sends `X-Dictation-Id`, `X-Dictation-Client: mac/<CFBundleShortVersionString>`,
+  `X-Dictation-Mode`, `X-Dictation-Target` (translate only) and the frontmost app at take start as
+  `X-Dictation-App-Id` / `-App-Name` (percent-encoded UTF-8; `NSWorkspace.frontmostApplication`, no new permission;
+  our own Settings window is never named). `/v1/text/translate` and `/v1/text/cleanup` send `X-Dictation-Id` only.
+  When the app answers with `X-Dictation-Id` (also on an error), that id is used for every later call of the take.
+- **Report:** after each terminal phase, `POST /v1/dictations/{id}/report` (fire and forget, 2 s, never changes the
+  pill or holds the paste up), only when the upload's answer carried `X-Dictation-Id` (history off or an older app:
+  nothing is sent). Pasted → `cmd-v`, copied → `clipboard`, `delivered` cleaned / translated / spoken,
+  `cleanup: client-timeout` when the client gave up with no answer, `as-spoken` when chosen, a failed paste with its
+  reason, `total_sec`. A failure before a transcript exists sends nothing (the app already knows).
+- **Failed take on disk (owner answer 6):** `~/Library/Application Support/Whisper ASR/dictate/failed.wav` +
+  `failed.json` `{id, mode, target}` (0600, folder 0700): one take, replaced by the next failure that keeps audio,
+  cleared on any successful upload (the json is removed first and written last, so new audio is never paired with an
+  old id). A later take that fails without keeping audio (nothing heard, too large) leaves it in place. At launch it becomes **Retry Last Take** in the menu
+  (the icon stays idle) and Retry re-sends it with the **same** id.
+- **Recent Dictations › (#72-4):** `GET /v1/dictations?limit=5` when the menu opens (kept until the next take ends or
+  a minute passes; the old rows stay while it refreshes). `Click to copy` · 5 rows `13:21  <one line, 48 chars>  Mail`
+  (app name, `Linux`, or nothing; Arabic lines read right to left in a bidi isolate) · a failed take is a disabled row
+  `No text — worker offline` with a red `Failed` · `Open Dictation History…` (`<APP_URL>/#/dictation`). A click copies
+  `text.copy` (cleaned ?? translated ?? spoken), never pastes, and the pill says `Copied · Mail 13:21` for 2 s. States:
+  `Loading…` (first opening) · `No dictations yet` · `Dictation history is off` + `Turn On in Whisper ASR…`
+  (`<APP_URL>/#/system?tab=dictation`) · `● Can't reach Whisper ASR` / `● Couldn't load dictations` + Try Again.
+- **Tests:** `Tests/DictateCoreTests/DictationHistoryTests.swift`, `Tests/DictateUITests/RecentDictationsTests.swift`,
+  the self-test's menu checks; shared vectors (ids, client header, app labels, report bodies, the list → rows) in
+  `dictate/testdata/dictation.json` for the Linux client.
 
 ## Build and install (G1-S4)
 

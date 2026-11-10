@@ -438,6 +438,14 @@ final class PillPanel: NSPanel {
         startDwell()
     }
 
+    /// #72-4: a short message that is not a take state (`Copied · Mail 13:21`, 2 s). Never over a live take.
+    func notice(_ c: PillContent) {
+        guard !take.phase.isLive else { return }
+        stopDwell()
+        apply(model.offer(c))
+        startDwell()
+    }
+
     /// SHOW_MIC_BUBBLE changed: show or hide the bubble at rest (a running take or dwell is left alone).
     func configChanged() {
         model.bubbleEnabled = app.config.showMicBubble

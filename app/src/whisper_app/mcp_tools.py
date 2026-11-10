@@ -140,7 +140,7 @@ class LocalBackend(Backend):
         return with_mic_note(out, format, r)
 
     async def _list_jobs(self, *, limit: int, query: str, ctx) -> dict:
-        items, _ = self.svc.store.list(q=query, limit=max(1, min(limit, 100)))
+        items, _ = self.svc.store.list(q=query, limit=max(1, min(limit, 100)), exclude_sources=("dictation",))
         return {"jobs": [{k: j[k] for k in ("id", "filename", "status", "created_at", "audio_sec", "language",
                                             "segment_count", "error", "mic_note")} | {"documents": j["documents"]["status"]}
                          for j in items]}

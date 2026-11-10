@@ -25,12 +25,14 @@ from .gpu_share import GpuShare
 from .health import HealthMonitor
 from .history import CLEARING_MESSAGE, HistoryClear
 from .host import HostHelper
-from .ids import ulid
+from .dictations import Dictations
+from .ids import now_iso, ulid
 from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
 from .jobs import (SOURCE_HOMEASSISTANT, JobStore, MarksInvalid, TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, parse_marks,
                    remove_file)
 from .live import LiveManager
-from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, ENGINE, PARAKEET, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, TURBO_AR,
+from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES, PARAKEET, english_only_message,
+                     english_only_unknown_message, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, TURBO_AR,
                      ModelInvalid, arabic_only_message, check_fallback, check_model, for_task, models_capable, supports,
                      translate_missing, turbo_ar_translate_message, worker_id_for)
 from .variants import VariantService
@@ -229,6 +231,7 @@ class Services:
                                     embeddings=self.embeddings, broker=self.broker, docs=self.docs,
                                     cleanup=self.cleanup, runner=self.runner, fetch=self.fetch,
                                     health=self.health)
+        self.dictations = Dictations(self)      # P8.1 item 1: the dictation history (a side table of the jobs)
         # P10 MW2: Wyoming listeners for Home Assistant (one table for speech-to-text and text-to-speech).
         # Stage MT: Paradee (English, the tts-paradee companion) , Supertonic 3 (Arabic, the same companion).
         self.whisper_engine = WhisperEngine(self.pool, self.runtime_settings, self.vocabulary, self.tmp,
@@ -309,6 +312,8 @@ class Services:
             log.info("restart recovery: %d running job(s) re-queued", n)
         if audio_translate.recover(self):     # before the queue starts: an orphan backup must never run
             log.info("restart recovery: interrupted dictation translation(s) cleared")
+        if self.dictations.recover():         # P8.1: a console re-transcribe died with the app
+            log.info("restart recovery: interrupted dictation re-transcribe(s) marked failed")
         # P3.8 S5: a clean-up's task died with the app; its state becomes "failed" (the original is untouched).
         if self.cleanup.recover():
             log.info("restart recovery: interrupted clean-up(s) marked failed")
@@ -369,6 +374,7 @@ class Services:
         # change 43: a clear runs in a thread that cannot be interrupted, so it is cancelled and waited for
         # first — before the meaning index stops and before the DB closes underneath it.
         await self.history.close()
+        await self.dictations.close()                       # P8.1: console re-transcribe runs stop before the DB closes
         # A completion index write runs in a thread: let it finish (and swallow its error) before the DB closes.
         pending = [t for t in self._index_tasks if not t.done()]
         if pending:
@@ -506,7 +512,9 @@ class Services:
                      # does not start a 4-minute build — the Search page's `Build index` does (design #41d).
                      search_semantic=False, search_embed_model=EMBED_MODEL,
                      # P6: the worker for new uploads / recordings / links when none is picked (None = local default)
-                     job_default_worker=None)
+                     job_default_worker=None,
+                     # P8.1: keep every dictation take (owner 9 Nov: on by default, with a switch)
+                     dictation_history=True)
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -574,6 +582,7 @@ class Services:
                    search_semantic=bool(self.db.get_setting("search_semantic", False)),
                    search_embed_model=self.db.get_setting("search_embed_model", EMBED_MODEL),
                    job_default_worker=self.db.get_setting("job_default_worker"),
+                   dictation_history=bool(self.db.get_setting("dictation_history", True)),
                    access_password_set=self.auth.password_set)
         return out
 
@@ -827,7 +836,10 @@ class Services:
     async def _register(self, *, job_id: str, dest: str, ext: str, filename: str, source: str, size: int,
                         language: str, prompt: str, recorded_at: str | None, worker_id: str | None = None,
                         channels: int = 1, marks: list[dict] | None = None, model: str | None = None,
-                        vocabulary: bool = True, task: str = TASK_TRANSCRIBE, language_source: str | None = None) -> dict:
+                        vocabulary: bool = True, task: str = TASK_TRANSCRIBE, language_source: str | None = None,
+                        failed: tuple[str, str] | None = None) -> dict:
+        """`failed=(error, code)` (P8.1): the take is kept as a failed job with its audio (a dictation while the
+        worker is offline) and never queued."""
         try:
             duration = await probe_duration(dest)
         except DecodeError as e:
@@ -842,7 +854,10 @@ class Services:
                           audio_path=dest, audio_mime=EXT_MIME.get(ext, "application/octet-stream"),
                           recorded_at=recorded_at, worker_req=worker_id, marks=marks,
                           model_req=model or self.runtime_settings()["final_model"], vocabulary=vocabulary,
-                          task=task, language_source=language_source)
+                          task=task, language_source=language_source, status="failed" if failed else "queued")
+        if failed:
+            self.store.update(job_id, error=failed[0], error_code=failed[1], finished_at=now_iso())
+            return self.runner.publish(job_id)
         self.runner.notify()
         return self.runner.publish(job_id)
 
@@ -855,9 +870,12 @@ class Services:
 
     async def ingest_upload(self, up: ParsedUpload, *, language: str | None, prompt: str | None,
                             source: str, worker_id: str | None = None, channels=1, marks=None,
-                            model=None, vocabulary: bool = True, task: str = TASK_TRANSCRIBE) -> dict:
+                            model=None, vocabulary: bool = True, task: str = TASK_TRANSCRIBE,
+                            display_name: str | None = None, failed: tuple[str, str] | None = None) -> dict:
         """`vocabulary=False` for /v1 and /openai/v1: an API client keeps its own prompt (P3.8 D5).
-        `task='translate'` for /v1/audio/translations: Whisper translates the speech to English (P8)."""
+        `task='translate'` for /v1/audio/translations: Whisper translates the speech to English (P8).
+        P8.1: `display_name` is the job's file name when it is not the upload's (a dictation take); `failed=(error,
+        code)` stores the audio as a failed job without choosing a worker (the worker is offline)."""
         try:
             self._assert_can_ingest()          # change 43: 503 while the history is being cleared
             language, prompt = self._validate(language, prompt)
@@ -872,9 +890,10 @@ class Services:
             if str(channels) not in ("1", "2"):
                 raise IngestError(422, "channels must be 1 or 2")
             channels = int(channels)
-            worker_id = self.check_worker(worker_id, source=source, model=model, task=task, model_explicit=asked)
-            model = self._cloud_model(worker_id, asked) or model
-            await self.check_installed(model, worker_id, task, language)
+            if failed is None:
+                worker_id = self.check_worker(worker_id, source=source, model=model, task=task, model_explicit=asked)
+                model = self._cloud_model(worker_id, asked) or model
+                await self.check_installed(model, worker_id, task, language)
             filename = up.filename or "recording"
             ext = pick_extension(filename, up.content_type)
             if ext is None:
@@ -885,10 +904,10 @@ class Services:
         job_id = ulid()
         dest = os.path.join(self.uploads, f"{job_id}.{ext}")
         os.replace(up.path, dest)
-        return await self._register(job_id=job_id, dest=dest, ext=ext, filename=filename, source=source,
-                                    size=up.size, language=language, prompt=prompt, recorded_at=None,
+        return await self._register(job_id=job_id, dest=dest, ext=ext, filename=display_name or filename,
+                                    source=source, size=up.size, language=language, prompt=prompt, recorded_at=None,
                                     worker_id=worker_id, channels=channels, marks=marks, model=model,
-                                    vocabulary=vocabulary, task=task, language_source=lang_source)
+                                    vocabulary=vocabulary, task=task, language_source=lang_source, failed=failed)
 
     async def ingest_path(self, real_path: str, *, language: str | None, prompt: str | None,
                           source: str = "mcp", worker_id: str | None = None, model: str | None = None,
@@ -987,10 +1006,32 @@ class Services:
         self._check_cloud(row, r["source"], model, task)
         return row["id"]
 
-    async def retry(self, job_id: str, language: str | None = None, worker_id: str | None = None) -> dict:
+    async def check_rerun(self, r, model: str, worker_id: str | None, language: str | None, task: str) -> str:
+        """P8.1: the Compare checks for a re-run of a job's audio on `model` (the key it returns): 422 `bad_model`,
+        409 `task_unsupported` / `language_unsupported` / `english_only` (the language is the request's, else what
+        the recording was detected as) and 409 `model_not_installed` on the target worker."""
+        try:
+            model = check_model(model, self.runtime_settings()["final_model"], allow_ar=True)
+        except ModelInvalid as e:
+            raise IngestError(422, str(e), "bad_model") from e
+        if model == TURBO_AR and task == TASK_TRANSLATE:
+            raise IngestError(409, turbo_ar_translate_message(), "task_unsupported")
+        langs = LANGUAGES.get(model)
+        known = language if language in ("ar", "en") else r["language_detected"]
+        if langs and known not in langs:
+            if model == TURBO_AR:
+                raise IngestError(409, arabic_only_message(), "language_unsupported")
+            raise IngestError(409, english_only_message() if known else english_only_unknown_message(), "english_only")
+        await self.check_installed(model, worker_id, task, language)
+        return model
+
+    async def retry(self, job_id: str, language: str | None = None, worker_id: str | None = None,
+                    model: str | None = None, task: str | None = None) -> dict:
         """A new job from the same audio. `language` ("ar" | "en" | "auto", BUG-10) overrides the original's
         language request — "Re-run as Arabic" after a wrong Auto detection; omitted = the original's.
-        `worker_id` (P6) runs it on another worker: "Run on This Mac" after a cloud job failed."""
+        `worker_id` (P6) runs it on another worker: "Run on This Mac" after a cloud job failed.
+        P8.1: `model` re-runs it on another model (checked like Compare); `task` ("transcribe") forces the task
+        (a dictation translate entry is re-transcribed first, then translated)."""
         self._assert_can_ingest()              # change 43: a retry creates a new job, so it waits for the clear
         if language is not None and language not in LANGS:
             raise IngestError(422, "language must be one of ar, en, auto")
@@ -1009,11 +1050,15 @@ class Services:
                                   "cloud_not_allowed")
             replaces = True
         target = self._retry_worker(r, worker_id)
+        task = self._task(task) if task else (r["task"] or TASK_TRANSCRIBE)
+        if model:
+            model = await self.check_rerun(r, model, target, language or r["language_req"], task)
+        asked_model = model or self._retry_model(r)
         if not r["audio_available"] or not r["audio_path"] or not os.path.exists(r["audio_path"]):
             # P3.8 S4: a link job that never got its audio is fetched again from its URL.
             if r["source"] == "link" and r["source_url"]:
                 made = await self.create_link_job(url=r["source_url"], language=language or r["language_req"],
-                                                  prompt=r["prompt"], model=self._retry_model(r),
+                                                  prompt=r["prompt"], model=asked_model,
                                                   worker_id=target, apply_default=False)    # the original's choice
                 if replaces:                                # the waiting cloud job stops here too
                     self.runner.cancel(job_id)
@@ -1028,8 +1073,8 @@ class Services:
         except OSError:
             shutil.copyfile(r["audio_path"], dest)
         new_lang, lang_source = language or r["language_req"], None
-        if self._retry_model(r) == TURBO_AR:             # #68: still Arabic only; Auto means Arabic by the model
-            new_lang, lang_source = self.check_arabic_model(TURBO_AR, new_lang, r["task"] or TASK_TRANSCRIBE)
+        if asked_model == TURBO_AR:                      # #68: still Arabic only; Auto means Arabic by the model
+            new_lang, lang_source = self.check_arabic_model(TURBO_AR, new_lang, task)
             if not language and r["language_source"] == "model":
                 lang_source = "model"
         self.store.create(job_id=new_id, filename=r["filename"], source=r["source"], size_bytes=r["size_bytes"],
@@ -1037,8 +1082,8 @@ class Services:
                           audio_path=dest, audio_mime=r["audio_mime"], recorded_at=r["recorded_at"],
                           worker_req=target,
                           channels=r["channels"] or 1, marks=self.store.marks(job_id),
-                          model_req=self._retry_model(r), vocabulary=bool(r["vocabulary"]),
-                          task=r["task"] or TASK_TRANSCRIBE, language_source=lang_source)
+                          model_req=asked_model, vocabulary=bool(r["vocabulary"]),
+                          task=task, language_source=lang_source)
         if replaces:
             self.runner.cancel(job_id)                  # the cloud job stops waiting (its kept answers are dropped)
             self.runner.drop_pcm(job_id, r["channels"] or 1)
@@ -1097,6 +1142,7 @@ class Services:
         self.docs.remove(job_id)
         self.search.delete_job(job_id)                                   # also the retention funnel
         retention.safe_remove(r["audio_path"], self.settings.data_dir)   # never MCP source paths
+        self.dictations.delete_for_job(job_id)     # P8.1: the entry first, so the `dictations` topic hears of it
         self.store.delete(job_id)
         self.broker.publish("job_deleted", {"id": job_id})
         return True

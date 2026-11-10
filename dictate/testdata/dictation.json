@@ -1,0 +1,441 @@
+{
+ "_about": "P8.1 item 1 (dictation history), shared by the Mac (Tests/DictateCoreTests/DictationHistoryTests.swift, Tests/DictateUITests/RecentDictationsTests.swift) and, later, the Linux client. See docs/API-CONTRACT.md 'P8.1 — Dictation history'. Texts are [sample]; ids are made up. 'reports' phases are the Mac state names: the Linux client maps its own outcomes onto the same bodies (via typed/ctrl-v/portal instead of cmd-v).",
+ "ids": {
+  "valid": [
+   "3f2b8c1e-9d4a-4b7e-8c21-5a6f0e9d1b23",
+   "01JC0000000000000000000000",
+   "abc_DEF-12",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "invalid": [
+   "",
+   "short",
+   "has space here",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "المعرف-12345",
+   "id/with/slash"
+  ]
+ },
+ "client_versions": [
+  {
+   "in": "0.1.0",
+   "out": "mac/0.1.0"
+  },
+  {
+   "in": "1.2.3+build.4",
+   "out": "mac/1.2.3+build.4"
+  },
+  {
+   "in": "dev",
+   "out": "mac/dev"
+  },
+  {
+   "in": "",
+   "out": "mac/dev"
+  },
+  {
+   "in": "1 2",
+   "out": "mac/dev"
+  },
+  {
+   "in": "111111111111111111111111111111111",
+   "out": "mac/dev"
+  }
+ ],
+ "app_labels": [
+  {
+   "in": "com.apple.mail",
+   "limit": 200,
+   "out": "com.apple.mail"
+  },
+  {
+   "in": "Café Notes",
+   "limit": 120,
+   "out": "Caf%C3%A9%20Notes"
+  },
+  {
+   "in": "رسائل",
+   "limit": 120,
+   "out": "%D8%B1%D8%B3%D8%A7%D8%A6%D9%84"
+  },
+  {
+   "in": "Mail\u0007\nApp",
+   "limit": 120,
+   "out": "MailApp"
+  },
+  {
+   "in": "\u0001\u0002",
+   "limit": 120,
+   "out": null
+  },
+  {
+   "in": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "limit": 120,
+   "out": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "in": "Slack — #team",
+   "limit": 120,
+   "out": "Slack%20%E2%80%94%20%23team"
+  },
+  {
+   "in": "  Notes  ",
+   "limit": 120,
+   "out": "Notes"
+  },
+  {
+   "in": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "limit": 120,
+   "out": "e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81e%CC%81"
+  }
+ ],
+ "reports": [
+  {
+   "name": "pasted, spoken",
+   "phase": "done-pasted",
+   "delivered": "spoken",
+   "total_sec": 3.42,
+   "body": {
+    "paste": {
+     "status": "pasted",
+     "via": "cmd-v"
+    },
+    "delivered": "spoken",
+    "total_sec": 3.4
+   }
+  },
+  {
+   "name": "copied (no Accessibility), translated",
+   "phase": "done-copied",
+   "delivered": "translated",
+   "total_sec": 5,
+   "body": {
+    "paste": {
+     "status": "copied",
+     "via": "clipboard"
+    },
+    "delivered": "translated",
+    "total_sec": 5.0
+   }
+  },
+  {
+   "name": "pasted, cleaned",
+   "phase": "done-pasted",
+   "delivered": "cleaned",
+   "total_sec": 7.06,
+   "body": {
+    "paste": {
+     "status": "pasted",
+     "via": "cmd-v"
+    },
+    "delivered": "cleaned",
+    "total_sec": 7.1
+   }
+  },
+  {
+   "name": "pasted as spoken, the client gave up on the clean-up",
+   "phase": "done-pasted-raw",
+   "delivered": "spoken",
+   "client_timeout": true,
+   "cleanup_sec": 17.04,
+   "total_sec": 19.2,
+   "body": {
+    "paste": {
+     "status": "pasted",
+     "via": "cmd-v"
+    },
+    "delivered": "spoken",
+    "cleanup": {
+     "status": "client-timeout",
+     "sec": 17.0
+    },
+    "total_sec": 19.2
+   }
+  },
+  {
+   "name": "pasted as spoken, the app answered 504 (the server already knows)",
+   "phase": "done-pasted-raw",
+   "delivered": "spoken",
+   "total_sec": 16.0,
+   "body": {
+    "paste": {
+     "status": "pasted",
+     "via": "cmd-v"
+    },
+    "delivered": "spoken",
+    "total_sec": 16.0
+   }
+  },
+  {
+   "name": "copied as spoken, English translation",
+   "phase": "done-copied-raw",
+   "delivered": "translated",
+   "total_sec": 4.0,
+   "body": {
+    "paste": {
+     "status": "copied",
+     "via": "clipboard"
+    },
+    "delivered": "translated",
+    "total_sec": 4.0
+   }
+  },
+  {
+   "name": "Retry clean-up copied the cleaned text",
+   "phase": "done-cleaned-copied",
+   "delivered": "spoken",
+   "total_sec": 2.5,
+   "body": {
+    "paste": {
+     "status": "copied",
+     "via": "clipboard"
+    },
+    "delivered": "cleaned",
+    "total_sec": 2.5
+   }
+  },
+  {
+   "name": "As spoken chosen during the clean-up",
+   "phase": "done-pasted",
+   "delivered": "spoken",
+   "as_spoken": true,
+   "total_sec": 2.0,
+   "body": {
+    "paste": {
+     "status": "pasted",
+     "via": "cmd-v"
+    },
+    "delivered": "spoken",
+    "cleanup": {
+     "status": "as-spoken"
+    },
+    "total_sec": 2.0
+   }
+  },
+  {
+   "name": "the paste failed",
+   "phase": "typing-failed",
+   "error": "the clipboard refused the text",
+   "total_sec": 1.2,
+   "body": {
+    "paste": {
+     "status": "failed",
+     "error": "the clipboard refused the text"
+    },
+    "total_sec": 1.2
+   }
+  },
+  {
+   "name": "worker offline: no transcript, the server already knows",
+   "phase": "worker-offline",
+   "total_sec": 1.0,
+   "body": null
+  },
+  {
+   "name": "translation failed: nothing delivered, the server recorded it",
+   "phase": "translate-failed",
+   "total_sec": 1.0,
+   "body": null
+  }
+ ],
+ "list": {
+  "timezone": "UTC",
+  "answer": {
+   "keep_history": true,
+   "items": [
+    {
+     "id": "d-0001-aaaa",
+     "created_at": "2026-11-09T13:21:04.120Z",
+     "status": "ok",
+     "client": "mac",
+     "app": {
+      "id": "com.apple.mail",
+      "name": "Mail"
+     },
+     "text": {
+      "copy": "[sample] Hi Sara, thanks for the notes. I'll send the revised plan by Friday.",
+      "delivered": "cleaned"
+     },
+     "steps": {
+      "transcribe": {
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "id": "d-0002-bbbb",
+     "created_at": "2026-11-09T13:14:00Z",
+     "status": "partial",
+     "client": "mac",
+     "app": {
+      "id": "com.tinyspeck.slackmacgap",
+      "name": "Slack"
+     },
+     "text": {
+      "copy": "[sample] can we move the\nstand-up to ten thirty"
+     },
+     "steps": {
+      "transcribe": {
+       "status": "ok"
+      },
+      "cleanup": {
+       "status": "client-timeout"
+      }
+     }
+    },
+    {
+     "id": "d-0003-cccc",
+     "created_at": "2026-11-09T12:37:30.000Z",
+     "status": "failed",
+     "client": "mac",
+     "app": {
+      "id": "com.apple.Notes",
+      "name": "Notes"
+     },
+     "text": {
+      "copy": null
+     },
+     "steps": {
+      "transcribe": {
+       "status": "failed",
+       "code": "worker_offline"
+      }
+     }
+    },
+    {
+     "id": "d-0004-dddd",
+     "created_at": "2026-11-09T11:50:00Z",
+     "status": "ok",
+     "client": "linux",
+     "app": null,
+     "text": {
+      "copy": "[sample] docker compose logs app follow and then restart the worker when it hangs again"
+     },
+     "steps": {
+      "transcribe": {
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "id": "d-0005-eeee",
+     "created_at": "2026-11-09T18:13:00Z",
+     "status": "ok",
+     "client": "mac",
+     "app": {
+      "id": "com.apple.MobileSMS",
+      "name": "Messages"
+     },
+     "text": {
+      "copy": "سأتأخر عشر دقائق، ابدؤوا بدوني"
+     },
+     "steps": {
+      "transcribe": {
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "id": "d-0006-ffff",
+     "created_at": "2026-11-09T18:14:00Z",
+     "status": "running",
+     "client": "mac",
+     "app": {
+      "id": null,
+      "name": "TextEdit"
+     },
+     "text": {
+      "copy": null
+     },
+     "steps": {
+      "transcribe": {
+       "status": "running"
+      }
+     }
+    }
+   ]
+  },
+  "rows": [
+   {
+    "id": "d-0001-aaaa",
+    "time": "13:21",
+    "line": "[sample] Hi Sara, thanks for the notes. I'll se…",
+    "app": "Mail",
+    "failed": false,
+    "running": false,
+    "rtl": false,
+    "label": "13:21, Mail, [sample] Hi Sara, thanks for the notes. I'll se…, copy"
+   },
+   {
+    "id": "d-0002-bbbb",
+    "time": "13:14",
+    "line": "[sample] can we move the stand-up to ten thirty",
+    "app": "Slack",
+    "failed": false,
+    "running": false,
+    "rtl": false,
+    "label": "13:14, Slack, [sample] can we move the stand-up to ten thirty, copy"
+   },
+   {
+    "id": "d-0003-cccc",
+    "time": "12:37",
+    "line": "No text — worker offline",
+    "app": "Notes",
+    "failed": true,
+    "running": false,
+    "rtl": false,
+    "label": "12:37, failed, worker offline"
+   },
+   {
+    "id": "d-0004-dddd",
+    "time": "11:50",
+    "line": "[sample] docker compose logs app follow and the…",
+    "app": "Linux",
+    "failed": false,
+    "running": false,
+    "rtl": false,
+    "label": "11:50, Linux, [sample] docker compose logs app follow and the…, copy"
+   },
+   {
+    "id": "d-0005-eeee",
+    "time": "18:13",
+    "line": "سأتأخر عشر دقائق، ابدؤوا بدوني",
+    "app": "Messages",
+    "failed": false,
+    "running": false,
+    "rtl": true,
+    "label": "18:13, Messages, سأتأخر عشر دقائق، ابدؤوا بدوني, copy"
+   }
+  ],
+  "running": {
+   "item": {
+    "id": "d-0006-ffff",
+    "created_at": "2026-11-09T18:14:00Z",
+    "status": "running",
+    "client": "mac",
+    "app": {
+     "id": null,
+     "name": "TextEdit"
+    },
+    "text": {
+     "copy": null
+    },
+    "steps": {
+     "transcribe": {
+      "status": "running"
+     }
+    }
+   },
+   "row": {
+    "id": "d-0006-ffff",
+    "time": "18:14",
+    "line": "Transcribing…",
+    "app": "TextEdit",
+    "failed": false,
+    "running": true,
+    "rtl": false,
+    "label": "18:14, TextEdit, transcribing"
+   }
+  }
+ }
+}

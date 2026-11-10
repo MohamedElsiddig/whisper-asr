@@ -179,7 +179,8 @@ export interface JobDocuments {
 export interface Job {
   id: string;
   filename: string;
-  source: "upload" | "record" | "api" | "mcp" | "link";
+  /** P8.1: `dictation` = a /v1 call that carried `X-Dictation-Id` (a dictation take); `homeassistant` = a Wyoming take. */
+  source: "upload" | "record" | "api" | "mcp" | "link" | "homeassistant" | "dictation";
   size_bytes: number;
   audio_sec: number | null;
   language_req: Lang;
@@ -677,6 +678,8 @@ export interface Settings {
   search_embed_model?: string;
   /** P6 (#67b): the worker new uploads, recordings and links use when none is picked (null = the local default). */
   job_default_worker?: string | null;
+  /** P8.1 (#72-2): "Keep dictation history". Default true; off keeps the takes already stored. */
+  dictation_history?: boolean;
 }
 /**
  * The write side of `PUT /api/settings`. The access password is write-only: it lives here, never on
@@ -698,6 +701,9 @@ export interface JobList {
 }
 
 export interface JobQuery {
+  /** P8.1: only this source / hide this source, applied server-side before paging (#72-1: History hides dictation). */
+  source?: Job["source"];
+  exclude_source?: Job["source"];
   q?: string;
   status?: JobStatus | "";
   language?: string;
@@ -1832,4 +1838,87 @@ export interface ApiKeysState {
 export interface ApiKeyNew {
   key: string;
   item: ApiKey;
+}
+
+// ---- P8.1 (#72): dictation history. docs/API-CONTRACT.md "P8.1 — Dictation history".
+export type DictationStatus = "running" | "ok" | "partial" | "failed";
+export type DictationClient = "mac" | "linux" | "other";
+export type DictationMode = "dictate" | "translate";
+export type DictationStyle = "light" | "standard" | "formal";
+export interface DictationSteps {
+  transcribe: {
+    status: "running" | "ok" | "failed"; at: string; sec?: number; model?: string;
+    language?: string; worker?: string; code?: string; error?: string;
+  };
+  translate?: {
+    status: "ok" | "failed" | "skipped"; at: string; sec?: number; model?: string;
+    path?: "already_english" | "text_model" | "whisper_large_v3"; style?: string; code?: string; error?: string;
+  };
+  cleanup?: {
+    status: "ok" | "refused" | "failed" | "client-timeout" | "as-spoken"; at: string;
+    style?: string; model?: string; sec?: number; reason?: string; code?: string; error?: string;
+  };
+  paste?: {
+    status: "pasted" | "copied" | "denied" | "failed"; at: string;
+    via?: "cmd-v" | "typed" | "ctrl-v" | "portal" | "clipboard"; error?: string | null; total_sec?: number;
+  };
+  retranscribe?: { status: "running" | "ok" | "failed"; at: string; model: string; job_id?: string; code?: string; error?: string };
+}
+export interface Dictation {
+  id: string;
+  job_id: string;
+  created_at: string;
+  updated_at: string;
+  client: DictationClient;
+  client_version: string | null;
+  mode: DictationMode;
+  target: string | null;
+  app: { id: string | null; name: string | null } | null;
+  /** Derived on read by the backend, never stored. */
+  status: DictationStatus;
+  language: string | null;
+  audio_sec: number | null;
+  /** false = deleted by audio retention: re-transcribe is impossible (409 audio_gone). */
+  audio_available: boolean;
+  model: string | null;
+  worker_label: string | null;
+  text: {
+    spoken: string | null;
+    translated: string | null;
+    cleaned: string | null;
+    /** cleaned ?? translated ?? spoken: what a Copy button copies. */
+    copy: string | null;
+    delivered: "cleaned" | "translated" | "spoken" | "none";
+    truncated: boolean;
+  };
+  steps: DictationSteps;
+  attempts: number;
+}
+export interface DictationList {
+  items: Dictation[];
+  next_cursor: string | null;
+  /** The "Keep dictation history" setting, so the page can say "Dictation history is off". */
+  keep_history: boolean;
+  /** Every entry, ignoring the filters (the Clear confirm's count). Absent on an older backend. */
+  total?: number;
+}
+export interface DictationQuery {
+  q?: string;
+  status?: DictationStatus | "";
+  client?: DictationClient | "";
+  mode?: DictationMode | "";
+  since?: string;
+  limit?: number;
+  cursor?: string;
+}
+export interface DictationRetranscribeBody {
+  model?: string;
+  language?: "ar" | "en" | "auto";
+  worker_id?: string;
+  cleanup?: boolean;
+  style?: DictationStyle;
+}
+export interface DictationCleanupBody {
+  style?: DictationStyle;
+  timeout_sec?: number;
 }

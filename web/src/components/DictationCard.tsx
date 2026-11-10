@@ -18,6 +18,7 @@ import { api, ApiError } from "../api/client";
 import { useStore } from "../api/store";
 import { normaliseState } from "../lib/textmodel";
 import { StatusChip } from "./StatusChip";
+import { DictationHistoryRow } from "./DictationHistoryRow";
 import { Switch } from "./Switch";
 import { useTileReport, type TileReport } from "./SystemLayout";
 import { SkeletonRows, SysError } from "./SysStates";
@@ -1388,6 +1389,8 @@ export function DictationCard() {
               <Switch id="dict-auto" checked={autostart} disabled={locked} labelledBy="dict-auto-l" onChange={(next) => void toggleAuto(next)} />
               <span className="sub">{mac ? "starts with your Mac" : "starts with the session"}</span>
             </dd>
+            {/* #72-2: keep every take (the server setting; Mac and Linux need no change). */}
+            <DictationHistoryRow />
           </dl>
 
           <dl className="kv dict-rm">

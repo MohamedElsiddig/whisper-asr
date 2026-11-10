@@ -121,6 +121,43 @@ final class LineBox: @unchecked Sendable {
         s.take.pressed(.menu(.dictate))
         check("hover cancel: cancel() discards the take", s.take.cancel() && s.take.phase == .idle)
         s.stop()
+        await recentMenu(app, url)
+    }
+
+    /// #72-4: the status menu's Recent Dictations › (the NSMenu itself), against the fake app's sample list.
+    func recentMenu(_ app: FakeApp, _ url: String) async {
+        let menu = StatusMenu()
+        let titles = menu.menu.items.map(\.title)
+        check("the menu has Recent Dictations › after Copy Last Transcript, no Last transcript quote",
+              menu.recent.submenu === menu.recentMenu && !titles.contains("Last transcript")
+                && (titles.firstIndex(of: "Recent Dictations") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 1, "\(titles)")
+        check("before the first read it says Loading…", menu.recentMenu.items.first?.title == "Loading…" && menu.recentMenu.items.first?.isEnabled == false)
+        let ok = #"{"id": "self-test-0001", "created_at": "2026-11-09T13:21:00Z", "status": "ok", "client": "mac", "app": {"id": "com.apple.mail", "name": "Mail"}, "text": {"copy": "[sample] Hi Sara"}, "steps": {}}"#
+        let bad = #"{"id": "self-test-0002", "created_at": "2026-11-09T12:37:00Z", "status": "failed", "client": "mac", "app": null, "text": {"copy": null}, "steps": {"transcribe": {"status": "failed", "code": "worker_offline"}}}"#
+        app.update { $0.dictationsBody = #"{"items": [\#(ok), \#(bad)], "keep_history": true}"#; $0.password = "" }
+        var cfg = DictateConfig()
+        cfg.appURL = url
+        let loader = RecentDictationsLoader(client: { AppClient(config: cfg, transport: URLSessionTransport()) })
+        loader.onChange = { [weak menu] m in menu?.updateRecent(m) }
+        var clicked: [RecentDictationsAction] = []
+        menu.handlers.recent = { clicked.append($0) }
+        await loader.menuWillOpen()?.value
+        let items = menu.recentMenu.items
+        check("the list replaces Loading…: header, 2 rows, separator, Open Dictation History…",
+              items.count == 5 && items[0].title == "Click to copy" && items[4].title == "Open Dictation History…", "\(items.map(\.title))")
+        check("a failed take is a disabled row with a red Failed",
+              items.count == 5 && !items[2].isEnabled && (items[2].attributedTitle?.string.hasSuffix("Failed") ?? false))
+        check("a row reads time · line · app and has its VoiceOver label",
+              items.count == 5 && items[1].isEnabled && (items[1].attributedTitle?.string.contains("[sample] Hi Sara") ?? false)
+                && items[1].accessibilityLabel()?.hasSuffix("Mail, [sample] Hi Sara, copy") == true)
+        if items.count == 5, let a = items[1].action { _ = (items[1].target as? NSObject)?.perform(a, with: items[1]) }
+        check("a click hands the row's copy action to the app (never a paste)", clicked == [.copy(id: "self-test-0001")], "\(clicked)")
+        check("…and the copied text is the whole text.copy", loader.item("self-test-0001")?.text == "[sample] Hi Sara")
+        app.update { $0.dictationHistory = false; $0.dictationsBody = nil }
+        loader.invalidate()
+        await loader.menuWillOpen()?.value
+        check("history off: Dictation history is off + Turn On in Whisper ASR…",
+              menu.recentMenu.items.map(\.title) == ["Dictation history is off", "Turn On in Whisper ASR…"], "\(menu.recentMenu.items.map(\.title))")
     }
 
     /// Wait (yielding the main actor, so main-queue timers and level hops run) until `cond` or `timeout`.

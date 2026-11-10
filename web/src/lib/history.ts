@@ -10,7 +10,7 @@ import { parseSearchFilters, type SearchLang, type SearchRange } from "./search"
  * The URL is the state (`#/history?q=…&lang=…&range=…&model=…&source=…&status=…&by=meaning`), so a query, a
  * filter set or a meaning search is bookmarkable and `#/search?q=…` (change 35a, retired) redirects here.
  */
-export type SourceFilter = "" | "upload" | "record" | "call" | "link" | "api";
+export type SourceFilter = "" | "upload" | "record" | "call" | "link" | "api" | "dictation";
 /** P11 (#57i): `parakeet-v2` = some audio ran on Parakeet; `fallback` = asked for Parakeet, Whisper ran (some of) it. */
 export type ModelFilter = "" | "turbo" | "large-v3" | "parakeet-v2" | "turbo-ar" | "fallback" | "other";
 
@@ -21,6 +21,8 @@ export const SOURCE_OPTIONS: readonly { value: SourceFilter; label: string }[] =
   { value: "call", label: "Call" },
   { value: "link", label: "Link" },
   { value: "api", label: "API" },
+  // #72-1 (option B): dictation takes live on their own page; History hides them unless this is picked.
+  { value: "dictation", label: "Dictation" },
 ];
 
 export const MODEL_OPTIONS: readonly { value: ModelFilter; label: string }[] = [
@@ -34,7 +36,7 @@ export const MODEL_OPTIONS: readonly { value: ModelFilter; label: string }[] = [
 ];
 
 export const isSourceFilter = (v: string | null | undefined): v is Exclude<SourceFilter, ""> =>
-  v === "upload" || v === "record" || v === "call" || v === "link" || v === "api";
+  v === "upload" || v === "record" || v === "call" || v === "link" || v === "api" || v === "dictation";
 
 export const isModelFilter = (v: string | null | undefined): v is Exclude<ModelFilter, ""> =>
   v === "turbo" || v === "large-v3" || v === "parakeet-v2" || v === "turbo-ar" || v === "fallback" || v === "other";
@@ -77,6 +79,7 @@ export function sourceOf(j: Pick<Job, "source" | "channels">): Exclude<SourceFil
   if (j.source === "record") return j.channels === 2 ? "call" : "record";
   if (j.source === "link") return "link";
   if (j.source === "upload") return "upload";
+  if (j.source === "dictation") return "dictation";
   return "api";
 }
 
@@ -86,7 +89,30 @@ export const SOURCE_LABEL: Record<Exclude<SourceFilter, "">, string> = {
   call: "Call",
   link: "Link",
   api: "API",
+  dictation: "Dictation",
 };
+
+/**
+ * #72-1 (option B, owner 9 Nov): History hides dictation takes by default — they have their own page — and shows
+ * them only under `Source: Dictation`, so nothing is unreachable.
+ */
+export const hiddenByDefault = (j: Pick<Job, "source">, f: Pick<HistoryFilters, "source">): boolean => !f.source && j.source === "dictation";
+
+/**
+ * #72-1: the part of the Source filter the API answers (`GET /api/jobs` `source` / `exclude_source`, applied in SQL
+ * before paging): Dictation asks for dictation jobs only; every other choice hides them, so a page of 50 is never
+ * eaten by takes. The other sources (Call = 2-channel Recording, API = api + mcp + homeassistant) stay page-side.
+ */
+export const jobSourceQuery = (f: Pick<HistoryFilters, "source">): Pick<JobQuery, "source" | "exclude_source"> =>
+  f.source === "dictation" ? { source: "dictation" } : { exclude_source: "dictation" };
+
+/**
+ * A search-only row (a hit whose job the list did not return) carries no source: `/api/search` has none. A
+ * dictation job's file name is fixed by the contract (`Dictation · <Mac | Linux | Other> · HH:MM:SS`), so that is
+ * what hides it under Any source. Gap: an upload someone named exactly like that would be hidden too.
+ */
+export const DICTATION_NAME = /^Dictation · (Mac|Linux|Other) · \d{2}:\d{2}:\d{2}$/;
+export const looksLikeDictation = (filename: string | null | undefined) => !!filename && DICTATION_NAME.test(filename);
 
 /**
  * The Model column: the local model's short name ("Turbo" / "Large-v3" / "Parakeet v2"), `Parakeet v2 + Large-v3`
@@ -109,6 +135,7 @@ function ranKeys(j: Job): string[] {
 
 /** Does one job pass the two filters the API cannot answer (model and source)? */
 export function passesLocalFilters(j: Job, f: Pick<HistoryFilters, "model" | "source">): boolean {
+  if (hiddenByDefault(j, f)) return false;
   if (f.source && sourceOf(j) !== f.source) return false;
   if (f.model) {
     const k = modelKeyOf(j.model);

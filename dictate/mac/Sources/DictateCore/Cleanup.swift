@@ -222,36 +222,51 @@ extension AppClient {
     /// POST /v1/text/cleanup. The server enforces `timeoutSec`; this side gives up `timeoutSec + 2` s after sending
     /// (`deadline` overrides that for tests) and then pastes as spoken. Never throws: every failure is a fallback.
     public func cleanupText(_ text: String, style: CleanupStyle, language: String?, timeoutSec: Int,
-                            deadline: Double? = nil) async -> CleanupResult {
+                            deadline: Double? = nil, dictationID: String? = nil) async -> CleanupResult {
+        await cleanupAnswer(text, style: style, language: language, timeoutSec: timeoutSec, deadline: deadline,
+                            dictationID: dictationID).result
+    }
+
+    /// P8.1: the clean-up's result and whether the app itself answered it (false = the client's own deadline, a
+    /// transport error or a cancel — the report then says `client-timeout` for a `tooSlow`).
+    public struct CleanupAnswer: Equatable, Sendable {
+        public var result: CleanupResult
+        public var answered: Bool
+    }
+
+    public func cleanupAnswer(_ text: String, style: CleanupStyle, language: String?, timeoutSec: Int,
+                              deadline: Double? = nil, dictationID: String? = nil) async -> CleanupAnswer {
         let wait = deadline ?? (Double(timeoutSec) + CleanupTimeout.clientSlack)
         let req: HTTPRequest
         do {
             req = HTTPRequest(method: "POST", url: try url(Self.cleanupPath),
-                              headers: authorised(["Content-Type": "application/json", "Accept": "application/json"]),
+                              headers: authorised(["Content-Type": "application/json", "Accept": "application/json"]
+                                  .merging(Self.dictationHeader(dictationID)) { a, _ in a }),
                               body: Self.cleanupBody(text, style: style, language: language, timeoutSec: timeoutSec),
                               timeout: wait)
         } catch {
-            return .fallback(.failed("APP_URL is not a valid address"))
+            return CleanupAnswer(result: .fallback(.failed("APP_URL is not a valid address")), answered: false)
         }
         let transport = self.transport
         let race = CleanupRace()
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { (cont: CheckedContinuation<CleanupResult, Never>) in
+            await withCheckedContinuation { (cont: CheckedContinuation<CleanupAnswer, Never>) in
                 race.begin(cont)
                 race.add(Task {
-                    let r: CleanupResult
-                    do { r = Self.classifyCleanup(try await transport.send(req)) } catch {
-                        r = .fallback((error as? TransportError)?.description == "timed out" ? .tooSlow : .failed("the app didn't answer"))
+                    let r: CleanupAnswer
+                    do { r = CleanupAnswer(result: Self.classifyCleanup(try await transport.send(req)), answered: true) } catch {
+                        r = CleanupAnswer(result: .fallback((error as? TransportError)?.description == "timed out" ? .tooSlow
+                                                            : .failed("the app didn't answer")), answered: false)
                     }
                     race.finish(r)
                 })
                 race.add(Task {
                     try? await Task.sleep(nanoseconds: UInt64(max(0, wait) * 1_000_000_000))
-                    if !Task.isCancelled { race.finish(.fallback(.tooSlow)) }
+                    if !Task.isCancelled { race.finish(CleanupAnswer(result: .fallback(.tooSlow), answered: false)) }
                 })
             }
         } onCancel: {
-            race.finish(.fallback(.failed("cancelled")))
+            race.finish(CleanupAnswer(result: .fallback(.failed("cancelled")), answered: false))
         }
     }
 
@@ -343,14 +358,15 @@ private func UIOneLine(_ s: String) -> String { s.split(whereSeparator: \.isWhit
 
 /// The first of (the answer, the deadline, a cancellation) resumes the clean-up call; the others are dropped.
 final class CleanupRace: @unchecked Sendable {
+    typealias R = AppClient.CleanupAnswer
     private let lock = NSLock()
-    private var cont: CheckedContinuation<CleanupResult, Never>? = nil
-    private var early: CleanupResult? = nil
+    private var cont: CheckedContinuation<R, Never>? = nil
+    private var early: R? = nil
     private var done = false
     private var tasks: [Task<Void, Never>] = []
 
-    func begin(_ c: CheckedContinuation<CleanupResult, Never>) {
-        let resumeNow: CleanupResult? = lock.withLock {
+    func begin(_ c: CheckedContinuation<R, Never>) {
+        let resumeNow: R? = lock.withLock {
             if let e = early { done = true; return e }
             cont = c
             return nil
@@ -367,8 +383,8 @@ final class CleanupRace: @unchecked Sendable {
         if cancel { t.cancel() }
     }
 
-    func finish(_ r: CleanupResult) {
-        let (c, ts): (CheckedContinuation<CleanupResult, Never>?, [Task<Void, Never>]) = lock.withLock {
+    func finish(_ r: R) {
+        let (c, ts): (CheckedContinuation<R, Never>?, [Task<Void, Never>]) = lock.withLock {
             if done { return (nil, []) }
             guard let c = cont else {
                 if early == nil { early = r }            // cancelled before the continuation existed

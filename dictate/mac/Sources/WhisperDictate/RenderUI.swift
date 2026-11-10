@@ -318,10 +318,10 @@ private struct MenuBox: View {
         r.append(.item(c.dictate.title, dictate, c.dictate.enabled, false))
         if c.showCancel { r.append(.item("Cancel", "esc", true, false)) }
         r.append(.item(c.translate.title, translate, c.translate.enabled, false))
-        if c.lastQuote != nil || c.showRetry { r.append(.sep) }
-        if let q = c.lastQuote { r += [.small("Last transcript"), .item(q, "", false, false)] }
+        r.append(.sep)
         if c.showRetry { r.append(.item("Retry Last Take", "", true, false)) }
         if c.lastQuote != nil { r.append(.item("Copy Last Transcript", "", true, false)) }
+        r.append(.sub(RecentDictationsMenu.title))         // #72-4 (replaces the "Last transcript" quote)
         if c.showShortcutMode { r += [.sep, .sub("Shortcut Mode")] }
         if let rs = c.restart { r += [.sep, .item(rs.title, "", rs.enabled, false)] }
         r += [.sep, .item("Open Whisper ASR", "", true, false), .item("Settings…", "⌘,", true, false), .sep,

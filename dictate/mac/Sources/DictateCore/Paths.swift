@@ -20,4 +20,6 @@ public enum DictatePaths {
     public static var shortcuts: String { stateDir + "/shortcuts.json" }
     public static var permissions: String { stateDir + "/permissions.json" }
     public static var failedWAV: String { stateDir + "/failed.wav" }
+    /// P8.1 (owner answer 6): the Mac's failed take (`failed.wav` + `failed.json`), one take.
+    public static var failedTakeDir: String { home + "/Library/Application Support/Whisper ASR/dictate" }
 }

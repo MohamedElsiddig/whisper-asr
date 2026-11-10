@@ -103,7 +103,7 @@ describe("page selectors scroll to the top", () => {
     render(<App />);
     const main = document.querySelector<HTMLElement>(".main")!;
     for (const nav of [pages, compact]) {
-      for (const name of ["Transcribe", "History", "System", "API"]) {
+      for (const name of ["Transcribe", "History", "Dictation", "System", "API"]) {
         main.scrollTop = 900;
         document.documentElement.scrollTop = 400; // the phone layout scrolls the window
         await follow(within(nav()).getByRole("link", { name }));

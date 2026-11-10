@@ -1,4 +1,4 @@
-import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState } from "./types";
+import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState, Dictation, DictationCleanupBody, DictationList, DictationQuery, DictationRetranscribeBody } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 import { isTurboArRefusal } from "../lib/turboAr";
 
@@ -229,6 +229,22 @@ export function jobsQueryString(q: JobQuery): string {
   if (q.q?.trim()) p.set("q", q.q.trim());
   if (q.status) p.set("status", q.status);
   if (q.language) p.set("language", q.language);
+  if (q.since) p.set("since", q.since);
+  if (q.limit) p.set("limit", String(q.limit));
+  if (q.cursor) p.set("cursor", q.cursor);
+  if (q.source) p.set("source", q.source);
+  if (q.exclude_source) p.set("exclude_source", q.exclude_source);
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+/** P8.1: GET /api/dictations query (only the filters that are set). */
+export function dictationsQueryString(q: DictationQuery): string {
+  const p = new URLSearchParams();
+  if (q.q?.trim()) p.set("q", q.q.trim().slice(0, 200));
+  if (q.status) p.set("status", q.status);
+  if (q.client) p.set("client", q.client);
+  if (q.mode) p.set("mode", q.mode);
   if (q.since) p.set("since", q.since);
   if (q.limit) p.set("limit", String(q.limit));
   if (q.cursor) p.set("cursor", q.cursor);
@@ -489,6 +505,18 @@ export const api = {
   patchApiKey: (id: string, b: { name?: string; scopes?: ApiKeyScope[] }) => req<ApiKey>(`/api/keys/${encodeURIComponent(id)}`, json("PATCH", b)),
   revokeApiKey: (id: string) => req<ApiKey>(`/api/keys/${encodeURIComponent(id)}`, { method: "DELETE" }),
   purgeApiKey: (id: string) => req<{ id: string; deleted: true }>(`/api/keys/${encodeURIComponent(id)}?purge=1`, { method: "DELETE" }),
+  // P8.1 (#72): dictation history. Errors carry `{error, detail, code}` (the code is in `ApiError.body`).
+  dictations: (q: DictationQuery = {}) => req<DictationList>(`/api/dictations${dictationsQueryString(q)}`, { cache: "no-store" }),
+  dictation: (id: string) => req<Dictation>(`/api/dictations/${encodeURIComponent(id)}`, { cache: "no-store" }),
+  /** 202 with `steps.retranscribe.status: "running"`; local workers only. Nothing is pasted anywhere. */
+  retranscribeDictation: (id: string, body: DictationRetranscribeBody = {}) =>
+    req<Dictation>(`/api/dictations/${encodeURIComponent(id)}/retranscribe`, json("POST", body)),
+  /** Synchronous: `cleanup` ok (new `cleaned`) or `refused` + `reason`. */
+  cleanupDictation: (id: string, body: DictationCleanupBody = {}) =>
+    req<Dictation>(`/api/dictations/${encodeURIComponent(id)}/cleanup`, json("POST", body)),
+  deleteDictation: (id: string) => req<void>(`/api/dictations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  /** Deletes every entry with its job and audio (dictation jobs only). `confirm` must be the literal `true`. */
+  clearDictations: () => req<{ deleted: number }>("/api/dictations/clear", json("POST", { confirm: true })),
   voiceModels: () => req<VoiceModels>("/api/tts/models"),
   downloadVoiceModel: (id: string) => req<VoiceModelRow>(`/api/tts/models/${encodeURIComponent(id)}/download`, { method: "POST" }),
   cancelVoiceDownload: (id: string) => req<VoiceModelRow>(`/api/tts/models/${encodeURIComponent(id)}/download/cancel`, { method: "POST" }),

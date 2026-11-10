@@ -23,10 +23,12 @@ import { EndedEarlyNotice, GlobalRecordingBar, RecoveryCard } from "./RecordingB
 const NAV: { page: Exclude<Page, "job">; label: string; icon: IconName }[] = [
   { page: "transcribe", label: "Transcribe", icon: "mic" },
   { page: "history", label: "History", icon: "hist" },
+  // #72-1 (option B, owner 9 Nov): every dictation take, under History; the phone's 3rd of 5 tabs.
+  { page: "dictation", label: "Dictation", icon: "dict" },
   { page: "system", label: "System", icon: "srv" },
   { page: "api", label: "API", icon: "code" },
 ];
-const SETTINGS_FROM = 2; // System and API sit under the micro-label
+const SETTINGS_FROM = 3; // System and API sit under the micro-label
 
 /** A transcript is part of History, not a page of its own in the nav. */
 const navPage = (page: Page): Exclude<Page, "job"> => (page === "job" ? "history" : page);
@@ -34,6 +36,7 @@ const navPage = (page: Page): Exclude<Page, "job"> => (page === "job" ? "history
 export const TITLES: Record<Page, [string, string]> = {
   transcribe: ["Transcribe", "/ new"],
   history: ["History", "/ all recordings"],
+  dictation: ["Dictation", "/ every take"],
   // Change 52c: the top bar reads `History / <file name>`; the crumb is filled from the open job.
   job: ["History", ""],
   // #71-2: the crumb names the open tab and section (`System / Machines & models · Workers`), from the page.

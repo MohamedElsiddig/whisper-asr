@@ -282,6 +282,12 @@ def request_authorized(request, scope_name: str = "v1") -> bool:
     return bool(secret and svc.api_keys.verify(secret, scope_name))
 
 
+def request_key_id(request) -> str | None:
+    """The API-key row that opened this request (set by the gate), None for the password, loopback or open mode."""
+    state = request.scope.get("state") or {}
+    return state.get("api_key_id")
+
+
 class AccessAuthMiddleware:
     """Raw ASGI gate (no buffering): 401 with a Basic challenge, or 429 once an address is locked out."""
 
@@ -314,6 +320,16 @@ class AccessAuthMiddleware:
         if authed:
             state["access_authed"] = True
 
+    @staticmethod
+    def _mark_key(scope, key: dict | None) -> None:
+        """P8.1: which API-key row opened this request (None: password, loopback, open mode). Dictation history
+        shows a key only the entries that key created."""
+        if key:
+            state = scope.get("state")
+            if not isinstance(state, dict):
+                scope["state"] = state = {}
+            state["api_key_id"] = key["id"]
+
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http":
             return await self.app(scope, receive, send)
@@ -338,7 +354,9 @@ class AccessAuthMiddleware:
             return await self._deny(scope, send, 429, password)
         secret = secret_from_headers(scope.get("headers", ()))
         if secret:
-            verified = bool(key_scope and self.keys.verify(secret, key_scope))
+            key = self.keys.verify(secret, key_scope) if key_scope else None
+            verified = bool(key)
+            self._mark_key(scope, key)
             if not verified and password:
                 # PBKDF2 (210k rounds) is CPU-bound: run it off the event loop so one login cannot stall SSE,
                 # audio streaming and the queue for every other client.
@@ -355,7 +373,7 @@ class AccessAuthMiddleware:
     def _note_key(self, scope, key_scope: str) -> None:
         secret = secret_from_headers(scope.get("headers", ()))
         if secret:
-            self.keys.verify(secret, key_scope)
+            self._mark_key(scope, self.keys.verify(secret, key_scope))
 
     async def _deny(self, scope, send, status: int, password: bool = True) -> None:
         path = scope.get("path", "")

@@ -22,6 +22,7 @@ from .variants import VariantError
 from .providers import DEFAULT_BASE_URL, KINDS as PROVIDER_KINDS, ProviderError, ProviderInvalid, ProviderNeedsKey
 from .services import IngestError, Services
 
+SOURCES = ("upload", "record", "api", "mcp", "link", "homeassistant", "dictation")   # P8.1 filter
 STATUSES = ("fetching", "queued", "running", "done", "failed", "cancelled")
 SSE_KEEPALIVE_SEC = 15
 UPLOAD_OPENAPI = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
@@ -82,6 +83,8 @@ class RetryBody(BaseModel):
     language: Literal["ar", "en", "auto"] | None = None
     # P6: "Run on This Mac" after a cloud failure; any enabled worker (a cloud one needs its key)
     worker_id: str | None = Field(None, max_length=100)
+    # P8.1: re-run on another model (a model key; checked like Compare: 422 bad_model, 409 english_only, ...)
+    model: str | None = Field(None, max_length=100)
 
 
 class SettingsPatch(BaseModel):
@@ -94,6 +97,7 @@ class SettingsPatch(BaseModel):
     filler_filter: bool | None = None
     filler_call_rule: bool | None = None
     live_default: bool | None = None
+    dictation_history: StrictBool | None = None            # P8.1: keep every dictation take (a non-boolean is a 422)
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
     # P11 MR: `parakeet-v2` (English only) is accepted here; its aliases are not (the UI sends the key)
     final_model: Literal["turbo", "large-v3", "parakeet-v2"] | None = None
@@ -218,7 +222,9 @@ def build_router() -> APIRouter:
     @r.get("/jobs")
     async def list_jobs(request: Request, q: str = Query("", max_length=200), status: str | None = None,
                         language: str | None = None, since: str | None = None,
-                        limit: int = Query(50, ge=1, le=200), cursor: str | None = None):
+                        limit: int = Query(50, ge=1, le=200), cursor: str | None = None,
+                        source: str | None = Query(None, max_length=40),
+                        exclude_source: str | None = Query(None, max_length=40)):
         if status and status not in STATUSES:
             return _err(422, f"status must be one of {', '.join(STATUSES)}")
         if cursor:
@@ -226,8 +232,11 @@ def build_router() -> APIRouter:
                 decode_cursor(cursor)
             except ValueError:
                 return _err(422, "invalid cursor")
+        if (source and source not in SOURCES) or (exclude_source and exclude_source not in SOURCES):
+            return _err(422, f"source must be one of {', '.join(SOURCES)}")
         items, nxt = _svc(request).store.list(q=q, status=status, language=language, since=since, limit=limit,
-                                              cursor=cursor)
+                                              cursor=cursor, source=source or None,
+                                              exclude_sources=(exclude_source,) if exclude_source else ())
         return {"items": items, "next_cursor": nxt}
 
     @r.get("/jobs/{job_id}")
@@ -308,7 +317,8 @@ def build_router() -> APIRouter:
         try:
             language = body.language if body is not None else None
             worker_id = body.worker_id if body is not None else None
-            return JSONResponse(await _svc(request).retry(job_id, language=language, worker_id=worker_id),
+            model = body.model if body is not None else None
+            return JSONResponse(await _svc(request).retry(job_id, language=language, worker_id=worker_id, model=model),
                                 status_code=201)
         except LinkError as e:                  # retrying a failed link job re-fetches: 502/429/403 are normal
             return JSONResponse(e.payload(), status_code=e.status)
@@ -484,7 +494,7 @@ def build_router() -> APIRouter:
                   "live_latency", "final_model", "live_model", "parakeet_fallback_model", "vocabulary_on", "vocabulary_budget_chars",
                   "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db",
                   "import_enabled", "import_max_minutes", "import_max_mb",
-                  "search_semantic", "search_embed_model", "wyoming_enhance", "wyoming_denoise"):
+                  "search_semantic", "search_embed_model", "wyoming_enhance", "wyoming_denoise", "dictation_history"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
         if changes.get("job_default_worker"):

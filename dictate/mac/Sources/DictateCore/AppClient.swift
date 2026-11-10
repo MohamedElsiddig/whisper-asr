@@ -58,27 +58,48 @@ public struct AppClient: Sendable {
     }
 
     /// The multipart request for one take (exposed for tests).
+    /// P8.1: `dictation` adds the take's `X-Dictation-*` headers (nil = today's request, byte for byte).
     public func audioRequest(_ audio: Data, filename: String, task: AudioTask, prompt: String,
-                             boundary: String = Multipart.newBoundary()) throws(DictateError) -> HTTPRequest {
+                             boundary: String = Multipart.newBoundary(),
+                             dictation: DictationTag? = nil) throws(DictateError) -> HTTPRequest {
         var fields: [(String, String)] = [("model", model), ("response_format", "json")]
         if !language.isEmpty && language != "auto" { fields.append(("language", language)) }
         if !prompt.isEmpty { fields.append(("prompt", prompt)) }
         let (b, body) = Multipart.build(fields: fields, filename: filename, audio: audio, boundary: boundary)
-        return HTTPRequest(method: "POST", url: try url(task.path),
-                           headers: authorised(["Content-Type": "multipart/form-data; boundary=\(b)",
-                                                "Accept": "application/json"]),
+        var headers = ["Content-Type": "multipart/form-data; boundary=\(b)", "Accept": "application/json"]
+        if let dictation { headers.merge(dictation.headers) { a, _ in a } }
+        return HTTPRequest(method: "POST", url: try url(task.path), headers: authorised(headers),
                            body: body, timeout: Self.requestTimeout)
     }
 
     /// POST the take; the collapsed text, or a typed failure.
     public func transcribe(_ audio: Data, filename: String = "take.wav", task: AudioTask = .transcribe,
                            prompt: String = "") async throws(DictateError) -> String {
-        let req = try audioRequest(audio, filename: filename, task: task, prompt: prompt)
+        try await transcribeTake(audio, filename: filename, task: task, prompt: prompt).text.get()
+    }
+
+    /// The upload's outcome and the `X-Dictation-Id` it was answered with (on a success OR an error; nil = absent:
+    /// history off, no id sent, an older app, or no answer at all).
+    public struct AudioAnswer: Sendable {
+        public var text: Result<String, DictateError>
+        public var dictationID: String?
+    }
+
+    /// P8.1: POST the take with its `X-Dictation-*` headers.
+    public func transcribeTake(_ audio: Data, filename: String = "take.wav", task: AudioTask = .transcribe,
+                               prompt: String = "", dictation: DictationTag? = nil) async -> AudioAnswer {
+        let req: HTTPRequest
+        do { req = try audioRequest(audio, filename: filename, task: task, prompt: prompt, dictation: dictation) } catch {
+            return AudioAnswer(text: .failure(error), dictationID: nil)
+        }
         let resp: HTTPResponse
         do { resp = try await transport.send(req) } catch {
-            throw .unreachable(appURL: appURL, detail: error.description)
+            return AudioAnswer(text: .failure(.unreachable(appURL: appURL, detail: error.description)), dictationID: nil)
         }
-        return try Self.classifyAudio(resp, task: task, configPath: configPath)
+        let id = DictationID.from(resp)
+        do { return AudioAnswer(text: .success(try Self.classifyAudio(resp, task: task, configPath: configPath)), dictationID: id) } catch {
+            return AudioAnswer(text: .failure(error), dictationID: id)
+        }
     }
 
     /// Linux `post_audio`'s status handling.
@@ -118,12 +139,13 @@ public struct AppClient: Sendable {
 
     /// POST /v1/text/translate. `style` (GS-5) asks the translator to clean up as it translates (one model call).
     public func translate(_ text: String, target: String, source: String?,
-                          style: CleanupStyle?) async throws(DictateError) -> TranslateReply {
+                          style: CleanupStyle?, dictationID: String? = nil) async throws(DictateError) -> TranslateReply {
         var payload: [String: Any] = ["text": text, "target": target, "source": source.map { $0 as Any } ?? NSNull()]
         if let style { payload["style"] = style.rawValue }
         let body = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data()
         let req = HTTPRequest(method: "POST", url: try url(Self.textTranslatePath),
-                              headers: authorised(["Content-Type": "application/json", "Accept": "application/json"]),
+                              headers: authorised(["Content-Type": "application/json", "Accept": "application/json"]
+                                  .merging(Self.dictationHeader(dictationID)) { a, _ in a }),
                               body: body, timeout: Self.requestTimeout)
         let resp: HTTPResponse
         do { resp = try await transport.send(req) } catch {

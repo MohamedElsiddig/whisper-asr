@@ -1,7 +1,8 @@
 // Whisper Dictate (macOS) — an in-process fake of the Whisper ASR app on 127.0.0.1 (ephemeral port),
 // answering the routes the dictation client uses: POST /v1/audio/transcriptions, /v1/audio/translations,
 // /v1/text/translate, GET /api/vocabulary, /api/health, and (GS-5) POST /v1/text/cleanup, GET /api/textmodel,
-// GET/PUT /api/gpu-share — scripted answers only, no model is ever called. Used by the test suite and, from S2, by the app's
+// GET/PUT /api/gpu-share, and (P8.1) GET /v1/dictations + POST /v1/dictations/{id}/report with the `X-Dictation-Id`
+// answer header — scripted answers only, no model is ever called. Used by the test suite and, from S2, by the app's
 // `--self-test` (the Linux `FakeApp` in dictate_core.py is the model). Never touches the live app.
 import DictateCore
 import Foundation
@@ -90,6 +91,15 @@ public final class FakeApp: @unchecked Sendable {
         /// #61a: `GET /api/textmodel/models?source=` answers, per source (missing = 404).
         public var textModelLists: [String: String] = [:]
         public var textModelListDelay: Double = 0
+        /// P8.1: "Keep dictation history". On: an audio answer to a request with `X-Dictation-Id` carries it back
+        /// (or `dictationServerID`, the server replacing the id); off: no header, the report is 404.
+        public var dictationHistory = true
+        public var dictationServerID: String? = nil
+        /// `GET /v1/dictations` (nil = `{"items": [], "keep_history": <dictationHistory>}`).
+        public var dictationsStatus = 200
+        public var dictationsBody: String? = nil
+        /// `POST /v1/dictations/{id}/report` (nil = 200 when history is on, else 404).
+        public var reportStatus: Int? = nil
         public init() {}
     }
 
@@ -207,11 +217,24 @@ public final class FakeApp: @unchecked Sendable {
                 ? json(401, #"{"error": {"message": "invalid password", "type": "authentication_error", "param": null, "code": "invalid_api_key"}}"#)
                 : json(401, #"{"error": "authentication required", "detail": "password"}"#)
         }
+        func tagged(_ r: HTTPResponse) -> HTTPResponse {
+            guard s.dictationHistory, let id = req.header("x-dictation-id"), !id.isEmpty else { return r }
+            var r = r
+            r.headers["X-Dictation-Id"] = s.dictationServerID ?? id
+            return r
+        }
+        if req.method == "POST", req.path.hasPrefix("/v1/dictations/"), req.path.hasSuffix("/report") {
+            let status = s.reportStatus ?? (s.dictationHistory ? 200 : 404)
+            return status == 200 ? json(200, #"{"id": "fake"}"#)
+                : json(status, #"{"error": {"message": "Dictation not found.", "type": "invalid_request_error", "param": null, "code": "dictation_not_found"}}"#)
+        }
         switch (req.method, req.path) {
         case ("POST", "/v1/audio/transcriptions"):
-            return json(s.audioStatus, s.audioBody ?? quoted(s.transcript))
+            return tagged(json(s.audioStatus, s.audioBody ?? quoted(s.transcript)))
         case ("POST", "/v1/audio/translations"):
-            return json(s.audioStatus, s.audioBody ?? quoted(s.translation))
+            return tagged(json(s.audioStatus, s.audioBody ?? quoted(s.translation)))
+        case ("GET", "/v1/dictations"):
+            return json(s.dictationsStatus, s.dictationsBody ?? #"{"items": [], "keep_history": \#(s.dictationHistory)}"#)
         case ("POST", "/v1/text/translate"):
             return json(s.translateStatus, s.translateBody ?? quoted(s.textTranslation))
         case ("GET", "/api/vocabulary"):

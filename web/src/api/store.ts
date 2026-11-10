@@ -390,7 +390,7 @@ export const getLastEventAt = () => lastEventAt;
 /** Every topic the app publishes a `change` event for (docs/API-CONTRACT.md "SSE events"). */
 export const TOPICS = [
   "settings", "workers", "models", "voices", "wyoming", "lm_proxy", "gpu_share", "textmodel",
-  "vocabulary", "prompts", "providers", "search_index", "dictate", "auth", "api_keys",
+  "vocabulary", "prompts", "providers", "search_index", "dictate", "dictations", "auth", "api_keys",
 ] as const;
 export type Topic = (typeof TOPICS)[number];
 

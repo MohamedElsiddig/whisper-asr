@@ -3,6 +3,7 @@ import { start } from "./api/store";
 import { IconSprite } from "./components/Icons";
 import { Layout, TITLES } from "./components/Shell";
 import { ApiDocsPage } from "./pages/ApiDocs";
+import { DictationPage } from "./pages/Dictation";
 import { HistoryPage } from "./pages/History";
 import { JobPage } from "./pages/Job";
 import { SystemPage } from "./pages/System";
@@ -34,6 +35,7 @@ export function App() {
       <Layout page={route.page} theme={theme} onToggleTheme={toggle}>
         {route.page === "transcribe" && <TranscribePage />}
         {route.page === "history" && <HistoryPage />}
+        {route.page === "dictation" && <DictationPage />}
         {route.page === "job" && route.jobId && <JobPage key={route.jobId} jobId={route.jobId} tab={route.jobTab ?? "transcript"} at={route.t} />}
         {route.page === "system" && <SystemPage tab={route.tab} />}
         {route.page === "api" && <ApiDocsPage />}

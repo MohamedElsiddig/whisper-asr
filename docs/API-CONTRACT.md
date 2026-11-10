@@ -11,7 +11,8 @@ type Lang = "ar" | "en" | "auto";
 interface Job {
   id: string;                 // ulid
   filename: string;
-  source: "upload" | "record" | "api" | "mcp" | "link";
+  source: "upload" | "record" | "api" | "mcp" | "link" | "homeassistant" | "dictation";   // "dictation" = P8.1 (a /v1 call
+                                     // with X-Dictation-Id), see "P8.1 — Dictation history"
   size_bytes: number;
   audio_sec: number | null;   // known after decode
   language_req: Lang;
@@ -141,6 +142,7 @@ interface Settings {
   builtin_n_ctx: number | null;   // #44f/#47g: the saved context (8192–65536, a 256-token step); null = the
                                   // worker's default
   access_password_set: boolean;  // read-only: is the app-wide access password set (see "Authentication")?
+  dictation_history: boolean;    // P8.1, default true: "Keep dictation history" (see "P8.1 — Dictation history")
 }
 // PUT /api/settings?dry_run=1 → { would_delete: { audio: n, transcripts: n, documents: n } } so the UI can confirm before shrinking a window.
 // Retention never touches files in the owner's folders (~/Downloads/whisper-asr copies are the owner's).
@@ -343,7 +345,7 @@ Errors on `/api/*`: `{ "error": string, "detail": ... }` with the HTTP status.
 - `event: health` → `data: Health` every 10 s (and once on connect). The 2 s mode needs **both** a connected console **and** at least one enabled model-managing GPU worker (the `openai_compatible` kind our CUDA worker registers as): then the loop ticks every 2 s and those workers' probe cache is cut to 1 s, so their changes show within about 2.5 s. A native Mac worker, a plain server and the default worker when it is not a GPU worker stay at the 10 s cadence (their cache is held at 10 s), cloud workers are never probed, and with no `/api/events` client everything is the old 10 s. `health` is published each tick; metrics rows are stored at most once per 10 s.
 - `event: hello` → `data: { boot: string, versions: { <topic>: int } }`, **first event on every connect** (before `health`). `boot` is a random id per app process: a `boot` the console has not seen means the app restarted, so **refetch every topic**. `versions` is each topic's current version; on a reconnect, refetch exactly the topics whose version is higher than the last one seen (versions live in memory and restart at 0 with a new `boot`).
 - `event: change` → `data: { topic, v, boot, keys: string[], origin: string | null }` (#69 live screen updates). One event per topic per 250 ms window (changes inside the window are merged, so 50 inserts are one event). It carries **no data**: the console refetches the topic's own endpoint. `v` is the topic's new version (+1 per event; ignore an event whose `v` is not higher than the one you hold, or whose `boot` differs from `hello`'s: refetch instead). `keys` are the **setting names** that changed (`settings`, `textmodel`, `gpu_share`, `lm_proxy`, `wyoming`, `workers` when a setting did), names only, never values; a name that looks like a secret (password, token, key, hash, hint, secret, credential, api key) is dropped, and `auth` always has `[]`. `origin` is the `X-Client-Id` request header (1–64 of `A-Za-z0-9._-`) of the request that made the change, so the console that saved can skip its own refetch; `null` when the change had no console caller (a probe, a download, a CLI) or when two callers' changes were merged.
-  - **Topics and the endpoint to refetch:** `settings` (`GET /api/settings`), `workers` (`/api/workers`, incl. `worker_fallback`), `models` (the models inside `/api/health` and `/api/workers`: installed / loaded / download status), `voices` (`/api/tts/models`), `wyoming` (`/api/wyoming`), `lm_proxy` (`/api/lm-proxy`), `gpu_share` (`/api/gpu-share`), `textmodel` (`/api/textmodel`), `vocabulary` (`/api/vocabulary`, incl. learned suggestions), `prompts` (`/api/prompts`), `providers` (`/api/providers`), `search_index` (`/api/index/*`, `/api/search/status`), `dictate` (`/api/dictate`), `auth` (the access password was set or cleared).
+  - **Topics and the endpoint to refetch:** `settings` (`GET /api/settings`), `workers` (`/api/workers`, incl. `worker_fallback`), `models` (the models inside `/api/health` and `/api/workers`: installed / loaded / download status), `voices` (`/api/tts/models`), `wyoming` (`/api/wyoming`), `lm_proxy` (`/api/lm-proxy`), `gpu_share` (`/api/gpu-share`), `textmodel` (`/api/textmodel`), `vocabulary` (`/api/vocabulary`, incl. learned suggestions), `prompts` (`/api/prompts`), `providers` (`/api/providers`), `search_index` (`/api/index/*`, `/api/search/status`), `dictate` (`/api/dictate`), `dictations` (`/api/dictations`, P8.1: every dictation entry write), `auth` (the access password was set or cleared).
   - **Sources:** every committed write to the tables/keys of a topic (`workers`, `providers`, `vocabulary`, `vocab_candidates`, `wyoming_listeners`, `prompts`, `prompt_versions`, `embeddings`, and settings by prefix: `gpu_share_*`, `lm_proxy_*`, `text_model_*`, `builtin_*`, `lmstudio_*`, `unload_whisper`, `wyoming_*`, `worker_fallback`, `access_password`; any other key is `settings`) — from REST, `/v1` and MCP alike; plus runtime sources: a worker probe whose fingerprint (status, device, backend, model, idle mode, models list with installed/loaded, download status, resident model) changed (`workers`, and `models` when the models part moved; latency, last seen and byte counts never), the built-in text model's download/residency (`textmodel`), a voice download starting, finishing, failing or being removed (`voices`), a Wyoming listener (re)started, stopped or failing to bind (`wyoming`), a GPU-sharing eviction (`gpu_share`), the meaning index build starting/ending (`search_index`), a Wyoming listener's Recent entry or counter (`wyoming`) and the LM Studio proxy's Recent entry or counter (`lm_proxy`; both memory-only data, merged by the 250 ms window), a model's idle countdown being reset (its last-used time moved while no job is running on it: one `workers` + `models` event at the job's end, none at its start or per chunk), a dictation action or a new `dictate.json` (`dictate`). **Never emitted:** jobs, segments, edits, metrics, clean-ups, variants (jobs keep their own `job` / `segments` events), a write that stores the value already stored, a rolled-back write, and bookkeeping keys (`worker_ever_seen`, `worker_restarts`, `providers_seeded`, `gpu_share_footprints`, `host_applied_actions`, `wyoming_network_pending`).
   - **Password:** setting or clearing the access password sends `change` `auth`, then **closes every open `/api/events` stream**. The console reconnects (EventSource retry, 3 s); with a password now set and no credential it gets 401 and shows "Signed out". The stream also ends when the app stops, and a subscriber whose queue overflows is ended the same way (EventSource reconnects and resyncs through `hello`). The out-of-process `python -m whisper_app.reset_password` is noticed by the app on its next password-record reload (within 2 s of the next request); open consoles then get `auth` and are closed like any password change. Runtime changes (probes, downloads, listeners, index builds) always have `origin: null`, even when a request started the work.
 
@@ -384,7 +386,7 @@ text = client.audio.transcriptions.create(model="whisper-large-v3-turbo",
 ```
 
 ## MCP (`/mcp` Streamable HTTP, and stdio via `docker exec`)
-Tools: `transcribe(path, language="auto", prompt="")`, `get_transcript(job_id, format="timestamps")`, `list_jobs(limit=20, query="")`, `generate_documents(job_id, provider?)`, `health()`, `get_document_instructions(kind)`, `save_document(job_id, kind, html, title?)`. `path` must resolve inside an allowed read-only mount (`~/Downloads`, `~/Desktop`, `~/Documents`, expanded to `/Users/you/...`); `~` is expanded to the host home; symlinks are resolved and must stay inside. `transcribe` waits up to the recording's duration; if it isn't done by then it returns the job id and status (call `get_transcript` later).
+Tools: `transcribe(path, language="auto", prompt="")`, `get_transcript(job_id, format="timestamps")`, `list_jobs(limit=20, query="")`, `generate_documents(job_id, provider?)`, `health()`, `get_document_instructions(kind)`, `save_document(job_id, kind, html, title?)`. `path` must resolve inside an allowed read-only mount (`~/Downloads`, `~/Desktop`, `~/Documents`, expanded to `/Users/you/...`); `~` is expanded to the host home; symlinks are resolved and must stay inside. `transcribe` waits up to the recording's duration; if it isn't done by then it returns the job id and status (call `get_transcript` later). P8.1: `list_jobs` never returns `source: "dictation"` jobs (see "P8.1 — Dictation history").
 
 The stdio server (`python -m whisper_app.mcp_stdio`) exposes the same tools and forwards every call to `/mcp`, so the app stays the only queue owner. Logs go to stderr.
 
@@ -2958,7 +2960,8 @@ first (`/audio/transcriptions`) and send the transcript here; on any failure the
   only if not loaded, unload only ours) plus the GPU sharing policy below. `gpu` is that decision's summary (`null`
   for Ollama, Built-in, or a domain that shares nothing).
 - **Auth** is `/v1/text/translate`'s: the password middleware plus the `API_KEY` check (`401 invalid_api_key`).
-  Nothing is logged or stored: not the text, not the reply.
+  Nothing is logged or stored: not the text, not the reply. (P8.1: the text and the outcome are **stored** when the
+  call carries a known `X-Dictation-Id` and "Keep dictation history" is on — see "P8.1 — Dictation history".)
 
 ## GPU sharing (shared base) (GS-1, built 2026-10-29; UI = design #58e, built as GS-7 2026-10-30, not deployed)
 
@@ -4501,3 +4504,320 @@ last_ok_at: number | null;           // epoch seconds of the last passing Test O
   The new local job uses the default Whisper model of the retried job (`model_requested` as the original), never the
   console's `final_model` (which may be Parakeet) unless that was the original's request. A link job without its
   audio is fetched again and the waiting cloud job is cancelled the same way.
+
+## P8.1 — Dictation history (item 1; contract S0 2026-11-09; backend built at S1/S2 2026-11-09, web S3/S4 and Mac S5 not yet; plan = docs/P8.1-PLAN.md "Item 1")
+
+Every dictation take is kept, even when a later step fails (translation, clean-up, paste), so it can be found, copied
+again, re-transcribed or re-cleaned. A take is **a job plus a side row**: the job (`source: "dictation"`) holds the
+audio and the spoken transcript exactly like any job; the new `dictations` row holds the take's id, client, mode,
+target, frontmost app, the translated and cleaned texts and each step's outcome. Owner answers (9 Nov, "all
+recommended"): history on by default with a switch; the existing retention windows; no count cap; hidden from MCP
+`list_jobs`; Mac "Recent dictations ›" menu; the Mac keeps a failed take on disk; old `api` rows untouched; web
+placement decided after the mockups (S3).
+
+**The one rule.** Without `X-Dictation-Id`, every `/v1` and `/openai/v1` route behaves **byte-identically** to today
+(same job, `source: "api"`, same answers, same row deletion on a failed English translation, nothing stored by
+`/text/*`). OpenWhispr, Hermes and scripts are unaffected.
+
+### Headers on the existing client routes
+
+Sent by the dictation clients on `POST /v1|/openai/v1/audio/transcriptions`, `…/audio/translations`,
+`…/text/translate` and `…/text/cleanup`. All are optional. **A bad value never fails the take**: it is ignored (a
+log line with the header name, never the value) and the take continues as described per header.
+
+| Header | Value | Sent on | Bad value |
+|---|---|---|---|
+| `X-Dictation-Id` | `[A-Za-z0-9_-]{8,64}`, made by the client, one per take, **reused by the client's Retry** (a UUID v4 is recommended) | all four | on an audio route: the server makes its own id (ULID) and returns it; on `/text/*`: treated as absent |
+| `X-Dictation-Client` | `<name>/<version>`: `mac/0.1.0`, `linux/0.1.0` (name `[a-z]{1,16}`, version ≤ 32 of `[A-Za-z0-9._+-]`) | audio routes | `client: "other"`, `client_version: null` |
+| `X-Dictation-Mode` | `dictate` · `translate` | audio routes | from the route: `/audio/translations` = `translate`, else `dictate` |
+| `X-Dictation-Target` | the target code (the `/v1/text/translate` allowlist), only with mode `translate` | audio routes | `null` (`en` on `/audio/translations`) |
+| `X-Dictation-App-Id` | percent-encoded (UTF-8) bundle id of the frontmost app at take start, ≤ 200 decoded characters (Mac only) | audio routes | `null` |
+| `X-Dictation-App-Name` | percent-encoded (UTF-8) localized app name, ≤ 120 decoded characters (Mac only) | audio routes | `null` |
+
+Control characters are stripped from the decoded app values; they are labels only, never a window title or URL.
+`X-Dictation-Client`, `-Mode`, `-Target` and `-App-*` without `X-Dictation-Id` are ignored. Only the first upload of an
+id sets client, mode, target and app; later uploads (Retry) do not change them.
+
+**Answers with an id** (only when an entry was created or updated, i.e. "Keep dictation history" is on):
+- every answer of an audio route, success **or error**, carries the response header `X-Dictation-Id: <id>` (the
+  client's id, or the server's when the client's was invalid). The client uses **this** value for the report and keeps
+  it with its failed audio. Absent header = no entry (history off, or no id sent): the client skips the report.
+- `json` / `verbose_json` bodies gain `"dictation_id": "<id>"` (additive); `text` / `srt` / `vtt` bodies are unchanged.
+- `/text/translate` and `/text/cleanup` answers are unchanged (no new field, no header); their result is stored in the
+  entry when the id is known (below). An unknown id is answered normally and nothing is stored.
+
+### The `dictation` job source
+
+```ts
+// Job (additive value)
+source: "upload" | "record" | "api" | "mcp" | "link" | "homeassistant" | "dictation";
+```
+- An audio call with `X-Dictation-Id` creates its job with `source: "dictation"` and `filename: "Dictation · <Mac |
+  Linux | Other> · HH:MM:SS"` (container local time, the Home Assistant precedent), **also when the history switch is
+  off** (so MCP hides it and History can filter it); everything else about the job (queue, local default worker,
+  model routing, `task`, `source_text`, audio retention, hold) is today's `/v1` path. Never a cloud worker (the
+  P6-3 refusals already list dictation).
+- Old dictation jobs stay `source: "api"` (owner answer 7: no backfill, no guessing by file name).
+- `GET /api/jobs` is unchanged: dictation jobs appear in it with their new source. A History source filter or a
+  "hide dictations" default is added with the web placement (S3/S4), as an additive query parameter.
+- **MCP:** `list_jobs` never returns `source: "dictation"` jobs (owner answer 4), with or without `query`, and they
+  do not count toward `limit`. `get_transcript(job_id)` still answers for a known id (ids are not discoverable through
+  MCP). `transcribe` is unchanged (its jobs stay `mcp`).
+
+### Data model (`dictations` table, `app/src/whisper_app/dictations.py`; idempotent `CREATE IF NOT EXISTS`)
+
+Columns: `id` (PK, the take's id) · `job_id` (→ `jobs.id`, `ON DELETE CASCADE`) · `client` · `client_version` ·
+`mode` · `target` · `app_id` · `app_name` · `api_key_id` (the `wak_` key row that created it, null for password /
+open / loopback; **never exposed**) · `translated_text` · `cleaned_text` · `truncated` (0/1) · `delivered` ·
+`steps` (JSON) · `attempts` · `created_at` · `updated_at`. Index on `(created_at DESC, id DESC)`. The spoken text is
+never duplicated: it is read from the job.
+
+### The `Dictation` shape (one shape for `/api/dictations` and `/v1/dictations`)
+
+```ts
+interface Dictation {
+  id: string;                         // the take's id (client-made, or a server ULID)
+  job_id: string;                     // the job holding the audio and the spoken transcript
+  created_at: string; updated_at: string;   // ISO 8601 UTC, ms
+  client: "mac" | "linux" | "other"; client_version: string | null;
+  mode: "dictate" | "translate";
+  target: string | null;              // translate target code; null for dictate
+  app: { id: string | null; name: string | null } | null;   // null when neither is known (Linux, old takes)
+  status: "running" | "ok" | "partial" | "failed";          // derived on read, never stored (rules below)
+  language: string | null;            // the job's detected/used language
+  audio_sec: number | null;
+  audio_available: boolean;           // false = deleted by audio retention: re-transcribe is impossible
+  model: string | null;               // the model that produced the job's text (the job's `model`)
+  worker_label: string | null;
+  text: {
+    spoken: string | null;            // what was said: the job's kept segments joined; for an English-target
+                                      // translate take, `JobDetail.source_text`; null = no transcript
+    translated: string | null;        // English-target: the job's segments; other targets: the /v1/text/translate answer
+    cleaned: string | null;           // the /v1/text/cleanup answer when cleaned: true (or a console re-clean)
+    copy: string | null;              // cleaned ?? translated ?? spoken: what a Copy button copies
+    delivered: "cleaned" | "translated" | "spoken" | "none";   // what reached the cursor/clipboard (client report)
+    truncated: boolean;               // a stored text was cut at 20 000 characters
+  };
+  steps: {
+    transcribe:    { status: "running" | "ok" | "failed"; at: string; sec?: number; model?: string;
+                     language?: string; worker?: string; code?: string; error?: string };
+    translate?:    { status: "ok" | "failed" | "skipped"; at: string; sec?: number; model?: string;
+                     path?: "already_english" | "text_model" | "whisper_large_v3"; style?: string;
+                     code?: string; error?: string };      // absent for mode dictate
+    cleanup?:      { status: "ok" | "refused" | "failed" | "client-timeout" | "as-spoken"; at: string;
+                     style?: string; model?: string; sec?: number; reason?: string;  // reason = the guard, e.g. "guard:length"
+                     code?: string; error?: string };      // absent = clean-up was not asked
+    paste?:        { status: "pasted" | "copied" | "denied" | "failed"; at: string;
+                     via?: "cmd-v" | "typed" | "ctrl-v" | "portal" | "clipboard"; error?: string;
+                     total_sec?: number };
+                                                           // absent = the client has not reported
+    retranscribe?: { status: "running" | "ok" | "failed"; at: string; model: string; job_id?: string;  // job_id while running
+                     code?: string; error?: string };      // the last console re-transcribe
+  };
+  attempts: number;                   // uploads with this id (1 + client Retries)
+}
+```
+- `error` strings are ≤ 300 characters, credentials scrubbed; texts never appear in `steps`.
+- **Derived `status`:** `running` while the job is `queued`/`running` or `steps.retranscribe.status` is `running` ·
+  `failed` when `text.spoken` and `text.translated` are both null · `partial` when a text exists and any of
+  `translate: failed`, `cleanup: failed | client-timeout`, `paste: denied | failed` · else `ok`. A guard `refused`
+  clean-up and a `copied` paste are by design, so they are `ok`; `as-spoken` (the user chose it) is `ok`. A failed
+  console re-transcribe does not change the status (the old text is still there).
+
+### Capture: what each call stores (history on, id present)
+
+| Call / event | Stored |
+|---|---|
+| Audio route, transcription OK | entry created (or updated, Retry) · `steps.transcribe` ok |
+| Audio route, worker offline at submit | the body **is read**, the job is created `failed` with its audio (error "worker offline") · `steps.transcribe` `failed`, `code: "worker_offline"` · the client still gets today's `503 worker_offline` (plus the `X-Dictation-Id` header) |
+| Transcription job fails / is cancelled / times out | the failed job and its audio are kept (today) · `steps.transcribe` `failed` with `code` |
+| `/audio/translations`, the English step fails (any error, a client disconnect included) | the take's job is **kept as its transcript** (`task: "transcribe"`, segments = what was said) instead of being deleted · `steps.translate` `failed` with `code` · the hidden Large-v3 child is still removed · the client gets today's error |
+| `/audio/translations` OK | `steps.translate` ok with `path` (`already_english` · `text_model` · `whisper_large_v3`) |
+| `/text/translate` with a known id | `translated_text` · `steps.translate` ok (`skipped` when `skipped: true`), `model`, `sec`, `style` when the one-call translate + clean-up was asked (the text is then stored as `translated`; `cleaned` stays null) · on an error: `failed` + `code` (the HTTP answer is unchanged) |
+| `/text/cleanup` with a known id | `cleaned: true` → `cleaned_text` + `cleanup` ok · `cleaned: false` → `cleanup` `refused` + `reason` · `409 no_text_model` / `502 model_failed` / `504 timeout` / `422 dictionary_echo` → `cleanup` `failed` + `code` |
+| A second upload with the same id (client Retry) | `attempts + 1`. A new job runs; **only when it succeeds** the entry points to it and the old job (and its audio) is deleted. When it fails, the new job is deleted and the entry keeps the old one with the new `steps.transcribe` error. Two overlapping uploads: the last to succeed wins. An id whose entry was deleted starts a new entry. |
+| Not stored | `413` (too large), `401`/`429` (auth), `415`/`422` (bad request), the mid-clear `503` (the take was never queued), the app unreachable: the client keeps the audio and retries with the same id |
+
+Texts longer than 20 000 characters are cut there with `truncated: true`. Texts are never logged (lengths only).
+The GS-3 rule "nothing is logged or stored" for `/v1/text/cleanup` now reads: nothing is **logged**; the text is
+**stored only** when the call carries a known `X-Dictation-Id` and history is on.
+
+### Client routes (`/v1` and `/openai/v1`)
+
+The dictation apps authenticate with a `v1` key or the access password, and **no key ever opens `/api`** (see "API
+keys per client"), so the three calls a client needs live on `/v1`, behind the same gate as `/v1/audio/*`. A
+request authenticated with a `wak_` key sees **only the entries that key created** (`api_key_id`); the password,
+loopback and the open (no password, no switch) mode see all. Errors use the OpenAI shape
+`{"error": {"message", "type", "param", "code"}}`.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/v1/dictations` | `limit` 1–20 (default 5), `client?` | `200 {items: Dictation[], keep_history: boolean}` newest first, no paging |
+| GET | `/v1/dictations/{id}` | | `200 Dictation` · `404 dictation_not_found` |
+| POST | `/v1/dictations/{id}/report` | below | `200 Dictation` · `404 dictation_not_found` · `422 bad_request` · `403` cross-site (`check_origin`) |
+
+```jsonc
+// POST /v1/dictations/{id}/report — every field optional, unknown fields refused (422 bad_request)
+{ "paste":   { "status": "pasted", "via": "cmd-v", "error": null },   // status: pasted | copied | denied | failed
+  "delivered": "cleaned",                                             // cleaned | translated | spoken | none
+  "cleanup": { "status": "client-timeout", "sec": 17.0 },             // only client-timeout | as-spoken
+  "total_sec": 9.4 }                                                  // take end → done, client clock (stored in steps.paste)
+```
+- A report **merges**: a later report replaces the fields it carries (Retry re-paste reports again). `cleanup` from
+  the client never overwrites a server-recorded `ok` with `client-timeout` (the server's answer won the race; the
+  report's `delivered` still says what was pasted). `error` ≤ 300 characters.
+- Calling it with history off, or for an id the server never stored, is `404`: clients fire and forget.
+
+### Console routes (`/api/dictations`, behind the access password; writes refuse cross-site, `check_origin` 403)
+
+Errors: `{error, detail, code}`, never repeating a text. Responses carry `Cache-Control: no-store`.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/dictations` | `q` (≤ 200; case-insensitive, matches the spoken, translated and cleaned texts and the app name) · `status` (running·ok·partial·failed) · `client` (mac·linux·other) · `mode` (dictate·translate) · `since` (ISO date or datetime, inclusive) · `limit` 1–100 (default 50) · `cursor` (opaque, from `next_cursor`) | `200 {items: Dictation[], next_cursor: string \| null, keep_history: boolean}` newest first |
+| GET | `/api/dictations/{id}` | | `200 Dictation` · `404 not_found` |
+| POST | `/api/dictations/{id}/retranscribe` | `{model?, language?, worker_id?, cleanup?: boolean, style?: "light"\|"standard"\|"formal"}` | `202 Dictation` (`steps.retranscribe.status: "running"`) · errors below |
+| POST | `/api/dictations/{id}/cleanup` | `{style?: "light"\|"standard"\|"formal", timeout_sec?: 3–120}` | `200 Dictation` · errors below |
+| DELETE | `/api/dictations/{id}` | | `204` (entry, its job and audio) · `404 not_found` · `409 running` |
+| POST | `/api/dictations/clear` | `{"confirm": true}` | `200 {deleted: n}` · `400 confirm_required` · `409 running` · `503 history_clearing` |
+
+**Re-transcribe** (`/retranscribe`, S2). A new job from the stored audio on a **local** worker, with the same model
+checks as Compare (`variants.compare`). `model` is a model key (`turbo` · `large-v3` · `parakeet-v2` · an installed
+dialect key; default: the entry's job's `model_requested`); `language` `ar | en | auto` (default: the original's
+request); `worker_id` a local worker (default: the local default; `job_default_worker` is never read). A **dictate**
+entry re-runs the transcription; a **translate** entry re-runs it with the same target (English: the
+`/audio/translations` order — Whisper, text model, Large-v3 backup; another target: transcription then the
+`/v1/text/translate` prompt). On success the entry points to the new job, the old job and its audio are deleted,
+`steps.transcribe` (and `translate`) are replaced, the stale `cleaned` text is dropped, and with `cleanup: true` the
+clean-up runs again (`style`, default the entry's last style, else `light`). On failure the entry keeps the old job
+and text; `steps.retranscribe` is `failed` with `code`. **Nothing is pasted anywhere.** With the worker offline the
+new job queues like any retry. The same `model` field is added to `POST /api/jobs/{id}/retry` (additive, optional,
+same checks).
+
+**Re-run clean-up** (`/cleanup`, S2). Runs the GS-3 internals (`dictation_cleanup.py`: locked prompt, guards,
+vocabulary line, `gpu_share.for_text(task="dictation-cleanup")`, cloud refused) on `text.translated ?? text.spoken`,
+synchronously. `200` with `cleanup` ok (new `cleaned`) or `refused` + `reason` (`cleaned` cleared). Default `style`:
+the entry's last style, else `light`; default `timeout_sec` 30.
+
+**Clear dictation history** (`/clear`) deletes every entry **and its job and audio** (dictation jobs only; other jobs
+untouched). Confirm is a strict boolean as in "Clear all history": only the JSON literal `true`; `{}`, a missing body
+or `false` is `400 confirm_required`; `"yes"`, `1` or an unknown field is `422 bad_request`. Synchronous.
+
+**Error codes** (`/api/dictations`):
+
+| HTTP | `code` | When |
+|---|---|---|
+| 404 | `not_found` | unknown id |
+| 422 | `bad_request` | an unknown field, a wrong type, a bad `status` / `client` / `mode` / `since` / `cursor` / `limit` / `style` / `timeout_sec` |
+| 422 | `bad_model` · `bad_language` | `model` not a known key · `language` not `ar`/`en`/`auto` |
+| 422 | `cloud_not_allowed` | `worker_id` is a cloud worker (dictations always run locally) |
+| 422 | `unknown_worker` | `worker_id` unknown or disabled |
+| 409 | `running` | the entry's job or a re-transcribe is queued/running (re-transcribe, re-clean, delete); clear: any dictation job queued/running |
+| 409 | `audio_gone` | re-transcribe: the audio was deleted by retention |
+| 409 | `english_only` · `language_unsupported` · `task_unsupported` · `model_not_installed` | re-transcribe: the Compare model checks (Parakeet on non-English, a dialect model on another language, a translate entry with a model that can't translate, the model not downloaded on the worker) |
+| 409 | `no_text` | re-clean: the entry has no text |
+| 409 | `no_text_model` | re-clean / re-transcribe with `cleanup: true`: no local text model (cloud included, as GS-3) |
+| 422 | `dictionary_echo` | re-clean: the text is the vocabulary recited back |
+| 502 | `model_failed` | re-clean: the text model failed |
+| 504 | `timeout` | re-clean: past `timeout_sec` |
+| 400 | `confirm_required` | clear without `confirm: true` |
+| 403 | `cross_origin` | a cross-site browser write |
+| 503 | `history_clearing` | any write while "Clear all history" runs |
+
+### Setting: "Keep dictation history"
+
+```ts
+// Settings (GET/PUT /api/settings), additive
+dictation_history: boolean;   // default true (owner answer 1). The switch lives in the Dictation tile (UI at S3/S4)
+```
+- **On:** the capture above.
+- **Off:** an id-tagged take creates its job with `source: "dictation"` (so MCP still hides it) but **no entry**, no
+  `X-Dictation-Id` / `dictation_id` in the answers, no keep-on-failure (a failed English translation deletes the row
+  as today, a worker-offline take is not stored), `/text/*` store nothing, the report is `404`. Existing entries stay
+  until deleted, cleared or removed by retention; the list routes still return them with `keep_history: false` (the
+  console shows "Dictation history is off"; the Mac menu shows the same line).
+- `PUT` with a non-boolean → `422`. A change bumps the `settings` topic (key `dictation_history`).
+
+### Retention, deletes and Clear all history
+- No own windows and **no count cap** (owner answers 2 and 3). The entry lives as long as its job: **transcript
+  retention** (`transcript_retention_days`) deletes the job and, by cascade, the entry. **Audio retention**
+  (`audio_retention_days`, default 7; `0` = removed after transcription) deletes only the audio: the entry stays,
+  `audio_available: false`, re-transcribe is `409 audio_gone` (the console says "audio deleted by retention"). A take
+  held by `runner.hold_audio` is skipped by the sweep as today. Failed takes follow today's rule for failed jobs.
+- `DELETE /api/jobs/{id}` of a dictation job deletes its entry; `POST /api/history/clear` deletes every entry with
+  the jobs (its summary counts them as jobs, unchanged); `PUT /api/settings?dry_run=1` counts are unchanged.
+- **Privacy:** local SQLite only, never sent to a cloud provider; re-transcribe and re-clean use local workers and
+  local text models only (D3). The `dictations` table is not in any export.
+
+### Live updates (#69)
+New topic `dictations` (refetch `GET /api/dictations`): bumped by every entry write (create, step, report, re-run,
+delete, clear, retention cascade). The job keeps its own `job` / `segments` / `job_deleted` events.
+
+### Build notes (S1/S2, backend, 9 Nov: how the contract's gaps were closed)
+- An **empty** `X-Dictation-Id` header counts as absent. On `/audio/translations` the route wins: mode `translate`,
+  target `en`, whatever `X-Dictation-Mode` / `-Target` say (the English order is what ran).
+- An id that already belongs to **another `wak_` key's** entry is not reused: the server makes its own id (returned in
+  `X-Dictation-Id`), so no key can append to or overwrite another's entry. `/text/*` with such an id store nothing.
+- A client Retry that succeeds **resets** the entry's `translated` / `cleaned` texts, `delivered` and every step
+  except the new `transcribe` / `translate` (the earlier take's outcome no longer applies); client, mode, target and
+  app stay. A console re-transcribe keeps `steps.paste` (what happened to the first take stays true) and drops
+  `cleanup` unless `cleanup: true` re-ran it; `delivered` is untouched.
+- `text.spoken` is the job's kept segments, trimmed, joined by one space; a take with no speech reads `null` (so it is
+  `failed`). `steps.transcribe` left `running` by a request that went away is resolved on read from the job.
+- A re-clean error (`409` / `422` / `502` / `504`) is returned and leaves the entry unchanged (nothing is recorded);
+  `/text/cleanup` errors with a known id are recorded as `failed`.
+- A `running` re-transcribe that a restart interrupts is marked `failed` (`code: "interrupted"`) at boot and its new
+  job is removed.
+- `q` matching is SQLite `LIKE` (case-insensitive for ASCII; Arabic has no case). `status` is derived, so the list
+  reads rows in batches of 200 and filters until a page is full.
+- Migration: `CREATE TABLE IF NOT EXISTS dictations` + its index at boot, no column added to `jobs`. Rollback = `DROP
+  TABLE dictations` (nothing else reads it; an older build ignores it).
+
+- `GET /api/jobs` gained `source=<name>` (only that source) and `exclude_source=<name>` (hide it), both applied in SQL
+  before paging and with `q`; names: upload, record, api, mcp, link, homeassistant, dictation (else 422). No param =
+  unchanged. `GET /api/dictations` gained `total` (every entry, ignoring the filters; the console sees all). No
+  `matched` (the derived `status` filter makes it a scan).
+
+### Mac task (this machine, S5 — `dictate/mac/`)
+1. **Take id:** a UUID v4 made at `listening`, kept with `keptAudio` / `keptText` / `keptRaw` and reused by Retry and
+   Retry clean-up. After an upload, use the `X-Dictation-Id` **response header** (it may differ if the server
+   replaced an invalid id) for every later call of the take.
+2. **Headers** (`AppClient.swift`): on `/v1/audio/transcriptions` and `/v1/audio/translations` send
+   `X-Dictation-Id`, `X-Dictation-Client: mac/<version>`, `X-Dictation-Mode`, `X-Dictation-Target` (translate only),
+   `X-Dictation-App-Id` and `X-Dictation-App-Name` (percent-encoded, from `NSWorkspace.shared.frontmostApplication`
+   at take start; no new permission). On `/v1/text/translate` and `/v1/text/cleanup` send `X-Dictation-Id` only.
+3. **Report** once per terminal phase, fire-and-forget, 2 s timeout, never changes the phase or blocks the paste,
+   only when the upload's answer carried `X-Dictation-Id`: `POST /v1/dictations/{id}/report` with
+   `pasted` → `{paste: {status: "pasted", via: "cmd-v"}}` · `copied` → `{status: "copied", via: "clipboard"}` ·
+   `pastedRaw` / `copiedRaw` → the same paste plus `delivered: "spoken"` (or `translated`) and, when the fallback was
+   `tooSlow` **without** a server answer, `cleanup: {status: "client-timeout"}` · `cleanedCopied` →
+   `{paste: {status: "copied", via: "clipboard"}, delivered: "cleaned"}` · `failed(.pasteFailed)` →
+   `{paste: {status: "failed", error}}` · a pasted cleaned / translated text → `delivered: "cleaned"` / `"translated"`.
+   Include `total_sec`. A failure before the transcript exists sends no report (the server already knows).
+4. **Failed take on disk** (owner answer 6): `~/Library/Application Support/Whisper ASR/dictate/failed.wav` +
+   `failed.json` `{id}` (0600, one take, replaced by the next failure, deleted after a successful Retry), so Retry after
+   a quit re-sends with the **same** id.
+5. **Recent dictations ›** (owner answer 5; look decided at S3): `GET /v1/dictations?limit=5` when the menu opens;
+   one line per item (`text.copy`, trimmed); a click copies `text.copy` to the clipboard, **never pastes**;
+   `keep_history: false` → one disabled line "Dictation history is off"; an error → "Couldn't load dictations".
+   Plus "Open dictation history…" (opens the console page chosen at S3).
+6. **Tests** with `DictateTestSupport/FakeApp.swift`: headers present on each call, the same id on Retry (also after a
+   restart via `failed.json`), the server-replaced id is used, one report body per outcome, a failing report never
+   changes the phase, no headers' effect when the server omits `X-Dictation-Id`. Add the vectors to
+   `dictate/testdata/` for Linux.
+
+### Linux task (LAPTOP-B, later — only after the owner's go; `dictate/linux/dictate_core.py`)
+1. **Take id:** `uuid.uuid4()` at listening, kept across Retry and stored next to `failed.wav`
+   (`~/.local/state/whisper-asr/failed.json` `{id}`, 0600) so a Retry after a restart reuses it. Use the
+   `X-Dictation-Id` response header after the upload, as on the Mac.
+2. **Headers:** on `/v1/audio/*` send `X-Dictation-Id`, `X-Dictation-Client: linux/<version>`, `X-Dictation-Mode`,
+   `X-Dictation-Target` (translate only); **no** app headers (Wayland gives no frontmost app). On `/v1/text/translate`
+   and `/v1/text/cleanup` send `X-Dictation-Id` only.
+3. **Report** after typing, fire-and-forget, 2 s timeout, only when the upload answer carried `X-Dictation-Id`:
+   `POST /v1/dictations/{id}/report` with `paste` from `complete_delivery`'s `via`: `typed` → `{pasted, via:
+   "typed"}` · `pasted` → `{pasted, via: "ctrl-v"}` · `portal-pasted` → `{pasted, via: "portal"}` ·
+   `portal-denied` → `{denied, via: "portal"}` · `copied` → `{copied, via: "clipboard"}` · an error →
+   `{failed, error}`; plus `delivered`, `total_sec`, and `cleanup: {status: "client-timeout"}` when the client gave
+   up (`CLEANUP_TIMEOUT_SEC + 2 s`) without an answer, or `{status: "as-spoken"}` when the user chose As spoken.
+4. Any GTK UI only as the owner approves it for the Mac (parity rule); shared vectors in `dictate/testdata/`.
+5. Nothing else changes on Linux: no new settings, no new dependency.

@@ -34,6 +34,8 @@ import Foundation
     private var inputMonitoring: InputMonitoringAccess? = nil
     /// Owner bug (#59 round): Settings → Clean up re-reads the text model while it is on screen.
     private var cleanupPoller: CleanupPoller? = nil
+    /// #72-4: the menu's Recent Dictations › (GET /v1/dictations?limit=5 when the menu opens).
+    private var recent: RecentDictationsLoader? = nil
 
     init(lock: InstanceLock, relaunchedFrom: pid_t?) {
         self.lock = lock
@@ -103,6 +105,11 @@ import Foundation
         }
         let session = DeviceSession(config: config, logger: logger)
         self.session = session
+        // P8.1 (dictation history): the take's X-Dictation-Client version, the frontmost app at take start (no new
+        // permission: NSWorkspace names the active app) and the failed take kept on disk (one take, 0600).
+        session.take.clientVersion = info["CFBundleShortVersionString"] as? String ?? "dev"
+        session.take.frontmostApp = { Self.frontmostApp() }
+        session.take.failedStore = FailedTakeStore()
         shortcuts = ShortcutWriter(session: session, log: { [logger] in logger($0) })
 
         let model = DictateModel(settings: SettingsModel(path: session.paths.config))
@@ -178,6 +185,7 @@ import Foundation
         installMainMenu()
         installStatusItem()
         session.start()
+        session.take.restoreFailedTake()                   // a take that failed before a quit: Retry Last Take
         hotkeysChanged(session.hotkeys.statuses)
         permissionsChanged(session.permissions.snapshot)
         connection.start()
@@ -213,9 +221,18 @@ import Foundation
             setMode: { [weak self] m in self?.shortcuts?.setMode(m) },
             restart: { [weak self] in self?.restart() },
             openConsole: { [weak self] in self?.openConsole() },
-            openSettings: { [weak self] in self?.settingsWindow?.show() })
+            openSettings: { [weak self] in self?.settingsWindow?.show() },
+            recent: { [weak self] a in self?.recentAction(a) })
+        let recent = RecentDictationsLoader(client: { [weak self] in
+            self?.session.map { AppClient(config: $0.take.config, configPath: $0.paths.config) }
+        })
+        recent.onChange = { [weak self] m in self?.statusMenu.updateRecent(m) }
+        self.recent = recent
         statusMenu.onOpen = { [weak self] in self?.refreshChrome() }
-        statusMenu.onWillOpen = { [weak self] in self?.menuOpened(true) }
+        statusMenu.onWillOpen = { [weak self] in
+            self?.menuOpened(true)
+            self?.recent?.menuWillOpen()
+        }
         statusMenu.onDidClose = { [weak self] in self?.menuOpened(false) }
         item.menu = statusMenu.menu
         self.item = item
@@ -265,6 +282,7 @@ import Foundation
         case .failed(.dictionaryEcho): if let t = take.last?.transcript, !t.isEmpty { model.lastText = t }
         default: break
         }
+        if take.phase.isTerminal { recent?.invalidate() }       // #72-4: the new take shows on the next opening
         connection?.observe(take.phase)
         pill?.takeChanged()
         refreshChrome()
@@ -309,7 +327,10 @@ import Foundation
             // A change made outside Settings (the console, an editor, the other app): `saved` follows the file and the
             // fields you are not editing take it, so Settings never writes an old value back (review W2).
             model.settings.external(c)
-            if c.appURL != before.appURL || c.password != before.password { connection?.configChanged() }
+            if c.appURL != before.appURL || c.password != before.password {
+                connection?.configChanged()
+                recent?.invalidate()
+            }
             pill?.configChanged()
         case let .failure(e):
             model.configError = e.description
@@ -447,6 +468,34 @@ import Foundation
         let mode = take.last?.mode ?? take.mode
         take.settle()
         take.pressed(.menu(mode))
+    }
+
+    // MARK: #72-4 Recent Dictations ›
+
+    private func recentAction(_ a: RecentDictationsAction) {
+        let base = session?.take.config.appURL ?? DictateConfig.defaultAppURL
+        switch a {
+        case let .copy(id):
+            // Copies, never pastes (owner answer 5); the pill says what was copied for 2 s.
+            guard let (row, text) = recent?.item(id) else { return }
+            copy(text)
+            pill?.notice(RecentDictationsMenu.copiedPill(row))
+        case .openHistory:
+            if let url = URL(string: base + "/#/dictation") { NSWorkspace.shared.open(url) }
+        case .turnOn:
+            if let url = URL(string: base + "/#/system?tab=dictation") { NSWorkspace.shared.open(url) }
+        case .tryAgain:
+            recent?.fetch()
+            testConnection()
+        }
+    }
+
+    /// The app in front when a take starts (bundle id + localized name). Our own windows (Settings) don't count.
+    static func frontmostApp() -> DictationApp? {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let a = DictationApp(id: app.bundleIdentifier, name: app.localizedName)
+        return a.id == nil && a.name == nil ? nil : a
     }
 
     private func copy(_ text: String) {

@@ -432,6 +432,7 @@ class HistoryClear:
             for job_id in ids:
                 self._forget(job_id)
             marks = ",".join("?" * len(ids))
+            self.db.execute(f"DELETE FROM dictations WHERE job_id IN ({marks})", ids)   # P8.1: the `dictations` topic
             self.db.execute(f"DELETE FROM jobs WHERE id IN ({marks})", ids)
         self._refuse_live_jobs()
 

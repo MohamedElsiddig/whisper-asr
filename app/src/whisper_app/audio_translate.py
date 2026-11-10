@@ -338,17 +338,23 @@ def recover(svc) -> int:
     return len(rows)
 
 
-def _drop(svc, job_id: str) -> None:
-    """A failed translation leaves no row: the take's job and any backup child go (audio included)."""
+def _drop(svc, job_id: str, keep: bool = False) -> None:
+    """A failed translation leaves no row: the take's job and any backup child go (audio included).
+    P8.1 `keep`: a dictation entry keeps the take's job as its transcript; only the hidden Large-v3 child goes."""
     try:
-        svc.delete(job_id)
+        if keep:
+            for child in svc.db.all("SELECT * FROM jobs WHERE parent_id=? AND source='translate'", (job_id,)):
+                svc.variants._remove_run(child)
+        else:
+            svc.delete(job_id)
     except Exception as e:
         log.warning("dictation translation: could not remove job %s (%s)", job_id, type(e).__name__)
 
 
-async def translate_audio(svc, job: dict, wait_sec: float) -> tuple[dict, list[dict]]:
+async def translate_audio(svc, job: dict, wait_sec: float, keep: bool = False) -> tuple[dict, list[dict]]:
     """Steps 2-4 for a finished transcription job (its audio held by the caller). Returns (the take's job, the
-    segments to answer with) with `model_note` set; raises TranslateFailed."""
+    segments to answer with) with `model_note` set; raises TranslateFailed. `keep` (P8.1): a failure leaves the
+    take's job as its transcript instead of deleting it."""
     jid = job["id"]
     segs = svc.store.segments(jid)
     text = to_flat_text(segs).strip()
@@ -386,7 +392,7 @@ async def translate_audio(svc, job: dict, wait_sec: float) -> tuple[dict, list[d
         end = max((s["end"] for s in segs), default=0.0)
         return await _settle(svc, jid, [{"start": 0.0, "end": end, "text": english}], source_text=text,
                              model_note=note_text_model(name))
-    return await _backup(svc, jid, text, wait_sec, language=backup_language, load_error=load_error)
+    return await _backup(svc, jid, text, wait_sec, language=backup_language, load_error=load_error, keep=keep)
 
 
 def _backup_segments(svc, child_id: str) -> list[dict]:
@@ -401,22 +407,22 @@ def _backup_segments(svc, child_id: str) -> list[dict]:
 
 
 async def _backup(svc, jid: str, text: str, wait_sec: float, *, language: str | None = None,
-                  load_error: str | None = None) -> tuple[dict, list[dict]]:
+                  load_error: str | None = None, keep: bool = False) -> tuple[dict, list[dict]]:
     from .services import IngestError
     try:
         child = await svc.whisper_translate(jid, language=language)
     except IngestError as e:
-        _drop(svc, jid)
+        _drop(svc, jid, keep)
         raise TranslateFailed(e.status, str(e), e.code) from e
     try:
         done = await svc.runner.wait_terminal(child["id"], wait_sec)
     except BaseException:
-        _drop(svc, jid)                            # the request gave up: no orphan Large-v3 run, no stray row
+        _drop(svc, jid, keep)                            # the request gave up: no orphan Large-v3 run, no stray row
         raise
     if done is None or done["status"] != "done":
         status = done["status"] if done else "deleted"
         error = (done or {}).get("error") or f"the Large-v3 translation {status}"
-        _drop(svc, jid)                            # takes the child with it (cancelled if still running)
+        _drop(svc, jid, keep)                            # takes the child with it (cancelled if still running)
         if status in ("queued", "running"):
             raise TranslateFailed(504, f"translation still {status} after {wait_sec:g} s", "timeout")
         raise TranslateFailed(500, error, status)
@@ -425,7 +431,7 @@ async def _backup(svc, jid: str, text: str, wait_sec: float, *, language: str | 
     english, refused = english_guard(text, out, [], whisper=True)
     if refused not in (None, "guard:empty"):       # QA-3: an empty answer is answered empty (200), never a 502
         log.info("dictation translation (job %s): Whisper's answer refused (%s)", jid, refused)
-        _drop(svc, jid)
+        _drop(svc, jid, keep)
         raise TranslateFailed(502, "Couldn't translate — Whisper's translation isn't English", "not_english")
     child_row = svc.store.row(done["id"])
     result = await _settle(svc, jid, english_segs, source_text=text, model=child_row["model"],
