@@ -63,6 +63,7 @@ To skip the question, run `make up MODE=app-only` (or `MODE=full`). Running `mak
 
 | Command | What it does |
 |---|---|
+| `make` / `make help` | Lists every command, grouped (Run, Deploy & check, Worker, Host helper, Dictation app, Tests, Setup & recovery, Danger), with what each does and examples |
 | `make up` / `make down` / `make restart` | Start, stop or restart the app and the worker (on macOS `make up` also opens Whisper Dictate when it is installed; on Linux start the CUDA worker with `make gpu-start`) |
 | `make status` / `make logs` | Health and logs |
 | `make setup-worker` / `make uninstall-worker` | Create or remove the worker's Python env (`.worker-env/`; `~/whisper-env` is never removed). `DRY_RUN=1` previews |

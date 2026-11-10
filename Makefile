@@ -23,7 +23,37 @@ APP_TLS_PORT := 8443
 endif
 
 .NOTPARALLEL:
-.PHONY: fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test verify-live redeploy-app ha-test
+.DEFAULT_GOAL := help
+.PHONY: help fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test verify-live redeploy-app ha-test
+
+help:  ## this list (also: plain `make`)
+	@awk 'BEGIN { FS = ":.*## " ; \
+	  g["up"]="Run"; g["down"]="Run"; g["restart"]="Run"; g["status"]="Run"; g["logs"]="Run"; g["dev"]="Run"; g["tts-up"]="Run"; g["up-tls"]="Run"; g["tls"]="Run"; \
+	  g["redeploy-app"]="Deploy & check"; g["verify-live"]="Deploy & check"; g["ha-test"]="Deploy & check"; \
+	  g["worker-start"]="Worker"; g["worker-stop"]="Worker"; g["worker"]="Worker"; g["gpu-start"]="Worker"; g["setup-worker"]="Worker"; g["uninstall-worker"]="Worker"; g["setup-parakeet"]="Worker"; g["uninstall-parakeet"]="Worker"; \
+	  g["helper-start"]="Host helper"; g["helper-stop"]="Host helper"; \
+	  g["dictate"]="Dictation app (Mac)"; g["dictate-install"]="Dictation app (Mac)"; \
+	  g["test"]="Tests (all in Docker, except the Swift ones)"; g["web-test"]=g["test"]; g["helper-test"]=g["test"]; g["agent-test"]=g["test"]; g["dictate-linux-test"]=g["test"]; g["dictate-test"]=g["test"]; g["test-all"]=g["test"]; \
+	  g["init"]="Setup & recovery"; g["fix-output-owner"]="Setup & recovery"; g["reset-password"]="Setup & recovery"; g["help"]="Setup & recovery"; \
+	  g["clean"]="Danger"; \
+	  n=split("Run|Deploy & check|Worker|Host helper|Dictation app (Mac)|Tests (all in Docker, except the Swift ones)|Setup & recovery|Danger|Other", order, "|") } \
+	/^[a-zA-Z0-9_.-]+:.*## / { t=$$1; sub(/:.*/, "", t); grp = (t in g) ? g[t] : "Other"; line[grp] = line[grp] sprintf("  \033[36m%-20s\033[0m %s\n", t, $$2) } \
+	END { printf "Whisper ASR — make targets (usage: make <target> [VAR=value])\n"; \
+	  for (i = 1; i <= n; i++) if (order[i] in line) printf "\n\033[1m%s\033[0m\n%s", order[i], line[order[i]]; \
+	  printf "\nExamples:\n  make status                 is everything up?\n  make redeploy-app           deploy the committed code (then it runs verify-live)\n  make up MODE=app-only       app without the local worker\n  make test                   app tests in Docker\n  make dictate-install        rebuild + install the Mac dictation app\n  make clean                  DANGER: deletes all jobs, transcripts, audio and provider keys\n" }' $(MAKEFILE_LIST)
+	@printf '\n\033[1mAfter a restart / shutdown (already installed)\033[0m\n'
+	@printf '  Mac:    open Docker Desktop, then  make up   (app + worker + helper)    -> http://localhost:9000\n'
+	@printf '  Linux:  sudo systemctl start docker   (once: sudo systemctl enable docker, so it starts at boot)\n'
+	@printf '          make up   then   make gpu-start   (the CUDA worker)              -> http://localhost:8010\n'
+	@printf '  Then:   make status   - only the worker down? make worker-start (Mac) / make gpu-start (Linux)\n'
+	@printf '\n\033[1mFrom scratch (new machine)\033[0m\n'
+	@printf '  git clone git@github.com:MohamedElsiddig/whisper-asr.git && cd whisper-asr\n'
+	@printf '  Mac (Apple Silicon, Docker Desktop, Python 3.10+):  make init && make up\n'
+	@printf '        then download Turbo in System > Machines & models; optional: make setup-parakeet, make dictate-install\n'
+	@printf '  Linux (Docker + compose, NVIDIA driver, NVIDIA container toolkit):\n'
+	@printf '        make init && echo APP_HOST_PORT=8010 >> .env && make up && make gpu-start\n'
+	@printf '        a brand-new box with no worker image: use the published image (remote worker setup --image)\n'
+	@printf '        ~/Downloads/whisper-asr owned by root?  make fix-output-owner\n'
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
 	@mkdir -p run/helper/requests
@@ -108,7 +138,7 @@ uninstall-parakeet:  ## remove .worker-env/parakeet
 worker-start:  ## start the worker under worker/supervisor.sh (restarts it when it exits; pid = supervisor)
 	@sh worker/setup.sh worker-start
 
-worker-stop:
+worker-stop:  ## stop the native worker (and its supervisor)
 	@sh worker/setup.sh worker-stop
 
 # Linux only: build what is missing and start the CUDA worker (worker/cuda) with the repo .env's token and bind.
@@ -120,7 +150,7 @@ gpu-start:  ## Linux: start the CUDA worker (builds the images on first run)
 helper-start:  ## the host helper (decision 29): enabled as a user service so it survives a reboot
 	@sh scripts/install-helper-service.sh
 
-helper-stop:
+helper-stop:  ## stop the host helper (stays enabled for next login)
 	@sh scripts/install-helper-service.sh --stop
 
 down:  ## stop the host helper, the app container and the worker (the helper stays enabled for next login)
@@ -128,7 +158,7 @@ down:  ## stop the host helper, the app container and the worker (the helper sta
 	-docker compose --profile dev --profile tls --profile tts down
 	@$(MAKE) --no-print-directory worker-stop
 
-restart: down up
+restart: down up  ## make down, then make up
 
 worker: init worker-stop  ## run the worker in the foreground
 	set -a; . ./.env; set +a; exec $(PY) worker/worker.py
@@ -139,10 +169,10 @@ dev: init  ## uvicorn --reload + Vite (http://localhost:5173), worker in backgro
 	@$(MAKE) --no-print-directory worker-start
 	docker compose --profile dev up --build app-dev web-dev
 
-logs:
+logs:  ## follow the app container log and the worker log (Ctrl-C to stop)
 	docker compose logs -f --tail=100 app & tail -n 50 -f $(LOG); kill %1 2>/dev/null || true
 
-status:
+status:  ## one-screen status: host helper, worker, containers, app reachable
 	@sh worker/host-helper.sh status
 	@if [ -f $(PID) ] && kill -0 $$(cat $(PID)) 2>/dev/null; then echo "worker: running (pid $$(cat $(PID)))"; else echo "worker: stopped"; fi
 	@docker compose --profile tls --profile tts ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'

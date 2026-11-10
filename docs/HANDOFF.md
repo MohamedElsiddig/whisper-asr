@@ -54,6 +54,14 @@ Owner: "for cloud job routing and transcription it should be used by Home Assist
 privacy notice; key never logged; tests with fake providers only. **Owner, 9 Nov: both, per listener** — creating a new listener or editing an existing one, choose "Runs on" a cloud worker (always cloud) or "cloud as backup" (local first, cloud when the local worker is offline/busy). Speech-to-text listeners only (Speak/TTS stays local); privacy note + per-listener cost shown (recommended defaults, owner may still change).
 **Parked 9 Nov (owner agreed):** listeners live in the laptop app, so "cloud as backup" rarely helps; local 4070 + far-field boost + Arabic dialect model are better; privacy/cost per command. Revisit if HA moves to a machine without a GPU. No code was written.
 
+## Mac app on the LAN (owner, 10 Nov) + a deploy gotcha
+- Owner asked the Mac app to listen on all interfaces to test remote worker setup: `.env` has `APP_BIND=0.0.0.0`
+  (backup `.env.bak-appbind`; delete the line to go back to 127.0.0.1). No access password is set — warned the owner.
+- Gotcha: agents' `make test` / `docker compose run app pytest` re-tag `whisper-asr-app:latest` from the WORKING TREE,
+  and a rebuild of the same HEAD can leave compose saying "Running" (no recreate) → verify-live "image is current"
+  fails. Fix used: no test runs in flight, `make redeploy-app`, then `docker compose up -d --no-build --force-recreate app`
+  (plain compose, no -f) and `make verify-live` → PASS.
+
 ## Deploy guard (8 Nov): `make redeploy-app` + `make verify-live`
 
 - **Incident (7-8 Nov):** the app was redeployed with `docker compose -f <scratch copy> up -d --no-build app`. That bypassed
