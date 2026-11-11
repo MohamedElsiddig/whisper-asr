@@ -714,6 +714,25 @@ class ActiveWindowPure(Sandbox):
         self.assertEqual(bare, core.DictationApp("someapp", None, None, None))
         self.assertIsNone(core.window_app("", "", "Inbox - Gmail", dirs))
 
+    def test_window_app_ids_ending_in_desktop_and_reverse_dns(self):
+        apps = self.write_desktop("org.telegram.desktop.desktop",
+                                  "[Desktop Entry]\nName=Telegram\nCategories=Chat;Network;InstantMessaging;\n")
+        self.write_desktop("lmstudio.desktop", "[Desktop Entry]\nName=LM Studio\n"
+                                               "Categories=Development;ArtificialIntelligence;\nStartupWMClass=LM-Studio\n")
+        self.write_desktop("org.kde.kate.desktop", "[Desktop Entry]\nName=Kate\nCategories=Qt;KDE;Development;\n")
+        dirs = [apps]
+        tg = core.window_app("org.telegram.desktop", "org.telegram.desktop", "", dirs)
+        self.assertEqual((tg.id, tg.name), ("org.telegram.desktop", "Telegram"))
+        lm = core.window_app("ai.elementlabs.lmstudio", "ai.elementlabs.lmstudio", "", dirs)
+        self.assertEqual((lm.id, lm.name, lm.category),
+                         ("ai.elementlabs.lmstudio", "LM Studio", "Development;ArtificialIntelligence;"))
+        x11 = core.window_app("LM-Studio", "", "", dirs)            # X11: the class, by StartupWMClass
+        self.assertEqual(x11.name, "LM Studio")
+        kate = core.window_app("org.kde.kate", "org.kde.kate.desktop", "", dirs)   # a suffix on the name still works
+        self.assertEqual((kate.id, kate.name), ("org.kde.kate", "Kate"))
+        self.assertIsNone(core.window_app("com.example.nothing", "", "", dirs).name)
+        self.assertIsNone(core.window_app("two.parts", "", "", dirs).name)   # no short-name guess for x.y
+
     def test_a_browser_window_gets_only_the_site_key(self):
         apps = self.write_desktop("firefox.desktop", "[Desktop Entry]\nName=Firefox\nCategories=Network;WebBrowser;\n")
         app = core.window_app("firefox", "firefox", "Inbox (3) - someone@example.com - Gmail — Mozilla Firefox",

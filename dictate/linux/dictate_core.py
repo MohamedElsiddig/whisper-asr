@@ -3262,8 +3262,13 @@ def find_desktop_entry(desktop_file: str = "", resource_class: str = "", dirs=No
     names = []
     for name in (desktop_file, resource_class, str(resource_class or "").lower()):
         name = str(name or "").strip()
-        if name and "/" not in name and name not in names:
-            names.append(name if name.endswith(".desktop") else name + ".desktop")
+        if not name or "/" in name:
+            continue
+        # An app id may itself end in ".desktop" (Telegram: org.telegram.desktop → org.telegram.desktop.desktop),
+        # so the suffix is always added first; a name already carrying it is tried as is after that.
+        for candidate in (name + ".desktop", name) if name.endswith(".desktop") else (name + ".desktop",):
+            if candidate not in names:
+                names.append(candidate)
     for directory in dirs:
         try:
             present = set(os.listdir(directory))          # exact names, also on a case-insensitive file system
@@ -3276,6 +3281,25 @@ def find_desktop_entry(desktop_file: str = "", resource_class: str = "", dirs=No
     wanted = str(resource_class or "").strip().lower()
     if not wanted:
         return None
+    found = _desktop_by_wmclass(wanted, dirs)
+    if found is not None:
+        return found
+    # Last: a reverse-DNS Wayland app id whose package ships a short file name (LM Studio reports
+    # ai.elementlabs.lmstudio, its file is lmstudio.desktop with StartupWMClass=LM-Studio — measured on KDE, 11 Nov).
+    short = wanted.rsplit(".", 1)[-1] if wanted.count(".") >= 2 else ""
+    if short:
+        for directory in dirs:
+            path = os.path.join(directory, short + ".desktop")
+            try:
+                if (short + ".desktop") in os.listdir(directory) and os.path.isfile(path):
+                    return path
+            except OSError:
+                continue
+    return None
+
+
+def _desktop_by_wmclass(wanted: str, dirs) -> str | None:
+    """The first `.desktop` file whose StartupWMClass is `wanted` (lower case), within the scan limit."""
     scanned = 0
     for directory in dirs:
         try:
@@ -3305,12 +3329,13 @@ def window_app(resource_class: str = "", desktop_file: str = "", title: str = ""
     id = the desktop-file name, else the `.desktop` file found for the class, else the class itself; name and
     Categories come from the `.desktop` file. None when nothing at all is known."""
     cls = str(resource_class or "").strip()
-    desk = str(desktop_file or "").strip()
-    if desk.endswith(".desktop"):
-        desk = desk[:-len(".desktop")]
+    raw_desk = str(desktop_file or "").strip()
+    desk = raw_desk[:-len(".desktop")] if raw_desk.endswith(".desktop") else raw_desk
     if not cls and not desk:
         return None
-    path = find_desktop_entry(desk, cls, dirs)
+    path = find_desktop_entry(raw_desk, cls, dirs)
+    if path is not None and raw_desk != desk and os.path.basename(path) == raw_desk + ".desktop":
+        desk = raw_desk                                    # the id itself ends in ".desktop" (Telegram)
     info: dict = {}
     if path is not None:
         try:
