@@ -189,7 +189,8 @@ func pill(_ p: TakePhase, _ f: (inout PillInput) -> Void = { _ in }) -> PillCont
         #expect(h.state == "Ready" && h.stateTone == .ok)
         #expect(h.rows.map { $0.map(\.text) } == [["Connected · large-v3-turbo · 96 ms"], ["Microphone", "Accessibility · copies instead"],
                                                   ["· Press to start and stop", "→ English"],
-                                                  ["Edit selection · needs Accessibility"]])     // #74-4: the edit chip
+                                                  ["Edit selection · needs Accessibility"],     // #74-4: the edit chip
+                                                  ["Ask assistant"]])                           // #75-5: its own line
         #expect(h.rows[2].map(\.lead) == ["⌃⌥D", "⌃⌥T"] && h.rows[1][1].tone == .warn && h.rows[1][1].page == .permissions)
         i.mode = .hold
         i.target = "ar"

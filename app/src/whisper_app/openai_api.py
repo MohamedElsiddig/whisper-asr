@@ -348,6 +348,31 @@ def build_router(prefix: str) -> APIRouter:
             return oai_error(401, "invalid API key", code="invalid_api_key")
         return await dictations_api.v1_report(request, entry_id)
 
+    # P8.1 item 5: the streaming preview ("P8.1 — Streaming preview"); same gate as the audio routes
+    @r.get("/dictations/preview/status")
+    async def dictation_preview_status(request: Request):
+        if not _authorized(request):
+            return oai_error(401, "invalid API key", code="invalid_api_key")
+        return await dictations_api.v1_preview_status(request)
+
+    @r.post("/dictations/{take_id}/preview")
+    async def dictation_preview_open(request: Request, take_id: str):
+        if not _authorized(request):
+            return oai_error(401, "invalid API key", code="invalid_api_key")
+        return await dictations_api.v1_preview_open(request, take_id)
+
+    @r.post("/dictations/{take_id}/preview/audio")
+    async def dictation_preview_audio(request: Request, take_id: str):
+        if not _authorized(request):
+            return oai_error(401, "invalid API key", code="invalid_api_key")
+        return await dictations_api.v1_preview_audio(request, take_id)
+
+    @r.delete("/dictations/{take_id}/preview")
+    async def dictation_preview_close(request: Request, take_id: str):
+        if not _authorized(request):
+            return oai_error(401, "invalid API key", code="invalid_api_key")
+        return await dictations_api.v1_preview_close(request, take_id)
+
     return r
 
 

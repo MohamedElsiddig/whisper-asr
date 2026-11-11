@@ -476,7 +476,7 @@ class HistoryClear:
             except OSError:
                 continue
             for entry in entries:
-                if name == "tmp" and entry.startswith("live-"):
+                if name == "tmp" and entry.startswith(("live-", "preview-")):
                     continue
                 if name == "uploads" and entry.startswith(".upload-"):
                     continue

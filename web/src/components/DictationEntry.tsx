@@ -1,9 +1,18 @@
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { Dictation, DictationStyle, ModelKey } from "../api/types";
+import type { AskAgainResult, AssistantReply, Dictation, DictationStyle, ModelKey } from "../api/types";
+import { normaliseAskAgain } from "../lib/assistant";
 import { copyText } from "../lib/clipboard";
 import {
+  answerOf,
   appOf,
+  assistantCloud,
+  assistantErrorText,
+  assistantPending,
+  linksOf,
+  providerOf,
+  questionOf,
+  withAsking,
   clientName,
   codeWords,
   copyTextOf,
@@ -28,6 +37,7 @@ import {
   type TextRow,
 } from "../lib/dictations";
 import { hrefFor } from "../lib/router";
+import { CloudIcon } from "./Cloud";
 import { PortalMenu, useProviderMenu } from "./ExportBar";
 import { Icon, type IconName } from "./Icons";
 
@@ -47,6 +57,8 @@ export interface EntryCtx {
   /** Where a re-transcribe runs: `This Mac`. */
   workerName: string;
   now: Date;
+  /** #75: the Text model's name for the Ask again note (`sample-7b-instruct`); null = not known. */
+  textModel?: string | null;
 }
 
 const STEP_ICON: Record<Exclude<StepView["tone"], "off">, IconName> = { ok: "check", warn: "alert", bad: "x", busy: "restart" };
@@ -58,7 +70,14 @@ function Steps({ list, long = false }: { list: StepView[]; long?: boolean }) {
       {list.map((s) => (
         <li key={s.key} className={`dk-st ${s.tone}`}>
           {/* #73: Off is the owner's choice — a muted dash, never a warning */}
-          {s.tone === "off" ? <span className="dk-dash" aria-hidden="true">–</span> : <Icon name={STEP_ICON[s.tone]} />}
+          {s.tone === "off" ? (
+            <span className="dk-dash" aria-hidden="true">–</span>
+          ) : s.cloud ? (
+            // #75: a cloud Text model answered — the cloud glyph (amber) says so; the word carries it too
+            <CloudIcon className="i dk-cl" />
+          ) : (
+            <Icon name={STEP_ICON[s.tone]} />
+          )}
           <b>{s.word}</b>
           {s.detail && <span>{s.detail}</span>}
         </li>
@@ -95,12 +114,14 @@ export function DictationEntry({
   const uid = useId();
   const detId = `dk-det-${uid}`;
   const isEdit = d.mode === "edit";
-  const [work, setWork] = useState<"retx" | "clean" | "edit" | "delete" | null>(null);
+  const isAsk = d.mode === "assistant";
+  const [work, setWork] = useState<"retx" | "clean" | "edit" | "ask" | "confirm" | "stop" | "delete" | null>(null);
   // #74 §3.4 Re-running: the take reads "Editing" while the console's Re-run edit is out; the old result stays.
-  const shown = work === "edit" ? withEditing(d) : d;
+  // #75 §3.4: the same for Ask again — "Asking" while the request is out, the old answer stays until the new one.
+  const shown = work === "edit" ? withEditing(d) : work === "ask" ? withAsking(d, ctx.textModel) : d;
   const st = statusOf(shown, { mac: ctx.mac });
   const text = copyTextOf(d);
-  const busy = isBusy(d) || work === "edit";
+  const busy = isBusy(d) || work === "edit" || work === "ask";
   const steps = stepsOf(shown);
   const instruction = instructionOf(d);
   const [copied, setCopied] = useState<string | null>(null);
@@ -114,6 +135,16 @@ export function DictationEntry({
   const [reedit, setReedit] = useState(false);
   const [instr, setInstr] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
+  /** #75 Ask again…: the inline row and its (editable) question; a confirm / choose the console must answer. */
+  const [askOpen, setAskOpen] = useState(false);
+  const [qText, setQText] = useState("");
+  const [confirm, setConfirm] = useState<{ token: string; prompt: string; documents: boolean } | null>(null);
+  const [picks, setPicks] = useState<{ token: string; label: string }[] | null>(null);
+  /** The task Ask again started (Stop cancels it) when the entry doesn't name one itself. */
+  const [taskId, setTaskId] = useState<string | null>(null);
+  const askBtn = useRef<HTMLButtonElement>(null);
+  const askBox = useRef<HTMLInputElement>(null);
+  const focusAsk = useRef(false);
   const m = useProviderMenu();
   const delBtn = useRef<HTMLButtonElement>(null);
   const retxBtn = useRef<HTMLButtonElement>(null);
@@ -134,12 +165,19 @@ export function DictationEntry({
   useEffect(() => {
     if (reedit) instrBox.current?.focus();
   }, [reedit]);
+  useEffect(() => {
+    if (askOpen) askBox.current?.focus();
+  }, [askOpen]);
   // After a re-run lands the button is enabled again only once `work` clears: focus it then, not before.
   const focusReedit = useRef(false);
   useEffect(() => {
     if (work === null && focusReedit.current) {
       focusReedit.current = false;
       reeditBtn.current?.focus();
+    }
+    if (work === null && focusAsk.current) {
+      focusAsk.current = false;
+      askBtn.current?.focus();
     }
   }, [work]);
 
@@ -149,7 +187,7 @@ export function DictationEntry({
   const lastStyle = asStyle(d.steps?.cleanup?.style) ?? ctx.cleanupStyle ?? "light";
   // the "Clean up again" tick: the app's current style, else how this take was cleaned (Per app stays Per app)
   // #74: an edit entry has nothing to clean up (the backend answers 409 mode_unsupported) — no tick, no Re-run clean-up.
-  const cleanStyle: DictationStyle | null = isEdit
+  const cleanStyle: DictationStyle | null = isEdit || isAsk
     ? null
     : ctx.cleanupStyle ?? (lastAuto ? "auto" : d.steps?.cleanup?.status === "ok" ? asStyle(d.steps.cleanup.style) ?? "light" : null);
   const noAudio = !d.audio_available;
@@ -171,8 +209,119 @@ export function DictationEntry({
     onToggle(true);
     setConfirmDel(false);
     setReedit(false);
+    setAskOpen(false);
     setErr(null);
     setRetx(true);
+  }
+
+  // ---- #75 Ask again… (inline, editable, never pastes; a documents question asks first, here)
+  const question = questionOf(d);
+  function openAsk() {
+    onToggle(true);
+    setConfirmDel(false);
+    setRetx(false);
+    setErr(null);
+    setQText(question ?? "");
+    setAskOpen(true);
+  }
+  const closeAsk = () => {
+    setAskOpen(false);
+    askBtn.current?.focus();
+  };
+
+  /** Show what an Ask again / confirm answered: the entry (or a fresh read of it), and a confirm or choice to make. */
+  async function settle(r: AskAgainResult) {
+    const reply: AssistantReply | null = r.reply;
+    if (reply?.status === "running" && reply.id) setTaskId(reply.id);
+    else setTaskId(null);
+    if (reply?.status === "confirm" && reply.confirm?.token) {
+      setConfirm({ token: reply.confirm.token, prompt: reply.confirm.prompt || "Go ahead?", documents: reply.intent === "documents" });
+    } else if (reply?.status === "choose" && reply.choices?.length) {
+      setPicks(reply.choices.slice(0, 3));
+    }
+    if (r.dictation) onUpdate(r.dictation);
+    else {
+      try {
+        onUpdate(await api.dictation(d.id));
+      } catch {
+        /* the `dictations` topic brings it */
+      }
+    }
+  }
+
+  async function askAgain() {
+    const v = qText.trim().replace(/\s+/g, " ");
+    if (!v || work) return;
+    setWork("ask");
+    setErr(null);
+    setConfirm(null);
+    setPicks(null);
+    try {
+      const raw = await api.askAgain(d.id, v !== (question ?? "").trim() ? { text: v } : {});
+      setAskOpen(false);
+      await settle(normaliseAskAgain(raw));
+      focusAsk.current = true;
+    } catch (e) {
+      setErr(assistantErrorText(errorCode(e), `Couldn't ask again: ${e instanceof Error ? e.message : String(e)}`));
+    } finally {
+      setWork(null);
+    }
+  }
+
+  async function answerConfirm(token: string, accept: boolean) {
+    if (work) return;
+    setWork("confirm");
+    setErr(null);
+    try {
+      const reply = await api.askConfirm(d.id, token, accept);
+      setConfirm(null);
+      setPicks(null);
+      await settle({ dictation: null, reply });
+    } catch (e) {
+      const code = errorCode(e);
+      setErr(assistantErrorText(code, `Couldn't answer: ${e instanceof Error ? e.message : String(e)}`));
+      if (code === "expired" || code === "used" || code === "unknown_token") {
+        setConfirm(null);
+        setPicks(null);
+      }
+    } finally {
+      setWork(null);
+    }
+  }
+
+  /** Cancel on "Which recording?": decline the token too (like the confirm card), so the entry stops waiting. */
+  async function declinePicks() {
+    const token = picks?.[0]?.token;
+    setPicks(null);
+    if (!token || work) return;
+    setWork("confirm");
+    setErr(null);
+    try {
+      await settle({ dictation: null, reply: await api.askConfirm(d.id, token, false) });
+    } catch (e) {
+      const code = errorCode(e);
+      // already gone (unknown / used / expired): nothing left to decline
+      if (code !== "unknown_token" && code !== "used" && code !== "expired" && code !== "not_found") {
+        setErr(assistantErrorText(code, `Couldn't cancel: ${e instanceof Error ? e.message : String(e)}`));
+      }
+    } finally {
+      setWork(null);
+    }
+  }
+
+  const runningTask = isAsk && d.steps?.assistant?.status === "running" ? d.steps.assistant.task_id ?? taskId : null;
+  async function stop() {
+    if (!runningTask || work) return;
+    setWork("stop");
+    setErr(null);
+    try {
+      const reply = await api.assistantCancel(runningTask);
+      await settle({ dictation: null, reply });
+    } catch (e) {
+      setErr(assistantErrorText(errorCode(e), `Couldn't stop it: ${e instanceof Error ? e.message : String(e)}`));
+    } finally {
+      setWork(null);
+    }
   }
 
   function openReedit() {
@@ -265,10 +414,19 @@ export function DictationEntry({
     return `No text — ${why}. ${d.audio_available ? `${audio} is kept.` : `${audio} was deleted too.`}`;
   })();
 
-  const meta = [appOf(d), clientName(d.client), modeOf(shown), secOf(d.audio_sec)].filter(Boolean);
+  // #75: a question is often asked with no app in front — the meta line then starts at the client
+  const app = isAsk && !d.app?.name?.trim() ? "" : appOf(d);
+  const meta = [app, clientName(d.client), modeOf(shown), secOf(d.audio_sec)].filter(Boolean);
   const noOriginal = isEdit && !d.text?.original;
-  const noTextModel = isEdit && d.steps?.edit?.code === "no_text_model";
-  const rowCopyLabel = isEdit ? (d.text?.edited && d.steps?.edit?.status === "ok" ? "Copy the result" : "Copy the original") : null;
+  const noTextModel = (isEdit && d.steps?.edit?.code === "no_text_model") || (isAsk && d.steps?.assistant?.code === "no_text_model");
+  const answer = answerOf(d);
+  const cloud = isAsk && !!answer && assistantCloud(d.steps?.assistant);
+  const links = isAsk ? linksOf(d) : [];
+  const target = links[0] ?? null;
+  const asking = isAsk && assistantPending(shown.steps?.assistant);
+  const rowCopyLabel = isEdit
+    ? d.text?.edited && d.steps?.edit?.status === "ok" ? "Copy the result" : "Copy the original"
+    : isAsk ? (answer ? "Copy the answer" : "Copy the question") : null;
   // #73 phone: the step strip is hidden, so the tone word joins the meta line after the app (CSS shows it ≤700 px)
   const toneMeta = toneMetaOf(d);
 
@@ -313,6 +471,10 @@ export function DictationEntry({
           {isEdit && instruction && (
             <span className="ins"><Icon name="pencil" />“{instruction}”</span>
           )}
+          {/* #75-1 A: an answer is marked by its question (with no answer the question is the headline) */}
+          {isAsk && answer && question && (
+            <span className="ins ask" dir={isRtl(question) ? "rtl" : undefined}><Icon name="ask" />“{question}”</span>
+          )}
           {meta.map((x, i) => (
             <Fragment key={i}>
               <span>{x}</span>
@@ -320,6 +482,11 @@ export function DictationEntry({
             </Fragment>
           ))}
           {noAudio && <span className="gone">audio deleted</span>}
+          {cloud && (
+            <span className="dk-cloud" title={`Answered by ${providerOf(d.steps?.assistant)} (cloud)`}>
+              <CloudIcon className="i" />cloud
+            </span>
+          )}
         </div>
         <Steps list={steps} />
       </div>
@@ -348,17 +515,30 @@ export function DictationEntry({
                   <Icon name="pencil" />Re-run edit…
                 </button>
               )}
+              {isAsk && (
+                <button type="button" role="menuitem" disabled={busy || !question} onClick={() => { m.setOpen(false); openAsk(); }}>
+                  <Icon name="ask" />Ask again…
+                </button>
+              )}
               <button type="button" role="menuitem" disabled={noAudio || busy} onClick={() => { m.setOpen(false); openRetx(); }}>
-                <Icon name="restart" />{isEdit ? "Re-transcribe instruction…" : "Re-transcribe…"}
+                <Icon name="restart" />{isEdit ? "Re-transcribe instruction…" : isAsk ? "Re-transcribe question…" : "Re-transcribe…"}
               </button>
-              {!isEdit && (
+              {!isEdit && !isAsk && (
                 <button type="button" role="menuitem" disabled={!text || busy || !!work} onClick={() => { m.setOpen(false); void reclean(); }}>
                   <Icon name="spark" />Re-run clean-up
                 </button>
               )}
-              <a role="menuitem" href={hrefFor.job(d.job_id)} onClick={() => m.setOpen(false)}>
-                <Icon name="note" />Open recording
-              </a>
+              {isAsk ? (
+                target && (
+                  <a role="menuitem" href={target.href} dir="auto" onClick={() => m.setOpen(false)}>
+                    <Icon name="note" />Open “{cut(target.label, 22)}”
+                  </a>
+                )
+              ) : (
+                <a role="menuitem" href={hrefFor.job(d.job_id)} onClick={() => m.setOpen(false)}>
+                  <Icon name="note" />Open recording
+                </a>
+              )}
               <hr />
               <button
                 type="button"
@@ -370,6 +550,7 @@ export function DictationEntry({
                   onToggle(true);
                   setRetx(false);
                   setReedit(false);
+                  setAskOpen(false);
                   setConfirmDel(true);
                 }}
               >
@@ -384,15 +565,52 @@ export function DictationEntry({
       {open && (
         <div className="dk-det" role="region" aria-label="Dictation details" id={detId}>
           <dl className="kv">
-            {textRowsOf(shown).map((r) => (
-              <TextRowView key={r.key} row={r} copied={copied === r.key} onCopy={() => void copy(r.key, r.text)} />
-            ))}
+            {textRowsOf(shown).map((r) =>
+              r.key === "answer" && asking && !r.text ? (
+                <Fragment key={r.key}>
+                  <dt>{r.label}</dt>
+                  <dd>
+                    <AskProgress d={shown} />
+                  </dd>
+                </Fragment>
+              ) : (
+                <TextRowView key={r.key} row={r} copied={copied === r.key} onCopy={() => void copy(r.key, r.copyValue ?? r.text)} />
+              ),
+            )}
+            {links.length > 0 && (
+              <>
+                <dt>Sources</dt>
+                <dd>
+                  <span className="dk-src">
+                    {links.map((l, i) => (
+                      <a key={`${i}-${l.href}`} href={l.href} dir="auto">
+                        {links.length > 1 && <span className="n">[{i + 1}]</span>}
+                        <Icon name="note" />
+                        {l.label}
+                      </a>
+                    ))}
+                  </span>
+                </dd>
+              </>
+            )}
             <dt>Steps</dt>
             <dd className="block"><Steps list={stepsOf(shown, true)} long /></dd>
             <dt>Take</dt>
             <dd><span className="sub">{takeLine(d, ctx.audioNote)}</span></dd>
           </dl>
           <div className="dk-dacts">
+            {isAsk && (
+              <button
+                ref={askBtn}
+                type="button"
+                className="btn sm"
+                disabled={busy || !question}
+                aria-expanded={askOpen}
+                onClick={() => (askOpen ? closeAsk() : openAsk())}
+              >
+                <Icon name="ask" />{work === "ask" ? "Asking…" : "Ask again…"}
+              </button>
+            )}
             {isEdit && (
               <button
                 ref={reeditBtn}
@@ -413,15 +631,30 @@ export function DictationEntry({
               aria-expanded={retx}
               onClick={() => (retx ? setRetx(false) : openRetx())}
             >
-              <Icon name="restart" />{isEdit ? "Re-transcribe instruction…" : "Re-transcribe…"}
+              <Icon name="restart" />{isEdit ? "Re-transcribe instruction…" : isAsk ? "Re-transcribe question…" : "Re-transcribe…"}
             </button>
-            {!isEdit && (
+            {!isEdit && !isAsk && (
               <button type="button" className="btn sm" disabled={!text || busy || !!work} onClick={() => void reclean()}>
                 <Icon name="spark" />{work === "clean" ? "Cleaning…" : "Re-run clean-up"}
               </button>
             )}
-            <a className="btn sm ghost" href={hrefFor.job(d.job_id)}>Open recording</a>
-            {noTextModel && <span className="dk-why">Re-run needs a text model — <a href={hrefFor.systemSection("text-model")}>set one up in Wording</a></span>}
+            {isAsk ? (
+              target && (
+                <a className="btn sm ghost" href={target.href} dir="auto">Open “{cut(target.label, 22)}”</a>
+              )
+            ) : (
+              <a className="btn sm ghost" href={hrefFor.job(d.job_id)}>Open recording</a>
+            )}
+            {runningTask && (
+              <button type="button" className="btn sm ghost" disabled={work === "stop"} onClick={() => void stop()}>
+                <Icon name="stop" />{work === "stop" ? "Stopping…" : "Stop"}
+              </button>
+            )}
+            {noTextModel && (
+              <span className="dk-why">
+                {isAsk ? "Ask again needs a text model" : "Re-run needs a text model"} — <a href={hrefFor.systemSection("text-model")}>{isAsk ? "set one up in Text model" : "set one up in Wording"}</a>
+              </span>
+            )}
             {noOriginal && <span className="dk-why">Re-run edit needs the original text — it wasn&apos;t kept.</span>}
             {noAudio && <span className="dk-why">Re-transcribe needs the audio — {ctx.audioNote} (<a href={hrefFor.systemSection("retention")}>Storage &amp; access → Retention</a>)</span>}
             <span className="sp" />
@@ -434,6 +667,7 @@ export function DictationEntry({
               onClick={() => {
                 setRetx(false);
                 setReedit(false);
+                setAskOpen(false);
                 setConfirmDel((c) => !c);
               }}
             >
@@ -441,6 +675,83 @@ export function DictationEntry({
             </button>
           </div>
           {err && <p className="dk-err" role="alert">{err}</p>}
+          {askOpen && (
+            <form
+              className="dk-retx dk-reedit dk-ask"
+              role="group"
+              aria-label="Ask again"
+              aria-busy={work === "ask" || undefined}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void askAgain();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  closeAsk();
+                }
+              }}
+            >
+              <label>
+                Question
+                <input
+                  ref={askBox}
+                  type="text"
+                  value={qText}
+                  maxLength={500}
+                  dir={isRtl(qText) ? "rtl" : undefined}
+                  disabled={work === "ask"}
+                  onChange={(e) => setQText(e.target.value)}
+                />
+              </label>
+              <span className="dk-note">
+                Runs here with the Text model{ctx.textModel ? ` (${ctx.textModel})` : ""}. Nothing is pasted; the new answer replaces this one. Documents still ask first.
+              </span>
+              <span className="cb">
+                <button type="button" className="btn sm" onClick={closeAsk}>Cancel</button>
+                <button type="submit" className="btn sm primary" disabled={!qText.trim() || work === "ask"}>
+                  {work === "ask" ? "Asking…" : "Ask again"}
+                </button>
+              </span>
+            </form>
+          )}
+          {confirm && (
+            <div
+              className="dk-conf"
+              role="alertdialog"
+              aria-labelledby={`${detId}-cf`}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  void answerConfirm(confirm.token, false);
+                }
+              }}
+            >
+              <p id={`${detId}-cf`}>
+                <b>{confirm.prompt}</b>
+                {confirm.documents && <> It may be a paid cloud call — the transcript is sent to the provider it names.</>}
+              </p>
+              <span className="cb">
+                <button type="button" className="btn sm" autoFocus disabled={work === "confirm"} onClick={() => void answerConfirm(confirm.token, false)}>Cancel</button>
+                <button type="button" className="btn sm primary" disabled={work === "confirm"} onClick={() => void answerConfirm(confirm.token, true)}>
+                  {confirm.documents ? "Generate" : "Go ahead"}
+                </button>
+              </span>
+            </div>
+          )}
+          {picks && (
+            <div className="dk-conf" role="group" aria-labelledby={`${detId}-ch`}>
+              <p id={`${detId}-ch`}><b>Which recording?</b> Pick one — the question runs on it.</p>
+              <span className="cb">
+                {picks.map((c) => (
+                  <button key={c.token} type="button" className="btn sm" dir="auto" disabled={work === "confirm"} onClick={() => void answerConfirm(c.token, true)}>
+                    {c.label}
+                  </button>
+                ))}
+                <button type="button" className="btn sm ghost" disabled={work === "confirm"} onClick={() => void declinePicks()}>Cancel</button>
+              </span>
+            </div>
+          )}
           {reedit && (
             <form
               className="dk-retx dk-reedit"
@@ -485,7 +796,7 @@ export function DictationEntry({
             <div
               className="dk-retx"
               role="group"
-              aria-label={isEdit ? "Re-transcribe instruction" : "Re-transcribe"}
+              aria-label={isEdit ? "Re-transcribe instruction" : isAsk ? "Re-transcribe question" : "Re-transcribe"}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   e.stopPropagation();
@@ -512,7 +823,9 @@ export function DictationEntry({
               <span className="dk-note">
                 {isEdit
                   ? `Runs on ${ctx.workerName} from the kept audio. Re-transcribes the instruction only — the edit is not run again.`
-                  : `Runs on ${ctx.workerName} from the kept audio. Nothing is pasted — the new text replaces this one, ready to copy.`}
+                  : isAsk
+                    ? `Runs on ${ctx.workerName} from the kept audio. Re-transcribes the question only — use Ask again to get a new answer.`
+                    : `Runs on ${ctx.workerName} from the kept audio. Nothing is pasted — the new text replaces this one, ready to copy.`}
               </span>
               <span className="cb">
                 <button type="button" className="btn sm" onClick={() => { setRetx(false); retxBtn.current?.focus(); }}>Cancel</button>
@@ -550,17 +863,35 @@ export function DictationEntry({
 }
 
 function TextRowView({ row, copied, onCopy }: { row: TextRow; copied: boolean; onCopy: () => void }) {
-  const { label, text, pasted, note, tag, op, noCopy, copyLabel } = row;
+  const { label, text, pasted, note, tag, op, noCopy, copyLabel, intent, cloud, pre } = row;
+  const body = (
+    <span className={`dk-t${text ? "" : " none"}${pre && text ? " pre" : ""}`} dir={isRtl(text) ? "rtl" : undefined}>
+      {text ?? note}
+      {text && pasted && <span className="dk-tag">pasted</span>}
+      {text && tag && <span className={`dk-tag${tag === "copied" ? " muted" : ""}`}>{tag}</span>}
+      {text && op && <span className="dk-op">{op}</span>}
+      {text && intent && <span className="dk-intent">{intent}</span>}
+    </span>
+  );
   return (
     <>
       <dt>{label}</dt>
       <dd>
-        <span className={`dk-t${text ? "" : " none"}`} dir={isRtl(text) ? "rtl" : undefined}>
-          {text ?? note}
-          {text && pasted && <span className="dk-tag">pasted</span>}
-          {text && tag && <span className={`dk-tag${tag === "copied" ? " muted" : ""}`}>{tag}</span>}
-          {text && op && <span className="dk-op">{op}</span>}
-        </span>
+        {cloud ? (
+          <div className="dk-acol">
+            {body}
+            {/* #75 (owner A2): a cloud Text model answered — say what left the machine, under the answer */}
+            <div className="dk-cnote" role="note">
+              <CloudIcon className="i" />
+              <span>
+                <b>Answered by {cloud} (cloud).</b> The matching transcript lines left this machine; audio stayed here. Set in{" "}
+                <a href={hrefFor.systemSection("text-model")}>Text model</a>.
+              </span>
+            </div>
+          </div>
+        ) : (
+          body
+        )}
         {text && !noCopy && (
           <button type="button" className={`btn sm ghost${copied ? " dk-ok" : ""}`} aria-label={copied ? `${label}: copied` : copyLabel ?? `Copy ${label}`} onClick={onCopy}>
             <Icon name={copied ? "check" : "copy"} />
@@ -569,5 +900,34 @@ function TextRowView({ row, copied, onCopy }: { row: TextRow; copied: boolean; o
         )}
       </dd>
     </>
+  );
+}
+
+/** `Weekly sync and the long…` — a target's name on a button. */
+const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t);
+
+/** #75 §3.4 Asking: a progress bar (indeterminate without a count) and `Summarising part 2 of 4 · <model>`. */
+function AskProgress({ d }: { d: Dictation }) {
+  const a = d.steps?.assistant;
+  const p = a?.progress;
+  const pct = p?.total ? Math.max(0, Math.min(100, Math.round(((p.done ?? 0) / p.total) * 100))) : null;
+  const step = p?.step?.trim();
+  const words = a?.status === "running"
+    ? [step ? step.charAt(0).toUpperCase() + step.slice(1) : "Asking", a.model ?? ""].filter(Boolean).join(" · ")
+    : a?.status === "choose" ? "Waiting for you to pick a recording" : "Waiting for your yes or no";
+  return (
+    <span className="dk-prog" role="status">
+      <span
+        className={`bar${pct == null ? " ind" : ""}`}
+        role="progressbar"
+        aria-label="Answer progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct ?? undefined}
+      >
+        <i style={pct == null ? undefined : { width: `${pct}%` }} />
+      </span>
+      {words}
+    </span>
   );
 }

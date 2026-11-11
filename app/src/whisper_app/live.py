@@ -229,6 +229,15 @@ class LiveSession:
     vram_retried: bool = False                       # BUG-11: the one 507 retry of this session is spent
     quiet: dict | None = None                        # the headline record (the lane boosted most)
     gain_db: float = 0.0
+    # P8.1 item 5 (dictation preview): the same engine with its own language-check schedule. The defaults are
+    # Live's, so a Live session behaves exactly as before.
+    detect_min_sec: float = DETECT_MIN_SPEECH_SEC     # first detection at this much speech
+    detect_fix_sec: float = DETECT_SPEECH_SEC         # fixed here when confident (p >= DETECT_FIX_PROB)
+    detect_max_sec: float = DETECT_MAX_SPEECH_SEC     # fixed here whatever the probability
+    detect_after_first: float | None = None           # after an unfixed detection: the next one at this speech
+    detect_next: float = 0.0
+    hold_for_language: bool = False                   # no words until the language is known (Auto)
+    pcm_prefix: str = "live"                          # temp file name prefix
 
     @property
     def current_language(self) -> str | None:
@@ -426,7 +435,7 @@ class LiveManager:
 
     # --- audio ---
     def _pcm(self, s: LiveSession, name: str) -> str:
-        return os.path.join(self.tmp_dir, f"live-{s.id}.{name}.f32")
+        return os.path.join(self.tmp_dir, f"{s.pcm_prefix}-{s.id}.{name}.f32")
 
     @staticmethod
     def parse_pcm(body: bytes) -> np.ndarray:
@@ -528,7 +537,7 @@ class LiveManager:
         """Fixed language, else a (provisional) detection on the speech collected so far (no prompt)."""
         if s.language is not None:
             return s.language
-        if s.speech_sec < DETECT_MIN_SPEECH_SEC:
+        if s.speech_sec < max(s.detect_min_sec, s.detect_next):
             return s.provisional
         path = self._pcm(s, "detect")
         speech = np.concatenate(s.speech)[: DETECT_MAX_SPEECH_SEC * SAMPLE_RATE]
@@ -543,7 +552,7 @@ class LiveManager:
         lang, prob = self._ar_en(det)
         ok = bool(lang) and prob is not None and prob >= DETECT_MIN_PROB
         sure = ok and prob >= DETECT_FIX_PROB
-        if (s.speech_sec >= DETECT_SPEECH_SEC and sure) or s.speech_sec >= DETECT_MAX_SPEECH_SEC:
+        if (s.speech_sec >= s.detect_fix_sec and sure) or s.speech_sec >= s.detect_max_sec:
             s.language = lang if ok else None
             s.speech = []
             if s.language:
@@ -562,6 +571,8 @@ class LiveManager:
             # Only a confident provisional result is forced on windows; when unsure, Whisper auto-detects per
             # window without the prompt (a wrong forced language translates instead of transcribing).
             s.provisional = lang if sure else None
+            if s.detect_after_first is not None:
+                s.detect_next = s.detect_after_first
         return s.language or s.provisional
 
     @staticmethod
@@ -606,7 +617,9 @@ class LiveManager:
             return await call()
 
     async def _transcribe_window(self, s: LiveSession, lane: ChannelState, channel: str, t0: float,
-                                 pcm: np.ndarray) -> list[dict]:
+                                 pcm: np.ndarray, try_gate: bool = False) -> list[dict]:
+        """One window -> its kept segments (absolute times). `try_gate` (dictation preview, P8.1 item 5): take the
+        worker only when it is fully free (`try_acquire_live`), else LiveError 409 busy at once."""
         dur = len(pcm) / SAMPLE_RATE
         if dur < MIN_WINDOW_SEC:
             return []
@@ -625,16 +638,22 @@ class LiveManager:
         model = worker_id_for(row, s.model)
         path = self._pcm(s, channel)
         await asyncio.to_thread(self._write, path, pcm)
-        try:
-            await gate.acquire_live()
-        except LiveBusy as e:
-            raise LiveError(409, "busy", str(e)) from e
+        if try_gate:
+            if not await gate.try_acquire_live():
+                raise LiveError(409, "busy", "the worker is busy")
+        else:
+            try:
+                await gate.acquire_live()
+            except LiveBusy as e:
+                raise LiveError(409, "busy", str(e)) from e
         t_start = time.monotonic()
         try:
             language = await self._language(s, client, model)
             # Before any detection the prompt is held back: Auto + a Latin-only prompt makes Whisper translate
             # (decision 2a). Unsure after 10 s of speech (language ""): the prompt is used as given, as in batch.
             # The session's vocabulary snapshot is appended (P3.8 S1); the lead-in is decided on the user prompt.
+            if s.hold_for_language and not language and s.language != "":
+                return []                                  # preview in Auto: no words before the language check
             prompt = build_prompt(s.prompt, s.terms, language, s.vocab_budget)[0] \
                 if language or s.language == "" else ""
             raw = []
@@ -659,8 +678,9 @@ class LiveManager:
         finally:
             gate.release()
         took = time.monotonic() - t_start
-        prev = self.rtt.get(s.model)
-        self.rtt[s.model] = took if prev is None else prev + RTT_EMA * (took - prev)
+        if not try_gate:                                   # the live delay shown to the owner is Live's own
+            prev = self.rtt.get(s.model)
+            self.rtt[s.model] = took if prev is None else prev + RTT_EMA * (took - prev)
         segs = clean_segments(sorted(raw, key=lambda x: x["start"]), max_end=dur)
         st = self.settings_fn()
         stereo = s.channels == 2

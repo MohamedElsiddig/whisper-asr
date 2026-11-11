@@ -33,13 +33,16 @@ MAX_APP_ID, MAX_APP_NAME = 200, 120
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 CLIENT_RE = re.compile(r"^([a-z]{1,16})/([A-Za-z0-9._+-]{1,32})$")
 CLIENTS = ("mac", "linux")
-MODES = ("dictate", "translate", "edit")
+MODES = ("dictate", "translate", "edit", "assistant")
 STATUSES = ("running", "ok", "partial", "failed")
-DELIVERED = ("cleaned", "translated", "spoken", "edited", "none")
+DELIVERED = ("cleaned", "translated", "spoken", "edited", "answered", "none")
 PASTE_STATUSES = ("pasted", "copied", "denied", "failed")
 PASTE_VIA = ("cmd-v", "typed", "ctrl-v", "portal", "clipboard")
 REPORT_CLEANUP = ("client-timeout", "as-spoken")
 REPORT_EDIT = ("client-timeout", "kept-original")
+REPORT_ASSISTANT = ("copied", "opened", "spoken", "confirmed", "declined", "dismissed", "client-timeout")
+ASSISTANT_WAITING = ("running", "confirm", "choose")
+ASSISTANT_STALE_SEC = 900                      # a step still waiting after this long (a restart) reads as not answered
 REJECTED_MAX = 4000                            # a stored refused rewrite is cut here
 PASTE_REASONS = ("terminal", "moved", "readonly", "access")   # why a result was copied, not pasted
 EDIT_VIA = ("ax", "copy")                                      # how the selection was read
@@ -109,7 +112,8 @@ class Take:
     @property
     def display_name(self) -> str:
         who = {"mac": "Mac", "linux": "Linux"}.get(self.client, "Other")
-        return f"{'Edit' if self.mode == 'edit' else 'Dictation'} · {who} · {datetime.now().astimezone().strftime('%H:%M:%S')}"
+        name = {"edit": "Edit", "assistant": "Assistant"}.get(self.mode, "Dictation")
+        return f"{name} · {who} · {datetime.now().astimezone().strftime('%H:%M:%S')}"
 
 
 def parse_take(headers, *, translations: bool) -> Take | None:
@@ -213,7 +217,7 @@ class Dictations:
         self.svc = svc
         self.db = svc.db
         self.db.execute(SCHEMA)
-        for col in ("app_site", "app_category", "selection_text", "edited_text"):
+        for col in ("app_site", "app_category", "selection_text", "edited_text", "answer_text"):
             if col not in {c["name"] for c in self.db.all("PRAGMA table_info(dictations)")}:
                 try:
                     self.db.execute(f"ALTER TABLE dictations ADD COLUMN {col} TEXT")   # P8.1 item 2 (additive)
@@ -284,6 +288,12 @@ class Dictations:
             self.set_steps(r["id"], retranscribe={"status": "failed", "at": now_iso(), "model": step.get("model"),
                                                   "code": "interrupted", "error": "interrupted by a restart"})
             fixed += 1
+        for r in self.db.all("SELECT * FROM dictations WHERE steps LIKE '%\"assistant\"%'"):
+            step = self.steps(r).get("assistant") or {}
+            if step.get("status") in ASSISTANT_WAITING:       # the in-memory task did not survive the restart
+                self.set_steps(r["id"], assistant={**step, "status": "failed", "code": "interrupted",
+                                                   "at": now_iso()})
+                fixed += 1
         return fixed
 
     async def close(self) -> None:
@@ -391,6 +401,30 @@ class Dictations:
         self._write(entry_id, steps={**self.steps(r), "edit": step}, edited_text=edited, **cols,
                     truncated=int(bool(r["truncated"]) or cut_sel or cut))
 
+    def note_assistant(self, entry_id: str, step: dict, answer: str | None, command: str | None = None,
+                       replace: bool = False) -> None:
+        """What `/v1/assistant` is doing or answered for this take: `steps.assistant` (the server's state) and the
+        answer text. The client's own report (`client`) is kept; a client `client-timeout` is never overwritten by a
+        late server answer unless `replace` (the console's Ask again)."""
+        r = self.row(entry_id)
+        if r is None:
+            return
+        old = self.steps(r).get("assistant") or {}
+        new = {"at": now_iso(), **{k: v for k, v in step.items() if v is not None}}
+        if "understood" in new:
+            new["understood"] = new["understood"][:200]
+        if old.get("client") and not replace:
+            new["client"] = old["client"]
+        if old.get("status") == "client-timeout" and not replace and new["status"] not in ASSISTANT_WAITING:
+            new = {**old, "server": {k: v for k, v in new.items() if k != "client"}}
+        if command:
+            new["command"] = command[:500]
+        elif old.get("command") and not replace:
+            new["command"] = old["command"]
+        text, cut = cap_text(answer)
+        self._write(entry_id, steps={**self.steps(r), "assistant": new}, answer_text=text,
+                    truncated=int(bool(r["truncated"]) or cut))
+
     # --- the client's report ---
     def report(self, entry_id: str, key_id: str | None, body: dict) -> dict:
         r = self.visible(entry_id, key_id) if self.keep() else None
@@ -436,6 +470,16 @@ class Dictations:
                     steps["edit"] = {**old, "status": "client-timeout", "at": at}
             elif ed.get("status") == "kept-original":       # the client copied, it did not paste
                 steps["edit"] = {**old, "at": old.get("at") or at, "kept_original": True}   # status only if it had one
+        if (asst := body.get("assistant")) is not None:
+            old = steps.get("assistant") or {}
+            step = {**old, "at": old.get("at") or at}
+            outcome = asst["outcome"]
+            step["client"] = [*[c for c in old.get("client", []) if c != outcome], outcome][-6:]
+            if outcome == "declined" and old.get("status") in ASSISTANT_WAITING:
+                step["status"] = "declined"
+            elif outcome == "client-timeout" and old.get("status") in ASSISTANT_WAITING:
+                step["status"] = "client-timeout"
+            steps["assistant"] = step
         if body.get("delivered") is not None:
             cols["delivered"] = body["delivered"]
         self._write(entry_id, steps=steps, **cols)
@@ -486,6 +530,8 @@ class Dictations:
             status = "failed"
         elif r["mode"] == "edit" and (steps.get("edit") or {}).get("status") != "ok":
             status = "partial"                  # instruction heard, but no edit reached the document
+        elif r["mode"] == "assistant":
+            status = self._assistant_status(steps.get("assistant") or {})
         elif (tr_step.get("status") == "failed"
               or (steps.get("cleanup") or {}).get("status") in ("failed", "client-timeout")
               or (steps.get("paste") or {}).get("status") in ("denied", "failed")):
@@ -503,7 +549,15 @@ class Dictations:
             original, edited = r["selection_text"] or None, r["edited_text"] or None
             text.update(instruction=(steps.get("edit") or {}).get("instruction") or spoken, original=original,
                         edited=edited, copy=edited or original, translated=None, cleaned=None)
+        extra = {}
+        if r["mode"] == "assistant":            # item 4: the spoken command, the answer, the links
+            a = steps.get("assistant") or {}
+            answer = r["answer_text"] or None
+            text.update(command=a.get("command") or spoken, answer=answer, copy=answer or a.get("command") or spoken,
+                        translated=None, cleaned=None)
+            extra["links"] = a.get("links") or []
         return {
+            **extra,
             "id": r["id"], "job_id": r["job_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
             "client": r["client"], "client_version": r["client_version"], "mode": r["mode"], "target": r["target"],
             "app": app, "status": status, "language": language, "audio_sec": job["audio_sec"],
@@ -512,6 +566,21 @@ class Dictations:
             "text": text,
             "steps": out_steps, "attempts": r["attempts"],
         }
+
+    @staticmethod
+    def _assistant_status(step: dict) -> str:
+        """ok = answered; running while it works or waits for a confirm (a stale wait is not answered); partial =
+        heard, but refused, failed, timed out, cancelled or declined; failed = no step at all."""
+        status = step.get("status")
+        if status == "ok":
+            return "ok"
+        if status in ASSISTANT_WAITING:
+            try:
+                age = (datetime.now(timezone.utc) - parse_iso(step["at"])).total_seconds()
+            except (KeyError, TypeError, ValueError):
+                age = 0
+            return "partial" if age > ASSISTANT_STALE_SEC else "running"
+        return "partial"
 
     @staticmethod
     def _resolved_transcribe(job, step: dict) -> dict:
@@ -550,7 +619,8 @@ class Dictations:
         return self.db.one("SELECT COUNT(*) AS n FROM dictations d JOIN jobs j ON j.id=d.job_id")["n"]
 
     def search(self, *, q: str = "", status: str | None = None, client: str | None = None, mode: str | None = None,
-               since: str | None = None, limit: int = 50, cursor: str | None = None) -> tuple[list[dict], str | None]:
+               since: str | None = None, limit: int = 50, cursor: str | None = None,
+               key_id: str | None = None) -> tuple[list[dict], str | None]:
         """The console list, newest first. `status` is derived on read, so rows are read in batches and filtered
         until a page (plus one, to know whether there is a next) is full — never the whole table at once."""
         where, params = ["1=1"], []
@@ -559,9 +629,13 @@ class Dictations:
             where.append("(d.app_name LIKE ? ESCAPE '\\' OR d.app_site LIKE ? ESCAPE '\\' OR d.translated_text LIKE ? ESCAPE '\\'"
                          " OR d.cleaned_text LIKE ? ESCAPE '\\'"
                          " OR d.selection_text LIKE ? ESCAPE '\\' OR d.edited_text LIKE ? ESCAPE '\\' OR j.source_text LIKE ? ESCAPE '\\'"
+                         " OR d.answer_text LIKE ? ESCAPE '\\'"
                          " OR EXISTS (SELECT 1 FROM segments s WHERE s.job_id=d.job_id AND s.filtered=0"
                          " AND s.text LIKE ? ESCAPE '\\'))")
-            params += [like] * 8
+            params += [like] * 9
+        if key_id is not None:                         # a `wak_` key sees only the entries it created
+            where.append("d.api_key_id=?")
+            params.append(key_id)
         if client:
             where.append("d.client=?")
             params.append(client)
@@ -673,7 +747,12 @@ class Capture:
             self.take.id = ulid()                  # somebody else's id: never touch their entry
             r = None
         if r is None:
-            self._insert(job_id, {"transcribe": {"status": "running", "at": now_iso()}})
+            steps = {"transcribe": {"status": "running", "at": now_iso()}}
+            # P8.1 item 5: the take's streaming-preview record (no text), when one ran
+            pv = getattr(self.d.svc, "dictation_preview", None)
+            if pv is not None and (rec := pv.pop_stash(self.take.id, self.key_id)) is not None:
+                steps["preview"] = rec
+            self._insert(job_id, steps)
             self.primary = True
         else:
             self.d._write(r["id"], attempts=r["attempts"] + 1)
@@ -709,7 +788,7 @@ class Capture:
             return
         old = r["job_id"]
         d._write(self.take.id, steps=self.steps, job_id=self.job_id, translated_text=None, cleaned_text=None,
-                 selection_text=None, edited_text=None, truncated=0, delivered="none")
+                 selection_text=None, edited_text=None, answer_text=None, truncated=0, delivered="none")
         if old != self.job_id:
             d.svc.delete(old)
 

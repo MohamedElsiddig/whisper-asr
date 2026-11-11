@@ -148,7 +148,7 @@ final class MutableDevices: AudioDeviceSource, @unchecked Sendable {
         let regs = s.hotkeys.statuses.filter(\.registered).map(\.chord)
         // Fixed in the G1-S3 fix round 2: refused chords from the file are skipped; each action keeps its default.
         #expect(!regs.contains("Meta+V") && !regs.contains("Shift+D"), "registered from shortcuts.json: \(regs)")
-        #expect(regs == ["Ctrl+Alt+D", "Ctrl+Alt+T", "Ctrl+Alt+E"], "the defaults instead: \(regs)")
+        #expect(regs == ["Ctrl+Alt+D", "Ctrl+Alt+T", "Ctrl+Alt+E", "Ctrl+Alt+A"], "the defaults instead: \(regs)")
         s.stop()
     }
 }

@@ -126,3 +126,71 @@ export const E_NOT_HEARD = editDict({
   steps: { transcribe: es({ status: "failed", code: "failed" }) } as Dictation["steps"],
 });
 export const EDITS = [E_REPLACED, E_TERMINAL, E_GUARD, E_NOT_EDIT, E_NO_MODEL, E_ARABIC, E_NOT_HEARD];
+
+// ---- #75 the assistant key: [sample] assistant entries in the plan's shape (P8.1 item 4 §4.4 / tools/p75-sample.cjs)
+type AskInput = Omit<DictInput, "text" | "mode"> & { command?: string | null; answer?: string | null; a?: Partial<NonNullable<Dictation["steps"]["assistant"]>> | null };
+/** An assistant entry as the backend builds it: `command` = spoken, `copy` = answer ?? command. */
+export function askDict(o: AskInput): Dictation {
+  const { command = "summarise my last recording", answer = null, a, steps, ...rest } = o;
+  const d = dict({ ...rest, mode: "assistant" });
+  const created = d.created_at;
+  const st: Dictation["steps"] = steps ?? {
+    transcribe: { status: "ok", at: created, sec: 0.6, model: "turbo" },
+    ...(a === null ? {} : { assistant: { status: "ok", at: created, source: "pattern", model: "sample-7b-instruct", engine: "local", ...(a ?? {}) } as NonNullable<Dictation["steps"]["assistant"]> }),
+  };
+  return {
+    ...d,
+    steps: st,
+    text: { spoken: command, command, answer, translated: null, cleaned: null, copy: answer ?? command, delivered: answer ? "answered" : "none", truncated: false },
+  };
+}
+const SYNC = "job-weekly";
+export const A_SUMMARY = askDict({
+  id: "smp-a1", mins: 1, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 1.8,
+  answer: "Weekly sync: the launch moves to 24 Nov; Sara owns the pricing page.\n• Launch date moved from 17 to 24 Nov.\n• Sara updates the pricing page by Thursday.",
+  links: [{ path: `/#/job/${SYNC}`, label: "Weekly sync" }],
+  a: { intent: "summarise", args_public: { target: "last" }, target_job_id: SYNC, sec: 6.8, client: ["copied"], understood: "Summarise “Weekly sync” (10 Nov, 42 min)" },
+});
+export const A_CLOUD = askDict({
+  id: "smp-a2", mins: 9, app: { id: "com.tinyspeck.slackmacgap", name: "Slack" }, audio_sec: 2.6, command: "what did we say about the budget last week",
+  answer: "You agreed to cap the Q1 tools budget at 4 000 [1]. Ahmed asked for the hosting costs to be split per team [2].",
+  links: [{ path: `/#/job/${SYNC}?t=812`, label: "Weekly sync · 13:32" }, { path: "/#/job/job-budget?t=95", label: "Budget review · 01:35" }],
+  a: { intent: "ask", sec: 4.1, client: ["dismissed"], model: "sample-cloud-model", engine: "cloud", cloud: true, understood: "Search your recordings from last week for “the budget”" },
+});
+export const A_DECLINED = askDict({
+  id: "smp-a3", mins: 27, audio_sec: 2.2, status: "partial", command: "generate the documents for the weekly sync",
+  links: [{ path: `/#/job/${SYNC}`, label: "Weekly sync" }],
+  a: { status: "declined", intent: "documents", target_job_id: SYNC, sec: 0.4, client: ["declined"], model: null, understood: "Generate documents for “Weekly sync” with Claude · Anthropic (cloud, paid)" },
+});
+export const A_ARABIC = askDict({
+  id: "smp-a4", mins: 62, language: "ar", app: { id: "com.apple.Notes", name: "Notes" }, command: "لخّص اجتماع أمس",
+  answer: "اجتماع التخطيط: تأجيل الإطلاق أسبوعاً واحداً.\n• نُقل موعد الإطلاق إلى ٢٤ نوفمبر.",
+  links: [{ path: "/#/job/job-plan", label: "تخطيط الإطلاق" }],
+  a: { intent: "summarise", target_job_id: "job-plan", sec: 7.9, client: ["copied"], understood: "لخّص «تخطيط الإطلاق» (٩ نوفمبر، ٢٨ دقيقة)" },
+});
+export const A_REFUSED = askDict({
+  id: "smp-a5", mins: 180, audio_sec: 1.5, status: "partial", command: "what's the weather tomorrow",
+  a: { status: "refused", intent: "none", code: "unsupported", source: "model", sec: 0.9, client: ["dismissed"], understood: "Not something I can do" },
+});
+export const A_NOCHOICE = askDict({
+  id: "smp-a6", mins: 300, audio_sec: 1.9, status: "partial", command: "summarise the design review",
+  a: { status: "failed", intent: "summarise", code: "no_choice", sec: 0.5, client: ["dismissed"], model: null, understood: "Summarise “design review” — 3 recordings match" },
+});
+export const A_OPEN = askDict({
+  id: "smp-a7", mins: 1200, audio_sec: 1.2, command: "open my last recording", answer: "Opening “Weekly sync”.",
+  links: [{ path: `/#/job/${SYNC}`, label: "Weekly sync" }],
+  a: { intent: "open", target_job_id: SYNC, model: null, engine: null, sec: 0.1, client: ["opened"], understood: "Open “Weekly sync”" },
+});
+export const A_NO_MODEL = askDict({
+  id: "smp-a8", mins: 400, audio_sec: 1.4, status: "partial", command: "what did Ahmed say about hosting",
+  a: { status: "failed", intent: "ask", code: "no_text_model", model: null, engine: null, sec: 0.2, understood: "Search your recordings for “hosting”" },
+});
+export const A_RUNNING = askDict({
+  id: "smp-a9", mins: 0, audio_sec: 1.7, status: "running", command: "summarise yesterday's meeting",
+  a: { status: "running", intent: "summarise", task_id: "task-9", progress: { step: "summarising part 2 of 4", done: 1, total: 4 }, understood: "Summarise “Planning” (9 Nov, 64 min)" },
+});
+export const A_NOT_HEARD = askDict({
+  id: "smp-a10", mins: 500, audio_sec: 0.6, status: "failed", command: null, a: null,
+  steps: { transcribe: { status: "failed", at: at(500), code: "no_speech" } } as Dictation["steps"],
+});
+export const ASKS = [A_SUMMARY, A_CLOUD, A_DECLINED, A_ARABIC, A_REFUSED, A_NOCHOICE, A_OPEN];

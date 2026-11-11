@@ -8,6 +8,7 @@ Bodies are parsed here (not by FastAPI) so every refusal keeps its own contract 
 """
 import json
 import logging
+import re
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Request, Response
@@ -15,9 +16,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator, StrictBool, StrictFloat, StrictInt, StrictStr, ValidationError
 
 from . import dictations_rerun
+from .dictation_preview import MAX_PUSH_SEC, PUSH_MS, PreviewError
 from .auth import request_key_id
 from .dictation_cleanup import ACCEPTED_STYLES, TIMEOUT_MAX_SEC, TIMEOUT_MIN_SEC
-from .dictations import (CLIENTS, DELIVERED, MODES, PASTE_STATUSES, PASTE_VIA, REPORT_CLEANUP, REPORT_EDIT, PASTE_REASONS, EDIT_VIA,
+from .dictations import (CLIENTS, DELIVERED, MODES, PASTE_STATUSES, PASTE_VIA, REPORT_ASSISTANT, REPORT_CLEANUP, REPORT_EDIT,
+                         PASTE_REASONS, EDIT_VIA,
                          STATUSES, DictationError)
 from .host_api import check_origin
 
@@ -57,7 +60,12 @@ class EditReport(_Strict):
         return self
 
 
+class AssistantReport(_Strict):
+    outcome: Literal[*REPORT_ASSISTANT]
+
+
 class Report(_Strict):
+    assistant: AssistantReport | None = None
     paste: PasteReport | None = None
     delivered: Literal[*DELIVERED] | None = None
     cleanup: CleanupReport | None = None
@@ -155,6 +163,85 @@ async def v1_report(request: Request, entry_id: str):
                             headers={"Cache-Control": "no-store"})
     except DictationError as e:
         return _v1_error(e)
+
+
+# ---------------------------------------------------------------- /v1 streaming preview (P8.1 item 5)
+def _preview_error(e: PreviewError) -> JSONResponse:
+    err = {"message": str(e), "type": "invalid_request_error" if e.status < 500 else "server_error", "param": None,
+           "code": e.code}
+    if e.reason:
+        err["reason"] = e.reason
+    body = {"error": err, **({"reason": e.reason} if e.reason else {})}
+    return JSONResponse(body, status_code=e.status, headers=NO_STORE)
+
+
+async def v1_preview_open(request: Request, take_id: str):
+    svc = request.app.state.services
+    try:
+        check_origin(request)
+    except Exception:
+        return _v1_error(DictationError(403, "cross_origin", "cross-origin request refused"))
+    try:
+        body = await _object(request)
+        out, created = await svc.dictation_preview.create(take_id, request_key_id(request), body)
+    except DictationError as e:
+        return _v1_error(e)
+    except PreviewError as e:
+        return _preview_error(e)
+    return JSONResponse(out, status_code=201 if created else 200, headers=NO_STORE)
+
+
+async def v1_preview_audio(request: Request, take_id: str):
+    svc = request.app.state.services
+    try:
+        check_origin(request)
+    except Exception:
+        return _v1_error(DictationError(403, "cross_origin", "cross-origin request refused"))
+    try:
+        raw = request.query_params.get("offset", "0")
+        if not re.fullmatch(r"[0-9]{1,9}", raw):
+            raise PreviewError(422, "bad_request", "offset must be a whole number of samples")
+        kind = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if kind != "audio/l16":
+            raise PreviewError(422, "bad_audio", "Content-Type must be audio/L16; rate=16000")
+        if "rate=" in (request.headers.get("content-type") or "").replace(" ", "") and \
+                "rate=16000" not in (request.headers.get("content-type") or "").replace(" ", ""):
+            raise PreviewError(422, "bad_audio", "the rate must be 16000")
+        svc.dictation_preview.get(take_id, request_key_id(request))          # 404 before the body is read
+        limit = MAX_PUSH_SEC * 16000 * 2
+        declared = request.headers.get("content-length") or "0"
+        if declared.isascii() and declared.isdigit() and int(declared) > limit:
+            raise PreviewError(413, "push_too_large", f"a push carries at most {MAX_PUSH_SEC} s of audio")
+        chunks, size = [], 0
+        async for part in request.stream():            # a chunked body has no Content-Length: stop reading at the cap
+            size += len(part)
+            if size > limit:
+                raise PreviewError(413, "push_too_large", f"a push carries at most {MAX_PUSH_SEC} s of audio")
+            chunks.append(part)
+        body = svc.dictation_preview.parse_audio(b"".join(chunks))
+        out = await svc.dictation_preview.push(take_id, request_key_id(request), int(raw), body)
+    except PreviewError as e:
+        return _preview_error(e)
+    return JSONResponse(out, headers=NO_STORE)
+
+
+async def v1_preview_close(request: Request, take_id: str):
+    svc = request.app.state.services
+    try:
+        check_origin(request)
+    except Exception:
+        return _v1_error(DictationError(403, "cross_origin", "cross-origin request refused"))
+    try:
+        svc.dictation_preview.close(take_id, request_key_id(request))
+    except PreviewError as e:
+        return _preview_error(e)
+    return Response(status_code=204, headers=NO_STORE)
+
+
+async def v1_preview_status(request: Request):
+    """What a client may ask before opening: the master switch (the Mac's Settings row greys out without it)."""
+    pv = request.app.state.services.dictation_preview
+    return JSONResponse({"enabled": pv.enabled(), "push_ms": PUSH_MS}, headers=NO_STORE)
 
 
 # ---------------------------------------------------------------- /api (the console)
@@ -264,6 +351,18 @@ def build_router() -> APIRouter:
         except DictationError as e:
             return _err(e.status, e.code, str(e))
         return JSONResponse(view, headers=NO_STORE)
+
+    @r.post("/{entry_id}/ask")
+    async def ask_again(request: Request, entry_id: str):
+        """P8.1 item 4: run the assistant command again (the stored one or an edited one). The answer is stored on
+        the entry and returned as an AssistantReply; nothing is pasted anywhere."""
+        from . import assistant_api
+        return await assistant_api.ask_again(request, entry_id)
+
+    @r.post("/{entry_id}/ask/confirm")
+    async def ask_confirm(request: Request, entry_id: str):
+        from . import assistant_api
+        return await assistant_api.ask_confirm(request, entry_id)
 
     @r.post("/{entry_id}/edit")
     async def reedit(request: Request, entry_id: str):

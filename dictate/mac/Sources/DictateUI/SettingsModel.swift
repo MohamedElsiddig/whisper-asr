@@ -18,6 +18,8 @@ public enum SettingsField: String, CaseIterable, Sendable {
     case restoreClipboard, launchAtLogin, file
     /// GS-5 Settings → Clean up (CLEANUP, CLEANUP_STYLE, CLEANUP_TIMEOUT_SEC).
     case cleanup, cleanupStyle, cleanupTimeout
+    /// P8.1 item 5 (#76-2) Settings → Recording → Show words while speaking (PREVIEW).
+    case preview
 }
 
 @MainActor @Observable public final class SettingsModel {
@@ -43,6 +45,7 @@ public enum SettingsField: String, CaseIterable, Sendable {
     public var cleanup = CleanupMode.off
     public var cleanupStyle = CleanupStyle.light
     public var cleanupTimeout = String(CleanupTimeout.defaultSeconds)
+    public var preview = true
 
     /// Field → why it was not saved (shown under the field; the file keeps the last good value).
     public private(set) var errors: [SettingsField: String] = [:]
@@ -103,7 +106,7 @@ public enum SettingsField: String, CaseIterable, Sendable {
     /// The fields as plain values (what is compared to find the ones being edited).
     struct Fields: Equatable {
         var appURL, password, modelChoice, customModel, language, target, silenceSec, maxSeconds, micDevice: String
-        var autoStop, showBubble, restoreClipboard, launchAtLogin: Bool
+        var autoStop, showBubble, restoreClipboard, launchAtLogin, preview: Bool
         var cleanup: CleanupMode
         var cleanupStyle: CleanupStyle
         var cleanupTimeout: String
@@ -125,6 +128,7 @@ public enum SettingsField: String, CaseIterable, Sendable {
             cleanup = c.cleanup
             cleanupStyle = c.cleanupStyle
             cleanupTimeout = String(c.cleanupTimeoutSec)
+            preview = c.preview
         }
 
         @MainActor init(_ m: SettingsModel) {
@@ -133,6 +137,7 @@ public enum SettingsField: String, CaseIterable, Sendable {
             micDevice = m.micDevice; autoStop = m.autoStop; showBubble = m.showBubble
             restoreClipboard = m.restoreClipboard; launchAtLogin = m.launchAtLogin
             cleanup = m.cleanup; cleanupStyle = m.cleanupStyle; cleanupTimeout = m.cleanupTimeout
+            preview = m.preview
         }
 
         /// Per field: still equal to the old file value (not edited) → the new file value; edited → kept.
@@ -149,6 +154,7 @@ public enum SettingsField: String, CaseIterable, Sendable {
             out.showBubble = pick(\.showBubble); out.restoreClipboard = pick(\.restoreClipboard)
             out.launchAtLogin = pick(\.launchAtLogin)
             out.cleanup = pick(\.cleanup); out.cleanupStyle = pick(\.cleanupStyle); out.cleanupTimeout = pick(\.cleanupTimeout)
+            out.preview = pick(\.preview)
             return out
         }
     }
@@ -170,6 +176,7 @@ public enum SettingsField: String, CaseIterable, Sendable {
         if cleanup != f.cleanup { cleanup = f.cleanup }
         if cleanupStyle != f.cleanupStyle { cleanupStyle = f.cleanupStyle }
         if cleanupTimeout != f.cleanupTimeout { cleanupTimeout = f.cleanupTimeout }
+        if preview != f.preview { preview = f.preview }
     }
 
     public var model: String { modelChoice == Self.otherModel ? customModel : modelChoice }
@@ -257,6 +264,7 @@ public enum SettingsField: String, CaseIterable, Sendable {
         if take.contains(.restoreClipboard) { next.restoreClipboard = restoreClipboard }
         if take.contains(.launchAtLogin) { next.launchAtLogin = launchAtLogin }
         if take.contains(.cleanup) { next.cleanup = cleanup }
+        if take.contains(.preview) { next.preview = preview }
         if take.contains(.cleanupStyle) { next.cleanupStyle = cleanupStyle }
         if take.contains(.cleanupTimeout) {
             if let n = Int(cleanupTimeout.trimmingCharacters(in: .whitespaces)), CleanupTimeout.range.contains(n) {
@@ -287,6 +295,18 @@ public enum SettingsField: String, CaseIterable, Sendable {
         saves += 1
         onSaved?(check, connectionChanged)
         return ok
+    }
+
+    // MARK: Recording page (#76-2, verbatim from the approved sheet)
+
+    public static let previewTitle = "Show words while speaking"
+    public static let previewHint = "Words appear in the pill as you talk; the pasted text is still checked first."
+    public static let previewOffInConsole = "Turned off in the console — System → Dictation → Live preview."
+
+    /// The row's sub line and whether the switch can be used: greyed with the reason when the console's master switch
+    /// is off (`master == false`); unknown (no answer, an older app) leaves it as it is.
+    public static func previewRow(master: Bool?) -> (hint: String, enabled: Bool) {
+        master == false ? (previewOffInConsole, false) : (previewHint, true)
     }
 
     // MARK: Clean up page (#58a copy, verbatim from the approved sheet)

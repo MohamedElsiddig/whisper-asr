@@ -572,3 +572,101 @@ async def test_upstream_client_never_stores_a_cookie():
     assert r.status_code == 200 and "set-cookie" not in r.headers
     assert len(proxy.client().cookies.jar) == 0
     await proxy.aclose()
+
+
+# ---------------------------------------------------------------- upstream 403 is never an auth verdict
+PLUGIN_403 = {"error": {"message": "Permission denied to use plugin 'mcp/web_search'. Ensure that the server "
+                                   "configuration allows plugin usage.", "param": "integrations"}}
+
+
+def forbidden_fake(resp: httpx.Response):
+    fake = FakeLmStudio()
+
+    async def handler(request):
+        fake.requests.append({"headers": dict(request.headers), "path": request.url.path})
+        return resp
+
+    fake.transport = httpx.MockTransport(handler)
+    return fake
+
+
+async def test_upstream_401_stays_lmstudio_auth():
+    bound_token("lmstudio.test:1234")
+    fake = FakeLmStudio(require_token="other")
+    proxy, _ = make_proxy(fake)
+    async with asgi_client(proxy) as c:
+        r = await c.post("/v1/chat/completions", headers=AUTH, json=chat())
+    assert r.status_code == 502 and r.json()["error"]["code"] == "lmstudio_auth"
+    assert r.json()["error"]["message"] == lmstudio.TOKEN_REFUSED
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_upstream_403_plugin_echoes_id_and_param(stream):
+    bound_token("lmstudio.test:1234")
+    proxy, _ = make_proxy(forbidden_fake(httpx.Response(403, json=PLUGIN_403)))
+    async with asgi_client(proxy) as c:
+        r = await c.post("/v1/chat/completions", headers=AUTH, json=chat(stream=stream))
+    err = r.json()["error"]
+    assert r.status_code == 502 and err["code"] == "lmstudio_forbidden"
+    assert "'mcp/web_search'" in err["message"] and "integrations" in err["message"]
+    assert "Permission denied to use plugin" in err["message"]
+    assert "token" not in err["message"].lower()
+
+
+@pytest.mark.parametrize("body", [b"", b"<html>nope</html>", b'{"error": "plain string"}', b"[1,2]"])
+async def test_upstream_403_odd_bodies_get_a_sane_message(body):
+    proxy, _ = make_proxy(forbidden_fake(httpx.Response(403, content=body)))
+    async with asgi_client(proxy) as c:
+        r = await c.post("/v1/chat/completions", headers=AUTH, json=chat())
+    err = r.json()["error"]
+    assert r.status_code == 502 and err["code"] == "lmstudio_forbidden"
+    assert err["message"].startswith("LM Studio refused this request (403).")
+    assert "token" not in err["message"].lower() and len(err["message"]) < 700
+
+
+async def test_upstream_403_secrets_never_leak(caplog):
+    bound_token("lmstudio.test:1234")
+    leak = {"error": {"message": f"bad Bearer {TOKEN} and sk-lm-abc123:xyz and {KEY} " + "x" * 2000,
+                      "param": f"sk-lm-param999 {TOKEN}"}}
+    fake = forbidden_fake(httpx.Response(403, json=leak))
+    proxy, _ = make_proxy(fake)
+    with caplog.at_level("DEBUG"):
+        async with asgi_client(proxy) as c:
+            r = await c.post("/v1/chat/completions", headers=AUTH, json=chat())
+    err = r.json()["error"]
+    assert err["code"] == "lmstudio_forbidden" and fake.requests[0]["headers"]["authorization"] == f"Bearer {TOKEN}"
+    for secret in (TOKEN, KEY, "abc123", "xyz", "sk-lm-param999", "Bearer " + TOKEN):
+        assert secret not in r.text and secret not in caplog.text
+    assert len(err["message"]) < 700
+
+
+async def test_upstream_403_encoded_secret_and_bearer_with_colon_redacted():
+    leak = {"error": {"message": "x sk-lm-aaa%3Abbbsecret and Bearer ccc:ddd-secret"}}
+    proxy, _ = make_proxy(forbidden_fake(httpx.Response(403, json=leak)))
+    async with asgi_client(proxy) as c:
+        r = await c.post("/v1/chat/completions", headers=AUTH, json=chat())
+    for part in ("aaa", "bbbsecret", "ccc", "ddd-secret"):
+        assert part not in r.text
+
+
+async def test_upstream_403_oversized_body_is_bounded():
+    body = b'{"error": {"message": "' + b"a" * 20000 + b'"}}'
+    proxy, _ = make_proxy(forbidden_fake(httpx.Response(403, content=body)))
+    async with asgi_client(proxy) as c:
+        r = await c.post("/v1/chat/completions", headers=AUTH, json=chat())
+    err = r.json()["error"]
+    assert err["code"] == "lmstudio_forbidden" and len(err["message"]) < 700
+
+
+async def test_upstream_403_stalled_body_is_bounded_by_read_sec(monkeypatch):
+    monkeypatch.setattr(lm_proxy, "READ_SEC", 0.2)
+
+    class Stall(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"error": {"message": "partial'
+            await asyncio.Event().wait()
+
+    proxy, _ = make_proxy(forbidden_fake(httpx.Response(403, stream=Stall())))
+    async with asgi_client(proxy) as c:
+        r = await asyncio.wait_for(c.post("/v1/chat/completions", headers=AUTH, json=chat()), 5)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "lmstudio_forbidden"

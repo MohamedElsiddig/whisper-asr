@@ -45,6 +45,8 @@ export const DICTATION_MODES: readonly { value: DictationFilters["mode"]; label:
   { value: "dictate", label: "Dictate" },
   { value: "translate", label: "Translate" },
   { value: "edit", label: "Edit" },
+  // #75-1 (owner, 10 Nov): the questions asked with the assistant key
+  { value: "assistant", label: "Assistant" },
 ];
 
 const oneOf = <T extends string>(v: string | null, list: readonly { value: T }[]): T | undefined =>
@@ -169,6 +171,10 @@ export function opWord(e: Pick<EditStep, "op" | "target"> | null | undefined): s
 }
 
 export const modeOf = (d: Pick<Dictation, "mode" | "target"> & { steps?: Dictation["steps"] }) => {
+  if (d.mode === "assistant") {
+    const w = intentWord(d.steps?.assistant?.intent);
+    return w ? `Assistant · ${w}` : "Assistant";
+  }
   if (d.mode === "edit") {
     const op = opWord(d.steps?.edit);
     return op ? `Edit · ${op}` : "Edit";
@@ -303,6 +309,7 @@ export function statusOf(d: Dictation, opts: { mac?: boolean } = {}): DictationS
     return { tone: "busy", word: "Transcribing", why: d.worker_label ? `on ${d.worker_label}` : "" };
   }
   if (d.mode === "edit") return editStatusOf(d, opts);
+  if (d.mode === "assistant") return assistantStatusOf(d);
   // A failed client Retry keeps the old text (contract): only a take with no text at all is Failed.
   if (d.status === "failed" || !copyTextOf(d)) {
     const why = t?.status === "failed" ? codeWords(t.code, t.error) : "no speech was heard";
@@ -367,6 +374,8 @@ export interface StepView {
   tone: StepTone;
   word: string;
   detail: string;
+  /** #75: a cloud Text model answered — the step shows the cloud glyph (amber) instead of the tick. */
+  cloud?: boolean;
 }
 
 /**
@@ -374,7 +383,46 @@ export interface StepView {
  * seconds); the row's strip is the short form.
  */
 export function stepsOf(d: Dictation, long = false): StepView[] {
-  if (d.mode === "edit") return editStepsOf(d, long);
+  const list = d.mode === "edit" ? editStepsOf(d, long) : d.mode === "assistant" ? assistantStepsOf(d, long) : takeStepsOf(d, long);
+  // #76 (owner, 10 Nov): the live preview shows in the opened entry's Steps only — never on the row's strip
+  const pv = long ? previewStepOf(d.steps?.preview) : null;
+  return pv ? [pv, ...list] : list;
+}
+
+/** #76: why a take had no preview, in words (contract `reason`); an unknown reason is shown as itself. */
+const PREVIEW_REASON: Record<string, string> = {
+  cloud: "the default worker is a cloud service",
+  english_only: "the model reads English only",
+  model: "this model has no preview",
+  model_missing: "the model isn't on the worker",
+  preview_off: "turned off in the console",
+  too_many: "too many previews open",
+  vram: "not enough GPU memory",
+  no_text: "no words heard",
+  worker_offline: "the worker was offline",
+};
+export const previewReasonWords = (r: string | null | undefined) => (r ? PREVIEW_REASON[r] ?? r.replace(/_/g, " ") : "");
+
+/**
+ * #76 Steps line for `steps.preview` (a summary, never text): `Preview · first words 1.3 s · 14 runs · Turbo`,
+ * `Preview unavailable · <reason>`, `Preview failed · …`, `Preview paused · the worker was busy`. Neutral (a dash)
+ * unless it was shown — the take itself is never affected.
+ */
+export function previewStepOf(p: Dictation["steps"]["preview"] | null | undefined): StepView | null {
+  if (!p || typeof p !== "object") return null;
+  const runs = p.runs ? `${p.runs} run${p.runs === 1 ? "" : "s"}` : "";
+  const skips = p.busy_skips ? `gave way ${p.busy_skips}×` : "";
+  const first = p.first_text_sec != null && isFinite(p.first_text_sec) ? `first words ${secOf(p.first_text_sec)}` : "";
+  if (p.status === "shown")
+    return { key: "preview", tone: "ok", word: "Preview", detail: [first, runs, skips, modelName(p.model)].filter(Boolean).join(" · ") };
+  if (p.status === "paused")
+    return { key: "preview", tone: "off", word: "Preview paused", detail: ["the worker was busy with other work", skips].filter(Boolean).join(" · ") };
+  if (p.status === "failed")
+    return { key: "preview", tone: "off", word: "Preview stopped", detail: [previewReasonWords(p.reason) || "an error", "the take was not affected"].join(" · ") };
+  return { key: "preview", tone: "off", word: "Preview unavailable", detail: previewReasonWords(p.reason) };
+}
+
+function takeStepsOf(d: Dictation, long: boolean): StepView[] {
   const s = d.steps ?? ({} as Dictation["steps"]);
   const out: StepView[] = [];
   const t = s.transcribe;
@@ -490,7 +538,7 @@ function editStepsOf(d: Dictation, long: boolean): StepView[] {
 
 // ---------------------------------------------------------------- the details' texts
 export interface TextRow {
-  key: "spoken" | "translated" | "cleaned" | "instruction" | "original" | "result";
+  key: "spoken" | "translated" | "cleaned" | "instruction" | "original" | "result" | "question" | "understood" | "answer";
   label: string;
   text: string | null;
   /** This is the text that reached the cursor (the green `pasted` tag). */
@@ -505,11 +553,20 @@ export interface TextRow {
   noCopy?: boolean;
   /** #74: the Copy button's accessible name (`Copy the original`). */
   copyLabel?: string;
+  /** #75: what Copy copies when it isn't the shown text (the question without its quotes). */
+  copyValue?: string;
+  /** #75: the intent tag after the question (`Summarise`, teal). */
+  intent?: string;
+  /** #75: the answer used a cloud Text model — the provider named in the privacy note under it. */
+  cloud?: string;
+  /** #75: the answer keeps its line breaks and bullets (pre-line). */
+  pre?: boolean;
 }
 
 /** Spec §2 Details: Spoken (· language) · Translated · <target> · Cleaned up, each with why a missing one is missing. */
 export function textRowsOf(d: Dictation): TextRow[] {
   if (d.mode === "edit") return editTextRowsOf(d);
+  if (d.mode === "assistant") return assistantTextRowsOf(d);
   const s = d.steps ?? ({} as Dictation["steps"]);
   const t = d.text;
   const rows: TextRow[] = [];
@@ -587,7 +644,7 @@ function toneNote(c: NonNullable<Dictation["steps"]["cleanup"]>, d: Dictation): 
  * else the translation's; "" on an older take or a step that didn't run.
  */
 export function toneMetaOf(d: Dictation): string {
-  if (d.mode === "edit") return "";
+  if (d.mode === "edit" || d.mode === "assistant") return "";
   const c = d.steps?.cleanup;
   if (c && (c.status === "ok" || c.status === "skipped")) {
     const tw = toneWords(c, d);
@@ -600,8 +657,11 @@ export function toneMetaOf(d: Dictation): string {
 
 /** The `Take` line: `Slack · Whisper Dictate 0.1.0 on Mac · 4.8 s audio` (+ audio deleted, + tries). */
 export function takeLine(d: Dictation, audioNote: string): string {
-  const parts = [appOf(d), `Whisper Dictate${d.client_version ? ` ${d.client_version}` : ""} on ${clientName(d.client)}`];
-  if (d.audio_sec != null) parts.push(`${secOf(d.audio_sec)} ${d.mode === "edit" ? "instruction audio" : "audio"}`);
+  // #75: a question is often asked with no app in front — `No app` rather than `Unknown app`
+  const app = d.mode === "assistant" && !d.app?.name?.trim() ? "No app" : appOf(d);
+  const parts = [app, `Whisper Dictate${d.client_version ? ` ${d.client_version}` : ""} on ${clientName(d.client)}`];
+  const audio = d.mode === "edit" ? "instruction audio" : d.mode === "assistant" ? "question audio" : "audio";
+  if (d.audio_sec != null) parts.push(`${secOf(d.audio_sec)} ${audio}`);
   if (!d.audio_available) parts.push(audioNote);
   if (d.attempts > 1) parts.push(`${d.attempts} tries`);
   if (d.text?.truncated) parts.push("text cut at 20 000 characters");
@@ -615,7 +675,10 @@ export function takeLine(d: Dictation, audioNote: string): string {
 export const copyTextOf = (d: Dictation): string | null =>
   d.mode === "edit"
     ? d.text?.copy ?? d.text?.edited ?? d.text?.original ?? null
-    : d.text?.copy ?? d.text?.cleaned ?? d.text?.translated ?? d.text?.spoken ?? null;
+    : d.mode === "assistant"
+      ? // #75-1 A: the answer is the headline and what Copy copies; no answer → the question
+        d.text?.copy ?? d.text?.answer ?? questionOf(d)
+      : d.text?.copy ?? d.text?.cleaned ?? d.text?.translated ?? d.text?.spoken ?? null;
 
 /** #74: the edit's instruction for the meta chip and the Re-run edit box (the replacement one after a re-run). */
 export const instructionOf = (d: Dictation): string | null => (d.mode === "edit" ? d.text?.instruction ?? d.text?.spoken ?? null : null);
@@ -627,7 +690,8 @@ export function withEditing(d: Dictation, model?: string | null): Dictation {
 }
 
 /** A take is still being worked on: no re-run, re-clean or delete (the backend answers 409 running). */
-export const isBusy = (d: Dictation) => d.status === "running" || d.steps?.retranscribe?.status === "running" || d.steps?.transcribe?.status === "running";
+export const isBusy = (d: Dictation) =>
+  d.status === "running" || d.steps?.retranscribe?.status === "running" || d.steps?.transcribe?.status === "running" || assistantPending(d.steps?.assistant);
 
 // ---------------------------------------------------------------- Re-transcribe… (model choice)
 export interface RetxChoice {
@@ -718,6 +782,291 @@ export function editErrorText(code: string | null | undefined, fallback: string)
     case "timeout": return "The edit took too long — nothing was changed.";
     case "model_failed": return "The text model failed — nothing was changed.";
     case "no_text_model": return "No local text model is set up — set one up in System → Wording → Text model.";
+    default: return dictationErrorText(code, fallback);
+  }
+}
+
+// ---------------------------------------------------------------- #75 assistant entries (P8.1 item 4)
+type AssistantStepT = NonNullable<Dictation["steps"]["assistant"]>;
+
+/** #75 §3.2: the intent in words (`Summarise`, `Copy transcript`, `Not supported`); "" = not known yet. */
+const INTENT_WORD: Record<string, string> = {
+  summarise: "Summarise",
+  ask: "Ask",
+  copy_transcript: "Copy transcript",
+  translate_transcript: "Translate",
+  documents: "Documents",
+  open: "Open",
+  record: "Record",
+  speak: "Read aloud",
+  status: "Status",
+  help: "Help",
+  none: "Not supported",
+};
+export const intentWord = (intent: string | null | undefined): string => (intent ? INTENT_WORD[intent] ?? intent.replace(/[_-]/g, " ") : "");
+
+/** The spoken question (the entry's `command`, else its spoken text). */
+export const questionOf = (d: Dictation): string | null => (d.mode === "assistant" ? d.text?.command ?? d.text?.spoken ?? null : null);
+
+/** The answer's text, or null when there is none (refused, declined, failed, still asking). */
+export const answerOf = (d: Dictation): string | null => (d.mode === "assistant" ? d.text?.answer?.trim() || null : null);
+
+/** The task is still out: running, or waiting for the owner's yes/no or pick in the Mac/Linux app. */
+export const assistantPending = (a: AssistantStepT | null | undefined): boolean =>
+  a?.status === "running" || a?.status === "confirm" || a?.status === "choose";
+
+/** Owner A2: the Text model may be a cloud one — the answer then carries the cloud tag and the privacy note. */
+export const assistantCloud = (a: AssistantStepT | null | undefined): boolean => a?.cloud === true || a?.engine === "cloud";
+/** Who answered in the cloud: the provider when the entry names one, else the model (the contract carries only that). */
+export const providerOf = (a: AssistantStepT | null | undefined): string => a?.provider?.trim() || a?.model?.trim() || "the cloud provider";
+
+/** What the user did with the answer: the newest of the contract's `client[]` (a single string is read too). */
+export function outcomeOf(a: AssistantStepT | null | undefined): string | null {
+  const c = a?.client;
+  if (Array.isArray(c)) {
+    const last = c.filter((x) => typeof x === "string" && x !== "dismissed").pop();
+    return last ?? (c.includes("dismissed") ? "dismissed" : null);
+  }
+  return typeof c === "string" ? c : null;
+}
+const hasOutcome = (a: AssistantStepT | undefined, o: string) => (Array.isArray(a?.client) ? a.client.includes(o) : a?.client === o);
+
+const declined = (a: AssistantStepT | undefined) => a?.status === "declined" || hasOutcome(a, "declined");
+const answered = (a: AssistantStepT | undefined) => a?.status === "ok" || a?.status === "chosen";
+const expired = (a: AssistantStepT | undefined) => a?.status === "expired" || a?.status === "client-timeout" || a?.code === "expired";
+const timedOut = (a: AssistantStepT | undefined) => a?.status === "timeout" || a?.code === "timeout";
+
+/** What the client did with an answer, as the status reason (`you copied the answer`). */
+const CLIENT_WHY: Record<string, string> = { copied: "you copied the answer", opened: "opened in the browser", spoken: "read aloud", confirmed: "you said yes" };
+const CLIENT_STEP: Record<string, [string, string]> = { copied: ["Copied", "you copied the answer"], opened: ["Opened", "opened in the browser"], spoken: ["Read aloud", "read aloud"] };
+
+/** What the server asked before going on (the `Waiting for you` reason). */
+function waitingAsk(a: AssistantStepT): string {
+  if (a.status === "choose") return "Which recording?";
+  if (a.intent === "documents") return "Generate documents?";
+  if (a.intent === "summarise") return "Summarise a long recording?";
+  return "Go ahead?";
+}
+
+/** `summarising part 2 of 4` → [`Summarising`, `part 2 of 4`]. */
+function progressWords(a: AssistantStepT): [string, string] {
+  const step = a.progress?.step?.trim();
+  if (!step) return ["Asking", a.model ?? ""];
+  const [first, ...rest] = step.split(/\s+/);
+  return [first.charAt(0).toUpperCase() + first.slice(1), rest.join(" ")];
+}
+
+/** Why an assistant entry has no answer, a few words (the status reason / the strip's detail). */
+function notAnsweredWhy(a: AssistantStepT | undefined): { tone: "warn" | "bad"; word: string; why: string; short: string; long: string } {
+  if (!a) return { tone: "warn", word: "Not answered", why: "no answer came back", short: "no answer", long: "no answer came back from the app" };
+  if (a.code === "no_text_model") return { tone: "bad", word: "Failed", why: "needs a text model", short: "no text model", long: "needs a text model — set one in Text model" };
+  if (timedOut(a)) return { tone: "bad", word: "Failed", why: `took too long${a.sec ? ` (${Math.round(a.sec)} s)` : ""}`, short: "took too long", long: "the answer took too long — nothing changed" };
+  if (a.status === "refused" || a.intent === "none") {
+    if (a.code === "not_understood") return { tone: "warn", word: "Not answered", why: "didn't understand the question", short: "not understood", long: "the assistant didn't understand the question" };
+    if (a.code === "no_match") return { tone: "warn", word: "Not answered", why: "no recording has that name", short: "no match", long: "no recording has that name" };
+    return { tone: "warn", word: "Refused", why: "not something the assistant does", short: "not supported", long: "not something the assistant does — it answers about your recordings, dictations and this app" };
+  }
+  if (a.code === "no_choice") return { tone: "warn", word: "Not answered", why: "several recordings matched · none picked", short: "no recording picked", long: "several recordings matched; the question closed before one was picked" };
+  if (expired(a)) return { tone: "warn", word: "Not answered", why: "the question expired", short: "expired", long: "the question expired before it was answered" };
+  if (a.status === "cancelled") return { tone: "warn", word: "Not answered", why: "you stopped it", short: "stopped", long: "you stopped it — nothing changed" };
+  if (a.code === "no_provider") return { tone: "bad", word: "Failed", why: "no document provider", short: "no provider", long: "no document provider is set up — add one in Documents" };
+  const w = codeWords(a.code, a.error);
+  return { tone: "bad", word: "Failed", why: w, short: w, long: w };
+}
+
+/**
+ * #75 §3.2 Status: Answered / Declined / Refused / Not answered / Failed / Asking / Waiting for you, with the reason.
+ * Transcribing / Re-transcribing are the shared words (statusOf handles them first).
+ */
+function assistantStatusOf(d: Dictation): DictationStatusView {
+  const a = d.steps?.assistant;
+  const t = d.steps?.transcribe;
+  if (a?.status === "running") return { tone: "busy", word: "Asking", why: a.progress?.step?.trim() || `on ${a.model || "the text model"}` };
+  if (a?.status === "confirm" || a?.status === "choose") {
+    return { tone: "busy", word: "Waiting for you", why: `${waitingAsk(a)} — answer in the ${clientName(d.client) === "Other" ? "dictation" : clientName(d.client)} app` };
+  }
+  if (t?.status === "failed" || d.status === "failed" || !questionOf(d)) {
+    const why = t?.status === "failed" && t.code && t.code !== "failed" && t.code !== "no_speech" ? codeWords(t.code, t.error) : "no question heard";
+    return { tone: "bad", word: "Failed", why };
+  }
+  if (declined(a)) return { tone: "warn", word: "Declined", why: "you said no · nothing was sent" };
+  if (answered(a)) {
+    const o = outcomeOf(a);
+    return { tone: "ok", word: "Answered", why: (o && CLIENT_WHY[o]) || "" };
+  }
+  const n = notAnsweredWhy(a);
+  return { tone: n.tone, word: n.word, why: n.why };
+}
+
+/** The target named in the understood line (`Summarise “Weekly sync” (10 Nov, 42 min)` → `Weekly sync`). */
+export function understoodTarget(understood: string | null | undefined): string {
+  const m = understood ? /[“"«]([^”"»]+)[”"»]/.exec(understood) : null;
+  return m ? m[1].trim() : "";
+}
+
+/**
+ * #75 §3.2 Steps: `✓ Heard Turbo · ✓ Understood Summarise · Weekly sync · ✓ Answered sample-7b-instruct · ✓ Copied`
+ * (strip), and the long form — `Heard “…” — Turbo · 0.6 s`, `Understood <line> — matched a known command`,
+ * `Answered <model> · local · 6.8 s` (cloud: `<provider> · <model> · cloud · 4.1 s`), `Copied you copied the answer —
+ * in the Mac app`.
+ */
+function assistantStepsOf(d: Dictation, long: boolean): StepView[] {
+  const s = d.steps ?? ({} as Dictation["steps"]);
+  const out: StepView[] = [];
+  const t = s.transcribe;
+  if (t) {
+    const model = modelName(t.model ?? d.model);
+    const q = questionOf(d);
+    if (t.status === "ok") {
+      const detail = long ? [q ? `“${q}”` : "", [model, secOf(t.sec)].filter(Boolean).join(" · ")].filter(Boolean).join(" — ") : model;
+      out.push({ key: "transcribe", tone: "ok", word: "Heard", detail });
+    } else if (t.status === "running") out.push({ key: "transcribe", tone: "busy", word: "Transcribing", detail: model });
+    else out.push({ key: "transcribe", tone: "bad", word: "Not heard", detail: t.code === "no_speech" ? "no question heard" : codeWords(t.code, t.error) });
+  }
+  const a = s.assistant;
+  if (a) {
+    const iw = intentWord(a.intent);
+    if (a.intent && a.intent !== "none") {
+      const tgt = a.intent !== "ask" ? understoodTarget(a.understood) : "";
+      const how = a.source === "model" ? "picked by the text model" : a.source === "pattern" ? "matched a known command" : "";
+      const detail = long ? [a.understood?.trim() || iw, how].filter(Boolean).join(" — ") : [iw, tgt].filter(Boolean).join(" · ");
+      out.push({ key: "understood", tone: "ok", word: "Understood", detail });
+    }
+    const cloud = assistantCloud(a);
+    if (a.status === "running") {
+      const [w, rest] = progressWords(a);
+      out.push({ key: "answer", tone: "busy", word: w, detail: long ? [rest, a.model ?? ""].filter(Boolean).join(" — ") : rest });
+    } else if (a.status === "confirm" || a.status === "choose") {
+      out.push({
+        key: "answer",
+        tone: "busy",
+        word: "Waiting",
+        detail: long ? `${waitingAsk(a)} — answer in the ${clientName(d.client)} app` : a.status === "choose" ? "for your pick" : "for your yes or no",
+      });
+    } else if (declined(a)) {
+      out.push({ key: "answer", tone: "warn", word: "Declined", detail: long ? "you said no — nothing was sent" : "nothing was sent" });
+    } else if (answered(a)) {
+      if (a.model) {
+        const by = cloud && a.provider?.trim() ? `${a.provider.trim()} · ${a.model}` : a.model;
+        const detail = long ? [by, cloud ? "cloud" : "local", secOf(a.sec)].filter(Boolean).join(" · ") : cloud ? `${providerOf(a)} (cloud)` : a.model;
+        out.push({ key: "answer", tone: "ok", word: "Answered", detail, ...(cloud ? { cloud: true } : {}) });
+      } else {
+        out.push({ key: "answer", tone: "ok", word: "Answered", detail: long ? ["no model needed", secOf(a.sec)].filter(Boolean).join(" · ") : "no model needed" });
+      }
+      const o = outcomeOf(a);
+      const c = o ? CLIENT_STEP[o] : undefined;
+      if (c) out.push({ key: "client", tone: "ok", word: c[0], detail: long ? `${c[1]} — in the ${clientName(d.client)} app` : "" });
+    } else {
+      const n = notAnsweredWhy(a);
+      const word = n.word === "Refused" ? "Refused" : "Not answered";
+      out.push({ key: "answer", tone: n.tone, word, detail: long ? n.long : n.short });
+    }
+  }
+  const rt = s.retranscribe;
+  if (rt) {
+    if (rt.status === "running") out.push({ key: "retranscribe", tone: "busy", word: "Re-transcribing", detail: modelName(rt.model) });
+    else if (rt.status === "failed") out.push({ key: "retranscribe", tone: "warn", word: "Re-transcribe failed", detail: codeWords(rt.code, rt.error) });
+    else if (long) out.push({ key: "retranscribe", tone: "ok", word: "Re-transcribed", detail: `${modelName(rt.model)} · the question only` });
+  }
+  return out;
+}
+
+/** Why there is no answer, as the muted sentence in the Answer row. */
+export function noAnswerText(d: Dictation): string {
+  const a = d.steps?.assistant;
+  const app = clientName(d.client) === "Other" ? "dictation" : clientName(d.client);
+  if (d.steps?.transcribe?.status === "failed" || !questionOf(d)) return "No answer — no question was heard.";
+  if (!a) return "No answer came back.";
+  if (a.status === "running") return "Asking…";
+  if (a.status === "confirm") return `Waiting for your yes or no in the ${app} app.`;
+  if (a.status === "choose") return `Waiting for you to pick a recording in the ${app} app.`;
+  if (declined(a)) return "No answer — you said no, so nothing was sent.";
+  if (answered(a)) return "Done — there was nothing to show.";
+  if (a.code === "no_text_model") return "No answer — the assistant needs a text model for that.";
+  if (timedOut(a)) return "No answer — it took too long. Nothing changed.";
+  if (a.status === "refused" || a.intent === "none") {
+    if (a.code === "not_understood") return "No answer — the assistant didn't understand. Try “summarise my last recording”, or say “help”.";
+    if (a.code === "no_match") return `No answer — ${understoodTarget(a.understood) ? `no recording is called “${understoodTarget(a.understood)}”` : "no recording has that name"}.`;
+    return "I can't do that. Try “summarise my last recording”, or say “help”.";
+  }
+  if (a.code === "no_choice") return "No answer — several recordings matched and none was picked.";
+  if (expired(a)) return "No answer — the question expired before it was answered.";
+  if (a.status === "cancelled") return "No answer — you stopped it.";
+  return `No answer — ${codeWords(a.code, a.error)}.`;
+}
+
+/** #75 §3.2 opened: You asked (+ intent tag + Copy) · Understood · Answer + Copy (+ the cloud note) — or why not. */
+function assistantTextRowsOf(d: Dictation): TextRow[] {
+  const a = d.steps?.assistant;
+  const q = questionOf(d);
+  const ans = answerOf(d);
+  const failed = d.steps?.transcribe?.status === "failed";
+  const iw = intentWord(a?.intent);
+  return [
+    {
+      key: "question",
+      label: "You asked",
+      text: q ? `“${q}”` : null,
+      pasted: false,
+      note: failed ? `nothing heard — ${codeWords(d.steps?.transcribe?.code, d.steps?.transcribe?.error)}` : "no question heard",
+      intent: iw || undefined,
+      copyLabel: "Copy the question",
+      copyValue: q ?? undefined,
+    },
+    { key: "understood", label: "Understood", text: a?.understood?.trim() || (iw ? iw : null), pasted: false, note: assistantPending(a) ? "…" : "not understood", noCopy: true },
+    {
+      key: "answer",
+      label: "Answer",
+      text: ans,
+      pasted: false,
+      note: noAnswerText(d),
+      copyLabel: "Copy the answer",
+      pre: true,
+      ...(ans && assistantCloud(a) ? { cloud: providerOf(a) } : {}),
+    },
+  ];
+}
+
+/** A source / open path the console may follow: only its own `/#/…` routes (never a URL from elsewhere). */
+export function safeConsolePath(path: string | null | undefined): string | null {
+  if (!path) return null;
+  const p = path.trim();
+  const hash = p.startsWith("/#/") ? p.slice(1) : p.startsWith("#/") ? p : null;
+  return hash && !/[\s<>"']/.test(hash) ? hash : null;
+}
+
+/** #75: the entry's links that are safe console paths, in order (Sources and Open “<target>”). */
+export function linksOf(d: Dictation): { href: string; label: string }[] {
+  const out: { href: string; label: string }[] = [];
+  for (const l of d.links?.length ? d.links : d.steps?.assistant?.links ?? []) {
+    const href = safeConsolePath(l?.path);
+    if (href && l.label?.trim()) out.push({ href, label: l.label.trim() });
+  }
+  const tgt = d.steps?.assistant?.target_job_id;
+  if (!out.length && tgt) out.push({ href: `#/job/${encodeURIComponent(tgt)}`, label: understoodTarget(d.steps?.assistant?.understood) || "the recording" });
+  return out;
+}
+
+/** The same entry drawn as "Asking" while the console's Ask again is out (the old answer stays on screen). */
+export function withAsking(d: Dictation, model?: string | null): Dictation {
+  const a = d.steps?.assistant;
+  return { ...d, steps: { ...d.steps, assistant: { ...(a ?? { at: d.updated_at }), status: "running", progress: null, model: model ?? a?.model ?? null } } };
+}
+
+/** #75: an Ask again / confirm refusal in words. */
+export function assistantErrorText(code: string | null | undefined, fallback: string): string {
+  switch (code) {
+    case "no_text_model": return "The assistant needs a text model for that — set one up in System → Text & documents → Text model.";
+    case "assistant_off": return "The assistant is off — turn it on in System → Machines & models → Assistant.";
+    case "no_provider": return "No document provider is set up — add one in System → Text & documents → Documents.";
+    case "timeout": return "The answer took too long — nothing changed.";
+    case "model_failed": return "The text model failed — nothing changed.";
+    case "text_required": return "Say or type a question first.";
+    case "text_too_long": return "That question is too long (500 characters at most).";
+    case "expired":
+    case "unknown_token": return "That question expired — ask again.";
+    case "used": return "That was already answered — ask again for a new one.";
+    case "mode_unsupported": return "That doesn't work on an assistant entry.";
     default: return dictationErrorText(code, fallback);
   }
 }

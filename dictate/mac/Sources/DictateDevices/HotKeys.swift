@@ -71,7 +71,7 @@ import Foundation
 
 /// One shortcut's registration, for the menu, the log and `--status`.
 public struct ChordStatus: Equatable, Sendable {
-    public var name: String                // "dictate" | "translate" | "edit"
+    public var name: String                // "dictate" | "translate" | "edit" | "assistant"
     public var chord: String               // storage spelling "Ctrl+Alt+D", "" when not registered at all
     public var display: String             // "⌃⌥D"
     public var registered: Bool
@@ -106,13 +106,22 @@ public struct ChordStatus: Equatable, Sendable {
     public static let escapeID: UInt32 = 3
     /// P8.1 item 3: Edit selection (⌃⌥E).
     public static let editID: UInt32 = 4
+    /// P8.1 item 4: Ask assistant (⌃⌥A).
+    public static let assistantID: UInt32 = 5
 
     public static func id(_ m: TakeMode) -> UInt32 {
         switch m {
         case .dictate: return dictateID
         case .translate: return translateID
         case .edit: return editID
+        case .assistant: return assistantID
         }
+    }
+
+    /// P8.1 item 4: the console's Assistant switch (`assistant.enabled`). Off = the ⌃⌥A key is not registered (another
+    /// app may use it) and the menu / Settings hide it. Unknown counts as on.
+    public var assistantEnabled = true {
+        didSet { if assistantEnabled != oldValue, installed { apply(shortcuts) } }
     }
     /// Carbon's "already registered by someone else" (eventHotKeyExistsErr).
     public static let existsErr: Int32 = -9878
@@ -221,8 +230,10 @@ public struct ChordStatus: Equatable, Sendable {
                 log("hotkeys: \(name.rawValue) \(r.chord) from shortcuts.json refused (\(r.why)) — using the default")
             }
         }
-        let want = state.resolvedShortcuts()
-        let wants: [(TakeMode, Shortcut?)] = [(.dictate, want.dictate), (.translate, want.translate), (.edit, want.edit)]
+        var want = state.resolvedShortcuts()
+        if !assistantEnabled { want.assistant = nil }
+        var wants: [(TakeMode, Shortcut?)] = [(.dictate, want.dictate), (.translate, want.translate), (.edit, want.edit)]
+        if assistantEnabled { wants.append((.assistant, want.assistant)) }
         if !installed {
             statuses = wants.map { failedStatus($0.0.rawValue, $0.1, "the hot key handler could not be installed") }
             syncSingleKeys(want)
@@ -234,7 +245,20 @@ public struct ChordStatus: Equatable, Sendable {
         // would otherwise collide with our own old registration).
         let old = Dictionary(uniqueKeysWithValues: statuses.map { ($0.name, $0) })
         let changes = wants.map { changed(old[$0.0.rawValue], registered[$0.0], $0.1) }
+        // P8.1 item 4: the assistant was turned off in the console — its hot key goes.
+        let dropAssistant = !assistantEnabled && (registered[.assistant] != nil || old[TakeMode.assistant.rawValue] != nil)
+        if dropAssistant {
+            backend.unregister(id: Self.assistantID)
+            registered[.assistant] = nil
+            log("hotkeys: assistant off in the console — ⌃⌥A not registered")
+        }
         guard changes.contains(true) else {
+            if dropAssistant {
+                statuses = statuses.filter { $0.name != TakeMode.assistant.rawValue }
+                syncSingleKeys(want)
+                onStatusChange?(statuses)
+                return
+            }
             log("hotkeys: shortcuts unchanged (mode \(state.mode.rawValue))")
             // GS-5 owner bug: a mode-only change (the menu's Shortcut Mode, Settings, shortcuts.json) must still reach
             // every listener, or an open Settings window keeps showing the old mode.
@@ -286,11 +310,12 @@ public struct ChordStatus: Equatable, Sendable {
     /// Start or stop the event tap for the single keys in `want`, and write the tap's state into their statuses.
     /// True = a status changed.
     @discardableResult
-    private func syncSingleKeys(_ want: (dictate: Shortcut, translate: Shortcut?, edit: Shortcut?)) -> Bool {
+    private func syncSingleKeys(_ want: (dictate: Shortcut, translate: Shortcut?, edit: Shortcut?, assistant: Shortcut?)) -> Bool {
         var keys: [TakeMode: SingleKey] = [:]
         if let k = want.dictate.single { keys[.dictate] = k }
         if let k = want.translate?.single { keys[.translate] = k }
         if let k = want.edit?.single { keys[.edit] = k }
+        if assistantEnabled, let k = want.assistant?.single { keys[.assistant] = k }
         var next: [TakeMode: LoneKeyDetector] = [:]
         for (m, k) in keys { next[m] = detectors[m]?.key == k ? detectors[m]! : LoneKeyDetector(key: k) }
         // Fix round S4: the action's key changed (or went) mid-hold — that hold belongs to no key any more.
@@ -503,7 +528,7 @@ public struct ChordStatus: Equatable, Sendable {
 
     /// Release everything (quit, relaunch).
     public func unregisterAll() {
-        for id in [Self.dictateID, Self.translateID, Self.escapeID, Self.editID] { backend.unregister(id: id) }
+        for id in [Self.dictateID, Self.translateID, Self.escapeID, Self.editID, Self.assistantID] { backend.unregister(id: id) }
         registered = [:]
         if singleBackend.isRunning { singleBackend.stop() }
         cancelPending()
@@ -521,11 +546,12 @@ public struct ChordStatus: Equatable, Sendable {
         didSet { if escapeSuspended != oldValue { phaseChanged(take?.phase ?? .idle) } }
     }
 
-    /// Escape is a hot key only while listening or (P8.1 item 3) reading the selection or editing, and the menu is closed.
+    /// Escape is a hot key only while listening or (P8.1 item 3) reading the selection or editing, or (item 4) while the
+    /// assistant works, and the menu is closed. (The answer card takes esc itself: its panel is key while it shows.)
     public func phaseChanged(_ phase: TakePhase) {
         // Fix round W2: a hold take that left listening (stopped, cancelled, auto-stopped) is no longer the key's.
         if phase != .listening, singleHoldTake != nil { singleHoldTake = nil }
-        let want = (phase == .listening || phase == .editing || phase == .reading) && !escapeSuspended
+        let want = (phase == .listening || phase == .editing || phase == .reading || phase == .asking) && !escapeSuspended
         guard want != escapeRegistered else { return }
         if want {
             let st = backend.register(id: Self.escapeID, keyCode: KeyCodes.code(for: "Escape")!, modifiers: 0)
@@ -544,14 +570,16 @@ public struct ChordStatus: Equatable, Sendable {
         case Self.dictateID: pressed ? take.pressed(.key(.dictate)) : take.released(.key(.dictate))
         case Self.translateID: pressed ? take.pressed(.key(.translate)) : take.released(.key(.translate))
         case Self.editID: pressed ? take.pressed(.key(.edit)) : take.released(.key(.edit))
+        case Self.assistantID: pressed ? take.pressed(.key(.assistant)) : take.released(.key(.assistant))
         case Self.escapeID:
             if pressed, take.phase == .listening { take.cancel() }
             else if pressed, take.phase == .editing || take.phase == .reading { take.cancelEdit() }
+            else if pressed, take.phase == .asking { take.cancelAssistant() }
         default: break
         }
     }
 
-    /// The `--status` / menu view: `{dictate: {...}, translate: {...}, edit: {...}, mode}`.
+    /// The `--status` / menu view: `{dictate: {...}, translate: {...}, edit: {...}, assistant: {...}, mode}`.
     public var statusJSON: [String: Any] {
         var out: [String: Any] = ["mode": shortcuts.mode.rawValue]
         for s in statuses { out[s.name] = s.json }

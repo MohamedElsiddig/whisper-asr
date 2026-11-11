@@ -91,6 +91,7 @@ PERM_WAIT="${DICTATE_PERMISSIONS_WAIT_SEC:-5}"
 DEFAULT_D="Ctrl+Alt+D"
 DEFAULT_T="Ctrl+Alt+T"
 DEFAULT_E="Ctrl+Alt+E"                   # P8.1 item 3: Edit selection (the app's Chord.defaultEdit)
+DEFAULT_A="Ctrl+Alt+A"                   # P8.1 item 4: Ask assistant (the app's Chord.defaultAssistant)
 DEFAULT_SHORTCUT_MODE=toggle
 # The same sentence as app/src/whisper_app/host.py CHORD_CLASH and worker/dictate-install.sh.
 CHORD_CLASH="That combination is already used by Dictate/Translate — choose another."
@@ -494,7 +495,7 @@ function clashes(a, b) {
 }
 function run(argv) {
   var out = [];
-  if (argv[0] === "status") {   /* shortcuts permissions conf default-dictate default-translate default-edit */
+  if (argv[0] === "status") {   /* shortcuts permissions conf default-dictate default-translate default-edit default-assistant */
     var s = readObj(argv[1]); out.push("shortcuts=" + s.state);
     var o = s.state === "ok" ? s.obj : (s.state === "missing" ? {} : null);
     if (o !== null) {
@@ -508,6 +509,11 @@ function run(argv) {
       function anyClash(x) { return taken.some(function (y) { return clashes(x, y); }); }
       if (anyClash(e)) { e = shortcut(null, argv[6]); if (anyClash(e)) e = null; }
       out.push("edit_json=" + (e ? JSON.stringify(e.storage) : "null"));
+      /* P8.1 item 4: the fourth action resolves the same way, against the three before it */
+      var taken4 = taken.concat(e ? [e] : []), as = shortcut(c.assistant, argv[7]);
+      function anyClash4(x) { return taken4.some(function (y) { return clashes(x, y); }); }
+      if (anyClash4(as)) { as = shortcut(null, argv[7]); if (anyClash4(as)) as = null; }
+      out.push("assistant_json=" + (as ? JSON.stringify(as.storage) : "null"));
       out.push("mode=" + (m === "hold" || m === "toggle" ? m : ""), "dictate_json=" + JSON.stringify(d.storage),
                "translate_json=" + (tr ? JSON.stringify(tr.storage) : "null"), "dictate=" + plain(d.storage),
                "translate=" + (tr ? plain(tr.storage) : ""));
@@ -522,7 +528,8 @@ function run(argv) {
     var v = readConf(argv[3]); out.push("conf=" + (v === null ? (exists(argv[3]) ? "invalid" : "missing") : "ok"));
     if (v !== null) {
       out.push("app_url_json=" + (v.APP_URL ? JSON.stringify(v.APP_URL) : "null"), "translate_target=" + word(v.TRANSLATE_TARGET || ""),
-               "launch_at_login=" + (parseBool(v.LAUNCH_AT_LOGIN, true) ? 1 : 0), "cleanup_json=" + JSON.stringify(cleanup(v)));
+               "launch_at_login=" + (parseBool(v.LAUNCH_AT_LOGIN, true) ? 1 : 0), "cleanup_json=" + JSON.stringify(cleanup(v)),
+               "preview=" + (parseBool(v.PREVIEW, true) ? 1 : 0));   /* P8.1 item 5: Show words while speaking */
     }
     return out.join("\n");
   }
@@ -552,10 +559,10 @@ function run(argv) {
 jxa() { "$OSA" -l JavaScript -e "$JXA" "$@" 2>/dev/null; }
 
 read_state() {  # -> S_* (shortcuts.json as the app resolves it), P_* (permissions.json), C_* (dictate.conf); one call
-  S_FILE=missing; S_MODE=""; S_DICTATE=""; S_TRANSLATE=""; S_DICTATE_JSON=null; S_TRANSLATE_JSON=null; S_EDIT_JSON=null
+  S_FILE=missing; S_MODE=""; S_DICTATE=""; S_TRANSLATE=""; S_DICTATE_JSON=null; S_TRANSLATE_JSON=null; S_EDIT_JSON=null; S_ASSISTANT_JSON=null
   P_FILE=missing; P_PID=""; P_MIC=""; P_AX=""; P_IM=""; P_RESTART=0
-  C_FILE=missing; C_URL_JSON=null; C_TT=""; C_LAL=1; C_CLEANUP_JSON=null
-  _rs=$(jxa status "$SHORTCUTS" "$PERMS" "$CONF" "$DEFAULT_D" "$DEFAULT_T" "$DEFAULT_E") \
+  C_FILE=missing; C_URL_JSON=null; C_TT=""; C_LAL=1; C_CLEANUP_JSON=null; C_PREVIEW=1
+  _rs=$(jxa status "$SHORTCUTS" "$PERMS" "$CONF" "$DEFAULT_D" "$DEFAULT_T" "$DEFAULT_E" "$DEFAULT_A") \
     || { S_FILE=unreadable; P_FILE=unreadable; C_FILE=unreadable; return 0; }
   _nl='
 '
@@ -566,12 +573,12 @@ read_state() {  # -> S_* (shortcuts.json as the app resolves it), P_* (permissio
       shortcuts=*) S_FILE=${_kv#*=} ;; mode=*) S_MODE=${_kv#*=} ;;
       dictate=*) S_DICTATE=${_kv#*=} ;; translate=*) S_TRANSLATE=${_kv#*=} ;;
       dictate_json=*) S_DICTATE_JSON=${_kv#*=} ;; translate_json=*) S_TRANSLATE_JSON=${_kv#*=} ;;
-      edit_json=*) S_EDIT_JSON=${_kv#*=} ;;
+      edit_json=*) S_EDIT_JSON=${_kv#*=} ;; assistant_json=*) S_ASSISTANT_JSON=${_kv#*=} ;;
       permissions=*) P_FILE=${_kv#*=} ;; perm_pid=*) P_PID=${_kv#*=} ;;
       microphone=*) P_MIC=${_kv#*=} ;; accessibility=*) P_AX=${_kv#*=} ;; input_monitoring=*) P_IM=${_kv#*=} ;;
       restart_needed=*) P_RESTART=${_kv#*=} ;;
       conf=*) C_FILE=${_kv#*=} ;; app_url_json=*) C_URL_JSON=${_kv#*=} ;; translate_target=*) C_TT=${_kv#*=} ;;
-      launch_at_login=*) C_LAL=${_kv#*=} ;; cleanup_json=*) C_CLEANUP_JSON=${_kv#*=} ;;
+      launch_at_login=*) C_LAL=${_kv#*=} ;; cleanup_json=*) C_CLEANUP_JSON=${_kv#*=} ;; preview=*) C_PREVIEW=${_kv#*=} ;;
     esac
   done
   set +f
@@ -579,9 +586,11 @@ read_state() {  # -> S_* (shortcuts.json as the app resolves it), P_* (permissio
   case "$S_MODE" in hold|toggle) ;; *) S_MODE="" ;; esac
   case "$P_RESTART" in 1) ;; *) P_RESTART=0 ;; esac
   case "$C_LAL" in 0) ;; *) C_LAL=1 ;; esac
+  case "$C_PREVIEW" in 0) ;; *) C_PREVIEW=1 ;; esac
   json_ok "$S_DICTATE_JSON" || S_DICTATE_JSON=null
   json_ok "$S_TRANSLATE_JSON" || S_TRANSLATE_JSON=null
   json_ok "$S_EDIT_JSON" || S_EDIT_JSON=null
+  json_ok "$S_ASSISTANT_JSON" || S_ASSISTANT_JSON=null
   json_ok "$C_URL_JSON" || C_URL_JSON=null
   case "$C_CLEANUP_JSON" in '{"mode":"'*'"}'|'{"mode":"'*'}') ;; *) C_CLEANUP_JSON=null ;; esac
   return 0
@@ -933,9 +942,9 @@ status_json() {
   _mode=${S_MODE:-$DEFAULT_SHORTCUT_MODE}
   # What the app registers (ShortcutsState): the file as the app resolves it; no file = the defaults once the app is
   # installed; a file that can't be read or parsed = unknown (the app keeps whatever it had), so null.
-  _d=null; _t=null; _e=null
+  _d=null; _t=null; _e=null; _a=null
   if [ "$S_FILE" = ok ] || { [ "$S_FILE" = missing ] && [ "$_inst" = 1 ]; }; then
-    _d=$S_DICTATE_JSON; _t=$S_TRANSLATE_JSON; _e=$S_EDIT_JSON
+    _d=$S_DICTATE_JSON; _t=$S_TRANSLATE_JSON; _e=$S_EDIT_JSON; _a=$S_ASSISTANT_JSON
   fi
   _owned=none; [ "$_run" = 1 ] && _owned=app
   _perm=null
@@ -943,10 +952,14 @@ status_json() {
     _perm="{\"microphone\": \"$(perm_word "$P_MIC")\", \"accessibility\": \"$(perm_word "$P_AX")\", \"input_monitoring\": \"$(perm_word "$P_IM")\", \"restart_needed\": $(jbool "$P_RESTART")}"
   fi
   _cleanup=null; [ "$C_FILE" = ok ] && _cleanup=$C_CLEANUP_JSON
-  printf '{"installed": %s, "version": %s, "build": %s, "running": %s, "autostart": %s, "launch_at_login": %s, "shortcuts": {"dictate": %s, "translate": %s, "edit": %s}, "kde_ok": false, "kde_settings": false, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "shortcut_mode": "%s", "hold_available": true, "chords_owned": "%s", "listener": {"state": "off", "devices": 0, "reason": "the Mac app registers its own shortcuts"}, "permissions": %s, "toolchain": %s, "cleanup": %s}\n' \
+  # P8.1 item 5: PREVIEW (default on: no dictate.conf is the app's defaults); null when the file can't be read.
+  _preview='{"enabled": true}'
+  [ "$C_FILE" = ok ] && _preview="{\"enabled\": $(jbool "${C_PREVIEW:-1}")}"
+  [ "$C_FILE" = invalid ] && _preview=null
+  printf '{"installed": %s, "version": %s, "build": %s, "running": %s, "autostart": %s, "launch_at_login": %s, "shortcuts": {"dictate": %s, "translate": %s, "edit": %s, "assistant": %s}, "kde_ok": false, "kde_settings": false, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "shortcut_mode": "%s", "hold_available": true, "chords_owned": "%s", "listener": {"state": "off", "devices": 0, "reason": "the Mac app registers its own shortcuts"}, "permissions": %s, "toolchain": %s, "cleanup": %s, "preview": %s}\n' \
     "$(jbool $_inst)" "$(jstr "$_ver")" "$(jstr "$_build")" "$(jbool $_run)" "$(jbool $_auto)" "$(jbool "$C_LAL")" \
-    "$_d" "$_t" "$_e" "$C_URL_JSON" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_tt" "$_mode" "$_owned" \
-    "$_perm" "$(jbool $_tc)" "$_cleanup"
+    "$_d" "$_t" "$_e" "$_a" "$C_URL_JSON" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_tt" "$_mode" "$_owned" \
+    "$_perm" "$(jbool $_tc)" "$_cleanup" "$_preview"
 }
 
 if [ -n "$APP_URL" ] && ! valid_app_url "$APP_URL"; then

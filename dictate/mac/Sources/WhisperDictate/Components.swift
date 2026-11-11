@@ -159,12 +159,17 @@ struct ChipView: View {
                 case .check: Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
                 case .warning: Image(systemName: "exclamationmark.triangle").font(.system(size: 10, weight: .semibold))
                 case .sparkle: Image(systemName: "sparkles").font(.system(size: 10, weight: .semibold))
-                case .none, .pencil: EmptyView()
+                case .none, .pencil, .ask: EmptyView()
                 }
                 if !chip.lead.isEmpty { Text(chip.lead).font(.system(size: 11.5, weight: .bold)).padding(.trailing, 2) }
                 // #74-4: `⌃⌥E ✎ Edit selection` — the pencil sits between the key and the words.
                 if chip.symbol == .pencil {
                     Image(systemName: "pencil.line").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true)
+                }
+                // #75-5: `⌃⌥A ? Ask assistant` — the teal ? bubble between the key and the words.
+                if chip.symbol == .ask {
+                    Image(systemName: "questionmark.bubble").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.assistantInk.color).accessibilityHidden(true)
                 }
                 Text(chip.text).font(.system(size: 11.5, weight: chip.tone == .neutral ? .regular : .medium))
                     .lineLimit(1).fixedSize()
@@ -318,12 +323,20 @@ struct PermissionRowsCard: View {
 /// track with the knob left when off — unambiguous in any window state (the system switch draws "on" grey and
 /// knob-right in a window that is not key, which reads as off).
 struct SettingsSwitch: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
+    func makeBody(configuration: Configuration) -> some View { SettingsSwitchBody(configuration: configuration) }
+}
+
+/// #76-2: a disabled switch keeps its knob where it is on a grey track (the row's sub line says why).
+struct SettingsSwitchBody: View {
+    let configuration: ToggleStyleConfiguration
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
         let on = configuration.isOn
         return Button(action: { configuration.isOn.toggle() }) {
             ZStack(alignment: on ? .trailing : .leading) {
                 Capsule(style: .circular)
-                    .fill(on ? Theme.selection.color : Theme.switchOff.color)
+                    .fill(on && enabled ? Theme.selection.color : Theme.switchOff.color)
                     .overlay(Capsule(style: .circular).strokeBorder(on ? Color.clear : Theme.chipBorder.color, lineWidth: 1))
                     .frame(width: 38, height: 22)
                 Circle()

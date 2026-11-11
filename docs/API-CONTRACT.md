@@ -5062,3 +5062,219 @@ the helper's `set_shortcuts` accepts an optional `edit`, the three must not clas
    selection. Konsole, GNOME Terminal, kitty and Alacritty (app id from item 2's KWin/X11 lookup) are copy-only.
 4. Same headers, report and pill states as the Mac; shared vectors `dictate/testdata/edit.json`; GTK Settings row
    parity with the approved Mac design.
+
+## P8.1 — Assistant key (item 4; contract S0 2026-11-10, owner "all recommended except A2"; backend built at S1/S2 2026-11-10, web and Mac not yet; plan = docs/P8.1-PLAN.md "Item 4", design #75 approved)
+
+The client records a spoken command, transcribes it with `/v1/audio/transcriptions` (`X-Dictation-Mode: assistant`,
+language `auto`, no clean-up), then sends the text to `/v1/assistant`. The server picks one intent from a fixed list and
+answers with text + actions. It runs no shell, reads no files, and calls no network service but the **configured Text
+model** (System → Wording → Text model: LM Studio, Ollama, Built-in **or Cloud**, owner answer A2), the local TTS
+companion and (only after a confirm) the document provider. **The client never pastes an answer on its own.**
+
+**Cloud text model (A2).** The assistant uses the same text model as the rest of the app, including Cloud when that is
+selected. Every answer carries `cloud: true` (and `engine: "cloud"`, `provider` = the provider's label) when the Cloud source produced it or was asked to,
+so the client shows the existing note "The transcript text leaves this machine". The router prompt (picking the action)
+only ever contains the spoken command; summaries and answers to questions send transcript text to the model, so with a
+Cloud model that text goes to the provider. Patterns need no model at all.
+
+### `POST /v1/assistant` (also `/openai/v1/assistant`)
+Auth = `/v1/text/edit`'s (access password / `API_KEY` / a `wak_` key with scope `v1`; a task is visible only to the key that started it). Request `{text ≤ 500,
+language?: auto|en|ar, speak?: bool, wait_sec?: 0–60 (20), timeout_sec?: 5–600 (120)}`, unknown fields `422 bad_request`.
+Headers `X-Dictation-Id` (the take id; send it on every call of the take), `X-Dictation-App-Id` / `-Name` (labels).
+Answer `AssistantReply`: `200` when `done | confirm | choose | refused | failed | cancelled`, `202` when `running`.
+
+```jsonc
+{ "id": "<task-id>", "status": "done|running|confirm|choose|refused|failed|cancelled",
+  "intent": "summarise", "args": { "target": "last", "length": "short" },
+  "source": "pattern" | "model",
+  "understood": "Summarise “Weekly sync” (10 Nov, 42 min)",   // shown first, so a wrong pick is visible
+  "answer": { "text": "…", "lang": "en", "truncated": false } | null,
+  "sources": [ { "job_id": "<job-id>", "title": "Weekly sync", "t": 812.4, "path": "/#/job/<job-id>?t=812" } ],
+  "actions": [ { "kind": "copy", "label": "Copy", "text": "…" }, { "kind": "open", "label": "Open recording", "path": "/#/job/<job-id>" },
+               { "kind": "speak", "label": "Read aloud" } ],
+  "progress": { "step": "summarising part 2 of 4", "done": 1, "total": 4 } | null,
+  "confirm": { "token": "<token>", "prompt": "…", "expires_sec": 120 } | null,
+  "choices": [ { "token": "<token>", "label": "Weekly sync · 10 Nov" } ] | null,        // ≤ 3
+  "speech": { "available": false, "model": null, "voice": null, "reason": "no_voice" },
+  "speak": false,                                    // the client should speak: request `speak` or the setting, and a voice exists
+  "error": null | { "code": "no_text_model", "detail": "…" },
+  "model": "sample-7b-instruct", "engine": "local|builtin|cloud", "cloud": false, "provider": "LM Studio", "sec": 3.2, "gpu": { … } | null }
+```
+- Intents: `summarise` · `ask` (about your recordings, with sources) · `copy_transcript` · `translate_transcript` ·
+  `documents` (always confirms, names the provider) · `open` · `record` (v1: opens the Record page) · `speak` ·
+  `status` · `help` · refusal. EN + AR patterns first (they need no model); then the Text model fills a fixed JSON schema
+  (`response_format: json_schema` when the server accepts it, else prompt only), strictly validated, **no repair**: an
+  invalid answer is a refusal. A `job_id`, a path or a URL from the model is never used; `open` paths are built by the
+  server from a fixed list. Recording and dictation content never reaches the action choice.
+- `actions[]`: `copy {label, text}` (copy on press only) · `open {label, path}` (a console path starting `/#/`; prefix
+  your app URL; open in the default browser) · `speak {label}` (call `/v1/audio/speech` with `speech.model` /
+  `speech.voice` and `answer.text`). Render unknown kinds as nothing.
+- `running` → poll `GET /v1/assistant/{id}` every 1 s (same shape; show `progress.step`);
+  `POST /v1/assistant/{id}/cancel` (`200 cancelled`; a document generation that already started keeps running and
+  the answer says so). Tasks live in memory for 10 min after they end; unknown / expired task `404 not_found` ("The app
+  restarted — ask again"). Client deadline = `timeout_sec + 5 s`; a late answer is ignored (generation counter).
+- `POST /v1/assistant/confirm {token, accept: bool, wait_sec?}` → the same shape (`done` / `running` / `cancelled`).
+  `confirm {token, prompt, expires_sec}` → Go / Cancel; `choices[] {token, label}` (≤ 3) → the same route with the
+  picked token (`accept: false` cancels). Tokens are single-use, bound to the key + `X-Dictation-Id`, 120 s: `404 unknown_token`, `410
+  expired` (checked before reuse; an unanswered card also ends its task as `cancelled` with `error.code: expired`, and the
+  entry's step as `cancelled` / `expired`), `409 used`. When a confirm is asked: documents (always, naming the provider and
+  whether it is cloud), a summary of a recording longer than the "ask first" minutes (default 30; with an estimate), a
+  model-picked intent with a side effect, a model-picked summary / translation / question while the Text model is
+  Cloud (the prompt shows the understood line and "the transcript text will be sent to <provider> (cloud)"; a pattern
+  command, said word for word, does not ask), and an ambiguous recording name (`choose`). The documents confirm pins the
+  provider: if the default provider changed before Go, the answer is a refusal. A document provider is called cloud /
+  paid unless it is a Custom endpoint whose address is this machine or a private network. A summary of more than 60
+  parts is refused as too long (parts are combined in groups of 6).
+- `speech {available, model, voice, reason: no_voice | companion_offline | null}` (resolved for the answer's language: English = Paradee, Arabic = Supertonic). With `available: false` the Read
+  aloud button is disabled with "No voice installed — download one in System → Voices". No voice is ever downloaded
+  automatically.
+- Errors before a task starts, `{error, code, detail}`: `422 text_required | bad_request | bad_wait | bad_timeout` ·
+  `413 text_too_long` · `409 no_text_model` (the command needs a text model and none is usable; patterns that need none
+  still work) · `409 assistant_off` · `404 not_found | unknown_token` · `410 expired` · `409 used` · `429 busy` (8
+  running tasks or 200 tasks held, also on confirm). Ask again on an entry that already has a running task is `409 running`. A
+  `wak_` key reads only its own dictations (copy / translate / open / ask over dictations); the console, loopback and open
+  mode read all. A task that goes wrong is a `200` reply with `status: failed` and `error {code: model_failed |
+  timeout | bad_summary, detail}` (a summary or translation that failed its checks is never shown). Refusals are
+  `200 {status: "refused", error.code: unsupported | not_understood | no_match | no_provider}`; `no_provider`
+  (documents with no provider set up) carries an Open action to System → Documents.
+- Logs: intent, source, status, lengths, timings only.
+
+### History (additive to "P8.1 — Dictation history")
+`X-Dictation-Mode: assistant` on `/audio/transcriptions` only (ignored on `/translations`; the job is named
+`Assistant · Mac · HH:MM:SS`); `Dictation.mode` gains `assistant`; `text.command` (= spoken), `text.answer`,
+`text.copy` = answer ?? command; `links[] {path, label}`; `steps.assistant = {status: running | confirm | choose | ok |
+refused | failed | timeout | cancelled | declined | client-timeout, at, sec, intent, args_public, source,
+target_job_id, understood, model, engine, cloud, provider, lang, task_id, code, links, client}`. `provider` is the text
+model's provider label (`LM Studio`, `Ollama`, `Built-in`, or the Cloud provider's own label such as `OpenCode Go`;
+absent when no model was called), so an entry can say "Answered by <model> · <provider> (cloud)"; `lang` is the answer's
+language (`ar` → render right to left); `task_id` is the live task: while `status` is `running | confirm | choose` the
+console can stop it with `POST /v1/assistant/{task_id}/cancel` (the password, loopback and open mode — no key — may
+poll and cancel any task; a `wak_` key only its own). Every state change (running, confirm, choose, ok, refused, failed,
+cancelled, declined, client-timeout, Ask again) is a write to the entry, so the existing `dictations` change topic
+fires on each; there is no separate `assistant` topic (progress text is not stored: poll `GET /v1/assistant/{id}`). `args_public` holds enums, ids and the language
+only (no `name` / `question`). `delivered` gains `answered`. `POST /v1/dictations/{id}/report` accepts `delivered:
+"answered"` and `assistant: {outcome: copied | opened | spoken | confirmed | declined | dismissed | client-timeout}`
+(what the user did with the answer; stored on `steps.assistant.client[]`, `declined` / `client-timeout` also end a
+waiting step). `steps.assistant.understood` is a short human line built by the server from the resolved action and
+target (e.g. `Summarise “Weekly sync” (10 Nov, 42 min)`), never from transcript content.
+Derived status: `ok` = answered; `running` while running / waiting for a confirm; `partial` = heard but refused,
+failed, timed out, cancelled or declined. `GET /api/dictations?mode=assistant`; `q` also searches the answer.
+Console: `POST /api/dictations/{id}/ask {text?}` (**Ask again**: reruns the stored or an edited command, stores the new
+answer, never pastes; returns an `AssistantReply`, `202` while running; `409 mode_unsupported` for a non-assistant entry;
+a documents run answers `confirm`, which the console answers with `POST /api/dictations/{id}/ask/confirm {token,
+accept}`); `/cleanup` and `/edit` on an assistant entry → `409 mode_unsupported`; Re-transcribe re-transcribes the
+command only and keeps the answer.
+
+### Settings and shortcut
+`GET/PUT /api/dictation/assistant` (console; password; PUT is a full replace, `check_origin`): `{settings: {enabled,
+speak_answers, confirm_long_min (5–240), documents: "confirm" | "off"}, model: {name, engine, cloud, ready, reason},
+speech: {en, ar}, commands: [...]}`. `shortcuts.json` `chords.assistant` (optional; default Mac `Ctrl+Alt+A`, Linux
+`Meta+Alt+A`; a #59 single key allowed); `POST /api/dictate/actions` `set_shortcuts` / `enable` accept an optional
+`shortcuts.assistant`; the four must not clash (`422`, existing message); `GET /api/dictate` publishes `shortcuts.assistant`
+and `assistant: {enabled}`.
+
+### Mac task (this machine)
+1. `TakeMode.assistant`; `HotKeyCenter.assistantID = 5`; `Chord.defaultAssistant = "Ctrl+Alt+A"`; `ShortcutsState`
+   `chords.assistant` (resolve/clash for four actions); Settings → Shortcuts fourth row; menu **Ask Assistant**; hidden
+   when `assistant.enabled` is false.
+2. Take flow: `listening → transcribing → thinking → answer | running | confirm | choose | refused | failed`;
+   `X-Dictation-Mode: assistant`; `AppClient.assistant(text:speak:)`, `.assistantTask(id)`, `.assistantConfirm`,
+   `.assistantCancel`; send `X-Dictation-Id` on every call; nothing is pasted.
+3. Answer card in the pill (approved #75 A): understood line, answer (scrolls), sources, Copy / Open / Read aloud,
+   Go / Cancel, choices; the cloud note when `cloud` is true; Esc dismisses; a new key press replaces it. Read aloud:
+   `/v1/audio/speech` → play with `AVAudioPlayer`; Stop on Esc.
+4. Menu **Last Answer…** (memory only) and Recent Dictations rows for assistant entries; report `delivered`,
+   `assistant.status`.
+5. Tests with `FakeApp.swift` (canned `AssistantReply` states, a fake player); the answer text is never logged.
+
+### Linux task (LAPTOP-B, after the owner's go)
+1. Fourth action `assistant` in `dictate_core.py` (`TakeEngine`), `chords.assistant` default `Meta+Alt+A` (KDE
+   kglobalaccel in Toggle, the evdev listener in Hold).
+2. The same calls, polling, confirm/choose and report as the Mac; nothing is typed or pasted.
+3. The answer in the existing GTK pill/popover per the approved Mac design (with the cloud note); Copy via the existing
+   clipboard class (`wl-copy` / `xclip`); Open via `xdg-open <app URL><path>`; Read aloud = `/v1/audio/speech` wav played
+   with `pw-play` / `paplay` (whichever the existing beep code uses).
+4. Shared vectors `dictate/testdata/assistant.json` (copied from `app/tests/data/assistant.json`) and `shortcuts.json`;
+   GTK Settings row parity.
+
+## P8.1 — Streaming preview (item 5; contract S0 2026-11-10, owner "all recommended", design #76 approved; backend built at S1 2026-11-10, web and Mac not yet; plan = docs/P8.1-PLAN.md "Item 5")
+
+While a take is listening the client may stream its new audio to a preview session; the server answers with the
+words so far. The preview is shown in the pill only and is never pasted or stored. At release the client closes it
+and uploads the whole take with `/v1/audio/transcriptions` (or `/translations`) **exactly as before** — the final
+transcript, clean-up, tone and paste are unchanged. A failed preview never affects the take.
+
+Auth = every `/v1` route (a `wak_` key with the `v1` scope, or the access password); also under `/openai/v1`.
+A session belongs to the key that created it (another key → 404). Errors are `{error, code, detail}`.
+
+### `POST /v1/dictations/{take_id}/preview` — open
+`take_id` = the take's `X-Dictation-Id` (same format, `^[A-Za-z0-9_-]{8,64}$`; else `422 bad_id`). Headers
+`X-Dictation-Client` / `-Mode` / `-App-*` as item 1 (labels only).
+```jsonc
+// request — unknown fields 422 bad_request
+{ "model": "large-v3-turbo",      // the take's MODEL (the final model); lenient names as /v1
+  "language": "auto",             // ar | en | auto (any other code = auto)
+  "prompt": "Names and terms: …", // optional, the same prompt the upload will send (≤ 2000 chars)
+  "mode": "dictate" }             // dictate | translate | edit (labels the preview; never translates)
+// 201
+{ "preview": "on", "model": "large-v3-turbo", "language": null,   // null until detected in auto
+  "push_ms": 400, "max_sec": 305 }
+```
+- `409 preview_unavailable` + `reason`: `cloud` · `english_only` · `model` · `model_missing` · `preview_off`
+  (console switch) · `too_many` (4 open) · `vram`. `503 worker_offline`. Opening the same id twice → the same
+  session (200).
+
+### `POST /v1/dictations/{take_id}/preview/audio?offset=<n>` — push new audio
+Body: `Content-Type: audio/L16; rate=16000` — s16le mono samples recorded since the last push (≤ 5 s per push;
+`offset` = the index of the first sample in the take). A push whose samples are already held is accepted and
+ignored (retry-safe); a gap is filled with silence.
+```jsonc
+// 200
+{ "seq": 7,                                   // increases per run; ignore an answer older than the one shown
+  "stable": "Hi Sam, the report is ready and", // committed words
+  "tentative": "I'll send it",                 // the trailing words, may still change
+  "language": "en",                            // null while unknown
+  "busy": false,                               // true: the worker was busy, this push ran nothing (not an error)
+  "audio_sec": 4.4 }
+```
+- The server transcribes only while there is new speech, at most one run at a time and never ahead of other work
+  on the worker (Home Assistant, Live, batch jobs → `busy`). It waits up to 0.8 s for a run before answering.
+- Errors: `404 preview_not_found` (unknown, closed or idle 30 s) · `413 too_long` (over the take limit) ·
+  `413 push_too_large` · `422 bad_audio` · `502 worker_failed` — the client stops previewing for this take and
+  carries on recording.
+
+### `DELETE /v1/dictations/{take_id}/preview` — close (204; unknown → 404)
+Send at release (before the upload), cancel or Escape. The server keeps only a small summary for the take's history
+entry: `steps.preview = {status: shown|unavailable|failed|paused, reason, model, language, first_text_sec, runs,
+busy_skips, sec}` (history on; never any text).
+
+### Settings
+`dictation_live_preview: boolean` (default `true`, `PUT /api/settings`) — off = every open answers `409 preview_off`.
+Client key `PREVIEW=on|off` in `dictate.conf` (shared Mac/Linux, default `on`); published in `dictate.json` as
+`preview: {enabled: bool}` for the console's Dictation card.
+
+### Mac task (this machine)
+1. `Recorder.samples(since:) -> (offset, [Int16])` — a copy, the take's buffer untouched.
+2. `PreviewStreamer` (DictateCore, protocol + fake): open at `listening` (not awaited), push every 0.4 s, 2 s client
+   deadline per push, keep the newest `seq`; stop on the first error (busy is not one); `DELETE` at stop/cancel,
+   before the upload. Generation-guarded like every other take step.
+3. `AppClient.previewOpen/Push/Close` with `X-Dictation-Id` + app headers.
+4. Pill: preview text (stable + tentative), RTL by the first strong character, tail kept, states per the approved
+   mockup (unavailable, paused, translate hint, edit instruction). Settings switch + `PREVIEW` key; `dictate.json`.
+5. Tests with `FakeApp.swift` (a fake preview server) — the final upload is byte-identical with the preview on or
+   off, and any preview failure still uploads.
+
+### Linux task (LAPTOP-B, after the owner's go)
+1. Read `rec.wav` (pw-record's growing file) past the 44-byte header every 0.4 s from the last offset; same three
+   calls and rules as the Mac (`dictate_core.py` `TakeEngine`, a worker thread; the GTK pill updated on the main
+   loop).
+2. GTK pill text row + RTL rule from `dictate/testdata/preview.json`; `PREVIEW` key; `dictate.json`.
+3. **LAPTOP REQUIRED** checks: CUDA worker run time, and a Home Assistant command during a preview (≤ one run of
+   delay).
+
+### Built at S1 (2026-11-10) — differences and additions to the text above
+- Setting name is `dictation_live_preview` (`GET/PUT /api/settings`, default `true`, non-boolean/null 422).
+- `GET /api/dictate` also carries `preview: {master: bool, enabled: bool | null}` (`master` = the console switch, `enabled` = the app's own `PREVIEW` from `dictate.json`, null for an app without the key). Clients can read the master with `GET /v1/dictations/preview/status` → `{enabled, push_ms}`.
+- Opening an id that is open under another key → `404 preview_not_found`. At most 2 open previews per key (`409 too_many`), 4 in all. A push body is read as a stream and refused with `413 push_too_large` once it passes 5 s, even without a Content-Length. The error body is `{error: {message, type, param, code, reason?}, reason?}`. `vram` is reported as `502 worker_failed` on a second 507 (the one retry is Live's).
+- `steps.preview` `status` is `shown | unavailable | failed | paused`; a take that never showed text (silence) records `unavailable` + `reason: "no_text"`; a refused open records `unavailable` + its reason. Never any text.
+- Caps per take: buffer 305 s, 5 s per push, 900 runs, open at most 900 s, idle sweep 30 s, 4 open previews.

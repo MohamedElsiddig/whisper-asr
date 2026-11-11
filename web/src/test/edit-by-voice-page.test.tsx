@@ -324,7 +324,7 @@ describe("#74-1 Mode filter and §3.4 empty state", () => {
     const { get } = mount({ lists: [list([E_REPLACED, D1]), list([E_REPLACED])] });
     await flush();
     const sel = screen.getByRole("combobox", { name: "Mode" }) as HTMLSelectElement;
-    expect([...sel.options].map((o) => o.text)).toEqual(["All modes", "Dictate", "Translate", "Edit"]);
+    expect([...sel.options].map((o) => o.text)).toEqual(["All modes", "Dictate", "Translate", "Edit", "Assistant"]); // #75-1
     expect(sel.value).toBe("");
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
     fireEvent.change(sel, { target: { value: "edit" } });

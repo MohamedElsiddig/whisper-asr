@@ -47,7 +47,9 @@ final class LineBox: @unchecked Sendable {
         hotkeys()
         permissions()
         await session()
+        await streamingPreview()
         await editByVoice()
+        await assistantKey()
         await replyCap()
         packaging()
         await windows()
@@ -147,6 +149,86 @@ final class LineBox: @unchecked Sendable {
         s.stop()
     }
 
+    /// P8.1 item 4: the assistant key end to end — the device session (⌃⌥A as hot key id 5), the fake app's
+    /// /v1/assistant (a 202 polled to done, a confirm answered with Go), Copy on the fake pasteboard (never ⌘V), Read
+    /// aloud with a fake player, the reports, and neither the command nor the answer in the log.
+    func assistantKey() async {
+        print("assistant key (fake app on 127.0.0.1)")
+        let app = FakeApp()
+        let answer = "[sample] Weekly sync: the launch moves to 24 Nov."
+        let voice: [String: Any] = ["speech": ["available": true, "model": "paradee", "voice": "Paradee", "reason": NSNull()]]
+        app.update {
+            $0.transcript = "summarise my last recording"
+            $0.assistantAnswers = [FakeApp.assistantReply(status: "running", extra: ["progress": ["step": "summarising part 1 of 2", "done": 0, "total": 2]]),
+                                   FakeApp.assistantReply(status: "done", answer: answer, extra: voice)]
+        }
+        guard let url = try? await app.start() else { check("fake app starts", false); return }
+        defer { app.stop() }
+        let dir = scratch + "/assistant"
+        let paths = DeviceSession.Paths(config: dir + "/config/dictate.conf", shortcuts: dir + "/state/shortcuts.json",
+                                        permissions: nil)
+        try? AtomicFile.write(Data("APP_URL=\(url)\n".utf8), to: paths.config)
+        let cfg = (try? DictateConfig.load(path: paths.config)) ?? DictateConfig()
+        let lines = LineBox()
+        let capture = FakeCapture()
+        let pb = FakePasteboard(text: "owner's clipboard")
+        let poster = FakeKeyPoster()
+        let backend = FakeHotKeyBackend()
+        let s = DeviceSession(config: cfg, paths: paths, logger: DeviceLogger(path: nil, sink: lines.add),
+                              capture: capture, devices: FakeDevices.standard, probe: FakeProbe(), pasteboard: pb,
+                              poster: poster, hotKeyBackend: backend, transport: URLSessionTransport(),
+                              keyRepeatDelay: 0.5, pollInterval: 0.05, restoreDelay: 0.01, tickInterval: 0.02)
+        let player = FakeAnswerPlayer()
+        s.take.answerPlayer = player
+        s.take.assistantPollInterval = 0.02
+        s.start()
+        check("⌃⌥A is registered as hot key id 5", backend.registered[HotKeyCenter.assistantID]?.keyCode == 0x00
+              && backend.registered[HotKeyCenter.assistantID]?.modifiers == 0x1800)
+
+        backend.press(HotKeyCenter.assistantID); backend.release(HotKeyCenter.assistantID)
+        await capture.feed(speech(8000))
+        backend.press(HotKeyCenter.assistantID); backend.release(HotKeyCenter.assistantID)
+        await s.take.waitForWork()
+        check("⌃⌥A: listening → transcribing → asking → assistant-done",
+              s.take.history == ["listening", "transcribing", "asking", "assistant-done"], "\(s.take.history)")
+        check("the command is uploaded with X-Dictation-Mode: assistant",
+              app.requests(path: "/v1/audio/transcriptions").last?.header("x-dictation-mode") == "assistant")
+        check("/v1/assistant gets the command and the take id",
+              app.requests(path: "/v1/assistant").last?.json?["text"] as? String == "summarise my last recording"
+                && app.requests(path: "/v1/assistant").last?.header("x-dictation-id") == s.take.takeID)
+        check("the 202 task is polled until it is done", app.requests(path: "/v1/assistant/task-1").count == 1)
+        check("nothing is pasted (no ⌘V) and the clipboard is untouched", poster.posts == 0 && pb.string == "owner's clipboard")
+        check("Copy puts the answer on the clipboard", s.take.copyAnswer() && pb.string == answer && poster.posts == 0)
+        check("Read aloud plays the answer with the reply's voice", s.take.speakAnswer())
+        for _ in 0..<200 where !player.playing { try? await Task.sleep(nanoseconds: 10_000_000) }
+        check("…on this Mac", player.played.count == 1
+              && app.requests(path: "/v1/audio/speech").last?.json?["voice"] as? String == "Paradee")
+        s.take.dismissAssistant()
+        check("closing the card stops it", !player.playing && s.take.phase == .idle)
+        await s.take.waitForReports()
+        let outcomes = app.requests.filter { $0.path.hasSuffix("/report") }
+            .compactMap { ($0.json?["assistant"] as? [String: Any])?["outcome"] as? String }
+        check("the reports say copied and spoken", outcomes == ["copied", "spoken"], "\(outcomes)")
+        check("neither the command nor the answer is logged",
+              !lines.text.contains("summarise my last") && !lines.text.contains("launch moves"), lines.text)
+
+        app.update {
+            $0.assistantAnswers = [FakeApp.assistantReply(status: "confirm", intent: "documents", answer: nil, extra: [
+                "confirm": ["token": "tok-1", "prompt": "Generate documents with Claude · Anthropic (cloud, paid)?", "expires_sec": 120]]),
+                FakeApp.assistantReply(status: "done", answer: "The documents are being written.")]
+        }
+        backend.press(HotKeyCenter.assistantID); backend.release(HotKeyCenter.assistantID)
+        await capture.feed(speech(8000))
+        backend.press(HotKeyCenter.assistantID); backend.release(HotKeyCenter.assistantID)
+        await s.take.waitForWork()
+        check("documents ask first (confirm card)", s.take.phase == .answered(.confirm))
+        check("Go answers the token", s.take.answerConfirm(true))
+        await s.take.waitForWork()
+        check("…and the task runs", s.take.phase == .answered(.done)
+              && app.requests(path: "/v1/assistant/confirm").last?.json?["token"] as? String == "tok-1")
+        s.stop()
+    }
+
     /// G1-S4: what the bundle build and the menu bar rely on (offscreen drawing only, no window, no status item).
     func packaging() {
         print("packaging")
@@ -221,12 +303,15 @@ final class LineBox: @unchecked Sendable {
         let menu = StatusMenu()
         let titles = menu.menu.items.map(\.title)
         // #74-4: Copy Last Edit Original sits between them (hidden until an edit gave a result).
-        check("the menu has Recent Dictations › after Copy Last Transcript (and Copy Last Edit Original), no Last transcript quote",
+        check("the menu has Recent Dictations › after Copy Last Transcript (and Last Answer…, Copy Last Edit Original), no Last transcript quote",
               menu.recent.submenu === menu.recentMenu && !titles.contains("Last transcript")
-                && (titles.firstIndex(of: "Copy Last Edit Original") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 1
-                && (titles.firstIndex(of: "Recent Dictations") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 2, "\(titles)")
+                && (titles.firstIndex(of: MenuContent.lastAnswerTitle) ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 1
+                && (titles.firstIndex(of: "Copy Last Edit Original") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 2
+                && (titles.firstIndex(of: "Recent Dictations") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 3, "\(titles)")
         check("#74-4: Edit Selection by Voice follows Translate", (titles.firstIndex(of: MenuContent.editTitle) ?? -1)
                 == (titles.firstIndex(of: "Translate into English") ?? -9) + 1, "\(titles)")
+        check("#75-5: Ask Assistant follows Edit Selection by Voice", (titles.firstIndex(of: MenuContent.assistantTitle) ?? -1)
+                == (titles.firstIndex(of: MenuContent.editTitle) ?? -9) + 1, "\(titles)")
         check("before the first read it says Loading…", menu.recentMenu.items.first?.title == "Loading…" && menu.recentMenu.items.first?.isEnabled == false)
         let ok = #"{"id": "self-test-0001", "created_at": "2026-11-09T13:21:00Z", "status": "ok", "client": "mac", "app": {"id": "com.apple.mail", "name": "Mail"}, "text": {"copy": "[sample] Hi Sara"}, "steps": {}}"#
         let bad = #"{"id": "self-test-0002", "created_at": "2026-11-09T12:37:00Z", "status": "failed", "client": "mac", "app": null, "text": {"copy": null}, "steps": {"transcribe": {"status": "failed", "code": "worker_offline"}}}"#
@@ -456,7 +541,9 @@ final class LineBox: @unchecked Sendable {
         check("⌃⌥T registers key 0x11 with ⌃⌥", t?.keyCode == 0x11 && t?.modifiers == 0x1800)
         let e = backend.registered[HotKeyCenter.editID]
         check("⌃⌥E (P8.1 item 3) registers key 0x0E with ⌃⌥ as id 4", e?.keyCode == 0x0E && e?.modifiers == 0x1800)
-        check("all three report registered", center.statuses.map(\.registered) == [true, true, true])
+        let a = backend.registered[HotKeyCenter.assistantID]
+        check("⌃⌥A (P8.1 item 4) registers key 0x00 with ⌃⌥ as id 5", a?.keyCode == 0x00 && a?.modifiers == 0x1800)
+        check("all four report registered", center.statuses.map(\.registered) == [true, true, true, true])
         let calls = backend.registerCalls
         center.apply(ShortcutsState())
         check("unchanged chords are not re-registered", backend.registerCalls == calls)
@@ -533,7 +620,7 @@ final class LineBox: @unchecked Sendable {
         var pill: [String] = []
         s.take.onChange = { pill.append($0.phase.name) }
         s.start()
-        check("start registers the three shortcuts", s.hotkeys.statuses.allSatisfy(\.registered) && backend.registered.count == 3)
+        check("start registers the four shortcuts", s.hotkeys.statuses.allSatisfy(\.registered) && backend.registered.count == 4)
         check("start writes permissions.json", FileManager.default.fileExists(atPath: paths.permissions!))
 
         func takeOnce(_ id: UInt32, samples: Int = 8000) async {
@@ -607,6 +694,76 @@ final class LineBox: @unchecked Sendable {
         check("hot key registrations are logged", log.contains("hotkeys: register dictate ⌃⌥D status=0"))
         s.stop()
         check("stop releases every hot key", backend.registered.isEmpty)
+    }
+
+    // MARK: P8.1 item 5 streaming preview
+
+    /// The preview end to end through the real AudioRecorder (fake capture) and the device session: the samples are read
+    /// as a copy while listening, pushed in order, the words reach the take, the DELETE goes out at the release, and the
+    /// upload and paste are today's. Then a preview that fails mid-take still pastes.
+    func streamingPreview() async {
+        print("streaming preview (fake app on 127.0.0.1)")
+        let app = FakeApp()
+        app.update {
+            $0.preview = true
+            $0.previewAnswers = [#"{"seq": 1, "stable": "zebra preview", "tentative": "words", "language": "en", "busy": false}"#]
+        }
+        guard let url = try? await app.start() else { check("fake app starts", false); return }
+        defer { app.stop() }
+        let dir = scratch + "/preview"
+        let paths = DeviceSession.Paths(config: dir + "/config/dictate.conf", shortcuts: dir + "/state/shortcuts.json",
+                                        permissions: dir + "/state/permissions.json")
+        try? AtomicFile.write(Data("APP_URL=\(url)\nAUTO_STOP_SILENCE=off\n".utf8), to: paths.config)
+        let cfg = (try? DictateConfig.load(path: paths.config)) ?? DictateConfig()
+        check("PREVIEW is on by default", cfg.preview)
+        let lines = LineBox()
+        let capture = FakeCapture()
+        let pb = FakePasteboard(text: "before")
+        let backend = FakeHotKeyBackend()
+        let s = DeviceSession(config: cfg, paths: paths, logger: DeviceLogger(path: dir + "/dictate.log", sink: lines.add),
+                              capture: capture, devices: FakeDevices.standard, probe: FakeProbe(), pasteboard: pb,
+                              poster: FakeKeyPoster(), hotKeyBackend: backend, transport: URLSessionTransport(),
+                              keyRepeatDelay: 0.5, pollInterval: 0.05, restoreDelay: 0.01, tickInterval: 0.02)
+        s.take.previewTiming = PreviewStreamer.Timing(interval: 0.05, pushDeadline: 1, openDeadline: 1, useServerInterval: false)
+        s.start()
+        defer { s.stop() }
+        var atTranscribing: PreviewSnapshot? = nil
+        s.take.observe { t in if t.phase == .transcribing { atTranscribing = t.preview } }
+        backend.press(HotKeyCenter.dictateID); backend.release(HotKeyCenter.dictateID)
+        for _ in 0..<6 {
+            await capture.feed(speech(3200))
+            try? await Task.sleep(nanoseconds: 60_000_000)
+        }
+        check("the words reach the take while listening", await until { s.take.preview.state == .live && s.take.preview.stable == "zebra preview" })
+        let copy = s.recorder.samples(since: 6400)
+        check("Recorder.samples(since:) is a copy from the offset", copy.offset == 6400 && copy.samples.count == 19_200 - 6400)
+        backend.press(HotKeyCenter.dictateID); backend.release(HotKeyCenter.dictateID)
+        await s.take.waitForWork()
+        await s.take.previewStreamerForTests?.finished()
+        check("the take pastes the final transcript, not the preview", s.take.phase == .pasted && pb.string == "hello from dictation")
+        check("the upload is the whole recording", app.requests(path: "/v1/audio/transcriptions").last?.fileBytes?.count == 44 + 38_400)
+        var next = 0, ordered = true
+        for p in app.previewPushes {
+            if p.query != "offset=\(next)" { ordered = false }
+            next += p.body.count / 2
+        }
+        check("the pushes carry the samples in order, no gap, no overlap", ordered && next > 0 && next <= 19_200, "\(next)")
+        check("the DELETE goes out at the release", await until { app.requests.contains { $0.method == "DELETE" } })
+        check("the words stay (dimmed by the pill) while transcribing", atTranscribing?.stable == "zebra preview")
+        check("…and go once the take is over", s.take.preview == PreviewSnapshot())
+
+        app.update { $0.previewPushStatus = 502 }
+        backend.press(HotKeyCenter.dictateID); backend.release(HotKeyCenter.dictateID)
+        for _ in 0..<4 {
+            await capture.feed(speech(3200))
+            try? await Task.sleep(nanoseconds: 60_000_000)
+        }
+        check("a failed push stops the preview (· no preview)", await until { s.take.preview.failed })
+        backend.press(HotKeyCenter.dictateID); backend.release(HotKeyCenter.dictateID)
+        await s.take.waitForWork()
+        check("…and the take still uploads and pastes", s.take.phase == .pasted && pb.string == "hello from dictation")
+        let log = lines.text + ((try? String(contentsOfFile: dir + "/dictate.log", encoding: .utf8)) ?? "")
+        check("the preview's words never reach the log", !log.contains("zebra") && log.contains("preview: opened"))
     }
 
     // MARK: reply cap

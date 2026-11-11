@@ -386,3 +386,53 @@ async def test_the_edit_chord_is_published_when_the_helper_sends_it(h, mac):
     mac.dictate(**MAC_STATE)
     body = (await h.client.get("/api/dictate")).json()
     assert "edit" not in body["shortcuts"] and "edit" not in body["chords"]
+
+
+# ------------------------------------------------------------------ P8.1 item 4: the optional fourth shortcut (assistant)
+FOUR = {"dictate": "Ctrl+Alt+D", "translate": "Ctrl+Alt+T", "edit": "Ctrl+Alt+E"}
+
+
+async def test_mac_set_shortcuts_accepts_the_assistant_chord(h, mac):
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+        **FOUR, "assistant": "Ctrl+Alt+a"}})
+    assert r.status_code == 202, r.text
+    assert mac.request(r.json()["id"])["shortcuts"] == {**FOUR, "assistant": "Ctrl+Alt+A"}
+
+
+async def test_the_assistant_chord_may_be_a_single_key(h, mac):
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+        **FOUR, "assistant": "RightAlt"}})                                    # a #59 single key
+    assert r.status_code == 202 and mac.request(r.json()["id"])["shortcuts"]["assistant"] == "RightAlt"
+
+
+async def test_the_three_keys_alone_send_no_assistant_key(h, mac):
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": FOUR})
+    assert r.status_code == 202 and "assistant" not in mac.request(r.json()["id"])["shortcuts"]
+
+
+@pytest.mark.parametrize("other", ["dictate", "translate", "edit"])
+async def test_the_assistant_chord_clashes_with_each_of_the_other_three(h, mac, other):
+    from whisper_app.host import CHORD_CLASH
+    chords = {**FOUR, "assistant": "Alt+Ctrl+" + FOUR[other][-1].upper()}       # another spelling of the same chord
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": chords})
+    assert r.status_code == 422 and r.json()["error"] == CHORD_CLASH and mac.requests() == []
+
+
+async def test_an_invalid_assistant_chord_gets_the_mac_rules(h, mac):
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+        **FOUR, "assistant": "Meta+V"}})
+    assert r.status_code == 422 and "pastes" in r.json()["error"]
+    for bad in ("a", 5, ["x"]):
+        assert (await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+            **FOUR, "assistant": bad}})).status_code == 422
+    assert mac.requests() == []
+
+
+async def test_the_assistant_chord_and_switch_are_published(h, mac):
+    mac.dictate(**{**MAC_STATE, "shortcuts": {**MAC_STATE["shortcuts"], "assistant": "Ctrl+Alt+A"}})
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["shortcuts"]["assistant"] == "Ctrl+Alt+A" and body["chords"]["assistant"] == "Ctrl+Alt+A"
+    assert body["assistant"] == {"enabled": True}
+    mac.dictate(**MAC_STATE)
+    body = (await h.client.get("/api/dictate")).json()
+    assert "assistant" not in body["shortcuts"] and "assistant" not in body["chords"]

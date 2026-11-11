@@ -98,6 +98,7 @@ class SettingsPatch(BaseModel):
     filler_call_rule: bool | None = None
     live_default: bool | None = None
     dictation_history: StrictBool | None = None            # P8.1: keep every dictation take (a non-boolean is a 422)
+    dictation_live_preview: StrictBool | None = None       # P8.1 item 5: the streaming preview's master switch
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
     # P11 MR: `parakeet-v2` (English only) is accepted here; its aliases are not (the UI sends the key)
     final_model: Literal["turbo", "large-v3", "parakeet-v2"] | None = None
@@ -494,7 +495,8 @@ def build_router() -> APIRouter:
                   "live_latency", "final_model", "live_model", "parakeet_fallback_model", "vocabulary_on", "vocabulary_budget_chars",
                   "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db",
                   "import_enabled", "import_max_minutes", "import_max_mb",
-                  "search_semantic", "search_embed_model", "wyoming_enhance", "wyoming_denoise", "dictation_history"):
+                  "search_semantic", "search_embed_model", "wyoming_enhance", "wyoming_denoise", "dictation_history",
+                  "dictation_live_preview"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
         if changes.get("job_default_worker"):

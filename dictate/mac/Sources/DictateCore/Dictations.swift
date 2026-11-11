@@ -132,6 +132,8 @@ public struct DictationTag: Equatable, Sendable {
 public enum DeliveredText: String, Sendable { case cleaned, translated, spoken, none
     /// P8.1 item 3: the edit's result reached the document (pasted over the selection) or the clipboard.
     case edited
+    /// P8.1 item 4: an assistant answer was shown (never pasted).
+    case answered
 }
 
 /// The report body, once per terminal phase of a take whose upload was answered with an `X-Dictation-Id`.
@@ -166,6 +168,8 @@ public struct DictationReport: Equatable, Sendable {
     public var reason: PasteReason? = nil
     /// `edit.via`: how the edit's selection was read (Accessibility or the ⌘C fallback).
     public var editVia: SelectionVia? = nil
+    /// P8.1 item 4 `assistant: {outcome}`: what the user did with the answer card.
+    public var assistant: AssistantOutcome? = nil
 
     public init(paste: PasteStatus?, via: String?, error: String? = nil, delivered: DeliveredText? = nil,
                 cleanup: CleanupStatus? = nil, cleanupSec: Double? = nil, totalSec: Double? = nil) {
@@ -196,6 +200,7 @@ public struct DictationReport: Equatable, Sendable {
             if let editVia { e["via"] = editVia.rawValue }
             o["edit"] = e
         }
+        if let assistant { o["assistant"] = ["outcome": assistant.rawValue] }
         if let delivered { o["delivered"] = delivered.rawValue }
         if let cleanup {
             var c: [String: Any] = ["status": cleanup.rawValue]
@@ -358,6 +363,9 @@ public struct RecentDictation: Equatable, Sendable {
     public var appName: String?
     /// `steps.transcribe.code` (e.g. `worker_offline`) when the transcription failed.
     public var failureCode: String?
+    /// P8.1 item 4: `mode` (`assistant` rows show the question) and the spoken command (`text.command`).
+    public var mode: String? = nil
+    public var command: String? = nil
 
     public init(id: String, createdAt: Date?, status: Status, copy: String?, client: String, appName: String?,
                 failureCode: String? = nil) {
@@ -379,9 +387,12 @@ public struct RecentDictation: Equatable, Sendable {
         let steps = o["steps"] as? [String: Any]
         let tr = steps?["transcribe"] as? [String: Any]
         let code = (tr?["status"] as? String) == "failed" ? (tr?["code"] as? String) : nil
-        return RecentDictation(id: id, createdAt: (o["created_at"] as? String).flatMap(parseDate),
-                               status: Status(rawValue: o["status"] as? String ?? "") ?? (copy == nil ? .failed : .ok),
-                               copy: copy, client: o["client"] as? String ?? "other", appName: name, failureCode: code)
+        var d = RecentDictation(id: id, createdAt: (o["created_at"] as? String).flatMap(parseDate),
+                                status: Status(rawValue: o["status"] as? String ?? "") ?? (copy == nil ? .failed : .ok),
+                                copy: copy, client: o["client"] as? String ?? "other", appName: name, failureCode: code)
+        d.mode = o["mode"] as? String
+        d.command = (text?["command"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        return d
     }
 
     static func parseDate(_ s: String) -> Date? {

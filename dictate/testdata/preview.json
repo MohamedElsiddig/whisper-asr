@@ -1,0 +1,104 @@
+{
+ "_about": "P8.1 item 5 (streaming preview), shared by the Mac pill (Tests/DictateUITests) and, later, the Linux GTK pill. `direction`: the paragraph direction is the first STRONG character of the shown text (Latin = ltr, Arabic/Hebrew = rtl; digits, spaces and punctuation are skipped; none = ltr). `tail`: whitespace is collapsed; text longer than `max` characters becomes an ellipsis plus the last whole words that fit in `max` characters in total (the ellipsis counts 1); a single word longer than that is cut from its start. Server rules the clients follow: push every 400 ms the samples since the last push with `offset` = index of the first sample; ignore an answer whose `seq` is lower than the one shown; show stable normally and tentative dimmed; stop previewing on the first error (a `busy: true` answer is not one); after 5 s of continuous busy show `preview paused`.",
+ "direction": [
+  {
+   "text": "Hi Sam, the report is ready",
+   "dir": "ltr"
+  },
+  {
+   "text": "مرحبا بك في الاجتماع",
+   "dir": "rtl"
+  },
+  {
+   "text": "  12 3 hello",
+   "dir": "ltr"
+  },
+  {
+   "text": "123 مرحبا",
+   "dir": "rtl"
+  },
+  {
+   "text": "(مرحبا) hello",
+   "dir": "rtl"
+  },
+  {
+   "text": "",
+   "dir": "ltr"
+  },
+  {
+   "text": "?!...",
+   "dir": "ltr"
+  },
+  {
+   "text": "Meeting at 5 مساء",
+   "dir": "ltr"
+  },
+  {
+   "text": "۱۲۳ ثم hello",
+   "dir": "rtl"
+  },
+  {
+   "text": "Ünïcode ok",
+   "dir": "ltr"
+  }
+ ],
+ "tail": [
+  {
+   "text": "Hi Sam, the report is ready and I will send it",
+   "max": 24,
+   "shown": "…and I will send it"
+  },
+  {
+   "text": "short",
+   "max": 24,
+   "shown": "short"
+  },
+  {
+   "text": "one two three four five six seven eight",
+   "max": 20,
+   "shown": "…six seven eight"
+  },
+  {
+   "text": "هذا نص عربي طويل جدا لاختبار الذيل",
+   "max": 18,
+   "shown": "…جدا لاختبار الذيل"
+  },
+  {
+   "text": "supercalifragilisticexpialidocious",
+   "max": 12,
+   "shown": "…ialidocious"
+  },
+  {
+   "text": "  spaced   out   words  ",
+   "max": 30,
+   "shown": "spaced out words"
+  },
+  {
+   "text": "",
+   "max": 10,
+   "shown": ""
+  }
+ ],
+ "seq": [
+  {
+   "shown": 5,
+   "answer": 4,
+   "apply": false
+  },
+  {
+   "shown": 5,
+   "answer": 5,
+   "apply": false
+  },
+  {
+   "shown": 5,
+   "answer": 6,
+   "apply": true
+  },
+  {
+   "shown": 0,
+   "answer": 1,
+   "apply": true
+  }
+ ]
+}

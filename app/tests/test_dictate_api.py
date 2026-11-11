@@ -82,7 +82,9 @@ async def test_dictate_state_without_a_helper(h):
                         "listener": {"state": "off", "devices": 0, "reason": None},
                         # P8 G2-S1: the Mac installer's fields are null when no helper (or the Linux one) says
                         "build": None, "launch_at_login": None, "toolchain": None, "permissions": None,
-                        "cleanup": None}
+                        "cleanup": None,
+                        "preview": {"master": True, "enabled": None},      # P8.1 item 5
+                        "assistant": {"enabled": True}}                    # P8.1 item 4
 
 
 async def test_dictate_state_from_the_helper_files(h, helper):

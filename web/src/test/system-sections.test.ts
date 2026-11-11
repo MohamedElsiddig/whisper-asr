@@ -15,7 +15,7 @@ import {
 describe("#71 System sections registry", () => {
   it("has the approved section ids, in tile order", () => {
     expect(SYSTEM_LAYOUT.map((t) => [t.tab, sectionsOf(t.tab).map((s) => s.id)])).toEqual([
-      ["machine", ["this-machine", "dictation", "workers", "models", "voices"]],
+      ["machine", ["this-machine", "dictation", "assistant", "workers", "models", "voices"]],
       ["dictionary", ["dictionary"]],
       ["text", ["text-model", "tone-per-app", "documents", "prompts"]],
       ["storage", ["retention", "transcription", "access", "api-keys"]],

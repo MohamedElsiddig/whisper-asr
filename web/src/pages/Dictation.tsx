@@ -36,7 +36,7 @@ export const DICTATION_BUSY_POLL_MS = 5000;
 type Phase = "loading" | "ready" | "error";
 
 /** `Right ⌥` / `⌃⌥D` / `Right Alt`: the dictate shortcut as the owner presses it, never the stored `RightAlt`. */
-export function shortcutLabel(info: DictateInfo | null, hostMac: boolean, which: "dictate" | "edit" = "dictate"): string | null {
+export function shortcutLabel(info: DictateInfo | null, hostMac: boolean, which: "dictate" | "edit" | "assistant" = "dictate"): string | null {
   const raw = info?.shortcuts?.[which];
   if (!raw) return null;
   const mac = info?.platform === "darwin" || (info?.platform !== "linux" && hostMac);
@@ -67,6 +67,9 @@ export function DictationPage() {
   const [clearMsg, setClearMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [info, setInfo] = useState<DictateInfo | null>(null);
   const [total, setTotal] = useState<number | null>(null);
+  /** #75: the Text model's name for Ask again's note — read once, only when an assistant entry is on screen. */
+  const [textModel, setTextModel] = useState<string | null>(null);
+  const tmRead = useRef(false);
   /** The first-page reads (filter change or live). Show more has its own counter (review W1). */
   const gen = useRef(0);
   const moreGen = useRef(0);
@@ -127,7 +130,7 @@ export function DictationPage() {
   }, [load]);
 
   // #69: a new take, a step, a re-run or a delete anywhere shows here without a reload (no highlight, owner #69).
-  useChange("dictations", () => load({ quiet: true }));
+  useChange(["dictations", "assistant"], () => load({ quiet: true }));
   // the empty state names the real shortcut, and the "Clean up again" tick follows the dictation clean-up setting
   const readInfo = useCallback(() => {
     if (platform !== "darwin" && platform !== "linux") return;
@@ -222,6 +225,20 @@ export function DictationPage() {
     return () => clearTimeout(t);
   }, [clearMsg]);
 
+  const hasAsk = items.some((d) => d.mode === "assistant");
+  useEffect(() => {
+    if (!hasAsk || tmRead.current) return;
+    tmRead.current = true;
+    let live = true;
+    Promise.resolve()
+      .then(() => api.textModel())
+      .then((r) => live && setTextModel(typeof r?.model === "string" && r.model.trim() ? r.model.trim() : null))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [hasAsk]);
+
   // ---- what every row shares (stable while nothing it depends on changes)
   const worker = modelWorker(workers);
   const turboAr = turboArJobUsable(worker);
@@ -236,8 +253,9 @@ export function DictationPage() {
       cleanupStyle: infoStyle,
       workerName: worker?.name ?? machineNoun(platform),
       now,
+      textModel,
     }),
-    [platform, days, models, turboAr, infoStyle, worker?.name, now],
+    [platform, days, models, turboAr, infoStyle, worker?.name, now, textModel],
   );
 
   const update = useCallback((d: Dictation) => setItems((x) => x.map((o) => (o.id === d.id ? d : o))), []);
@@ -284,6 +302,20 @@ export function DictationPage() {
         <h3>No edits yet</h3>
         <p>
           Select some text in any app, press {editKey ? <b>{editKey}</b> : "your Edit selection shortcut"} and say how to change it — “make it formal”, “shorter”, “translate to Arabic”.
+        </p>
+        <button type="button" className="btn" onClick={clearFilters}>Clear filters</button>
+      </div>
+    );
+  } else if (!items.length && f.mode === "assistant" && !dictationFiltered({ ...f, mode: "" })) {
+    // #75 §3.3: Mode = Assistant and no questions yet — say how to ask one, with the real key
+    const askKey = shortcutLabel(info, platform !== "linux", "assistant");
+    body = (
+      <div className="sempty">
+        <div className="ic"><Icon name="ask" /></div>
+        <h3>No questions yet</h3>
+        <p>
+          Press {askKey ? <b>{askKey}</b> : "your Ask assistant shortcut"} and ask about your recordings — “summarise my last recording”, “what did we say about the budget?”,{" "}
+          <bdi dir="rtl" className="dk-nowrap">«لخّص آخر تسجيل»</bdi>.
         </p>
         <button type="button" className="btn" onClick={clearFilters}>Clear filters</button>
       </div>

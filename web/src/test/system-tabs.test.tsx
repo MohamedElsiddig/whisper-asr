@@ -119,7 +119,7 @@ describe("System page sections (#56m option A, five tabs)", () => {
     const m = document.getElementById("stpanel-machine")!;
     expect(m.querySelectorAll(".syssec")).toHaveLength(0);
     expect([...m.querySelectorAll(".sysd-g")].map((h) => h.textContent)).toEqual(["This machine", "Workers & models"]);
-    expect([...m.querySelectorAll(".sysd-t .sysd-tn")].map((t) => t.textContent)).toEqual(["This machine", "Workers", "Models", "Voices"]);
+    expect([...m.querySelectorAll(".sysd-t .sysd-tn")].map((t) => t.textContent)).toEqual(["This machine", "Assistant", "Workers", "Models", "Voices"]);
     expect(m).toContainElement(document.querySelector(".hmcard"));
     // #71-4: no Containers card (one App line in This machine); #71-5: no Worker card
     expect(document.querySelector("#h-cont")).toBeNull();

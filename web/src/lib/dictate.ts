@@ -52,7 +52,8 @@ export function languageName(code: string | null | undefined): string {
 
 /** The chords the backend installs when `enable` is not given a pair. */
 /** #74: `edit` (Edit selection) follows Toggle/Hold's pattern — owner, 10 Nov. */
-export const DEFAULT_CHORDS = { dictate: "Meta+Alt+D", translate: "Meta+Alt+T", edit: "Meta+Alt+E" } as const;
+/** #75-2: `assistant` (Ask assistant), owner A1. */
+export const DEFAULT_CHORDS = { dictate: "Meta+Alt+D", translate: "Meta+Alt+T", edit: "Meta+Alt+E", assistant: "Meta+Alt+A" } as const;
 
 /** One keydown, as much as the recorder needs (a DOM KeyboardEvent satisfies it). */
 export interface ChordKey {
@@ -165,7 +166,7 @@ export function isShortcutConflict(error: string | null | undefined): boolean {
 
 // ---------------------------------------------------------------- G2-S2 (#55e): the Mac card
 /** The Mac app's defaults (dictate/mac DictateCore `Chord.defaultDictate/defaultTranslate`): ⌃⌥D / ⌃⌥T. */
-export const MAC_DEFAULT_CHORDS = { dictate: "Ctrl+Alt+D", translate: "Ctrl+Alt+T", edit: "Ctrl+Alt+E" } as const;
+export const MAC_DEFAULT_CHORDS = { dictate: "Ctrl+Alt+D", translate: "Ctrl+Alt+T", edit: "Ctrl+Alt+E", assistant: "Ctrl+Alt+A" } as const;
 
 /** #59 single keys stored in the chord slot (dictate/testdata/single-keys.json → `mac`). */
 const MAC_SINGLE: Record<string, string> = { rightmeta: "Right ⌘", fn: "Fn 🌐", rightalt: "Right ⌥" };

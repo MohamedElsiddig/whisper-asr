@@ -353,3 +353,35 @@ public func quiet(_ n: Int = 1600) -> [Int16] { Array(repeating: 0, count: n) }
         for p in now { p.fire() }
     }
 }
+
+/// P8.1 item 4: Read aloud without a speaker — records what it was asked to play; `finish()` ends it "by itself".
+@MainActor public final class FakeAnswerPlayer: AnswerPlayer {
+    public private(set) var played: [Data] = []
+    public private(set) var stops = 0
+    public var length = 41.0
+    public var position = 0.0
+    public var failPlay = false
+    private var end: (@MainActor () -> Void)? = nil
+    public init() {}
+
+    public func play(_ wav: Data, onEnd: @escaping @MainActor () -> Void) throws(DictateError) -> Double {
+        if failPlay { throw .http(code: 200, detail: "fake player refused") }
+        played.append(wav)
+        end = onEnd
+        return length
+    }
+
+    public func stop() {
+        stops += 1
+        end = nil
+    }
+
+    public var playing: Bool { end != nil }
+
+    /// The audio ran to its end.
+    public func finish() {
+        let e = end
+        end = nil
+        e?()
+    }
+}

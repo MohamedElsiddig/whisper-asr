@@ -88,6 +88,8 @@ public struct RecentDictationsMenu: Equatable, Sendable {
         let line: String
         if running { line = "Transcribing…" }
         else if failed { line = "No text — \(reason(d.failureCode))" }
+        // P8.1 item 4 (#75-5): an assistant entry shows the question; a click copies the answer (`text.copy`).
+        else if d.mode == "assistant", let q = d.command { line = "? " + oneLine("“\(q)”", limit: lineLimit - 2) }
         else { line = oneLine(d.copy ?? "", limit: lineLimit) }
         let label: String
         if failed { label = "\(time), failed, \(reason(d.failureCode))" }

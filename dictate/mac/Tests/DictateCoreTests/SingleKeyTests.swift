@@ -196,7 +196,8 @@ import Testing
         try s.save(path: path)
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]
         let chords = json["chords"] as! [String: String]
-        #expect(chords == ["dictate": "Fn", "translate": "RightAlt", "edit": Chord.defaultEdit])     // P8.1 item 3: always written
+        #expect(chords == ["dictate": "Fn", "translate": "RightAlt", "edit": Chord.defaultEdit,
+                           "assistant": Chord.defaultAssistant])     // P8.1 items 3 and 4: always written
         #expect(json["mode"] as? String == "hold")
         let back = ShortcutsState.load(path: path)
         #expect(back.shortcut(.dictate) == .single(.fn) && back.shortcut(.translate) == .single(.rightAlt))

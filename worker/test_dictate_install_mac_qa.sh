@@ -111,7 +111,7 @@ while [ "$i" -lt "$n" ]; do
 import json,sys
 c=json.load(open(sys.argv[1]))["files"][int(sys.argv[2])]["mac"]
 disp={"Right ⌘":"RightMeta","Fn 🌐":"Fn","Right ⌥":"RightAlt","⌃⌥D":"Ctrl+Alt+D","⌃⌥T":"Ctrl+Alt+T"}
-print(json.dumps({"dictate":disp[c["dictate"]],"translate":disp[c["translate"]]},sort_keys=True,ensure_ascii=False))' "$ROOT/dictate/testdata/single-keys.json" "$i")
+print(json.dumps({"dictate":disp[c["dictate"]],"translate":disp[c["translate"]],"edit":"Ctrl+Alt+E","assistant":"Ctrl+Alt+A"},sort_keys=True,ensure_ascii=False))   # edit / assistant: the defaults (these files set neither)' "$ROOT/dictate/testdata/single-keys.json" "$i")
   got=$(sget "$(status)" 'd["shortcuts"]')
   tag=""; [ "$i" = 2 ] && tag="[fixed] "
   check "${tag}single-keys.json files[$i]: status publishes what the Mac app listens for" '[ "$got" = "$want" ]' "want $want got $got"

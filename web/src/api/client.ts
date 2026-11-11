@@ -1,4 +1,4 @@
-import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState, Dictation, DictationCleanupBody, DictationEditBody, DictationList, DictationQuery, DictationRetranscribeBody, ToneAnswer, ToneResolve, ToneSettings } from "./types";
+import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState, Dictation, DictationCleanupBody, DictationEditBody, DictationList, DictationQuery, DictationRetranscribeBody, ToneAnswer, ToneResolve, ToneSettings, AssistantReply, AssistantSettings } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 import { isTurboArRefusal } from "../lib/turboAr";
 
@@ -524,6 +524,19 @@ export const api = {
   tones: () => req<ToneAnswer>("/api/dictation/tones", { cache: "no-store" }),
   saveTones: (settings: ToneSettings) => req<ToneAnswer>("/api/dictation/tones", json("PUT", settings)),
   resolveTone: (body: { app_id?: string; site?: string }) => req<ToneResolve>("/api/dictation/tones/resolve", json("POST", body)),
+  // P8.1 item 4 (#75, contract "P8.1 — Assistant key"): Ask again reruns the stored or an edited question here (nothing
+  // is pasted) and answers an `AssistantReply` (202 while running), read by `normaliseAskAgain` (lib/assistant.ts).
+  askAgain: (id: string, body: { text?: string } = {}) =>
+    req<unknown>(`/api/dictations/${encodeURIComponent(id)}/ask`, json("POST", body)),
+  /** The console's answer to a confirm / choose token (single-use, 120 s): `410 expired`, `409 used`, `404 unknown_token`. */
+  askConfirm: (id: string, token: string, accept: boolean) =>
+    req<AssistantReply>(`/api/dictations/${encodeURIComponent(id)}/ask/confirm`, json("POST", { token, accept })),
+  /** Stop a running task (the reply's `id`); a document generation that already started keeps running. */
+  assistantCancel: (taskId: string) => req<AssistantReply>(`/v1/assistant/${encodeURIComponent(taskId)}/cancel`, json("POST", {})),
+  /** GET / PUT /api/dictation/assistant → `{settings, model, speech, commands}` (read with `normaliseAssistantView`). */
+  assistantSettings: () => req<unknown>("/api/dictation/assistant", { cache: "no-store" }),
+  /** A full replace of the four settings (unknown fields 422). */
+  saveAssistantSettings: (settings: AssistantSettings) => req<unknown>("/api/dictation/assistant", json("PUT", settings)),
   voiceModels: () => req<VoiceModels>("/api/tts/models"),
   downloadVoiceModel: (id: string) => req<VoiceModelRow>(`/api/tts/models/${encodeURIComponent(id)}/download`, { method: "POST" }),
   cancelVoiceDownload: (id: string) => req<VoiceModelRow>(`/api/tts/models/${encodeURIComponent(id)}/download/cancel`, { method: "POST" }),

@@ -79,14 +79,15 @@ import Testing
     @Test func headerChipFollowsCleanup() {
         var i = StatusHeader.Input()
         // #74-4: the fourth row is the edit chip alone while clean-up is off, then the clean-up chip comes first.
-        #expect(StatusHeader.make(i).rows.count == 4 && StatusHeader.make(i).rows[3].map(\.id) == ["edit"], "no chip while clean-up is off")
+        // #75-5: the assistant chip has its own fifth line.
+        #expect(StatusHeader.make(i).rows.count == 5 && StatusHeader.make(i).rows[3].map(\.id) == ["edit"], "no chip while clean-up is off")
         i.cleanup = .on
         #expect(StatusHeader.make(i).rows[3].map(\.id) == ["cleanup", "edit"])
-        let chip = StatusHeader.make(i).rows.last!.first!
+        let chip = StatusHeader.make(i).rows[3].first!
         #expect(chip.text == "Clean up · Light" && chip.tone == .accent && chip.symbol == .sparkle && chip.page == .cleanup)
         i.cleanup = .translateOnly
         i.cleanupStyle = .formal
-        #expect(StatusHeader.make(i).rows.last!.first!.text == "Clean up · Formal · translate key")
+        #expect(StatusHeader.make(i).rows[3].first!.text == "Clean up · Formal · translate key")
         i.phase = .cleaningUp
         #expect(StatusHeader.make(i).state == "Cleaning up…")
     }
@@ -234,13 +235,13 @@ import Testing
         m.config.cleanup = .on
         m.textModel = .noModel(reason: "")
         #expect(m.header.state == "Ready · no text model" && m.header.stateTone == .warn)
-        let chip = m.header.rows.last!.first!
+        let chip = m.header.rows[3].first!
         #expect(chip.text == "Clean up · Per app · no text model" && chip.tone == .warn && chip.symbol == .warning,
                 "no dictate.conf yet: a new setup is Per app (P8.1 item 2)")
         m.textModel = .cloud
         #expect(m.header.stateTone == .warn)
         m.textModel = .ready(model: "x", source: "LM Studio")
-        #expect(m.header.state == "Ready" && m.header.rows.last!.first!.tone == .accent)
+        #expect(m.header.state == "Ready" && m.header.rows[3].first!.tone == .accent)
         m.config.cleanup = .off
         m.textModel = .noModel(reason: "")
         #expect(m.header.state == "Ready", "clean-up off: no warning")

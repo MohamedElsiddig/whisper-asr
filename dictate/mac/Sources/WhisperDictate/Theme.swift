@@ -65,6 +65,12 @@ import SwiftUI
     /// #58: the clean-up purple as ink (the chip text, the sparkle, the budget bar): light 7.0:1 on white, dark 5.3:1 on the dark card
     /// — the tile purple 0xA855F7 is only 3.9:1 for text.
     static let cleanupInk = dynamic(0x7E22CE, 0xC084FC)
+    /// P8.1 item 4 (#75): the assistant's teal as ink (bars, spinner, glyph, bar): light 5.4:1 on the pill, dark 9.6:1.
+    static let assistantInk = dynamic(0x0E7C74, 0x40D2C2)
+    /// #75-4 A: the answer card (360 pt wide, 18 pt corners) and its filled default button.
+    static let cardWidth: CGFloat = 360
+    static let cardRadius18: CGFloat = 18
+    static let defaultButton = dynamic(0x0A66D8, 0x2F7CF6)
     /// SegmentedChoice: the chosen segment on its track. Dark: a lighter raised grey (the pill-button grey sat on the
     /// track at ~1.1:1 and the choice was hard to see — QA fix round); light: white on the grey track.
     static let segmentOn = dynamic(0xFFFFFF, 0x6C6C70)

@@ -30,6 +30,8 @@ export function IconSprite() {
       <symbol id="i-dict" viewBox="0 0 24 24"><path d="M4 7h10M4 12h7M4 17h9" /><path d="M18 5v10" /><path d="M15.5 12.5a2.5 2.5 0 0 0 5 0" /><path d="M18 15v4" /></symbol>
       {/* #74: an edit by voice (the ✎ chip, Re-run edit…, "No edits yet"). */}
       <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" /></symbol>
+      {/* #75: the assistant (a speech bubble with a question mark; the ? chip, Ask again…, "No questions yet"). */}
+      <symbol id="i-ask" viewBox="0 0 24 24"><path d="M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-6.5L8 21v-3.5H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z" /><path d="M9.8 9.3a2.2 2.2 0 1 1 3.1 2c-.6.3-.9.7-.9 1.4" /><circle cx="12" cy="15.3" r="1.1" fill="currentColor" stroke="none" /></symbol>
       <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.2 1.2" /><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.2-1.2" /></symbol>
     </svg>
   );
@@ -37,7 +39,7 @@ export function IconSprite() {
 
 export type IconName =
   | "mic" | "hist" | "srv" | "code" | "up" | "note" | "moon" | "sun" | "play" | "pause" | "copy" | "search"
-  | "x" | "stop" | "more" | "tag" | "dl" | "restart" | "doc" | "folder" | "alert" | "check" | "spark" | "chev" | "link" | "dict" | "pencil";
+  | "x" | "stop" | "more" | "tag" | "dl" | "restart" | "doc" | "folder" | "alert" | "check" | "spark" | "chev" | "link" | "dict" | "pencil" | "ask";
 
 export function Icon({ name, size, className, style }: { name: IconName; size?: number; className?: string; style?: React.CSSProperties }) {
   const s = size ? { width: size, height: size, ...style } : style;

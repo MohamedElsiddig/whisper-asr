@@ -20,6 +20,7 @@ import type { SystemTab } from "./router";
 export type SystemSectionId =
   | "this-machine"
   | "dictation"
+  | "assistant"
   | "workers"
   | "models"
   | "voices"
@@ -56,7 +57,15 @@ export const SYSTEM_LAYOUT: readonly SystemTabDef[] = [
     tab: "machine",
     label: "Machines & models",
     groups: [
-      { label: "This machine", sections: [{ id: "this-machine", title: "This machine" }, { id: "dictation", title: "Dictation" }] },
+      // #75-3 A (owner, 10 Nov): the Assistant has its own tile, right after Dictation (its key lives there).
+      {
+        label: "This machine",
+        sections: [
+          { id: "this-machine", title: "This machine" },
+          { id: "dictation", title: "Dictation" },
+          { id: "assistant", title: "Assistant" },
+        ],
+      },
       { label: "Workers & models", sections: [{ id: "workers", title: "Workers" }, { id: "models", title: "Models" }, { id: "voices", title: "Voices" }] },
     ],
   },

@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import (__version__, api, api_keys_api, cleanup, dictate_api, dictation_tones_api, dictations_api, edits, gpu_share_api, host_api, imports, lm_proxy_api,
+from . import (__version__, api, api_keys_api, assistant_api, cleanup, dictate_api, dictation_tones_api, dictations_api, edits, gpu_share_api, host_api, imports, lm_proxy_api,
                openai_api, search_api, textmodel_api, tts_api, vocabulary_api, worker_dashboard, worker_setup,
                workers_api, wyoming_api)
 from .auth import AccessAuthMiddleware, is_loopback
@@ -90,6 +90,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.include_router(dictate_api.build_router())     # change 42i: /api/dictate (dictation setup card)
     app.include_router(dictation_tones_api.build_router())  # P8.1 item 2: /api/dictation/tones
     app.include_router(dictations_api.build_router())  # P8.1: /api/dictations (dictation history)
+    app.include_router(assistant_api.build_settings_router())  # P8.1 item 4: /api/dictation/assistant
     app.include_router(vocabulary_api.build_router())
     app.include_router(search_api.build_router())
     app.include_router(search_api.build_console_router())   # P3.8 S7: /api/index/* (the Search page's strip)
@@ -106,6 +107,8 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.include_router(edits.build_router())        # P3.8 S6: /api/jobs/{id}/segments/{idx}, /api/jobs/{id}/edits
     app.include_router(api.build_router())
     for router in openai_api.build_routers():   # /v1 and /openai/v1 (Groq layout)
+        app.include_router(router)
+    for router in assistant_api.build_routers():   # P8.1 item 4: /v1/assistant (+ /openai/v1)
         app.include_router(router)
     app.router.routes.extend(mcp_app.routes)  # POST/GET/DELETE /mcp
     # Optional access password (raw ASGI so SSE and audio streaming are never buffered).

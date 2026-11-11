@@ -120,7 +120,7 @@ struct EditMenuTests {
 
     @Test func headerChip() {
         var i = StatusHeader.Input()
-        let chip = StatusHeader.make(i).rows.last!.last!
+        let chip = StatusHeader.make(i).rows[3].last!          // #75-5: the assistant chip is on the next line
         #expect(chip.id == "edit" && chip.lead == "⌃⌥E" && chip.text == "Edit selection" && chip.symbol == .pencil && chip.page == .shortcuts)
         i.cleanup = .on
         #expect(StatusHeader.make(i).rows[3].map(\.id) == ["cleanup", "edit"], "after Clean up · Per app, on the same row")
@@ -196,6 +196,6 @@ struct EditShortcutUITests {
         m.chordStatuses = [ChordStatus(name: "edit", chord: "", display: "", registered: false, status: 0, message: "not registered: …")]
         m.shortcuts = ShortcutsState()
         #expect(m.shortcutProblem(.edit) == "Not registered: it is the same key as another shortcut.")
-        #expect(m.header.rows.last!.last!.text == "· not registered")
+        #expect(m.header.rows[3].last!.text == "· not registered")
     }
 }

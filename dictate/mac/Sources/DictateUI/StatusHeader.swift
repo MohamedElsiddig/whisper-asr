@@ -16,6 +16,7 @@ public enum ChipSymbol: Equatable, Sendable {
     case warning      // ⚠
     case sparkle      // ✦ (#58a clean-up chip)
     case pencil       // ✎ (#74-4 edit selection chip)
+    case ask          // the assistant's ? bubble (#75-5 chip)
     case none
 }
 
@@ -73,6 +74,12 @@ public struct StatusHeader: Equatable, Sendable {
         public var edit = "⌃⌥E"
         public var editProblem: String? = nil
         public var editSingle: SingleKey? = nil
+        /// P8.1 item 4 (#75-5): the assistant shortcut (`—` when not registered), its problem, its single key, and the
+        /// console's switch (false = the chip is hidden).
+        public var assistant = "⌃⌥A"
+        public var assistantProblem: String? = nil
+        public var assistantSingle: SingleKey? = nil
+        public var assistantEnabled = true
         public init() {}
     }
 
@@ -132,6 +139,7 @@ public struct StatusHeader: Equatable, Sendable {
             case .listening, .limitReached: (state, tone) = ("Recording", .ok)
             case .transcribing, .typing, .reading: (state, tone) = ("Transcribing…", .ok)
             case .editing: (state, tone) = ("Editing…", .ok)
+            case .asking: (state, tone) = ("Thinking…", .ok)
             case .translating: (state, tone) = ("Translating…", .ok)
             case .cleaningUp: (state, tone) = ("Cleaning up…", .ok)
             default:
@@ -154,6 +162,8 @@ public struct StatusHeader: Equatable, Sendable {
         // #74-4: `⌃⌥E ✎ Edit selection` after the clean-up chip (the header lists every shortcut).
         let e = editChip(i)
         if rows.count > 3 { rows[3].append(e) } else { rows.append([e]) }
+        // #75-5: `⌃⌥A ? Ask assistant` on a new chip line after Edit selection; hidden while the console turned it off.
+        if i.assistantEnabled { rows.append([assistantChip(i)]) }
         return StatusHeader(state: state, stateTone: tone, rows: rows)
     }
 
@@ -177,6 +187,18 @@ public struct StatusHeader: Equatable, Sendable {
             return StatusChip(id: "edit", lead: i.edit, text: w.text, tone: .warn, symbol: .warning, page: w.page)
         }
         return StatusChip(id: "edit", lead: i.edit, text: "Edit selection", tone: .neutral, symbol: .pencil, page: .shortcuts)
+    }
+
+    /// #75-5: `⌃⌥A ? Ask assistant`; a problem in red.
+    static func assistantChip(_ i: Input) -> StatusChip {
+        if let p = i.assistantProblem {
+            return StatusChip(id: "assistant", lead: i.assistant, text: "· \(p)", tone: .error, symbol: .warning, page: .shortcuts)
+        }
+        if let k = i.assistantSingle, let w = singleKeyWarning(k, i), i.dictateSingle == nil, i.translateSingle == nil,
+           i.editSingle == nil {
+            return StatusChip(id: "assistant", lead: i.assistant, text: w.text, tone: .warn, symbol: .warning, page: w.page)
+        }
+        return StatusChip(id: "assistant", lead: i.assistant, text: "Ask assistant", tone: .neutral, symbol: .ask, page: .shortcuts)
     }
 
     /// #58a: `✦ Clean up · Light` (`· translate key` for translate-only); none while clean-up is off.

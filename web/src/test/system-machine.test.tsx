@@ -115,10 +115,10 @@ describe("#71-5 · Machines & models tiles", () => {
   it("the tile set is exactly This machine · Dictation · Workers · Models · Voices, and there is no Worker card", async () => {
     show({ host: macHost(), health: macHealth(), workers: [worker()] });
     render(<SystemPage />);
-    expect(tileNames()).toEqual(["This machine", "Dictation", "Workers", "Models", "Voices"]);
+    expect(tileNames()).toEqual(["This machine", "Dictation", "Assistant", "Workers", "Models", "Voices"]);
     await waitFor(() => expect(tile(/^Voices/)).toHaveTextContent("1 installed"));
     expect(tile(/^Voices/)).toHaveTextContent("Paradee");
-    expect(tileNames()).toEqual(["This machine", "Dictation", "Workers", "Models", "Voices"]);
+    expect(tileNames()).toEqual(["This machine", "Dictation", "Assistant", "Workers", "Models", "Voices"]);
     // no Worker card, no Containers card, no Worker tile
     expect(document.querySelector("#h-worker")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Worker", hidden: true })).toBeNull();
@@ -143,7 +143,8 @@ describe("#71-5 · Machines & models tiles", () => {
     vi.spyOn(api, "host").mockRejectedValue(new ApiError(404, "nope"));
     render(<SystemPage />);
     await waitFor(() => expect(tileNames()).not.toContain("This machine"));
-    expect(tileNames()[0]).toBe("Workers");
+    // #75-3 A: the Assistant tile is on every host, right after Dictation
+    expect(tileNames().slice(0, 2)).toEqual(["Assistant", "Workers"]);
   });
 
   it("Models: amber None installed; Voices: Couldn't load on an error, hidden without the TTS API", async () => {
@@ -311,7 +312,7 @@ describe("#71 · the Linux laptop (CUDA worker)", () => {
     show({ host: linuxHost, health: cudaHealth(), workers: [macOnLinux, gpuWorker()] });
     render(<SystemPage />);
     await waitFor(() => expect(tile(/^Voices/)).toHaveTextContent("1 installed"));
-    expect(tileNames()).toEqual(["This machine", "Dictation", "Workers", "Models", "Voices"]);
+    expect(tileNames()).toEqual(["This machine", "Dictation", "Assistant", "Workers", "Models", "Voices"]);
     // one truth on Linux too
     expect(tile(/^Workers/).querySelector(".schip")).toHaveTextContent("Ready");
     expect(document.querySelector(".hmcard .wstate")).toHaveTextContent("Ready· GPU worker (this machine) · default");

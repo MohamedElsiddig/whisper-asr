@@ -32,8 +32,8 @@ const withSteps = (d: Dictation, steps: Partial<Dictation["steps"]>): Dictation 
 
 describe("#74-1 Mode filter: All modes · Dictate · Translate · Edit", () => {
   it("the select's options, in order (All modes replaces Dictate and translate)", () => {
-    expect(DICTATION_MODES.map((m) => m.label)).toEqual(["All modes", "Dictate", "Translate", "Edit"]);
-    expect(DICTATION_MODES.map((m) => m.value)).toEqual(["", "dictate", "translate", "edit"]);
+    expect(DICTATION_MODES.map((m) => m.label)).toEqual(["All modes", "Dictate", "Translate", "Edit", "Assistant"]); // #75-1 adds Assistant
+    expect(DICTATION_MODES.map((m) => m.value)).toEqual(["", "dictate", "translate", "edit", "assistant"]);
   });
   it("?mode=edit round-trips through the URL and reaches the query", () => {
     expect(parseDictationFilters("mode=edit")).toEqual({ mode: "edit" });

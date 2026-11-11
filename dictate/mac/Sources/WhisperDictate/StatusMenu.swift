@@ -14,6 +14,9 @@ import DictateUI
         /// P8.1 item 3 (#74-4): Edit Selection by Voice · Copy Last Edit Original.
         var edit: () -> Void = {}
         var copyEditOriginal: () -> Void = {}
+        /// P8.1 item 4 (#75-5): Ask Assistant · Last Answer… (reopens the last answer card; memory only).
+        var assistant: () -> Void = {}
+        var lastAnswer: () -> Void = {}
         var cancel: () -> Void = {}
         var tryAgain: () -> Void = {}
         var copyLast: () -> Void = {}
@@ -45,6 +48,9 @@ import DictateUI
     let edit = NSMenuItem(title: MenuContent.editTitle, action: #selector(onEdit), keyEquivalent: "")
     /// The edit chord (its key equivalent is cleared while the key column says `Needs Accessibility`).
     private var editChord: Chord? = nil
+    let assistant = NSMenuItem(title: MenuContent.assistantTitle, action: #selector(onAssistant), keyEquivalent: "")
+    private var assistantChord: Chord? = nil
+    let lastAnswer = NSMenuItem(title: MenuContent.lastAnswerTitle, action: #selector(onLastAnswer), keyEquivalent: "")
     let lastSep = NSMenuItem.separator()
     let copyEditOriginal = NSMenuItem(title: "Copy Last Edit Original", action: #selector(onCopyEditOriginal), keyEquivalent: "")
     let copyLast = NSMenuItem(title: "Copy Last Transcript", action: #selector(onCopyLast), keyEquivalent: "")
@@ -78,7 +84,8 @@ import DictateUI
                                                                        .foregroundColor: NSColor.secondaryLabelColor]))
         cancel.attributedTitle = title
         cancel.setAccessibilityLabel("Cancel, esc")
-        for i in [tryAgain, dictate, cancel, pasteAsSpoken, translate, edit, copyEditOriginal, copyLast, retryLast, modeToggle, modeHold, restart, console, settings] { i.target = self }
+        for i in [tryAgain, dictate, cancel, pasteAsSpoken, translate, edit, assistant, copyEditOriginal, copyLast, lastAnswer, retryLast,
+                  modeToggle, modeHold, restart, console, settings] { i.target = self }
         for i in [header, offlineTitle, offlineDetail] { i.isEnabled = false }
         recentMenu.autoenablesItems = false
         recent.submenu = recentMenu
@@ -94,7 +101,7 @@ import DictateUI
         modeKeySep.isHidden = true
         mode.submenu = sub
         for i in [header, offlineTitle, offlineDetail, tryAgain, NSMenuItem.separator(), dictate, cancel, pasteAsSpoken, translate, edit,
-                  lastSep, retryLast, copyLast, copyEditOriginal, recent, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
+                  assistant, lastSep, retryLast, copyLast, lastAnswer, copyEditOriginal, recent, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
                   console, settings, NSMenuItem.separator(), quit] {
             menu.addItem(i)
         }
@@ -102,11 +109,13 @@ import DictateUI
 
     /// The chords shown next to the two actions (display only: the hot keys themselves are Carbon's). A #59 single
     /// key has no key equivalent (NSMenu can't bind a lone modifier): `update` draws it as text in the key column.
-    func setChords(dictate d: Chord?, translate t: Chord?, edit e: Chord? = nil) {
+    func setChords(dictate d: Chord?, translate t: Chord?, edit e: Chord? = nil, assistant a: Chord? = nil) {
         Self.setKey(dictate, d)
         Self.setKey(translate, t)
         editChord = e
         Self.setKey(edit, content?.editKeyText == nil ? e : nil)
+        assistantChord = a
+        Self.setKey(assistant, content?.assistantKeyText == nil ? a : nil)
     }
 
     static func setKey(_ item: NSMenuItem, _ chord: Chord?) {
@@ -163,6 +172,11 @@ import DictateUI
         Self.setKey(edit, c.editKeyText == nil ? editChord : nil)
         Self.setTitle(edit, c.edit, key: c.editKeyText)
         copyEditOriginal.isHidden = !c.showCopyEditOriginal
+        // #75-5: `Ask Assistant ⌃⌥A` after Edit Selection by Voice; `Last Answer…` after Copy Last Transcript.
+        assistant.isHidden = !c.showAssistant
+        Self.setKey(assistant, c.assistantKeyText == nil ? assistantChord : nil)
+        Self.setTitle(assistant, c.assistant, key: c.assistantKeyText)
+        lastAnswer.isHidden = !c.showLastAnswer
         cancel.isHidden = !c.showCancel
         pasteAsSpoken.isHidden = !c.showPasteAsSpoken
         // #72-4: the quote is gone; Copy Last Transcript stays (the fast path) and Recent Dictations › is always there.
@@ -283,6 +297,8 @@ import DictateUI
     @objc private func onTranslate() { handlers.translate() }
     @objc private func onEdit() { handlers.edit() }
     @objc private func onCopyEditOriginal() { handlers.copyEditOriginal() }
+    @objc private func onAssistant() { handlers.assistant() }
+    @objc private func onLastAnswer() { handlers.lastAnswer() }
     @objc private func onCancel() { handlers.cancel() }
     @objc private func onTryAgain() { handlers.tryAgain() }
     @objc private func onCopyLast() { handlers.copyLast() }

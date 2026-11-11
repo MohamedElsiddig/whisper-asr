@@ -9,6 +9,7 @@ import { ModelsCard, SetupBanner } from "../components/Models";
 import { VoicesCard } from "../components/VoiceModels";
 import { ThisMachineCard } from "../components/ThisMachine";
 import { DictationCard } from "../components/DictationCard";
+import { AssistantCard } from "../components/AssistantCard";
 import { VocabularyCard } from "../components/Vocabulary";
 import { TextModelCard } from "../components/TextModel";
 import { TonePerAppCard } from "../components/TonePerApp";
@@ -98,6 +99,8 @@ function SystemBody({ tab }: { tab?: SystemTab }) {
       { id: "this-machine", content: <ThisMachineCard /> },
       // P8 · S4 (change 42i) + G2-S2 (#55e): one-click dictation setup on Linux and macOS (nothing elsewhere)
       { id: "dictation", content: <DictationCard />, hidden: platform !== "darwin" && platform !== "linux" },
+      // #75-3 A: the assistant key's settings — shown on every host (Linux and the Mac app both use them)
+      { id: "assistant", content: <AssistantCard /> },
       // Design change 11: which machine transcribes; the worker's details stay a card until 71-5.
       // #71-5: one Workers section; the default worker's details open inside its row (Details ▾).
       { id: "workers", content: <WorkersCard /> },

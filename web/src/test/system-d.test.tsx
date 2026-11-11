@@ -74,11 +74,11 @@ describe("#71 d · landing and tiles", () => {
   it("Dictation has a tile only on macOS and Linux", () => {
     render(<SystemPage />);
     // #71-5: This machine · Dictation · Workers · Models · Voices (Voices shows while it loads)
-    expect(tileNames()).toEqual(["This machine", "Workers", "Models", "Voices"]);
+    expect(tileNames()).toEqual(["This machine", "Assistant", "Workers", "Models", "Voices"]);
     act(() => setStateForTests({ host: host("darwin"), hostStatus: "ok" }));
-    expect(tileNames()).toEqual(["This machine", "Dictation", "Workers", "Models", "Voices"]);
+    expect(tileNames()).toEqual(["This machine", "Dictation", "Assistant", "Workers", "Models", "Voices"]);
     act(() => setStateForTests({ host: host("linux"), hostStatus: "ok" }));
-    expect(tileNames()).toEqual(["This machine", "Dictation", "Workers", "Models", "Voices"]);
+    expect(tileNames()).toEqual(["This machine", "Dictation", "Assistant", "Workers", "Models", "Voices"]);
   });
 
   it("tile lists per tab", () => {

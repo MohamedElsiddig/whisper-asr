@@ -42,6 +42,8 @@ public enum PillSymbol: String, Equatable, Sendable {
     case sparkle, asSpoken, info, dictionary
     /// P8.1 item 3 (#74-3): the edit's pencil (purple, the text model's colour) and the password field's lock.
     case edit, lock
+    /// P8.1 item 4 (#75-4): the assistant's speech bubble with "?" (teal) and Read aloud's speaker.
+    case ask, speaker
 
     /// The SF Symbol the app draws.
     public var systemName: String {
@@ -52,6 +54,8 @@ public enum PillSymbol: String, Equatable, Sendable {
         case .dictionary: return "book.closed"
         case .edit: return "pencil.line"
         case .lock: return "lock"
+        case .ask: return "questionmark.bubble"
+        case .speaker: return "speaker.wave.2"
         }
     }
 }
@@ -76,6 +80,12 @@ public enum PillAction: Equatable, Sendable {
     case copyResult
     /// P8.1 item 3: send the kept selection + instruction to `/v1/text/edit` again.
     case retryEdit
+    /// P8.1 item 4 (#75-4): the answer card — Copy (never pastes), Open (a server-built console path), a source link,
+    /// Read aloud / Stop, Retry the same question, Go / Cancel on a confirm, a choice (1–3), the console's Assistant
+    /// settings (`The assistant is off`).
+    case copyAnswer, openAnswer, speakAnswer, stopSpeaking, retryAssistant, confirmGo, confirmCancel, openAssistantSettings
+    case openLink(String)
+    case choose(Int)
 
     public var label: String {
         switch self {
@@ -87,6 +97,14 @@ public enum PillAction: Equatable, Sendable {
         case .openSettings, .openMicrophone: return "Open"
         case .pasteAsSpoken: return "As spoken"
         case .openWording: return "Set Up"
+        case .copyAnswer: return "Copy"
+        case .openAnswer, .openLink, .openAssistantSettings: return "Open"
+        case .speakAnswer: return "Read aloud"
+        case .stopSpeaking: return "Stop"
+        case .retryAssistant: return "Retry"
+        case .confirmGo: return "Go"
+        case .confirmCancel: return "Cancel"
+        case let .choose(n): return "\(n)"
         }
     }
 
@@ -104,8 +122,53 @@ public enum PillAction: Equatable, Sendable {
         case .copyOriginal: return "Copy the original text"
         case .copyResult: return "Copy the edited text"
         case .retryEdit: return "Retry the edit — the text stays as it is until it works"
+        case .copyAnswer: return "Copy the answer — nothing is pasted"
+        case .openAnswer: return "Open in the browser"
+        case .openLink: return "Open the source in the browser"
+        case .speakAnswer: return "Read the answer aloud"
+        case .stopSpeaking: return "Stop reading aloud"
+        case .retryAssistant: return "Ask the same question again"
+        case .confirmGo: return "Go ahead"
+        case .confirmCancel: return "Cancel — nothing is done"
+        case let .choose(n): return "Pick \(n)"
+        case .openAssistantSettings: return "Open the Assistant settings in Whisper ASR"
         }
     }
+}
+
+/// P8.1 item 5 (#76-1 A): the words above today's row — the tail of the preview, settled words in the label colour,
+/// still-changing ones dimmed (`T2`); all dimmed (`T3`) while paused or once released. Never pasted, never logged.
+public struct PillPreview: Equatable, Sendable {
+    /// The settled part of the shown tail (may start with "…").
+    public var stable: String
+    /// The still-changing words at the end.
+    public var tentative: String
+    /// Paused (busy > 5 s) or released (the final pass is running): every word dimmed.
+    public var dimmed: Bool
+    public var direction: PreviewDirection
+
+    public init(stable: String, tentative: String, dimmed: Bool, direction: PreviewDirection) {
+        self.stable = stable
+        self.tentative = tentative
+        self.dimmed = dimmed
+        self.direction = direction
+    }
+
+    /// The pill's preview from a snapshot (nil = no words: today's 56 pt pill, never an empty box).
+    public static func make(_ s: PreviewSnapshot, released: Bool, max: Int = PreviewRules.pillCharacters) -> PillPreview? {
+        guard s.hasWords else { return nil }
+        switch s.state {
+        case .live, .paused, .waiting: break
+        case .off, .failed: return nil
+        }
+        let shown = PreviewRules.split(stable: s.stable, tentative: s.tentative, max: max)
+        let text = [shown.stable, shown.tentative].filter { !$0.isEmpty }.joined(separator: " ")
+        return PillPreview(stable: shown.stable, tentative: shown.tentative, dimmed: released || s.state == .paused,
+                           direction: PreviewRules.direction(text.replacingOccurrences(of: "…", with: "")))
+    }
+
+    /// What VoiceOver reads: the settled words only (the changing ones are not announced).
+    public var spoken: String { stable.replacingOccurrences(of: "…", with: "").trimmingCharacters(in: .whitespaces) }
 }
 
 /// What the pill is told about the take (a snapshot; the app builds it from the coordinator ~10× a second).
@@ -144,11 +207,17 @@ public struct PillInput: Equatable, Sendable {
     public var selectionPreview: String? = nil
     public var instruction: String? = nil
     public var editKey: String = "⌃⌥E"
+    /// P8.1 item 4: the assistant key as shown (`⌃⌥A`).
+    public var assistantKey: String = "⌃⌥A"
     public var editTimeout: Double = Double(EditRules.defaultTimeoutSec)
     /// The app sent the refused rewrite (`rejected_text`): `Not changed` offers Result (copy only).
     public var hasRejectedText = false
     /// The instruction was cut to the server's 500 characters (S8).
     public var instructionShortened = false
+    /// P8.1 item 5: the take's streaming preview (`.off` = none: today's pill exactly).
+    public var preview = PreviewSnapshot()
+    /// P8.1 item 4: the assistant's command, reply, failure and Read aloud.
+    public var assistant = AssistantPillInput()
 
     public init(phase: TakePhase) { self.phase = phase }
 }
@@ -174,6 +243,16 @@ public struct PillContent: Equatable, Sendable {
     public var cleaning = false
     /// 0…1 of the clean-up's time budget used (the purple bar under `Cleaning up…`); nil = no bar.
     public var progress: Double? = nil
+    /// P8.1 item 5 (#76-1 A): the preview's words; the pill grows upward to two lines (300 × 94 pt) while set.
+    public var preview: PillPreview? = nil
+    /// P8.1 item 4 (#75-4 A): the pill grows into the 360 pt answer / confirm / choose card while set.
+    public var card: AssistantCard? = nil
+    /// P8.1 item 4: the assistant's teal (bars, spinner, glyph, bar).
+    public var assistant = false
+    /// The dwell does not count (Read aloud plays).
+    public var pinned = false
+    /// #75-4: the answer card hides 30 s after the LAST hover (leaving the card starts the 30 s again).
+    public var resetsDwellOnHover = false
 
     public init(title: String, subtitle: String, glyph: PillGlyph = .none, tone: PillTone = .normal,
                 action: PillAction? = nil, dwell: Double? = nil, tooltip: String? = nil, cancellable: Bool = false,
@@ -205,6 +284,11 @@ public struct PillContent: Equatable, Sendable {
 
     public var isEmpty: Bool { title.isEmpty && subtitle.isEmpty }
 
+    /// #76-1 A: today's pill, and the two-line pill with the preview's words above today's row.
+    public static let rowHeight = 56.0
+    public static let previewHeight = 94.0
+    public var height: Double { preview == nil ? Self.rowHeight : Self.previewHeight }
+
     /// Owner B2 (A): Settings saved a new APP_URL or PASSWORD while the last take failed with something to retry.
     public static let retryOffer = PillContent(title: "Settings changed", subtitle: "Retry the last take?", action: .retry,
                                                dwell: pasteHide, tooltip: "Retry with the new settings (the same language and mode)",
@@ -219,14 +303,17 @@ public struct PillContent: Equatable, Sendable {
     }
 
     public static func make(_ i: PillInput) -> PillContent {
+        if let c = assistant(i) { return c }
         switch i.phase {
         case .idle:
             return PillContent(title: "", subtitle: "")
         case .listening:
             return listening(i)
         case .limitReached:
-            return PillContent(title: "Limit reached", subtitle: "Transcribing \(UIText.humanDuration(i.elapsed)) of audio",
-                               glyph: .spinner)
+            var c = PillContent(title: "Limit reached", subtitle: "Transcribing \(UIText.humanDuration(i.elapsed)) of audio",
+                                glyph: .spinner)
+            c.preview = PillPreview.make(i.preview, released: true)
+            return c
         case .transcribing:
             return transcribing(i)
         case .translating:
@@ -301,11 +388,25 @@ public struct PillContent: Equatable, Sendable {
             return c
         case let .failed(e):
             return failed(e, i)
+        case .asking, .answered:
+            return PillContent(title: "", subtitle: "")          // `assistant(_:)` answered these
         }
     }
 
     static func listening(_ i: PillInput) -> PillContent {
         var second: String
+        if i.mode == .assistant {
+            // #75-4 state 1: teal bars, `Ask about your recordings`.
+            var c = PillContent(title: UIText.mmss(i.elapsed), subtitle: i.quiet.map { String(format: "\(askLine) · quiet %.1f s", $0) } ?? askLine,
+                                glyph: i.quiet == nil ? .bars : .quiet, action: .stop,
+                                tooltip: "Ask about your recordings — the answer is shown, never pasted. esc cancels.", cancellable: true)
+            if let notice = i.micNotice, i.elapsed < noticeSeconds {
+                c.subtitle = notice
+                c.tooltip = i.micNoticeDetail
+            }
+            c.assistant = true
+            return c
+        }
         if i.mode == .edit {
             // #74-3 state 1: `Edit · “first words…”`; the countdown replaces the words.
             second = "Edit"
@@ -318,16 +419,33 @@ public struct PillContent: Equatable, Sendable {
             second = "Dictate"
             if let name = UIText.languageNames[i.language] { second += " · \(name)" }
         }
+        // P8.1 item 5 (#76-1): the words wait while the worker is busy; a preview that was on and stopped says so.
+        let words = PillPreview.make(i.preview, released: false)
+        if i.quiet == nil {
+            if i.preview.state == .paused, words != nil {
+                second = "\(i.mode == .edit ? "Edit" : i.mode == .translate ? "Translate" : "Dictate") · preview paused"
+            } else if i.mode == .translate, words != nil {
+                second += " · on release"
+            } else if i.preview.failed {
+                second += " · no preview"
+            }
+        }
         if let q = i.quiet { second += String(format: " · quiet %.1f s", q) }
         var tip: String? = nil
         if let notice = i.micNotice, i.elapsed < noticeSeconds {
             second = notice
             tip = i.micNoticeDetail
         }
-        return PillContent(title: UIText.mmss(i.elapsed), subtitle: second, glyph: i.quiet == nil ? .bars : .quiet,
-                           action: .stop, tooltip: tip, cancellable: true, translating: i.mode == .translate)
+        if tip == nil, words != nil { tip = previewTooltip }
+        var c = PillContent(title: UIText.mmss(i.elapsed), subtitle: second, glyph: i.quiet == nil ? .bars : .quiet,
+                            action: .stop, tooltip: tip, cancellable: true, translating: i.mode == .translate)
             .tinted(edit: i.mode == .edit)
+        c.preview = words
+        return c
     }
+
+    /// The preview's tooltip (the words are a preview; what is pasted is transcribed again at release).
+    public static let previewTooltip = "A preview of what you're saying — when you stop, the whole take is transcribed again, then pasted."
 
     /// The edit take's bars are purple (the text model's colour, #74 owner answer 5).
     func tinted(edit: Bool) -> PillContent {
@@ -366,6 +484,13 @@ public struct PillContent: Equatable, Sendable {
     }
 
     static func transcribing(_ i: PillInput) -> PillContent {
+        var c = transcribingRow(i)
+        // #76 (owner, open question 2): the words stay, dimmed, while the final pass runs.
+        if i.phase == .transcribing { c.preview = PillPreview.make(i.preview, released: true) }
+        return c
+    }
+
+    static func transcribingRow(_ i: PillInput) -> PillContent {
         let audio = UIText.humanDuration(i.elapsed)
         if i.stopReason == .limit {
             return PillContent(title: "Limit reached", subtitle: "Transcribing \(audio) of audio", glyph: .spinner)
@@ -373,6 +498,9 @@ public struct PillContent: Equatable, Sendable {
         let second: String
         if i.mode == .edit && i.phaseSeconds < waitingAfter && i.stopReason != .limit {
             return PillContent(title: "Transcribing…", subtitle: "the instruction · \(audio) of audio", glyph: .spinner)
+        }
+        if i.mode == .assistant && i.phaseSeconds < waitingAfter && i.stopReason != .limit {
+            return PillContent(title: "Transcribing…", subtitle: "your question · \(audio) of audio", glyph: .spinner)
         }
         if i.phaseSeconds >= waitingAfter {
             second = "still waiting — the app is busy"
@@ -486,6 +614,11 @@ public struct PillContent: Equatable, Sendable {
         case .noSpeech where i.mode == .edit, .tooShort where i.mode == .edit:
             return PillContent(title: "Didn't hear an instruction", subtitle: "Text unchanged", tone: .muted, dwell: errorHide,
                                tooltip: "Nothing was heard — select the text again, press \(i.editKey) and say the change.")
+        case .noSpeech where i.mode == .assistant, .tooShort where i.mode == .assistant:
+            var c = PillContent(title: "Didn't hear a question", subtitle: "Press \(i.assistantKey) and ask again", tone: .muted,
+                                dwell: errorHide, tooltip: "Nothing was heard — press the assistant key and ask about your recordings.")
+            c.assistant = true
+            return c
         case .noSpeech, .tooShort:
             return PillContent(title: "Nothing heard", subtitle: "\(UIText.humanDuration(i.elapsed)) of audio — try again",
                                tone: .muted, action: .retry, dwell: errorHide)

@@ -27,6 +27,9 @@
   /* Change 17: buttons that look like buttons */
   --btn-border: #838b9b; /* change 19: ≥ 3:1 on surface (3.4) and inset (3.1) */ --btn-text: #1f2937; --btn-shadow: 0 1px 2px rgba(16, 24, 40, .06); --btn-primary-shadow: 0 1px 2px rgba(37, 99, 235, .3);
   --seg-track: #e9ecf1; --seg-text: #3b4556; --seg-hover: rgba(16, 24, 40, .06); --seg-active-shadow: 0 1px 2px rgba(37, 99, 235, .35);
+  /* #75 (owner, 10 Nov): the assistant's teal — distinct from translate blue and the edit/text-model purple.
+     --ask on surface 5.5:1; on --ask-soft 4.9:1. */
+  --ask: #0f766e; --ask-soft: #e7f6f3; --ask-border: #9fd6cd;
   color-scheme: light;
 }
 /* Dark = change 8 palette (direction.png), muted text >= 4.5:1 */
@@ -43,6 +46,8 @@
   --violet: #a78bfa;
   --btn-border: #646e83; /* change 19: ≥ 3:1 on surface (3.5) and inset (3.3) */ --btn-text: #e5e9f0; --btn-shadow: 0 1px 2px rgba(0, 0, 0, .35); --btn-primary-shadow: 0 1px 2px rgba(0, 0, 0, .35);
   --seg-track: #1b2230; --seg-text: #c3cbd8; --seg-hover: rgba(255, 255, 255, .06); --seg-active-shadow: 0 1px 2px rgba(0, 0, 0, .4);
+  /* #75: --ask on surface 9.6:1; on --ask-soft 8.7:1. */
+  --ask: #2dd4bf; --ask-soft: #0d2421; --ask-border: #1d4c46;
   color-scheme: dark;
 }
 
@@ -4310,6 +4315,14 @@ table.dt td.muted { color: var(--muted); }
 .dkh > .confirm { margin: 0 13px 13px; }
 .dkh .ch .btn.danger { white-space: nowrap; }
 .dict-hist-row .sub a { color: var(--primary); font-weight: 600; }
+/* #76-3 (approved 10 Nov): the Dictation card's Live preview row — "How this works" (ⓘ), from changes/76-streaming.js. */
+.dict-pv-how { display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 12px; color: var(--muted); background: none; border: 0; padding: 0; cursor: help; border-radius: 6px; }
+.dict-pv-how .i { width: 13px; height: 13px; }
+.dict-pv-how[aria-expanded="true"] { color: var(--text-2); }
+@media (hover: hover) { .dict-pv-how:hover { color: var(--text-2); } }
+.dict-pv-how:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.dict-pv-row .dict-pv-text { flex-basis: 100%; }
+@media (max-width: 700px) { .dict-pv-how { min-height: 44px; } }
 
 @media (max-width: 700px) {
   /* five tabs: each takes what its word needs (Transcribe is the longest), so none is clipped at 390 px */
@@ -4429,6 +4442,69 @@ table.dt td.muted { color: var(--muted); }
 @media (max-width: 700px) {
   .dk-reedit label { flex-basis: 100%; max-width: none; }
   .dk-reedit input { height: 44px; font-size: 16px; }
+}
+
+/* ---- #75-1 A (owner, 10 Nov): assistant entries on the Dictation page ------------------------------------------- */
+.dk-meta > .ins.ask svg.i { color: var(--ask); }
+.dk-meta > .dk-cloud { display: inline-flex; align-items: center; gap: 4px; color: var(--amber); font-weight: 600; }
+.dk-meta > .dk-cloud svg.i { width: 13px; height: 13px; }
+.dk-st svg.dk-cl { color: var(--amber); }
+.dk-t.pre { white-space: pre-line; }
+.dk-intent { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; margin-left: 8px; border-radius: 999px; background: var(--ask-soft); border: 1px solid var(--ask-border); font-size: 11.5px; font-weight: 600; color: var(--ask); white-space: nowrap; vertical-align: 1px; font-family: var(--sans); }
+.dk-acol { flex: 1; min-width: 0; display: grid; gap: 8px; }
+.dk-cnote { display: flex; gap: 7px; align-items: flex-start; font-size: 12px; color: var(--text-2); padding: 7px 10px; border-radius: var(--r-ctl); background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 34%, var(--border)); }
+.dk-cnote svg.i { color: var(--amber); margin-top: 1px; }
+.dk-cnote a { color: var(--primary); font-weight: 600; }
+.dk-src { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.dk-src a { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 10px; border-radius: var(--r-ctl); border: 1px solid var(--border-strong); background: var(--surface); font-size: 12.5px; color: var(--primary); font-weight: 600; max-width: 100%; overflow-wrap: anywhere; }
+.dk-src a .n { color: var(--muted); font-weight: 600; }
+.dk-src a svg.i { width: 13px; height: 13px; }
+.dk-prog { display: inline-flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text-2); min-width: 0; flex-wrap: wrap; }
+.dk-prog .bar { width: 160px; height: 6px; border-radius: 3px; background: var(--inset); border: 1px solid var(--border); overflow: hidden; flex: none; }
+.dk-prog .bar i { display: block; height: 100%; width: 50%; background: var(--ask); }
+.dk-prog .bar.ind i { width: 35%; animation: dk-ind 1.4s ease-in-out infinite; }
+@keyframes dk-ind { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) { .dk-prog .bar.ind i { animation: none; width: 50%; } }
+.dk-conf { display: flex; gap: 10px 14px; align-items: center; flex-wrap: wrap; padding: 12px 13px; border-top: 1px solid var(--row); background: var(--amber-soft); }
+.dk-conf p { margin: 0; flex: 1 1 360px; font-size: 12.5px; color: var(--text-2); }
+.dk-conf p b { color: var(--text); }
+.dk-conf .cb { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+.dk-nowrap { white-space: nowrap; font-family: var(--arabic); }
+
+/* ---- #75-3 A: the Assistant section (System → Machines & models) ------------------------------------------------ */
+.asst .ch .end { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.asst-msg { font-size: 12px; color: var(--muted); }
+.asst-err { margin: 10px 13px 0; font-size: 12.5px; color: var(--red); }
+.asst .kv dd .sub { margin: 0; }
+.asst-model .pill svg.i { width: 13px; height: 13px; }
+.asst-wrap { flex-basis: 100%; margin: 4px 0 0; }
+.asst-num { width: 72px; height: 30px; padding: 0 8px; border: 1px solid var(--btn-border); border-radius: var(--r-ctl); background: var(--surface); color: var(--text); font-size: 13px; text-align: right; }
+.asst-num[aria-invalid=true] { border-color: var(--red); }
+.asst .rowhint.warn { color: var(--amber); }
+.asst-disc { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--primary); background: none; border: 0; padding: 0; cursor: pointer; min-height: 28px; }
+.asst-disc svg.i { transition: transform .15s; }
+.asst-disc svg.i.asst-rot { transform: rotate(-90deg); }
+.asst-cmds { width: 100%; max-width: 980px; border-collapse: collapse; font-size: 12.5px; margin-top: 4px; }
+.asst-cmds th { text-align: left; font-weight: 600; color: var(--muted); font-size: 11.5px; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--row); }
+.asst-cmds tbody th { font-size: 12.5px; color: var(--text); white-space: nowrap; }
+.asst-cmds td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--row); color: var(--text-2); vertical-align: top; }
+.asst-cmds td.ar { font-family: var(--arabic); text-align: right; }
+.asst-cmds td.n { color: var(--muted); font-size: 11.5px; }
+.asst-no { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+.lswitch.asst-off { cursor: not-allowed; }
+.lswitch.asst-off .ltrack { background: var(--inset) !important; border-color: var(--border-strong) !important; }
+.lswitch.asst-off .lstate { color: var(--faint); }
+
+@media (max-width: 700px) {
+  .dk-src a, .dk-conf .btn { min-height: 44px; }
+  .dk-conf .cb { width: 100%; }
+  .dk-conf .cb .btn { flex: 1; }
+  .dk-prog .bar { width: 100px; }
+  .asst .ch .end { flex-wrap: wrap; }
+  .asst .ch .end .btn, .asst .sel { height: 44px; }
+  .asst-num { height: 44px; font-size: 16px; }
+  .asst-disc { min-height: 44px; }
+  .asst-cmds td.ar, .asst-cmds th[lang=ar] { display: none; }
 }
 
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================

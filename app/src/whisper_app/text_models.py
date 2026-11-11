@@ -1879,11 +1879,14 @@ class TextModelService:
                 "error": None if text.strip() else "the model returned no text"}
 
     async def generate(self, system: str, user: str, max_tokens: int = 1024, timeout: float = 120.0,
-                       source: str | None = None, config: dict | None = None) -> str:
+                       source: str | None = None, config: dict | None = None,
+                       response_format: dict | None = None) -> str:
         """One completion from the configured source (`source` = another source, used by the card's test;
         `config` = a `run_config()` resolved for one run, #46c — it is used as it is and nothing is saved).
         `max_tokens` applies to the local/built-in sources; the cloud path reuses the provider's own
-        generation settings (streaming, its own cap)."""
+        generation settings (streaming, its own cap). `response_format` (P8.1 item 4: an OpenAI
+        `{"type": "json_schema", ...}`) goes to LM Studio / Ollama only; a server that answers 4xx to it gets one
+        retry without it. Built-in and Cloud ignore it (the caller's prompt carries the schema)."""
         if not isinstance(system, str) or not isinstance(user, str):
             raise TextModelError(422, "system and user must be strings")
         cfg = config if config is not None else self.config(source)
@@ -1891,7 +1894,7 @@ class TextModelService:
             return await self._generate_builtin(system, user, max_tokens, timeout, cfg=config)
         if cfg["source"] == "cloud":
             return await self._generate_cloud(system, user, cfg)
-        return await self._generate_local(system, user, cfg, max_tokens, timeout)
+        return await self._generate_local(system, user, cfg, max_tokens, timeout, response_format)
 
     async def _generate_builtin(self, system, user, max_tokens, timeout, cfg=None) -> str:
         """The worker's `POST /text/generate` (#44). The saved model and switch are sent with it; a 507 keeps
@@ -2042,7 +2045,7 @@ class TextModelService:
         return (f"{model} ran out of room before it wrote an answer (the reply hit the token limit). "
                 f"Try again, or pick a model that answers more briefly.")
 
-    async def _generate_local(self, system, user, cfg, max_tokens, timeout) -> str:
+    async def _generate_local(self, system, user, cfg, max_tokens, timeout, response_format=None) -> str:
         """One completion from LM Studio/Ollama. A 200 with empty `content` is not trusted straight away: a
         thinking model puts its whole answer in `reasoning_content` and stops on the token limit (measured
         with LM Studio's `qwen3.5-2b`), so the request is retried once with reasoning off before it fails.
@@ -2067,7 +2070,21 @@ class TextModelService:
             ttl = self._ttl_for(key)
             if ttl:                               # only while the instance in memory is the one we loaded
                 body["ttl"] = ttl
-            first = await self._chat_once(base_url, headers, body, timeout)
+            if response_format:
+                body["response_format"] = response_format
+            try:
+                first = await self._chat_once(base_url, headers, body, timeout)
+            except TextModelError as e:
+                # only a refusal of the field itself is retried: 400 / 404 / 415 / 422 (never a 401 / 403 / 429 / 5xx,
+                # which another request would not fix)
+                refused = e.remote_status in (400, 404, 415, 422)
+                if not (response_format and refused):
+                    raise
+                # this server refuses the optional field: ask again without it (the schema is in the prompt too)
+                log.info("text model %s: %s refused response_format (%d); retrying without it", model,
+                         _netloc(base_url), e.remote_status)
+                body.pop("response_format")
+                first = await self._chat_once(base_url, headers, body, timeout)
             text = first["content"]
             if isinstance(text, str) and text.strip():
                 return text

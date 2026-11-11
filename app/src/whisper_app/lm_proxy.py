@@ -56,7 +56,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import unquote, urlparse, urlunparse
 
 import httpx
 import uvicorn
@@ -619,6 +619,49 @@ class _Refused(Exception):
         self.status, self.code, self.message, self.headers = status, code, message or MESSAGES[code], headers
 
 
+_SECRET_RE = re.compile(r"sk-lm-[\w:.-]+|lmp_[\w:.-]+|Bearer\s+[\w:.~+/=-]+", re.I)
+_PLUGIN_RE = re.compile(r"Permission denied to use plugin ('[^']{1,200}')")
+FORBIDDEN_CAP = 500
+
+
+def _redact(text: str, token: str | None) -> str:
+    """Remove the configured token and token-shaped strings, also when %-encoded."""
+    text = unquote(text)
+    if token:
+        text = text.replace(token, "[redacted]")
+    return _SECRET_RE.sub("[redacted]", text)
+
+
+async def _forbidden_message(resp, token: str | None) -> str:
+    """The proxy's text for an upstream 403: LM Studio's own `error.message` (+ `param`), secrets redacted, capped.
+    Never reads more than 8 KiB, never raises."""
+    raw = b""
+    try:
+        async with asyncio.timeout(READ_SEC):
+            async for chunk in resp.aiter_bytes():
+                raw += chunk
+                if len(raw) >= 8192:
+                    break
+    except (TimeoutError, httpx.HTTPError):
+        pass
+    text, param = raw[:8192].decode("utf-8", "replace").strip(), None
+    try:
+        err = json.loads(text).get("error")
+        if isinstance(err, dict):
+            text, param = str(err.get("message") or ""), err.get("param")
+        elif isinstance(err, str):
+            text = err
+    except (ValueError, AttributeError):
+        pass
+    text = _redact(text, token)[:FORBIDDEN_CAP]
+    plugin = _PLUGIN_RE.search(text)
+    out = f"LM Studio refused plugin {plugin.group(1)}. " if plugin else "LM Studio refused this request (403). "
+    out += text or "It sent no reason."
+    if isinstance(param, str) and param:
+        out += f" (param: {_redact(param, token)[:100]})"
+    return out
+
+
 class _NoCookies(http.cookiejar.CookiePolicy):
     """The upstream client's cookie policy: store nothing, send nothing."""
     netscape, rfc2965, hide_cookie2 = True, False, False
@@ -1167,9 +1210,13 @@ class LmProxy:
                 resp = await self._open(route, url, hdrs, body, first_byte)
                 answered = True
                 try:
-                    if resp.status_code in (401, 403):
+                    if resp.status_code == 401:
                         self.counters["upstream_errors"] += 1
                         raise _Refused(502, "lmstudio_auth", TOKEN_REFUSED if token else TOKEN_NEEDED)
+                    if resp.status_code == 403:
+                        # never an auth verdict: LM Studio also answers 403 for an unknown/disallowed plugin id
+                        self.counters["upstream_errors"] += 1
+                        raise _Refused(502, "lmstudio_forbidden", await _forbidden_message(resp, token))
                     if 300 <= resp.status_code < 400:
                         self.counters["upstream_errors"] += 1
                         raise _Refused(502, "lmstudio_redirect")

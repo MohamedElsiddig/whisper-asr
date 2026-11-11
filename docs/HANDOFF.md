@@ -54,9 +54,24 @@ Owner: "for cloud job routing and transcription it should be used by Home Assist
 privacy notice; key never logged; tests with fake providers only. **Owner, 9 Nov: both, per listener** — creating a new listener or editing an existing one, choose "Runs on" a cloud worker (always cloud) or "cloud as backup" (local first, cloud when the local worker is offline/busy). Speech-to-text listeners only (Speak/TTS stays local); privacy note + per-listener cost shown (recommended defaults, owner may still change).
 **Parked 9 Nov (owner agreed):** listeners live in the laptop app, so "cloud as backup" rarely helps; local 4070 + far-field boost + Arabic dialect model are better; privacy/cost per command. Revisit if HA moves to a machine without a GPU. No code was written.
 
+## Plan for 11 Nov (owner, 10 Nov evening)
+Goal: every remaining phase fully planned AND designed, so only code is left.
+**All plans written and ANSWERED by the owner on 10 Nov** (answers recorded at the top of each doc):
+- P8.1 item 6 — remote server for the mini app: docs/P8.1-PLAN.md "Item 6 — plan" (all recommended). Mockups **#77 already started 10 Nov** (ui-ux-designer).
+- Clean-up batch: docs/CLEANUP-BATCH-PLAN.md (all recommended; UI approved WITHOUT mockups — decisions.md "Clean-up batch"; Q13 done: Mac back on 127.0.0.1).
+  Mac as a remote worker: docs/WORKER-MAC-PAIRING-PLAN.md (recommended answers) — being built on a worktree branch (backend-dev).
+- P4 Speakers: docs/P4-SPEAKERS-PLAN.md (all recommended; spike first; owner provides recordings + accepts pyannote terms). Mockups #78.
+- P9 Notes: docs/P9-NOTES-PLAN.md (agreed on all). Mockups #79.
+- P5 Meet and Teams: docs/P5-MEETINGS-PLAN.md (recommended + changes: cloud allowed, public AND home-network ICS, attendee emails kept locally, Live transcription during mini-app call recording IN P5). Mockups #80.
+**11 Nov — START THE MOCKUPS (owner: "tomorrow we start the mockups")**: show #77 (item 6) first, then run ui-ux-designer for
+#78 P4, #79 P9, #80 P5 (design-review, real-app CURRENT vs NEW, one change at a time, images checked before opening).
+After approval only implementation remains. Build order: finish P8.1 (items 4–5 in QA → owner test; item 6; Linux side after
+the owner's go) → clean-up → P4 (spike) → P9 → P5. Owner later: Microsoft Entra app + Google Cloud project before P5's
+Microsoft/Google stages.
+
 ## Mac app on the LAN (owner, 10 Nov) + a deploy gotcha
-- Owner asked the Mac app to listen on all interfaces to test remote worker setup: `.env` has `APP_BIND=0.0.0.0`
-  (backup `.env.bak-appbind`; delete the line to go back to 127.0.0.1). No access password is set — warned the owner.
+- Owner asked the Mac app to listen on all interfaces to test remote worker setup (`APP_BIND=0.0.0.0`). **Reverted the same
+  day** after the test (owner, clean-up Q13): the app is back on 127.0.0.1:9000 only (verify-live PASS, LAN refused).
 - Gotcha: agents' `make test` / `docker compose run app pytest` re-tag `whisper-asr-app:latest` from the WORKING TREE,
   and a rebuild of the same HEAD can leave compose saying "Running" (no recreate) → verify-live "image is current"
   fails. Fix used: no test runs in flight, `make redeploy-app`, then `docker compose up -d --no-build --force-recreate app`

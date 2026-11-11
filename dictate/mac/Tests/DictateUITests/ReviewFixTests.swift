@@ -224,7 +224,7 @@ final class GatedTransport: HTTPTransport, @unchecked Sendable {
         #expect(w.paused && b.registered.isEmpty)
         w.pause(true)
         w.pause(false)
-        #expect(!w.paused && b.registered.count == 3)
+        #expect(!w.paused && b.registered.count == 4)
         s.take.pressed(.menu(.dictate))
         w.pause(true)
         #expect(!w.paused && b.registered.count >= 2, "never mid-take")
@@ -235,7 +235,7 @@ final class GatedTransport: HTTPTransport, @unchecked Sendable {
         let (s, b, w, dir) = rig(); defer { s.stop(); try? FileManager.default.removeItem(atPath: dir) }
         w.pause(true)
         #expect(w.set(.translate, "Ctrl+Alt+Y") == nil)
-        #expect(!w.paused && b.registered.count == 3 && s.hotkeys.statuses[1].display == "⌃⌥Y")
+        #expect(!w.paused && b.registered.count == 4 && s.hotkeys.statuses[1].display == "⌃⌥Y")
     }
 
     @Test func modeAndDefaults() throws {

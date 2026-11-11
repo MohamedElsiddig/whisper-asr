@@ -84,6 +84,12 @@ public enum UIText {
         return "Select text, press, say the change · on its own only — \(k.comboExample)."
     }
 
+    /// P8.1 item 4 (#75-5): the Ask assistant row's hint.
+    public static func assistantHint(_ s: Shortcut?) -> String {
+        guard case let .single(k)? = s else { return "Press, ask about your recordings." }
+        return "Ask about your recordings · on its own only — \(k.comboExample)."
+    }
+
     /// #59b: the footer under the Shortcuts card, markdown (*italic* as in the mockup).
     public static func shortcutsFooter(_ dictate: Shortcut) -> String {
         let hold = "Hold to talk: *\(modeHint(.hold, shortcut: dictate))*"

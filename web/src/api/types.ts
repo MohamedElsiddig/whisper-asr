@@ -680,6 +680,8 @@ export interface Settings {
   job_default_worker?: string | null;
   /** P8.1 (#72-2): "Keep dictation history". Default true; off keeps the takes already stored. */
   dictation_history?: boolean;
+  /** P8.1 item 5 (#76-3): the console master "Live preview" switch. Default true; off = every preview open is refused. */
+  dictation_live_preview?: boolean;
 }
 /**
  * The write side of `PUT /api/settings`. The access password is write-only: it lives here, never on
@@ -1224,6 +1226,11 @@ export interface DictateShortcuts {
    * an older helper/app does not publish it, and then the row says "Not set".
    */
   edit?: string | null;
+  /**
+   * P8.1 item 4 (#75-2): "Ask assistant" (`chords.assistant`; default Mac `Ctrl+Alt+A`, Linux `Meta+Alt+A`).
+   * Optional like `edit`: an older app does not publish it, and then the card has no fourth row.
+   */
+  assistant?: string | null;
 }
 /** GET /api/dictate: what is installed on the host, plus the newest installer action. */
 export interface DictateInfo {
@@ -1268,6 +1275,17 @@ export interface DictateInfo {
    * card can show the read-only Clean up row. Absent = an installer that does not publish it (the row is hidden).
    */
   cleanup?: DictateCleanup | null;
+  /**
+   * P8.1 item 4 (contract "Settings and shortcut"): `dictate.json` publishes `assistant.enabled`, so a client hides
+   * the ⌃⌥A key (and the card its fourth row) when the owner turned the assistant off. Absent = on.
+   */
+  assistant?: { enabled: boolean } | null;
+  /**
+   * P8.1 item 5 (contract "Streaming preview" → Built at S1): `master` = the console switch (`dictation_live_preview`),
+   * `enabled` = the app's own `PREVIEW` from `dictate.json` (null = an app without the key, too old to preview).
+   * Absent on an older backend (the card hides its Live preview row).
+   */
+  preview?: { master: boolean; enabled: boolean | null } | null;
   action: DictateAction | null;
 }
 export type DictatePermission = "granted" | "denied" | "not_determined" | "not_needed" | "unknown";
@@ -1301,7 +1319,7 @@ export interface DictateActionInput {
    * `set_shortcuts` needs both; `enable` passes the current pair so a repair keeps them. #74: `edit` is optional
    * (sent when the card knows one); the three must not clash (422).
    */
-  shortcuts?: { dictate: string; translate: string; edit?: string };
+  shortcuts?: { dictate: string; translate: string; edit?: string; assistant?: string };
   /** `set_autostart`, or `enable` (defaults to on). */
   autostart?: boolean;
   /** `uninstall` only: also delete `~/.config/whisper-asr/dictate.conf`. */
@@ -1852,8 +1870,8 @@ export interface ApiKeyNew {
 // ---- P8.1 (#72): dictation history. docs/API-CONTRACT.md "P8.1 — Dictation history".
 export type DictationStatus = "running" | "ok" | "partial" | "failed";
 export type DictationClient = "mac" | "linux" | "other";
-/** P8.1 item 3 (#74) adds `edit`: an instruction spoken over selected text. */
-export type DictationMode = "dictate" | "translate" | "edit";
+/** P8.1 item 3 (#74) adds `edit`: an instruction spoken over selected text; item 4 (#75) `assistant`: a spoken question. */
+export type DictationMode = "dictate" | "translate" | "edit" | "assistant";
 /** #74: the operation `/v1/text/edit` picked for an instruction (`free` = anything else, the general prompt). */
 export type EditOp = "formal" | "casual" | "shorter" | "longer" | "grammar" | "bullets" | "translate" | "cleanup" | "free";
 /** P8.1 item 2 adds casual, plain and auto (auto = re-resolve from the entry's app with the current rules). */
@@ -1901,6 +1919,64 @@ export interface DictationSteps {
     /** Spec §8 (not in the contract yet): `copy` = the selection was read with ⌘C. */
     via?: string;
   };
+  /**
+   * P8.1 item 4 (#75, contract "P8.1 — Assistant key" → History): what `/v1/assistant` did with the question.
+   * `declined` / `client-timeout` come from the client's report. `running` / `confirm` / `choose` while the task is
+   * out (the console shows Asking / Waiting for you).
+   */
+  assistant?: AssistantStep;
+  /**
+   * P8.1 item 5 (#76): the take's live preview, a summary only — never any text. `unavailable` + `reason` (`cloud`,
+   * `english_only`, `model`, `model_missing`, `preview_off`, `too_many`, `vram`, `no_text`, …); `paused` = it gave way.
+   */
+  preview?: PreviewStep;
+}
+export interface PreviewStep {
+  status: "shown" | "unavailable" | "failed" | "paused" | (string & {});
+  reason?: string | null;
+  model?: string | null;
+  language?: string | null;
+  first_text_sec?: number | null;
+  runs?: number | null;
+  busy_skips?: number | null;
+  sec?: number | null;
+  at?: string;
+}
+export type AssistantOutcome = "copied" | "opened" | "spoken" | "confirmed" | "declined" | "dismissed" | "client-timeout" | (string & {});
+/** The assistant's ten intents (+ `none` = a refusal). */
+export type AssistantIntent =
+  | "summarise" | "ask" | "copy_transcript" | "translate_transcript" | "documents" | "open" | "record" | "speak" | "status" | "help" | "none";
+export interface AssistantStep {
+  status: "ok" | "running" | "confirm" | "choose" | "chosen" | "refused" | "failed" | "timeout" | "cancelled" | "client-timeout" | "declined" | "expired";
+  at: string;
+  sec?: number | null;
+  intent?: AssistantIntent | (string & {}) | null;
+  /** Enums, ids and the language only (never the question's words). */
+  args_public?: Record<string, unknown> | null;
+  source?: "pattern" | "model" | null;
+  target_job_id?: string | null;
+  model?: string | null;
+  /** `local` / `builtin` / `cloud` (owner A2: the Text model may be a cloud one). */
+  engine?: "local" | "builtin" | "cloud" | (string & {}) | null;
+  /** Contract: the Cloud source produced (or was asked for) the answer — the console shows the cloud note. */
+  cloud?: boolean | null;
+  /** Contract: the answer's links, also on the entry's `links[]`. */
+  links?: { path: string; label: string }[] | null;
+  code?: string | null;
+  error?: string | null;
+  /** #75 spec §3.2 (backend to confirm): the reply's "understood" line, kept for the opened entry. */
+  understood?: string | null;
+  /**
+   * What the user did with the answer (the report's `assistant.outcome`): the contract stores a list, newest last
+   * (`client[]`); a single string is read too.
+   */
+  client?: AssistantOutcome | AssistantOutcome[] | null;
+  /** The cloud provider's label (`OpenCode Go`) — not in the contract; the note falls back on the model's name. */
+  provider?: string | null;
+  /** While running: `summarising part 2 of 4` (the reply's `progress`). */
+  progress?: { step: string; done?: number; total?: number } | null;
+  /** The in-memory task (10 min) a console Stop cancels; not in the contract yet. */
+  task_id?: string | null;
 }
 export interface Dictation {
   id: string;
@@ -1927,15 +2003,20 @@ export interface Dictation {
     cleaned: string | null;
     /** cleaned ?? translated ?? spoken (an edit: edited ?? original): what a Copy button copies. */
     copy: string | null;
-    delivered: "cleaned" | "translated" | "spoken" | "edited" | "none";
+    delivered: "cleaned" | "translated" | "spoken" | "edited" | "answered" | "none";
     truncated: boolean;
     /** #74, edit entries only: the instruction (spoken, or the one Re-run edit used), the selection, the rewrite. */
     instruction?: string | null;
     original?: string | null;
     edited?: string | null;
+    /** #75, assistant entries only: the spoken question (= spoken) and the answer (`copy` = answer ?? command). */
+    command?: string | null;
+    answer?: string | null;
   };
   steps: DictationSteps;
   attempts: number;
+  /** #75: the answer's sources / open target, console paths (`/#/job/<id>?t=812`). Assistant entries only. */
+  links?: { path: string; label: string }[];
 }
 export interface DictationList {
   items: Dictation[];
@@ -2024,4 +2105,57 @@ export interface ToneInfo {
 export interface ToneResolve {
   style: Tone;
   tone: ToneInfo;
+}
+
+// ---- P8.1 item 4 (#75): the assistant key. docs/API-CONTRACT.md "P8.1 — Assistant key" (plan §4–5).
+/** `POST /v1/assistant` and friends: one answer shape for every state. */
+export interface AssistantReply {
+  id: string;
+  status: "done" | "running" | "confirm" | "choose" | "refused" | "failed" | "cancelled";
+  intent: AssistantIntent | (string & {}) | null;
+  args?: Record<string, unknown> | null;
+  source?: "pattern" | "model" | null;
+  understood?: string | null;
+  answer?: { text: string; lang?: string; truncated?: boolean } | null;
+  sources?: { job_id: string; title: string; t?: number | null; path: string }[];
+  actions?: { kind: string; label?: string; text?: string; path?: string }[];
+  progress?: { step: string; done?: number; total?: number } | null;
+  confirm?: { token: string; prompt: string; expires_sec: number } | null;
+  choices?: { token: string; label: string }[] | null;
+  speech?: { available: boolean; model: string | null; voice: string | null; reason: string | null } | null;
+  error?: { code: string; detail?: string } | null;
+  model?: string | null;
+  engine?: string | null;
+  sec?: number | null;
+}
+/** The four settings `PUT /api/dictation/assistant` takes (a full replace; unknown fields are refused). */
+export interface AssistantSettings {
+  enabled: boolean;
+  speak_answers: boolean;
+  /** Summaries of recordings longer than this ask first (minutes, 5–240). */
+  confirm_long_min: number;
+  /** Documents by voice: always ask first, or never. */
+  documents: "confirm" | "off";
+}
+export interface AssistantSpeech {
+  available: boolean;
+  model: string | null;
+  voice: string | null;
+  reason: "no_voice" | "companion_offline" | (string & {}) | null;
+}
+/** GET / PUT /api/dictation/assistant: the settings plus what the section shows beside them. */
+export interface AssistantView {
+  settings: AssistantSettings;
+  /** The Text model the assistant answers with (owner A2: Cloud included). */
+  model: { name: string | null; engine: string | null; cloud: boolean; ready: boolean; reason: string | null } | null;
+  speech: { en: AssistantSpeech | null; ar: AssistantSpeech | null } | null;
+  commands: { intent: string; en: string; ar: string }[];
+}
+/**
+ * `POST /api/dictations/{id}/ask` (console Ask again) answers an `AssistantReply`; `normaliseAskAgain` also reads an
+ * entry or `{dictation, reply}`, so a later backend that returns the entry needs no change here.
+ */
+export interface AskAgainResult {
+  dictation: Dictation | null;
+  reply: AssistantReply | null;
 }

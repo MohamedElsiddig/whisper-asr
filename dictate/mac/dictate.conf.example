@@ -62,3 +62,8 @@ EDIT_TIMEOUT_SEC=30
 # When Accessibility can't see the selection (Chrome, Electron apps), copy it with ⌘C and put the clipboard back
 # at once. on/off.
 EDIT_COPY_FALLBACK=on
+
+# Show words while speaking (P8.1): the words appear in the pill as you talk (a preview only — at release the whole
+# take is transcribed again, cleaned up and pasted exactly as before). The console's System → Dictation → Live preview
+# can turn it off for every device. on/off.
+PREVIEW=on

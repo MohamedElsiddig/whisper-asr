@@ -981,7 +981,7 @@ async def test_table_schema_and_idempotent_create(h):
     cols = [r["name"] for r in h.svc.db.all("PRAGMA table_info(dictations)")]
     assert cols == ["id", "job_id", "client", "client_version", "mode", "target", "app_id", "app_name", "api_key_id",
                     "translated_text", "cleaned_text", "truncated", "delivered", "steps", "attempts", "created_at",
-                    "updated_at", "app_site", "app_category", "selection_text", "edited_text"]
+                    "updated_at", "app_site", "app_category", "selection_text", "edited_text", "answer_text"]
     assert any(r["name"] == "dictations_created" for r in h.svc.db.all("PRAGMA index_list(dictations)"))
     fks = h.svc.db.all("PRAGMA foreign_key_list(dictations)")
     assert fks[0]["table"] == "jobs" and fks[0]["on_delete"] == "CASCADE"

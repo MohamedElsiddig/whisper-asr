@@ -233,7 +233,7 @@ struct ShortcutsPage: View {
     @Bindable var editor: ShortcutEditor
 
     var body: some View {
-        let d = app.dictateShortcut, t = app.translateShortcut, e = app.editShortcut
+        let d = app.dictateShortcut, t = app.translateShortcut, e = app.editShortcut, a = app.assistantShortcut
         SettingsGroup(title: "Shortcuts") {
             Row(title: "Dictate", hint: UIText.dictateHint(d),
                 error: editor.messages[.dictate] ?? app.shortcutProblem(.dictate), note: app.shortcutNotes[.dictate]) {
@@ -255,6 +255,16 @@ struct ShortcutsPage: View {
             }
             singleKeyRows(.edit, e?.single)
             RowDivider()
+            // #75-5: the fourth shortcut, same recorder, ▾ menu and four-key clash rules; hidden while the console has
+            // the assistant off.
+            if app.showsAssistant {
+                Row(title: "Ask assistant", hint: UIText.assistantHint(a),
+                    error: editor.messages[.assistant] ?? app.shortcutProblem(.assistant), note: app.shortcutNotes[.assistant]) {
+                    control(.assistant, a)
+                }
+                singleKeyRows(.assistant, a?.single)
+                RowDivider()
+            }
             Row(title: "Shortcut mode", hint: UIText.modeHint(app.shortcuts.mode, shortcut: d)) {
                 Picker("", selection: Binding(get: { app.shortcuts.mode }, set: { app.actions.setMode($0) })) {
                     Text(UIText.modeSentence(.toggle)).tag(ShortcutMode.toggle)
@@ -297,6 +307,7 @@ struct ShortcutsPage: View {
         if app.dictateShortcut.single != nil { return .dictate }
         if app.translateShortcut?.single != nil { return .translate }
         if app.editShortcut?.single != nil { return .edit }
+        if app.showsAssistant, app.assistantShortcut?.single != nil { return .assistant }
         return nil
     }
 
@@ -502,6 +513,16 @@ struct RecordingPage: View {
                 SwiftUI.Toggle("", isOn: $s.showBubble).toggleStyle(SettingsSwitch()).labelsHidden()
                     .onChange(of: s.showBubble) { s.commit([.showBubble]) }
                     .accessibilityLabel("Mic bubble")
+            }
+            RowDivider()
+            // #76-2: the streaming preview (PREVIEW); greyed with the reason when the console's master switch is off.
+            let preview = SettingsModel.previewRow(master: app.previewMaster)
+            Row(title: SettingsModel.previewTitle, hint: preview.hint) {
+                SwiftUI.Toggle("", isOn: $s.preview).toggleStyle(SettingsSwitch()).labelsHidden()
+                    .disabled(!preview.enabled)
+                    .onChange(of: s.preview) { s.commit([.preview]) }
+                    .accessibilityLabel(SettingsModel.previewTitle)
+                    .accessibilityHint(preview.hint)
             }
         }
     }

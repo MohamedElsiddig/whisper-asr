@@ -29,13 +29,15 @@ public enum StatusIconKind: String, CaseIterable, Sendable {
         switch phase {
         case .listening, .limitReached: return .recording
         case .transcribing, .typing, .reading: return .transcribing
+        // P8.1 item 4: the assistant works with the text model — the same sparkle badge.
+        case .asking: return .cleaning
         // P8.1 item 3: the text model edits — the same sparkle badge as a clean-up.
         case .editing: return .cleaning
         case .translating: return .translating
         case .cleaningUp: return .cleaning
         case .failed(.unreachable): return .offline
         case .failed: return .error
-        case .idle, .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied, .edited, .editCopied, .editUnchanged:
+        case .idle, .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied, .edited, .editCopied, .editUnchanged, .answered:
             return connection.isUnreachable ? .offline : .idle
         }
     }
@@ -74,6 +76,12 @@ public struct MenuContent: Equatable, Sendable {
     public var editKeyText: String? = nil
     /// `Copy Last Edit Original` (after an edit this session; copies, never pastes).
     public var showCopyEditOriginal = false
+    /// P8.1 item 4 (#75-5): `Ask Assistant ⌃⌥A` after Edit Selection by Voice (hidden when the console turned it off).
+    public var assistant = MenuItemState(MenuContent.assistantTitle, enabled: true)
+    public var assistantKeyText: String? = nil
+    public var showAssistant = true
+    /// `Last Answer…` after Copy Last Transcript (after an answer this session; reopens the card).
+    public var showLastAnswer = false
     /// `Cancel  esc` (only while recording).
     public var showCancel: Bool
     /// `Last transcript` + quote + `Copy Last Transcript` (nil = nothing this session, or offline).
@@ -101,10 +109,14 @@ public struct MenuContent: Equatable, Sendable {
             && a.restart == b.restart && a.dictateKeyText == b.dictateKeyText && a.translateKeyText == b.translateKeyText
             && a.dictationKeyFooter == b.dictationKeyFooter
             && a.edit == b.edit && a.editKeyText == b.editKeyText && a.showCopyEditOriginal == b.showCopyEditOriginal
+            && a.assistant == b.assistant && a.assistantKeyText == b.assistantKeyText && a.showAssistant == b.showAssistant
+            && a.showLastAnswer == b.showLastAnswer
     }
 
     public static let editTitle = "Edit Selection by Voice"
     public static let needsAccessibility = "Needs Accessibility"
+    public static let assistantTitle = "Ask Assistant"
+    public static let lastAnswerTitle = "Last Answer…"
 
     public struct Input: Sendable {
         public var phase: TakePhase = .idle
@@ -129,6 +141,10 @@ public struct MenuContent: Equatable, Sendable {
         public var editSingle: SingleKey? = nil
         /// An edit produced a result this session (`TakeCoordinator.lastEditOriginal`).
         public var hasEditOriginal = false
+        /// P8.1 item 4: the console's Assistant switch (nil = unknown: shown), the single key, an answer this session.
+        public var assistantEnabled: Bool? = nil
+        public var assistantSingle: SingleKey? = nil
+        public var hasLastAnswer = false
         public init() {}
     }
 
@@ -140,6 +156,9 @@ public struct MenuContent: Equatable, Sendable {
         c.editKeyText = i.accessibility ? i.editSingle?.display : needsAccessibility
         if !i.accessibility { c.edit.enabled = false }
         c.showCopyEditOriginal = i.hasEditOriginal && c.offline == nil
+        c.showAssistant = i.assistantEnabled != false
+        c.assistantKeyText = i.assistantSingle?.display
+        c.showLastAnswer = i.hasLastAnswer && c.offline == nil && c.showAssistant
         return c
     }
 
@@ -154,6 +173,7 @@ public struct MenuContent: Equatable, Sendable {
                                dictate: MenuItemState("Start Dictation", enabled: false),
                                translate: MenuItemState(translateTitle, enabled: false),
                                edit: MenuItemState(editTitle, enabled: false),
+                               assistant: MenuItemState(assistantTitle, enabled: false),
                                showCancel: false, lastQuote: nil, showRetry: i.canRetry, showShortcutMode: false,
                                mode: i.shortcutMode, restart: restart)
         }
@@ -161,6 +181,7 @@ public struct MenuContent: Equatable, Sendable {
         var dictate = MenuItemState("Start Dictation", enabled: true)
         var translate = MenuItemState(translateTitle, enabled: true)
         var edit = MenuItemState(editTitle, enabled: true)
+        var assistant = MenuItemState(assistantTitle, enabled: true)
         var cancel = false
         switch i.phase {
         case .listening:
@@ -179,32 +200,44 @@ public struct MenuContent: Equatable, Sendable {
                 edit = MenuItemState("Stop and Edit", enabled: true)
                 dictate.enabled = false
                 translate.enabled = false
+            case .assistant:
+                assistant = MenuItemState("Stop and Ask", enabled: true)
+                dictate.enabled = false
+                translate.enabled = false
+                edit.enabled = false
             }
+            if i.mode != .assistant { assistant.enabled = false }
         case .cleaningUp where i.cleanupRetry:
             // A Retry clean-up only copies: a new take may start (it drops the retry).
             header = "Whisper Dictate · Cleaning up…"
-        case .limitReached, .transcribing, .typing, .translating, .cleaningUp, .reading, .editing:
+        case .limitReached, .transcribing, .typing, .translating, .cleaningUp, .reading, .editing, .asking:
             let word: String
             switch i.phase {
             case .translating: word = "Translating…"
             case .cleaningUp: word = "Cleaning up…"
             case .reading: word = "Reading the selection…"
             case .editing: word = "Editing…"
+            case .asking: word = "Thinking…"
             default: word = "Transcribing…"
             }
             header = "Whisper Dictate · \(word)"
+            assistant.enabled = false
             switch i.mode {
             case .dictate: dictate = MenuItemState(word, enabled: false); translate.enabled = false; edit.enabled = false
             case .translate: translate = MenuItemState(word, enabled: false); dictate.enabled = false; edit.enabled = false
             case .edit: edit = MenuItemState(word, enabled: false); dictate.enabled = false; translate.enabled = false
+            case .assistant:
+                assistant = MenuItemState(word, enabled: false)
+                dictate.enabled = false; translate.enabled = false; edit.enabled = false
             }
         case .failed:
             header = "Whisper Dictate · \(PillContent.make(PillInput(phase: i.phase)).title)"
-        case .idle, .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied, .edited, .editCopied, .editUnchanged:
+        case .idle, .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied, .edited, .editCopied, .editUnchanged, .answered:
             break
         }
         let quote = UIText.quote(i.lastText)
-        return MenuContent(header: header, offline: nil, dictate: dictate, translate: translate, edit: edit, showCancel: cancel,
+        return MenuContent(header: header, offline: nil, dictate: dictate, translate: translate, edit: edit,
+                           assistant: assistant, showCancel: cancel,
                            lastQuote: quote.isEmpty ? nil : quote, showRetry: i.canRetry && !i.phase.isLive,
                            showPasteAsSpoken: i.phase == .cleaningUp && !i.cleanupRetry,
                            showShortcutMode: true, mode: i.shortcutMode, restart: restart)

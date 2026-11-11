@@ -111,6 +111,9 @@ import Foundation
         session.take.frontmostApp = { Self.frontmostApp() }
         session.take.siteHint = { app in Self.siteHint(app) }
         session.take.failedStore = FailedTakeStore()
+        // P8.1 item 4: the answer card's Open (a server-built console path under APP_URL) and Read aloud (AVAudioPlayer).
+        session.take.openURL = { url in NSWorkspace.shared.open(url) }
+        session.take.answerPlayer = AVAnswerPlayer()
         shortcuts = ShortcutWriter(session: session, log: { [logger] in logger($0) })
 
         let model = DictateModel(settings: SettingsModel(path: session.paths.config))
@@ -133,6 +136,7 @@ import Foundation
             model.connection = s
             // GS-5: the text model's name for the pill, once the app comes back — and only when clean-up is in use.
             if CleanupInfoRefresh.onConnection(from: before, to: s, cleanup: model.config.cleanup) { self.refreshCleanup() }
+            if case .connected = s { if case .connected = before {} else { self.refreshPreviewMaster(); self.refreshAssistant() } }
             self.refreshChrome()
         }
         self.connection = connection
@@ -152,7 +156,17 @@ import Foundation
             return { t.invalidate() }
         }, refresh: { [weak self] in self?.refreshCleanup() })
         cleanupPoller = poller
-        settingsWindow.onBecameKey = { [weak poller] in poller?.windowBecameKey() }
+        settingsWindow.onBecameKey = { [weak poller, weak self] in
+            poller?.windowBecameKey()
+            self?.refreshPreviewMaster()
+            self?.refreshAssistant()
+        }
+        // P8.1 item 4: the app answered `409 assistant_off` — hide the key until it is turned on again.
+        session.take.onAssistantOff = { [weak self] in self?.setAssistantEnabled(false) }
+        // P8.1 item 5: a take's open tells whether the console's Live preview switch is on; "off" is asked again.
+        session.take.onPreviewMaster = { [weak self] on in
+            if let on { self?.model?.previewMaster = on } else { self?.refreshPreviewMaster() }
+        }
         settingsWindow.onVisible = { [weak poller] v in poller?.window(visible: v) }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshFnUsage() }
@@ -216,6 +230,8 @@ import Foundation
             translate: { [weak self] in self?.session?.take.pressed(.menu(.translate)) },
             edit: { [weak self] in self?.session?.take.pressed(.menu(.edit)) },
             copyEditOriginal: { [weak self] in self?.copyEditOriginal() },
+            assistant: { [weak self] in self?.session?.take.pressed(.menu(.assistant)) },
+            lastAnswer: { [weak self] in _ = self?.session?.take.showLastAnswer() },
             cancel: { [weak self] in _ = self?.session?.take.cancel() },
             tryAgain: { [weak self] in self?.testConnection() },
             copyLast: { [weak self] in self?.copy(self?.model?.lastText ?? "") },
@@ -235,6 +251,7 @@ import Foundation
         statusMenu.onWillOpen = { [weak self] in
             self?.menuOpened(true)
             self?.recent?.menuWillOpen()
+            self?.refreshAssistant()
         }
         statusMenu.onDidClose = { [weak self] in self?.menuOpened(false) }
         item.menu = statusMenu.menu
@@ -270,6 +287,9 @@ import Foundation
         i.editSingle = r.edit?.single
         i.accessibility = session.permissions.snapshot.canPaste
         i.hasEditOriginal = take.lastEditOriginal != nil
+        i.assistantEnabled = model.assistantEnabled
+        i.assistantSingle = r.assistant?.single
+        i.hasLastAnswer = take.lastAnswer != nil
         let c = MenuContent.make(i)
         if c != statusMenu.content { statusMenu.update(c) }
     }
@@ -320,7 +340,7 @@ import Foundation
         guard let model, let session else { return }
         model.follow(session.hotkeys)             // chords AND the mode: an open Settings window follows at once
         let r = session.hotkeys.shortcuts.resolvedShortcuts()
-        statusMenu.setChords(dictate: r.dictate.chord, translate: r.translate?.chord, edit: r.edit?.chord)
+        statusMenu.setChords(dictate: r.dictate.chord, translate: r.translate?.chord, edit: r.edit?.chord, assistant: r.assistant?.chord)
         refreshChrome()
     }
 
@@ -346,6 +366,35 @@ import Foundation
         refreshChrome()
     }
 
+    /// P8.1 item 5: the console's master Live preview switch (`GET /v1/dictations/preview/status`) for Settings →
+    /// Recording; unknown (no answer, an older app) keeps the last value.
+    private func refreshPreviewMaster() {
+        guard let session else { return }
+        let client = AppClient(config: session.take.config, configPath: session.paths.config)
+        Task { [weak self] in
+            guard let m = await client.previewStatus() else { return }
+            self?.model?.previewMaster = m.enabled
+        }
+    }
+
+    /// P8.1 item 4: the console's Assistant switch (`GET /api/dictation/assistant`); unknown keeps the last value.
+    private func refreshAssistant() {
+        guard let session else { return }
+        let client = AppClient(config: session.take.config, configPath: session.paths.config)
+        Task { [weak self] in
+            guard let on = await client.assistantEnabled() else { return }
+            self?.setAssistantEnabled(on)
+        }
+    }
+
+    private func setAssistantEnabled(_ on: Bool) {
+        guard let model, let session, model.assistantEnabled != on else { return }
+        logger("assistant: \(on ? "on" : "off") in the console\(on ? "" : " — the key is not registered")")
+        model.assistantEnabled = on
+        session.hotkeys.assistantEnabled = on
+        refreshChrome()
+    }
+
     /// Settings saved dictate.conf: apply it to the next take now (the watcher would within a second).
     private func settingsSaved(_ saved: DictateConfig, _ connectionChanged: Bool) {
         guard let session else { return }
@@ -367,6 +416,7 @@ import Foundation
         a.startDictation = { [weak self] in self?.session?.take.pressed(.menu(.dictate)) }
         a.startTranslation = { [weak self] in self?.session?.take.pressed(.menu(.translate)) }
         a.startEdit = { [weak self] in self?.session?.take.pressed(.menu(.edit)) }
+        a.startAssistant = { [weak self] in self?.session?.take.pressed(.menu(.assistant)) }
         a.cancel = { [weak self] in _ = self?.session?.take.cancel() }
         a.testConnection = { [weak self] in self?.testConnection() }
         a.openSettings = { [weak self] page in self?.settingsWindow?.show(page) }
@@ -430,6 +480,32 @@ import Foundation
             if let t = take.editResultText ?? take.editRejectedText, !t.isEmpty { copy(t); pill?.notice(Self.copiedNotice("result")) }
         case .retryEdit:
             retry(take)
+        // P8.1 item 4 (#75-4): the card. Copy and Open close it (the pill then says what happened); nothing is pasted.
+        case .copyAnswer:
+            if take.copyAnswer() {
+                take.dismissAssistant()
+                pill?.notice(PillContent(title: "Copied", subtitle: "the answer", glyph: .symbol(.ask), dwell: 2,
+                                         tooltip: "The answer is on the clipboard — press ⌘V to paste it."))
+            }
+        case .openAnswer:
+            if take.openAnswer() { take.dismissAssistant() }
+        case let .openLink(path):
+            if take.openAnswer(path: path) { take.dismissAssistant() }
+        case .speakAnswer:
+            _ = take.speakAnswer()
+        case .stopSpeaking:
+            _ = take.stopSpeaking()
+        case .retryAssistant:
+            retry(take)
+        case .confirmGo:
+            _ = take.answerConfirm(true)
+        case .confirmCancel:
+            if !take.answerConfirm(false) { take.dismissAssistant() }      // a choose card: Cancel declines it
+        case let .choose(n):
+            _ = take.choose(n)
+        case .openAssistantSettings:
+            // Review S5: through the same rule as every assistant link (a console path under APP_URL only).
+            if let url = AssistantRules.openURL(appURL: take.config.appURL, path: "/#/system") { NSWorkspace.shared.open(url) }
         }
     }
 
@@ -501,6 +577,7 @@ import Foundation
         guard !take.phase.isLive else { return }          // a second click while the retry is already sending
         if take.canRetryCleanup, take.retryCleanup() { return }   // GS-5: copies the cleaned text, never pastes twice
         if take.canRetryEdit, take.retryEdit() { return }         // P8.1 item 3: the kept selection + instruction
+        if take.canRetryAssistant, take.retryAssistant() { return }  // P8.1 item 4: the same question again
         if case .failed(.translateFailed) = take.phase, take.retryTranslate() { return }
         if take.retry() { return }
         let mode = take.last?.mode ?? take.mode

@@ -12,6 +12,8 @@ import Observation
     public var startTranslation: () -> Void = {}
     /// P8.1 item 3: Edit Selection by Voice (the menu).
     public var startEdit: () -> Void = {}
+    /// P8.1 item 4: Ask Assistant (the menu).
+    public var startAssistant: () -> Void = {}
     public var cancel: () -> Void = {}
     public var testConnection: () -> Void = {}
     public var openSettings: (SettingsPage) -> Void = { _ in }
@@ -88,6 +90,12 @@ import Observation
     public var textModelPhase: TextModelPhase = .idle
     /// #61a: when this Mac's current clean-up started (the "Loading into LM Studio… 4 s" line counts from it).
     public var cleaningUpSince: Date? = nil
+    /// P8.1 item 5: the console's master Live preview switch (`GET /v1/dictations/preview/status`, or what the last
+    /// take's open said); nil = unknown. Off greys Settings → Recording → Show words while speaking.
+    public var previewMaster: Bool? = nil
+    /// P8.1 item 4: the console's Assistant switch (`GET /api/dictation/assistant` → `settings.enabled`, or a `409
+    /// assistant_off`); nil = unknown (shown). Off hides the Ask assistant row, chip and menu item.
+    public var assistantEnabled: Bool? = nil
 
     @ObservationIgnored public var actions = DictateActions()
     @ObservationIgnored public let settings: SettingsModel
@@ -133,8 +141,15 @@ import Observation
     public var translateShortcut: Shortcut? { shortcuts.resolvedShortcuts().translate }
     /// P8.1 item 3: the Edit selection shortcut (nil = not registered: it clashes).
     public var editShortcut: Shortcut? { shortcuts.resolvedShortcuts().edit }
+    /// P8.1 item 4: the Ask assistant shortcut (nil = not registered: it clashes).
+    public var assistantShortcut: Shortcut? { shortcuts.resolvedShortcuts().assistant }
+    /// The assistant row / chip / menu item show (the console did not turn it off).
+    public var showsAssistant: Bool { assistantEnabled != false }
     /// The single key that needs Input Monitoring (Dictate's, else Translate's, else Edit's).
-    public var singleKey: SingleKey? { dictateShortcut.single ?? translateShortcut?.single ?? editShortcut?.single }
+    public var singleKey: SingleKey? {
+        dictateShortcut.single ?? translateShortcut?.single ?? editShortcut?.single
+            ?? (showsAssistant ? assistantShortcut?.single : nil)
+    }
     /// 59d: a single key is set and Input Monitoring is off.
     public var inputMonitoringMissing: Bool { singleKey != nil && !permissions.inputMonitoring }
 
@@ -150,12 +165,13 @@ import Observation
     public func shortcutProblem(_ name: TakeMode) -> String? {
         if name == .translate, let c = shortcuts.translateSingleConflict { return c }      // 59e
         if name == .edit, let c = shortcuts.editSingleConflict { return c }
+        if name == .assistant, let c = shortcuts.assistantSingleConflict { return c }
         guard let s = chordStatuses.first(where: { $0.name == name.rawValue }) else { return nil }
         if s.single { return nil }
         if name == .translate, s.chord.isEmpty, !s.message.isEmpty {
             return "Not registered: it is the same key as Dictate."
         }
-        if name == .edit, s.chord.isEmpty, !s.message.isEmpty {
+        if name == .edit || name == .assistant, s.chord.isEmpty, !s.message.isEmpty {
             return "Not registered: it is the same key as another shortcut."
         }
         return ShortcutCapture.registrationMessage(registered: s.registered, status: s.status, display: s.display)
@@ -179,6 +195,10 @@ import Observation
         i.edit = editShortcut?.display ?? "—"
         i.editSingle = editShortcut?.single
         i.editProblem = problem("edit")
+        i.assistant = assistantShortcut?.display ?? "—"
+        i.assistantSingle = assistantShortcut?.single
+        i.assistantProblem = problem("assistant")
+        i.assistantEnabled = showsAssistant
         i.mode = shortcuts.mode
         i.target = config.translateTarget
         i.configError = configError

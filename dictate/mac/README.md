@@ -10,7 +10,7 @@ this tree as the real `Whisper Dictate.app` (`make dictate`, `make dictate-insta
 | `Sources/DictateDevices/` | **G1-S2, done.** The real devices behind the core's protocols, Swift 6 (no Swift 5 islands): `AudioRecorder` (AVAudioEngine → 16 kHz mono s16, `MIC_DEVICE` with fallback to the default, virtual/aggregate inputs hidden from the picker, levels + ~100 ms tick to the take), `Paster` (⌘V via CGEvent, clipboard restore after 400 ms, `.copied` without access), `HotKeyCenter` (Carbon press + release from `shortcuts.json`, per-chord status, esc only while listening), `PermissionMonitor` (+ AccessWatch "Restart to finish", `permissions.json`), `FileChangeWatcher`, `DeviceSession` (all of it wired to one `TakeCoordinator`). |
 | `Sources/DictateTestSupport/` | `FakeApp`: an in-process fake of the app on 127.0.0.1 (Network.framework), and `DeviceFakes` (capture, devices, TCC probe, pasteboard, ⌘V poster, hot-key backend). Used by the tests and by `--self-test`. |
 | `Sources/DictateUI/` | **G1-S3.** The windows' logic, headless (Foundation + Observation, no AppKit/SwiftUI): pill copy per take state (`PillContent`, the Linux `pill_model` with ⌘V + the Mac states), menu items (`MenuContent`) and the seven icon states (`StatusIconKind`), Settings' status header + the 55d permission rows (`StatusHeader`, `PermissionsContent`), the shortcut recorder rules (`ShortcutCapture`), `SettingsModel` (every field → `dictate.conf` through DictateCore, apply at once), `ConnectionMonitor` (`/api/health`), and the observable `DictateModel` every window reads. |
-| `Sources/WhisperDictate/` | The app: entry point + headless flags (`--self-test`, `--list-devices`, `--permissions`, `--record-test <seconds>`, `--version`, `--render-icons`, `--render-ui`, `--render-p58`, `--render-app-icon`), single-instance guard, `AppDelegate` (one `DeviceSession` → `DictateModel`; the take followed through `take.observe`), **G1-S3:** `StatusMenu.swift` (#55a menu), `Icons.swift` (the seven Voice-bars template icons), `Pill.swift` (#55b pill + mic bubble panel), `Settings.swift` (#55c D1 + the #58a Clean up page), `Onboarding.swift` (#55d first-run window), `Components.swift`, `Theme.swift` (tokens), `RenderUI.swift` (offscreen captures), `AppIcon.swift` (also compiled into the helper launcher's icon). |
+| `Sources/WhisperDictate/` | The app: entry point + headless flags (`--self-test`, `--list-devices`, `--permissions`, `--record-test <seconds>`, `--version`, `--render-icons`, `--render-ui`, `--render-p58`, `--render-p76`, `--render-app-icon`), single-instance guard, `AppDelegate` (one `DeviceSession` → `DictateModel`; the take followed through `take.observe`), **G1-S3:** `StatusMenu.swift` (#55a menu), `Icons.swift` (the seven Voice-bars template icons), `Pill.swift` (#55b pill + mic bubble panel), `Settings.swift` (#55c D1 + the #58a Clean up page), `Onboarding.swift` (#55d first-run window), `Components.swift`, `Theme.swift` (tokens), `RenderUI.swift` (offscreen captures), `AppIcon.swift` (also compiled into the helper launcher's icon). |
 | `Sources/DictateDevices/SingleInstance.swift` | **G1-S4.** `InstanceLock` (flock on `~/.local/state/whisper-asr/dictate.lock`) + older-instance check; the relaunch handoff (`--relaunched-from <pid>`). |
 | `build.sh` | **G1-S4.** Builds and signs `build.noindex/app/Whisper Dictate.app` (`make dictate`). All Mac build output lives in `build.noindex/`: Spotlight never indexes a folder ending in `.noindex`, so the build copies never show up next to the installed apps (`.metadata_never_index` is ignored by current macOS). |
 | `install.sh`, `test_install.sh`, `test_install_review.sh`, `test_build.sh` | **G1-S4.** Atomic copy to `~/Applications` (`make dictate-install`) and the tests of install.sh and of build.sh's skip logic (stand-in bundles / stubbed swiftc in temp dirs). |
@@ -267,6 +267,55 @@ the settings already loaded.
   (the target app writes it, so it can't be marked transient; turn `EDIT_COPY_FALLBACK=off` to avoid it); the console card's `set_shortcuts` (host helper) doesn't
   set `edit` yet — the app's own Settings does; the installer's `merge` keeps it and its status publishes
   `shortcuts.edit`.
+
+## Assistant (P8.1 item 4; contract = docs/API-CONTRACT.md "P8.1 — Assistant key", design #75)
+
+- **The key:** a fourth shortcut, **Ask assistant ⌃⌥A** (`shortcuts.json` `chords.assistant`, always written; a #59 single
+  key works too; the four keys never clash). Settings → Shortcuts has the fourth row, the header a `⌃⌥A ? Ask assistant`
+  chip; the menu has **Ask Assistant ⌃⌥A** after Edit Selection by Voice and **Last Answer…** (memory only, after an
+  answer) after Copy Last Transcript. When the console turns the assistant off (`GET /api/dictation/assistant`, or a
+  `409 assistant_off`), the key is not registered and the row, chip and menu items hide.
+- **A take:** press, ask about your recordings, press again (or hold and let go). The question is uploaded with
+  `X-Dictation-Mode: assistant` (language auto, no preview), sent to `POST /v1/assistant`; a `202 running` task is polled
+  every second (× / esc cancels it; the client gives up at `timeout_sec + 5 s` and reports `client-timeout`).
+- **The answer card (#75-4 A):** the pill grows into a 360 pt card — understood line, answer (8 lines, then it scrolls),
+  sources, the cloud note when a cloud Text model answered, and Read aloud · Open · **Copy ↩**. Confirm cards (Cancel
+  esc · Go) and the choose card (keys 1–3) are the same shape. Return is ignored for 0.6 s after a card shows; a
+  documents or cloud / paid Go is never the plain Return (click it or press ⌘Return). The card takes the keys while it
+  shows; a click in another app gives them back without closing it (a click on the card takes them again). It closes
+  on esc, × or a new key press, and 30 s after the last hover.
+- **Nothing is pasted, ever.** Copy puts the answer on the clipboard on press; Open opens only a server-built `/#/…`
+  path under APP_URL; Read aloud (only when a voice exists) plays `/v1/audio/speech` with AVAudioPlayer (Stop / esc).
+  What you did is reported on the entry (`assistant: {outcome}`: copied, opened, spoken, confirmed, declined,
+  dismissed, client-timeout). The question and the answer are never logged (lengths, intent and status only).
+- Tests: `Tests/DictateCoreTests/AssistantTests.swift`, `Tests/DictateDevicesTests/AssistantDevicesTests.swift`,
+  `Tests/DictateUITests/AssistantPillTests.swift`, the self-test's `assistant key` section; shared vectors in
+  `dictate/testdata/assistant.json`. Screens: `WhisperDictate --render-p75 <dir>` (states 1–16, Settings, menu).
+
+## Streaming preview (P8.1 item 5; contract = docs/API-CONTRACT.md "P8.1 — Streaming preview", design #76)
+
+- **What:** while a take listens, the words so far appear in the pill (#76-1 A: it grows upward to two 13 pt lines,
+  300 × 94 pt; today's row, bars and stop button stay put). Settled words in the label colour, still-changing words
+  dimmed; the tail is kept with a leading "…"; Arabic is right-to-left (the first strong character). Translate shows
+  what you say + `Translate → English · on release`; edit shows the instruction under `Edit · “first words…”`.
+  Busy for 5 s → words dimmed + `preview paused`; refused or stopped → today's pill + `· no preview`; switched off →
+  exactly today's pill. At release the words stay dimmed under `Transcribing…`, then today's result pill.
+- **Never changes a take:** the recorder, the final upload (`/v1/audio/transcriptions` / `translations`, byte for
+  byte), clean-up and paste are as before. The preview reads a COPY of the samples (`AudioRecorder.samples(since:)` /
+  `previewSource()`), runs off the main actor (`PreviewStreamer`, `DictateCore/Preview.swift`): open (not awaited) →
+  push the new s16le samples every `push_ms` (400) with `offset`, 2 s deadline per push, ≤ 5 s per push → `DELETE`
+  at release / cancel (fire and forget, before the upload). Answers older than the shown `seq` are ignored; `busy` is
+  not an error; the first error (network, timeout, 404, 409, 413, 5xx) stops it for the take. Stale snapshots are
+  dropped by a token (generation guard). The words are never logged, stored, copied or pasted.
+- **Switches:** `PREVIEW=on|off` (Settings → Recording → **Show words while speaking**, default on; published in
+  `dictate.json` as `preview: {enabled}` by `worker/dictate-install-mac.sh status`); the console's master switch
+  (`GET /v1/dictations/preview/status`, read when Settings opens and on reconnect) greys the row with "Turned off in
+  the console — System → Dictation → Live preview." An app without the preview route = off, no note.
+- **Tests:** `Tests/DictateCoreTests/PreviewTests.swift` (shared vectors `dictate/testdata/preview.json`, rules,
+  wire, streamer, the take end to end incl. "the upload is byte-identical with the preview on or off" and every
+  failure still pasting), `Tests/DictateUITests/PreviewPillTests.swift` (every pill state, the resize, the Settings
+  row), the self-test's `streaming preview` section (real `AudioRecorder` + device session). Captures:
+  `WhisperDictate --render-p76 <dir>` (states 1–12 + Settings → Recording, light + dark, 2×).
 
 ## Build and install (G1-S4)
 

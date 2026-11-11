@@ -523,7 +523,8 @@ struct EditShortcutTests {
         #expect(state(["dictate": "RightAlt", "edit": "RightAlt"]).editSingleConflict == "Right ⌥ is already the Dictate key — pick another.")
         #expect(state(["translate": "Fn", "edit": "Fn"]).editSingleConflict == "Fn 🌐 is already the Translate key — pick another.")
         #expect(state(["edit": "RightAlt"]).usesSingleKey)
-        #expect(ShortcutsState().others(.edit).keys.sorted { $0.rawValue < $1.rawValue } == [.dictate, .translate])
+        // P8.1 item 4: the clash checks span all four actions.
+        #expect(ShortcutsState().others(.edit).keys.sorted { $0.rawValue < $1.rawValue } == [.assistant, .dictate, .translate])
     }
 
     @Test func editIsWrittenAndAnotherWritersEditIsKept() throws {
@@ -533,7 +534,8 @@ struct EditShortcutTests {
         #expect(st.chord(.edit).storage == "Ctrl+Alt+Space")
         try st.with(.dictate, chord: "Ctrl+Alt+K").save(path: p)
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: p))) as! [String: Any]
-        #expect(json["chords"] as? [String: String] == ["dictate": "Ctrl+Alt+K", "translate": "Ctrl+Alt+T", "edit": "Ctrl+Alt+Space"])
+        #expect(json["chords"] as? [String: String] == ["dictate": "Ctrl+Alt+K", "translate": "Ctrl+Alt+T", "edit": "Ctrl+Alt+Space",
+                                                        "assistant": Chord.defaultAssistant])     // P8.1 item 4: always written
     }
 }
 

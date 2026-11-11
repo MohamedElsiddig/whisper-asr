@@ -7,7 +7,8 @@ import Foundation
 import Observation
 
 @MainActor @Observable public final class PillModel {
-    public enum Shape: Equatable, Sendable { case hidden, bubble, pill }
+    /// `card`: P8.1 item 4 (#75-4 A) — the pill grown into the 360 pt answer / confirm / choose card.
+    public enum Shape: Equatable, Sendable { case hidden, bubble, pill, card }
 
     public private(set) var shape: Shape = .hidden
     public var content = PillContent(title: "", subtitle: "")
@@ -61,6 +62,8 @@ import Observation
     /// The take changed (or ticked while live). `content` is `PillContent.make` of the take now.
     @discardableResult
     public func update(phase: TakePhase, previous: TakePhase, content c: PillContent, revealDelay: Double = 0) -> Change {
+        // #76-1 A: the preview's words grow the pill upward (56 → 94 pt) and back: the panel must be resized in place.
+        let resized = c.height != content.height || c.card != content.card
         if c != content { content = c }
         if phase.isLive {
             dwellLeft = nil
@@ -77,7 +80,7 @@ import Observation
             }
             let start = !previous.isLive || shape != .pill
             set(.pill)
-            return start ? .show(reposition: true) : .none
+            return start ? .show(reposition: true) : resized ? .show(reposition: false) : .none
         }
         let wasPending = revealPending
         revealPending = false
@@ -87,8 +90,9 @@ import Observation
                 dwellLeft = dwell
                 drain = 1
             }
-            let changed = shape != .pill
-            set(.pill)
+            let target: Shape = c.card != nil ? .card : .pill
+            let changed = shape != target || resized
+            set(target)
             return changed ? .show(reposition: false) : .none
         }
         // Cancelled or settled: straight back to rest.
@@ -127,14 +131,19 @@ import Observation
 
     /// The mouse entered or left the pill (also: recomputed from the pointer when the panel is reshaped).
     public func hover(_ inside: Bool) {
-        let h = inside && shape == .pill
+        let h = inside && (shape == .pill || shape == .card)
+        // #75-4: the answer card hides 30 s after the LAST hover — leaving it starts the count again.
+        if hovering && !h && content.resetsDwellOnHover, dwellLeft != nil {
+            dwellLeft = dwellTotal
+            drain = 1
+        }
         if h != hovering { hovering = h }
     }
 
     /// One dwell step; true when the dwell ran out (the shape is back at rest). Hover pins it (#45).
     public func tick(_ dt: Double) -> Bool {
         guard let left = dwellLeft else { return false }
-        if hovering { return false }
+        if hovering || content.pinned { return false }
         let next = left - dt
         drain = max(0, next / max(dwellTotal, 0.001))
         if next <= 0 {

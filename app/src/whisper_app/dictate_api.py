@@ -38,6 +38,7 @@ class Shortcuts(BaseModel):
     dictate: str
     translate: str
     edit: str | None = None            # P8.1 item 3: the optional third action (absent = keep / the default)
+    assistant: str | None = None       # P8.1 item 4: the optional fourth action (absent = keep / the default)
 
 
 class ActionBody(BaseModel):
@@ -97,7 +98,13 @@ def build_router() -> APIRouter:
 
     @r.get("")
     async def dictate_info(request: Request):
-        return await _svc(request).host.dictate()
+        svc = _svc(request)
+        info = await svc.host.dictate()
+        # P8.1 item 5: the console's master switch and the app's own `PREVIEW` (None = an app without the key)
+        raw = svc.host.dictate_file().get("preview")
+        mine = raw.get("enabled") if isinstance(raw, dict) and isinstance(raw.get("enabled"), bool) else None
+        info["assistant"] = {"enabled": svc.assistant.settings()["enabled"]}      # P8.1 item 4
+        return {**info, "preview": {"master": svc.dictation_preview.enabled(), "enabled": mine}}
 
     @r.post("/actions", status_code=202)
     async def start_action(request: Request, body: ActionBody):
@@ -137,6 +144,8 @@ def build_router() -> APIRouter:
             pairs = [("dictate", body.shortcuts.dictate), ("translate", body.shortcuts.translate)]
             if body.shortcuts.edit is not None:
                 pairs.append(("edit", body.shortcuts.edit))
+            if body.shortcuts.assistant is not None:
+                pairs.append(("assistant", body.shortcuts.assistant))
             for key, raw in pairs:
                 chord = canonical_chord(raw, platform)
                 if not valid_chord(chord, platform):

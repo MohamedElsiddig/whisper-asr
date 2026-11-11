@@ -391,6 +391,8 @@ export const getLastEventAt = () => lastEventAt;
 export const TOPICS = [
   "settings", "workers", "models", "voices", "wyoming", "lm_proxy", "gpu_share", "textmodel",
   "vocabulary", "prompts", "providers", "search_index", "dictate", "dictations", "auth", "api_keys",
+  // P8.1 item 4 (#75, plan §4.1): an assistant task moved (running → answered); the Dictation page reads it.
+  "assistant",
 ] as const;
 export type Topic = (typeof TOPICS)[number];
 

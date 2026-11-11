@@ -828,6 +828,7 @@ class WorkerGate:
         self._lock = asyncio.Lock()
         self.holder: str | None = None          # "batch" | "live"
         self.live_waiting = 0
+        self.batch_waiting = 0                  # batch calls queued for the lock (a preview never jumps ahead)
         self._live_done = asyncio.Event()
         self._live_done.set()
 
@@ -836,15 +837,19 @@ class WorkerGate:
         return self._lock.locked() and self.holder == "batch"
 
     async def acquire_batch(self) -> None:
-        while True:
-            await self._live_done.wait()            # live slices first
-            await self._lock.acquire()
-            if self.live_waiting:                    # a live slice arrived meanwhile: let it go first
-                self._lock.release()
-                await asyncio.sleep(0)
-                continue
-            self.holder = "batch"
-            return
+        self.batch_waiting += 1
+        try:
+            while True:
+                await self._live_done.wait()            # live slices first
+                await self._lock.acquire()
+                if self.live_waiting:                    # a live slice arrived meanwhile: let it go first
+                    self._lock.release()
+                    await asyncio.sleep(0)
+                    continue
+                self.holder = "batch"
+                return
+        finally:
+            self.batch_waiting -= 1
 
     async def acquire_live(self) -> None:
         if self.busy_with_batch:
@@ -858,6 +863,21 @@ class WorkerGate:
             if not self.live_waiting:
                 self._live_done.set()
         self.holder = "live"
+
+    @property
+    def free(self) -> bool:
+        """Nobody holds the worker and nobody is queued for it (a dictation preview may take it)."""
+        return not self._lock.locked() and not self.live_waiting and not self.batch_waiting
+
+    async def try_acquire_live(self) -> bool:
+        """P8.1 item 5: the lowest priority. Take the worker only when it is fully free (no batch chunk, no live
+        window, no utterance, nobody waiting); otherwise False at once and the caller skips its run. Never waits,
+        so a streaming preview can delay Home Assistant/Live/batch by at most the one run already in flight."""
+        if not self.free:
+            return False
+        await self._lock.acquire()          # free: returns without yielding, so nobody can slip in between
+        self.holder = "live"
+        return True
 
     def release(self) -> None:
         self.holder = None

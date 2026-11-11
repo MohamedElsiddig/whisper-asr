@@ -203,6 +203,24 @@ final class SampleBuffer: @unchecked Sendable {
     }
 
     func drain() -> [Int16] { lock.withLock { defer { samples = []; generation = -1 }; return samples } }
+
+    /// P8.1 item 5: a COPY of the samples from `since` on (the buffer is untouched); nil once take `gen` ended.
+    func copy(since: Int, gen: Int) -> (offset: Int, samples: [Int16])? {
+        lock.withLock {
+            guard gen == generation else { return nil }
+            let from = min(max(0, since), samples.count)
+            return (from, Array(samples[from...]))
+        }
+    }
+
+    var generationNow: Int { lock.withLock { generation } }
+}
+
+/// The running take's samples for the streaming preview (any thread; a copy; nil after the take's stop or cancel).
+struct TakeSampleReader: PreviewSampleSource {
+    let buffer: SampleBuffer
+    let gen: Int
+    func samples(since offset: Int) -> (offset: Int, samples: [Int16])? { buffer.copy(since: offset, gen: gen) }
 }
 
 @MainActor public final class AudioRecorder: TakeRecorder {
@@ -309,6 +327,17 @@ final class SampleBuffer: @unchecked Sendable {
     public func cancel() {
         halt()
         _ = buffer.drain()
+    }
+
+    /// P8.1 item 5 (contract "Mac task" 1): the samples recorded since `offset`, as a copy — the take's buffer, its
+    /// WAV and the upload are untouched. Empty once the take ended. Safe from any thread through `previewSource()`.
+    public func samples(since offset: Int) -> (offset: Int, samples: [Int16]) {
+        buffer.copy(since: offset, gen: buffer.generationNow) ?? (offset, [])
+    }
+
+    public func previewSource() -> (any PreviewSampleSource)? {
+        guard isRunning else { return nil }
+        return TakeSampleReader(buffer: buffer, gen: buffer.generationNow)
     }
 
     // MARK: internals

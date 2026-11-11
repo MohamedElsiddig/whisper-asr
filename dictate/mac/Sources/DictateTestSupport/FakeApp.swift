@@ -2,7 +2,10 @@
 // answering the routes the dictation client uses: POST /v1/audio/transcriptions, /v1/audio/translations,
 // /v1/text/translate, GET /api/vocabulary, /api/health, and (GS-5) POST /v1/text/cleanup, GET /api/textmodel,
 // GET/PUT /api/gpu-share, and (P8.1) GET /v1/dictations + POST /v1/dictations/{id}/report with the `X-Dictation-Id`
-// answer header — scripted answers only, no model is ever called. Used by the test suite and, from S2, by the app's
+// answer header, and (P8.1 item 5, opt-in with `preview`) the streaming preview's open / audio / close / status routes,
+// and (P8.1 item 4) the assistant: POST /v1/assistant, GET /v1/assistant/{id}, POST …/{id}/cancel, POST
+// /v1/assistant/confirm, GET /api/dictation/assistant and POST /v1/audio/speech —
+// scripted answers only, no model is ever called. Used by the test suite and, from S2, by the app's
 // `--self-test` (the Linux `FakeApp` in dictate_core.py is the model). Never touches the live app.
 import DictateCore
 import Foundation
@@ -107,6 +110,33 @@ public final class FakeApp: @unchecked Sendable {
         public var editText: String? = nil
         public var editOp = "formal"
         public var editDelay: Double = 0
+        /// P8.1 item 5 streaming preview. Off = the routes answer 404 `{"detail": "Not Found"}` (an older app).
+        public var preview = false
+        /// The console's master switch: off = every open is `409 preview_unavailable` + `preview_off`.
+        public var previewMaster = true
+        /// The open's status (201) and, for a 409, its reason.
+        public var previewOpenStatus = 201
+        public var previewOpenReason: String? = nil
+        /// The push answers, in push order (the last one repeats); empty = `{seq: n, stable: "", tentative: "word n"}`.
+        public var previewAnswers: [String] = []
+        /// A push status other than 200 answers `{error: {code: previewPushCode}}`.
+        public var previewPushStatus = 200
+        public var previewPushCode = "worker_failed"
+        public var previewPushDelay: Double = 0
+        /// P8.1 item 4 assistant. `assistantAnswers` is ONE sequence served in order to POST /v1/assistant, GET
+        /// /v1/assistant/{id} (polls) and an accepted POST /v1/assistant/confirm (the last one repeats); a `running`
+        /// reply is answered 202. `assistantStatus` ≠ 200 refuses the POST with `{error, code: assistantCode, detail}`.
+        public var assistantAnswers: [String] = [FakeApp.assistantReply(status: "done", answer: "[sample] the answer")]
+        public var assistantStatus = 200
+        public var assistantCode = "no_text_model"
+        /// A declined token / a cancelled task: `cancelled`; `confirmStatus` ≠ 200 refuses the confirm (`410 expired`).
+        public var confirmStatus = 200
+        public var confirmCode = "expired"
+        public var assistantDelay: Double = 0
+        /// `GET /api/dictation/assistant` → `settings.enabled` (nil = 404, an older app).
+        public var assistantEnabled: Bool? = true
+        /// `POST /v1/audio/speech`: 200 answers a short silent WAV.
+        public var speechStatus = 200
         public init() {}
     }
 
@@ -121,7 +151,17 @@ public final class FakeApp: @unchecked Sendable {
 
     public var requests: [Request] { lock.withLock { _requests } }
     public var script: Script { lock.withLock { _script } }
-    public func update(_ change: (inout Script) -> Void) { lock.withLock { change(&_script) } }
+    public func update(_ change: (inout Script) -> Void) {
+        let base = assistantCalls.count
+        lock.withLock {
+            let before = _script.assistantAnswers
+            change(&_script)
+            // New assistant answers start from their first one again.
+            if _script.assistantAnswers != before { _assistantBase = base }
+        }
+    }
+    private var _assistantBase = 0
+    var assistantBase: Int { lock.withLock { _assistantBase } }
     public func requests(path: String) -> [Request] { requests.filter { $0.path == path } }
 
     public var url: String { "http://127.0.0.1:\(port)" }
@@ -175,7 +215,9 @@ public final class FakeApp: @unchecked Sendable {
                 let delay = req.path == "/v1/text/cleanup" ? sc.cleanupDelay
                     : req.path == "/v1/text/edit" ? sc.editDelay
                     : (req.method, req.path) == ("PUT", "/api/textmodel") ? sc.textModelPutDelay
-                    : req.path == "/api/textmodel/models" ? sc.textModelListDelay : 0
+                    : req.path == "/api/textmodel/models" ? sc.textModelListDelay
+                    : req.path.hasSuffix("/preview/audio") ? sc.previewPushDelay
+                    : req.path.hasPrefix("/v1/assistant") ? sc.assistantDelay : 0
                 let send: @Sendable () -> Void = { c.send(content: Self.encode(resp), completion: .contentProcessed { _ in c.cancel() }) }
                 if delay > 0 { self.queue.asyncAfter(deadline: .now() + delay, execute: send) } else { send() }
             } else if done || error != nil {
@@ -230,6 +272,13 @@ public final class FakeApp: @unchecked Sendable {
             var r = r
             r.headers["X-Dictation-Id"] = s.dictationServerID ?? id
             return r
+        }
+        if req.path.hasPrefix("/v1/dictations/"), req.path.hasSuffix("/preview") || req.path.hasSuffix("/preview/audio")
+            || req.path == "/v1/dictations/preview/status" {
+            return previewRoute(req, s, json)
+        }
+        if req.path.hasPrefix("/v1/assistant") || req.path == "/api/dictation/assistant" || req.path == "/v1/audio/speech" {
+            return assistantRoute(req, s, json)
         }
         if req.method == "POST", req.path.hasPrefix("/v1/dictations/"), req.path.hasSuffix("/report") {
             let status = s.reportStatus ?? (s.dictationHistory ? 200 : 404)
@@ -299,6 +348,101 @@ public final class FakeApp: @unchecked Sendable {
             return json(422, #"{"error": "bad policy"}"#)
         default:
             return json(404, #"{"detail": "Not Found"}"#)
+        }
+    }
+}
+
+extension FakeApp {
+    /// The assistant requests that consume `assistantAnswers` (asks, polls, accepted confirms), in order.
+    public var assistantCalls: [Request] {
+        requests.filter {
+            ($0.method == "POST" && $0.path == "/v1/assistant") || ($0.method == "GET" && $0.path.hasPrefix("/v1/assistant/"))
+                || ($0.method == "POST" && $0.path == "/v1/assistant/confirm" && ($0.json?["accept"] as? Bool) == true)
+        }
+    }
+
+    /// A reply body (`AssistantReply`) for scripts. `extra` keys are merged in last.
+    public static func assistantReply(id: String = "task-1", status: String, intent: String? = "summarise",
+                                      understood: String? = "Summarise “Weekly sync” (10 Nov, 42 min)",
+                                      answer: String? = nil, lang: String = "en", extra: [String: Any] = [:]) -> String {
+        var o: [String: Any] = [
+            "id": id, "status": status, "intent": intent ?? NSNull(), "args": [:], "source": "pattern",
+            "understood": understood ?? NSNull(),
+            "answer": answer.map { ["text": $0, "lang": lang, "truncated": false] as [String: Any] } ?? NSNull(),
+            "sources": [], "actions": answer.map { [["kind": "copy", "label": "Copy", "text": $0]] } ?? [],
+            "progress": NSNull(), "confirm": NSNull(), "choices": NSNull(),
+            "speech": ["available": false, "model": NSNull(), "voice": NSNull(), "reason": "no_voice"],
+            "speak": false, "error": NSNull(), "model": "sample-7b-instruct", "engine": "local", "cloud": false,
+            "provider": "LM Studio", "sec": 1.2, "gpu": NSNull()]
+        for (k, v) in extra { o[k] = v }
+        return String(decoding: try! JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    fileprivate func assistantRoute(_ req: Request, _ s: Script, _ json: (Int, String) -> HTTPResponse) -> HTTPResponse {
+        func next() -> HTTPResponse {
+            let n = assistantCalls.count - assistantBase          // this request is already recorded
+            let body = s.assistantAnswers.isEmpty ? FakeApp.assistantReply(status: "done", answer: "[sample]")
+                : s.assistantAnswers[min(n, s.assistantAnswers.count) - 1]
+            let o = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
+            let running = (o?["status"] as? String) == "running"
+            return json(running ? 202 : 200, body)
+        }
+        func refused(_ status: Int, _ code: String) -> HTTPResponse {
+            json(status, #"{"error": "refused by the fake", "code": "\#(code)", "detail": "refused by the fake"}"#)
+        }
+        switch (req.method, req.path) {
+        case ("GET", "/api/dictation/assistant"):
+            guard let on = s.assistantEnabled else { return json(404, #"{"detail": "Not Found"}"#) }
+            return json(200, #"{"settings": {"enabled": \#(on), "speak_answers": false, "confirm_long_min": 30, "documents": "confirm"}, "model": {}, "speech": {}, "commands": []}"#)
+        case ("POST", "/v1/audio/speech"):
+            guard s.speechStatus == 200 else { return json(s.speechStatus, #"{"error": {"message": "no voice", "code": "model_not_found"}}"#) }
+            var wav = WAV.encode(samples: [Int16](repeating: 0, count: 1600))
+            if wav.isEmpty { wav = Data(count: 64) }
+            return HTTPResponse(status: 200, headers: ["Content-Type": "audio/wav"], body: wav)
+        case ("POST", "/v1/assistant"):
+            if s.assistantStatus != 200 { return refused(s.assistantStatus, s.assistantCode) }
+            return next()
+        case ("POST", "/v1/assistant/confirm"):
+            if s.confirmStatus != 200 { return refused(s.confirmStatus, s.confirmCode) }
+            if (req.json?["accept"] as? Bool) == true { return next() }
+            return json(200, FakeApp.assistantReply(status: "cancelled", answer: "Okay, not doing it."))
+        case let ("POST", path) where path.hasSuffix("/cancel"):
+            return json(200, FakeApp.assistantReply(status: "cancelled", answer: "Cancelled."))
+        case let ("GET", path) where path.hasPrefix("/v1/assistant/"):
+            return next()
+        default:
+            return json(404, #"{"detail": "Not Found"}"#)
+        }
+    }
+
+    /// Pushes answered so far (the `/preview/audio` requests).
+    public var previewPushes: [Request] { requests.filter { $0.path.hasSuffix("/preview/audio") } }
+
+    fileprivate func previewRoute(_ req: Request, _ s: Script, _ json: (Int, String) -> HTTPResponse) -> HTTPResponse {
+        guard s.preview else { return json(404, #"{"detail": "Not Found"}"#) }
+        func refused(_ status: Int, _ code: String, _ reason: String?) -> HTTPResponse {
+            let r = reason.map { #", "reason": "\#($0)""# } ?? ""
+            return json(status, #"{"error": {"message": "refused by the fake", "type": "invalid_request_error", "param": null, "code": "\#(code)"\#(r)}\#(r)}"#)
+        }
+        if req.path == "/v1/dictations/preview/status" {
+            return json(200, #"{"enabled": \#(s.previewMaster), "push_ms": 400}"#)
+        }
+        switch req.method {
+        case "POST" where req.path.hasSuffix("/preview"):
+            if !s.previewMaster { return refused(409, "preview_unavailable", "preview_off") }
+            if s.previewOpenStatus == 409 { return refused(409, "preview_unavailable", s.previewOpenReason ?? "cloud") }
+            if s.previewOpenStatus != 200 && s.previewOpenStatus != 201 { return refused(s.previewOpenStatus, "worker_offline", nil) }
+            let model = (req.json?["model"] as? String) ?? "large-v3-turbo"
+            return json(s.previewOpenStatus, #"{"preview": "on", "model": "\#(model)", "language": null, "push_ms": 400, "max_sec": 305}"#)
+        case "POST":
+            guard s.previewPushStatus == 200 else { return refused(s.previewPushStatus, s.previewPushCode, nil) }
+            let n = previewPushes.count                   // this push is already recorded
+            if !s.previewAnswers.isEmpty { return json(200, s.previewAnswers[min(n, s.previewAnswers.count) - 1]) }
+            return json(200, #"{"seq": \#(n), "stable": "", "tentative": "word \#(n)", "language": "en", "busy": false, "audio_sec": 0.4}"#)
+        case "DELETE":
+            return HTTPResponse(status: 204)
+        default:
+            return json(405, #"{"detail": "Method Not Allowed"}"#)
         }
     }
 }

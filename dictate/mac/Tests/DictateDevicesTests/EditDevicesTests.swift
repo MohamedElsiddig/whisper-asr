@@ -184,7 +184,7 @@ struct EditHotKeyTests {
         take.selection = sel
         c.attach(take)
         c.apply(ShortcutsState())
-        #expect(b.registered[HotKeyCenter.editID]?.keyCode == 0x0E && c.statuses.map(\.name) == ["dictate", "translate", "edit"])
+        #expect(b.registered[HotKeyCenter.editID]?.keyCode == 0x0E && c.statuses.map(\.name) == ["dictate", "translate", "edit", "assistant"])
         #expect(c.statusJSON["edit"] != nil)
         b.press(HotKeyCenter.editID); b.release(HotKeyCenter.editID)
         #expect(take.mode == .edit && take.phase == .reading)

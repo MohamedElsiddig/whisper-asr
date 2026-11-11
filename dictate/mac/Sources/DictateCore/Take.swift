@@ -13,6 +13,11 @@
 //        → typing → done-edited (pasted over the selection) | done-edit-copied (terminal, read-only, moved, no access)
 //        | edit-unchanged (a guard) | <error> (edit-no-selection, edit-secure-field, edit-timeout, edit-not-an-edit, …)
 //   A Hold take whose selection Accessibility can't see reads it with ⌘C at the release (the keys are down until then).
+// P8.1 item 4, the assistant key (⌃⌥A):
+//   idle → listening (the command) → transcribing → asking (/v1/assistant; a 202 task is polled every second; × / esc
+//        cancels it) → assistant-done (the answer card: Copy / Open / Read aloud) | assistant-confirm (Go / Cancel)
+//        | assistant-choose (1–3) | assistant-refused | assistant-failed | assistant-cancelled
+//   Go / a choice → asking → … again. Nothing is ever pasted; Copy puts the answer on the clipboard on press only.
 // Clean-up (plan §4.4): the dictate key with CLEANUP=on, the translate key with CLEANUP=on|translate-only (English:
 // a /v1/text/cleanup call; other targets: the style rides on /v1/text/translate, no extra state). Every clean-up
 // failure pastes the transcript AS SPOKEN (owner decision 2) and keeps it for Retry clean-up, which only copies.
@@ -45,6 +50,13 @@ public struct RecordedAudio: Equatable, Sendable {
     func stop() -> RecordedAudio
     /// Stop and discard.
     func cancel()
+    /// P8.1 item 5: the running take's samples for the streaming preview, read as a copy off the main actor (nil = this
+    /// recorder can't share them: no preview). Asked right after `start`.
+    func previewSource() -> (any PreviewSampleSource)?
+}
+
+extension TakeRecorder {
+    public func previewSource() -> (any PreviewSampleSource)? { nil }
 }
 
 public enum PasteOutcome: String, Sendable {
@@ -63,6 +75,8 @@ public enum TakeMode: String, CaseIterable, Sendable {
     case dictate, translate
     /// P8.1 item 3: edit the selected text by voice (⌃⌥E).
     case edit
+    /// P8.1 item 4: ask the assistant about your recordings (⌃⌥A). The answer is shown, never pasted.
+    case assistant
 
     /// The action's name in Settings, the header and the clash messages.
     public var title: String {
@@ -70,6 +84,7 @@ public enum TakeMode: String, CaseIterable, Sendable {
         case .dictate: return "Dictate"
         case .translate: return "Translate"
         case .edit: return "Edit selection"
+        case .assistant: return "Ask assistant"
         }
     }
 
@@ -79,6 +94,7 @@ public enum TakeMode: String, CaseIterable, Sendable {
         case .dictate: return Chord.defaultDictate
         case .translate: return Chord.defaultTranslate
         case .edit: return Chord.defaultEdit
+        case .assistant: return Chord.defaultAssistant
         }
     }
 }
@@ -114,6 +130,10 @@ public enum TakePhase: Equatable, Sendable {
     case editCopied(EditCopyReason)
     /// A guard refused the rewrite (`edited: false`): the document is unchanged.
     case editUnchanged(reason: String, op: String?)
+    /// P8.1 item 4: the assistant is working on the command (the first call, a poll of a running task, a confirm).
+    case asking
+    /// P8.1 item 4: the assistant's reply is shown (the card or a short pill). Nothing was pasted.
+    case answered(AssistantShown)
     /// GS-5: the text model is cleaning the transcript (also a Retry clean-up).
     case cleaningUp
     case pasted, copied
@@ -143,6 +163,8 @@ public enum TakePhase: Equatable, Sendable {
         case .edited: return "done-edited"
         case .editCopied: return "done-edit-copied"
         case .editUnchanged: return "edit-unchanged"
+        case .asking: return "asking"
+        case let .answered(k): return "assistant-\(k.rawValue)"
         case let .failed(e): return e.outcome
         }
     }
@@ -150,17 +172,55 @@ public enum TakePhase: Equatable, Sendable {
     /// A press is refused only while a take is live.
     public var isLive: Bool {
         switch self {
-        case .listening, .limitReached, .transcribing, .translating, .typing, .cleaningUp, .reading, .editing: return true
+        case .listening, .limitReached, .transcribing, .translating, .typing, .cleaningUp, .reading, .editing, .asking: return true
         default: return false
         }
     }
 
     public var isTerminal: Bool {
         switch self {
-        case .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied, .failed, .edited, .editCopied, .editUnchanged:
+        case .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied, .failed, .edited, .editCopied, .editUnchanged, .answered:
             return true
         default: return false
         }
+    }
+}
+
+/// P8.1 item 4: what the shown reply is (the terminal phase's kind).
+public enum AssistantShown: String, Equatable, Sendable {
+    /// `done`: the answer card (Copy / Open / Read aloud).
+    case done
+    /// Go / Cancel (documents, a long summary, a cloud question, a model-picked side effect).
+    case confirm
+    /// Which recording? (1–3).
+    case choose
+    /// Not something the assistant does, not understood, no match, no provider.
+    case refused
+    /// The task failed (`model_failed`, `timeout`, …) or was refused before it started (`no_text_model`, …).
+    case failed
+    /// Cancelled (a document run that already started keeps running; the answer says so).
+    case cancelled
+}
+
+/// A refusal before a task started, or no answer at all (the pill's words come from `code`).
+public struct AssistantFailure: Equatable, Sendable {
+    public var code: String
+    public var detail: String
+    public init(code: String, detail: String) {
+        self.code = code
+        self.detail = detail
+    }
+}
+
+/// Read aloud: the speech is being made (`duration` nil) or plays.
+public struct AnswerSpeech: Equatable, Sendable {
+    public var model: String?
+    public var voice: String?
+    public var duration: Double?
+    public init(model: String?, voice: String?, duration: Double? = nil) {
+        self.model = model
+        self.voice = voice
+        self.duration = duration
     }
 }
 
@@ -281,6 +341,54 @@ public struct TakeResult: Equatable, Sendable {
     public private(set) var editRejectedText: String? = nil
     /// S8: the spoken instruction was longer than the server takes and was cut at a word boundary.
     public private(set) var instructionShortened = false
+
+    // MARK: P8.1 item 4 assistant (memory only; the command and the answer are never logged — lengths, intent, status)
+
+    /// The command as sent (the transcript, shortened to 500 characters).
+    public private(set) var assistantCommand: String? = nil
+    /// The latest reply of the running (or shown) task.
+    public private(set) var assistantReply: AssistantReply? = nil
+    /// A refusal before a task, or no answer (`assistant-failed` without a reply).
+    public private(set) var assistantFailure: AssistantFailure? = nil
+    /// The last answer this session (the menu's Last Answer…), with its take id.
+    public private(set) var lastAnswer: AssistantReply? = nil
+    private var lastAnswerTake: (id: String?, known: Bool) = (nil, false)
+    /// Read aloud (nil = not speaking).
+    public private(set) var speaking: AnswerSpeech? = nil
+    /// Plays the spoken answer (nil = no Read aloud on this Mac).
+    public var answerPlayer: (any AnswerPlayer)? = nil
+    /// Opens a URL in the default browser (the app: NSWorkspace). nil = Open does nothing.
+    public var openURL: (@MainActor (URL) -> Void)? = nil
+    /// The app answered `409 assistant_off`: the menu and Settings hide the key.
+    public var onAssistantOff: (@MainActor () -> Void)? = nil
+    /// Tests: the poll cadence (s) and the client deadline (nil = timeout_sec + 5 s).
+    public var assistantPollInterval = AssistantRules.pollInterval
+    public var assistantDeadline: Double? = nil
+    /// Seconds played of the answer being read aloud.
+    public var speakingPosition: Double { speaking?.duration == nil ? 0 : (answerPlayer?.position ?? 0) }
+    /// When the confirm / choose card was shown (its token expires `expires_sec` later).
+    public private(set) var assistantShownAt = 0.0
+    private var assistantActed: Set<AssistantOutcome> = []
+    private var speechToken = 0
+
+    // MARK: P8.1 item 5 streaming preview (pill only; never pasted, logged or stored)
+
+    /// The words so far for the pill (`.off` when this take has no preview). Kept, dimmed by the pill, while the final
+    /// pass transcribes; reset by the next take or a cancel.
+    public private(set) var preview = PreviewSnapshot()
+    /// Builds the take's preview channel (nil = the app's `/v1/dictations/{id}/preview`). Tests inject a fake.
+    public var previewChannel: (@Sendable (AppClient, DictationTag) -> any PreviewChannel)? = nil
+    /// The streamer's cadence and deadlines (tests make them fast).
+    public var previewTiming = PreviewStreamer.Timing()
+    /// What the take's open said about the console's master switch: true = a preview opened (the switch is on);
+    /// nil = off, or an app without the preview (the app asks `GET /v1/dictations/preview/status` to tell them apart).
+    public var onPreviewMaster: (@MainActor (Bool?) -> Void)? = nil
+    private var previewStreamer: PreviewStreamer? = nil
+    /// Bumped whenever the preview stops or a new one starts: a late snapshot of an older streamer is dropped.
+    private var previewToken = 0
+    /// Tests: the running (or last) take's streamer.
+    public var previewStreamerForTests: PreviewStreamer? { previewStreamer ?? lastStreamer }
+    private var lastStreamer: PreviewStreamer? = nil
 
     /// Applies to the next take (a running take keeps the config it started with).
     public var config: DictateConfig
@@ -457,6 +565,7 @@ public struct TakeResult: Equatable, Sendable {
     @discardableResult
     public func cancel() -> Bool {
         guard phase == .listening else { return false }
+        stopPreview(keepWords: false)
         recorder.cancel()
         holdOwner = nil
         frozen = elapsed()
@@ -470,6 +579,7 @@ public struct TakeResult: Equatable, Sendable {
     /// A finished result is a pill message, not a state: at rest the app is idle again. Live takes are untouched.
     public func settle() {
         guard phase.isTerminal else { return }
+        if case .answered = phase { leaveAssistant() }
         phase = .idle
         changed()
     }
@@ -707,6 +817,7 @@ public struct TakeResult: Equatable, Sendable {
         cleanupRetrying = false
         retryFrom = nil
         frozen = 0
+        stopPreview(keepWords: false)
         // P8.1: a new take, a new id; the frontmost app now (before our pill can show).
         takeID = DictationID.make()
         entryKnown = false
@@ -716,6 +827,7 @@ public struct TakeResult: Equatable, Sendable {
         siteTask = nil
         resetReportFacts()
         resetEdit()
+        resetAssistant()
         Task { [vocabulary, client] in await vocabulary.prefetch(client) }
         if m == .edit { return startEdit() }
         beginRecording()
@@ -737,6 +849,7 @@ public struct TakeResult: Equatable, Sendable {
                                  seconds: takeConfig.autoStopSilence ? takeConfig.silenceSec : 0)
         transition(.listening)
         log("recording (mode \(m.rawValue)\(m == .translate ? ", target \(target)" : ""))")
+        startPreview()
         // W1: after the recorder started and the pill shows; never on the main actor.
         if let app = takeApp, let hint = siteHint, SiteHint.isBrowser(app.id) {
             siteTask = Task.detached(priority: .userInitiated) { await hint(app) }
@@ -863,6 +976,7 @@ public struct TakeResult: Equatable, Sendable {
         frozen = max(0, clock.now() - startedAt)
         workStartedAt = clock.now()
         editQuietSince = clock.now()
+        stopPreview(keepWords: true)                  // before the recorder drains; the DELETE goes before the upload
         let audio = recorder.stop()
         transition(pendingCopy ? .reading : .transcribing)
         log(String(format: "recording stopped after %.1fs (%@, mode %@)", frozen, reason.rawValue, mode.rawValue))
@@ -889,7 +1003,7 @@ public struct TakeResult: Equatable, Sendable {
     private func send(_ audio: RecordedAudio, _ gen: Int) async {
         var client = self.client
         // P8.1 item 3: the instruction may be Arabic while the text is English — always auto-detected.
-        if mode == .edit { client.language = "auto" }
+        if mode == .edit || mode == .assistant { client.language = "auto" }   // P8.1 item 4: language auto as well
         let prompt = await vocabulary.current(client)
         guard gen == generation else { return }
         let viaText = mode == .translate && TranslateTargets.usesTextModel(target)
@@ -918,6 +1032,13 @@ public struct TakeResult: Equatable, Sendable {
                 log("echo guard: the transcript is only the dictionary list — nothing pasted")
                 lastTranscript = text                    // kept for Copy (the pill, Copy Last Transcript)
                 return fail(.dictionaryEcho, audio: nil, gen)
+            }
+            if mode == .assistant {
+                lastTranscript = text
+                let cmd = AssistantRules.command(text)
+                assistantCommand = cmd
+                log("assistant: command heard (\(text.count) characters\(cmd.count < text.count ? ", shortened to \(cmd.count)" : ""))")
+                return await runAssistant(gen)
             }
             if mode == .edit {
                 lastTranscript = text
@@ -1140,6 +1261,8 @@ public struct TakeResult: Equatable, Sendable {
 
     private func finish(_ end: TakePhase, text: String, transcript: String = "", cleaned: Bool = false,
                         model: String? = nil) {
+        // P8.1 item 5: the take is over — its preview words go (a Retry's `Transcribing…` must never show them).
+        stopPreview(keepWords: false)
         last = TakeResult(mode: mode, target: target, phase: end, text: text, transcript: transcript,
                           duration: frozen, stopReason: stopReason, cleaned: cleaned, cleanupModel: model)
         if mode == .edit {
@@ -1149,6 +1272,366 @@ public struct TakeResult: Equatable, Sendable {
         }
         transition(end)
         sendReport(end)
+    }
+
+    // MARK: P8.1 item 4 — the assistant
+
+    private func resetAssistant() {
+        assistantCommand = nil
+        assistantReply = nil
+        assistantFailure = nil
+        assistantActed = []
+        stopSpeaking(report: false)
+    }
+
+    /// The shown reply's kind (nil = no assistant card or pill).
+    public var assistantShown: AssistantShown? { if case let .answered(k) = phase { return k }; return nil }
+
+    /// The client deadline for one task: timeout_sec + 5 s from the first call.
+    private var assistantBudget: Double { assistantDeadline ?? (AssistantRules.timeoutSec + AssistantRules.clientSlack) }
+
+    /// `POST /v1/assistant` with the command, then follow the task (poll while `running`).
+    private func runAssistant(_ gen: Int) async {
+        guard let cmd = assistantCommand else { return fail(.noSpeech, audio: nil, gen) }
+        assistantReply = nil
+        assistantFailure = nil
+        if phase != .asking { transition(.asking) }
+        let started = clock.now()
+        let r = await client.assistant(cmd, dictationID: takeID, app: takeApp)
+        guard gen == generation else { return }
+        await follow(r, started: started, gen)
+    }
+
+    /// Show a reply (or poll a running one until it ends, the client deadline passes or the take moves on).
+    private func follow(_ first: AssistantResult, started: Double, _ gen: Int) async {
+        var result = first
+        while true {
+            switch result {
+            case let .failed(code, detail, answered):
+                if code == "assistant_off" { onAssistantOff?() }
+                log("assistant: \(answered ? "refused" : "no answer") (\(code))")
+                assistantFailure = AssistantFailure(code: code, detail: detail)
+                if !answered, code == "timeout" { reportAssistant(.clientTimeout) }
+                return finishAssistant(.failed)
+            case let .reply(r):
+                assistantReply = r
+                guard r.status == .running else { return showReply(r) }
+                changed()                                     // the pill shows the progress step
+                if clock.now() - started > assistantBudget {
+                    log("assistant: no answer within \(Int(assistantBudget)) s — gave up (task cancelled)")
+                    cancelTask(r.id)
+                    assistantFailure = AssistantFailure(code: "client_timeout", detail: "the answer took too long")
+                    reportAssistant(.clientTimeout)
+                    return finishAssistant(.failed)
+                }
+                try? await Task.sleep(nanoseconds: UInt64(max(0.01, assistantPollInterval) * 1_000_000_000))
+                guard gen == generation, phase == .asking else { return }
+                let next = await client.assistantTask(r.id, dictationID: takeID)
+                guard gen == generation, phase == .asking else { return }
+                // A dropped poll (the network blinked) is asked again until the deadline; an answer that isn't a reply ends it.
+                if case let .failed(code, _, answered) = next, !answered, code != "bad_url" { continue }
+                result = next
+            }
+        }
+    }
+
+    private func showReply(_ r: AssistantReply) {
+        log("assistant: \(r.status.rawValue) (intent \(r.intent ?? "-"), source \(r.source ?? "-")\(r.answer.map { ", answer \($0.text.count) characters" } ?? "")\(r.cloud ? ", cloud" : ""))")
+        let kind: AssistantShown
+        switch r.status {
+        case .done: kind = .done
+        case .confirm: kind = .confirm
+        case .choose: kind = r.choices.isEmpty ? .refused : .choose
+        case .refused: kind = .refused
+        case .failed, .running: kind = .failed
+        case .cancelled: kind = .cancelled
+        }
+        if kind == .done, r.answer != nil {
+            lastAnswer = r
+            lastAnswerTake = (takeID, entryKnown)
+        }
+        finishAssistant(kind)
+        if kind == .done, r.speak, r.speech.available { speakAnswer() }
+    }
+
+    private func finishAssistant(_ kind: AssistantShown) {
+        assistantShownAt = clock.now()
+        finish(.answered(kind), text: assistantReply?.copyText ?? "", transcript: assistantCommand ?? "")
+    }
+
+    private func cancelTask(_ id: String) {
+        let client = self.client, take = takeID
+        Task { _ = await client.assistantCancel(id, dictationID: take) }
+    }
+
+    /// × / esc while the assistant works: the task is cancelled (a document run that already started keeps running).
+    @discardableResult
+    public func cancelAssistant() -> Bool {
+        guard phase == .asking else { return false }
+        work?.cancel()
+        _ = nextGeneration()
+        if let id = assistantReply?.id { cancelTask(id) }
+        history.append("cancelled")
+        phase = .idle
+        log("assistant: cancelled")
+        changed()
+        return true
+    }
+
+    /// The pill's Retry on a failed answer: the same command again (same take id; current APP_URL / PASSWORD).
+    public var canRetryAssistant: Bool {
+        guard mode == .assistant, assistantCommand != nil, case .answered(.failed) = phase else { return false }
+        if let f = assistantFailure {
+            return !["assistant_off", "no_text_model", "unauthorized", "no_assistant_endpoint", "text_too_long", "bad_url"].contains(f.code)
+        }
+        return ["model_failed", "timeout", "bad_summary"].contains(assistantReply?.errorCode ?? "")
+    }
+
+    @discardableResult
+    public func retryAssistant() -> Bool {
+        guard canRetryAssistant else { return false }
+        history = []
+        assistantActed = []
+        _ = refreshConnection()
+        transition(.asking)
+        let gen = nextGeneration()
+        work = Task { await self.runAssistant(gen) }
+        return true
+    }
+
+    /// Copy (↩ on the answer card): the answer on the clipboard, never pasted. True = copied.
+    @discardableResult
+    public func copyAnswer() -> Bool {
+        guard let text = assistantReply?.copyText, !text.isEmpty else { return false }
+        do { try paster.copy(text) } catch {
+            log("assistant: the clipboard refused the answer")
+            return false
+        }
+        log("assistant: answer copied (\(text.count) characters)")
+        reportAssistant(.copied)
+        return true
+    }
+
+    /// Open (the card's Open button or a source link): only a server-built `/#/…` path under APP_URL.
+    @discardableResult
+    public func openAnswer(path: String? = nil) -> Bool {
+        guard let p = path ?? assistantReply?.openAction?.path,
+              let url = AssistantRules.openURL(appURL: takeConfig.appURL, path: p) else {
+            log("assistant: open refused (not a console path)")
+            return false
+        }
+        openURL?(url)
+        log("assistant: opened a console page")
+        reportAssistant(.opened)
+        return true
+    }
+
+    /// Read aloud is offered: a voice exists for the answer's language and this Mac can play it.
+    public var canSpeakAnswer: Bool {
+        guard let r = assistantReply, r.status == .done, r.speech.available, r.speech.model != nil,
+              !(r.answer?.text ?? "").isEmpty else { return false }
+        return answerPlayer != nil
+    }
+
+    /// Read aloud: `/v1/audio/speech` with the reply's model / voice, played here. Esc / Stop ends it.
+    @discardableResult
+    public func speakAnswer() -> Bool {
+        guard canSpeakAnswer, speaking == nil, let r = assistantReply, let model = r.speech.model,
+              let text = r.answer?.text else { return false }
+        speechToken += 1
+        let token = speechToken
+        speaking = AnswerSpeech(model: model, voice: r.speech.voice)
+        changed()
+        let client = self.client
+        Task { [weak self] in
+            let wav = await client.speech(text, model: model, voice: r.speech.voice)
+            guard let self, token == self.speechToken, self.speaking != nil else { return }
+            switch wav {
+            case let .failure(e):
+                self.log("assistant: read aloud failed (\(e.outcome))")
+                self.speaking = nil
+                self.changed()
+            case let .success(data):
+                guard let player = self.answerPlayer else { return }
+                do {
+                    let length = try player.play(data) { [weak self] in
+                        guard let self, token == self.speechToken else { return }
+                        self.speaking = nil
+                        self.changed()
+                    }
+                    self.speaking?.duration = length
+                    self.reportAssistant(.spoken)
+                    self.log("assistant: reading the answer aloud (\(String(format: "%.1f", length)) s)")
+                } catch {
+                    self.log("assistant: read aloud failed (\((error as? DictateError)?.outcome ?? "player"))")
+                    self.speaking = nil
+                }
+                self.changed()
+            }
+        }
+        return true
+    }
+
+    /// Stop reading aloud (Stop, esc, the card closing).
+    @discardableResult
+    public func stopSpeaking() -> Bool { stopSpeaking(report: true) }
+
+    @discardableResult
+    private func stopSpeaking(report: Bool) -> Bool {
+        guard speaking != nil else { return false }
+        speechToken += 1
+        answerPlayer?.stop()
+        speaking = nil
+        if report { changed() }
+        return true
+    }
+
+    /// Go / Cancel on a confirm card. Go runs the task (`asking` again); Cancel ends it (`declined`).
+    @discardableResult
+    public func answerConfirm(_ accept: Bool) -> Bool {
+        guard assistantShown == .confirm, let token = assistantReply?.confirm?.token else { return false }
+        return sendToken(token, accept: accept)
+    }
+
+    /// A picked choice (1–3) on a `Which one?` card.
+    @discardableResult
+    public func choose(_ index: Int) -> Bool {
+        guard assistantShown == .choose, let r = assistantReply, r.choices.indices.contains(index) else { return false }
+        return sendToken(r.choices[index].token, accept: true)
+    }
+
+    private func sendToken(_ token: String, accept: Bool) -> Bool {
+        reportAssistant(accept ? .confirmed : .declined)
+        let client = self.client, take = takeID
+        guard accept else {
+            Task { _ = await client.assistantConfirm(token: token, accept: false, dictationID: take) }
+            log("assistant: declined")
+            assistantActed.insert(.dismissed)                 // nothing more to report for this card
+            settle()
+            return true
+        }
+        history = []
+        transition(.asking)
+        let gen = nextGeneration()
+        let started = clock.now()
+        work = Task {
+            let r = await client.assistantConfirm(token: token, accept: true, dictationID: take)
+            guard gen == self.generation else { return }
+            await self.follow(r, started: started, gen)
+        }
+        return true
+    }
+
+    /// The card closed (esc, a click away, its 30 s, a new key press): a waiting confirm / choose is declined, an
+    /// answer nobody used is reported `dismissed`, Read aloud stops. The take is at rest afterwards.
+    public func dismissAssistant() {
+        guard case .answered = phase else { return }
+        settle()
+    }
+
+    private func leaveAssistant() {
+        stopSpeaking(report: false)
+        switch assistantShown {
+        case .confirm?, .choose?:
+            if !assistantActed.contains(.declined), !assistantActed.contains(.confirmed),
+               let token = assistantReply?.confirm?.token ?? assistantReply?.choices.first?.token {
+                reportAssistant(.declined)
+                let client = self.client, take = takeID
+                Task { _ = await client.assistantConfirm(token: token, accept: false, dictationID: take) }
+            }
+        case .done?:
+            if assistantActed.isEmpty { reportAssistant(.dismissed) }
+        default: break
+        }
+    }
+
+    /// The menu's Last Answer…: the last answer this session, shown again (memory only). Not while a take is live.
+    @discardableResult
+    public func showLastAnswer() -> Bool {
+        guard let r = lastAnswer, !phase.isLive else { return false }
+        if case .answered = phase { leaveAssistant() }
+        _ = nextGeneration()
+        mode = .assistant
+        history = []
+        assistantReply = r
+        assistantFailure = nil
+        assistantActed = []
+        takeID = lastAnswerTake.id
+        entryKnown = lastAnswerTake.known
+        assistantShownAt = clock.now()
+        transition(.answered(.done))
+        return true
+    }
+
+    /// One report per outcome kind for the shown answer (fire and forget, only when the app keeps an entry).
+    private func reportAssistant(_ outcome: AssistantOutcome) {
+        guard !assistantActed.contains(outcome) else { return }
+        assistantActed.insert(outcome)
+        guard let id = serverID else { return }
+        var r = DictationReport(paste: nil, via: nil,
+                                delivered: assistantReply?.status == .done && assistantReply?.answer != nil ? .answered : nil)
+        r.assistant = outcome
+        let client = self.client
+        reports.removeAll { $0.isCancelled }
+        reports.append(Task { [weak self] in
+            let ok = await client.report(id: id, r)
+            self?.log("report: assistant \(outcome.rawValue) — \(ok ? "stored" : "not stored")")
+        })
+    }
+
+    // MARK: P8.1 item 5 — the streaming preview
+
+    /// Start the take's preview (PREVIEW on, the recorder shares its samples, an id). Never awaited: the open, the
+    /// pushes and the close run off the main actor, and nothing the take does waits for them.
+    private func startPreview() {
+        // P8.1 item 4: no preview for an assistant command (the preview's modes are dictate / translate / edit).
+        guard takeConfig.preview, mode != .assistant, let source = recorder.previewSource(), let id = takeID else { return }
+        previewToken += 1
+        let token = previewToken
+        preview = PreviewSnapshot(state: .waiting)
+        var client = self.client
+        // P8.1 item 3: the instruction is always auto-detected (as its upload).
+        if mode == .edit { client.language = "auto" }
+        let tag = DictationTag(id: id, clientVersion: clientVersion, mode: mode,
+                               target: mode == .translate ? target : nil, app: takeApp)
+        let channel = previewChannel?(client, tag) ?? AppPreviewChannel(client: client, tag: tag)
+        let m = mode, model = client.model, language = client.language
+        let vocabulary = self.vocabulary
+        let sink = self.sink, secret = takeConfig.password
+        let log: @Sendable (String) -> Void = { sink(DictateLog.scrub($0, secret: secret)) }
+        let timing = previewTiming, clock = self.clock
+        // The cached vocabulary prompt (the one the upload will send, when already fetched); never waits for a fetch.
+        Task { [weak self] in
+            let prompt = await vocabulary.prompt ?? ""
+            guard let self, self.previewToken == token, self.phase == .listening else { return }
+            let s = PreviewStreamer(channel: channel, source: source,
+                                    request: PreviewOpenRequest(model: model, language: language, prompt: prompt, mode: m),
+                                    timing: timing, clock: clock, log: log) { [weak self] snap in
+                MainActor.assumeIsolated { self?.applyPreview(snap, token: token) }
+            }
+            self.previewStreamer = s
+            self.lastStreamer = s
+            s.start()
+        }
+    }
+
+    private func applyPreview(_ snap: PreviewSnapshot, token: Int) {
+        guard token == previewToken else { return }            // stopped, or a newer take
+        switch snap.state {
+        case .off: onPreviewMaster?(nil)
+        case .waiting where preview.state == .waiting && snap.seq == 0: onPreviewMaster?(true)
+        default: break
+        }
+        if snap != preview { preview = snap }
+    }
+
+    /// Stop the preview: at release (the words stay for the pill, dimmed), at cancel or a new take (dropped). Any late
+    /// answer is ignored; the close goes out by itself.
+    private func stopPreview(keepWords: Bool) {
+        previewToken += 1
+        previewStreamer?.stop()
+        previewStreamer = nil
+        if !keepWords { preview = PreviewSnapshot() }
     }
 
     // MARK: P8.1 report + failed take on disk

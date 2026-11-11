@@ -1,0 +1,653 @@
+{
+ "_doc": "P8.1 item 4: spoken command -> intent by pattern (assistant_intents.parse_command). intent null = no pattern (the text model decides). Shared with the dictation clients' help text.",
+ "commands": [
+  {
+   "say": "summarise my last recording",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "short"
+   }
+  },
+  {
+   "say": "Summarize the last meeting briefly",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "short"
+   }
+  },
+  {
+   "say": "summary of the weekly sync",
+   "intent": "summarise",
+   "args": {
+    "target": "named",
+    "name": "weekly sync",
+    "length": "short"
+   }
+  },
+  {
+   "say": "give me the key points of yesterday's meeting",
+   "intent": "summarise",
+   "args": {
+    "target": "date",
+    "date": "yesterday",
+    "length": "short"
+   }
+  },
+  {
+   "say": "Please summarise the recording from Monday in Arabic",
+   "intent": "summarise",
+   "args": {
+    "target": "date",
+    "date": "monday",
+    "length": "short",
+    "lang": "ar"
+   }
+  },
+  {
+   "say": "summarise",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "short"
+   }
+  },
+  {
+   "say": "summarise it",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "short"
+   }
+  },
+  {
+   "say": "summarise my last recording in detail",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "normal"
+   }
+  },
+  {
+   "say": "what were the key points of the Weekly Sync meeting",
+   "intent": "summarise",
+   "args": {
+    "target": "named",
+    "name": "Weekly Sync",
+    "length": "short"
+   }
+  },
+  {
+   "say": "sum up my last call",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "short"
+   }
+  },
+  {
+   "say": "لخّص آخر تسجيل",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "short"
+   }
+  },
+  {
+   "say": "ملخص اجتماع أمس",
+   "intent": "summarise",
+   "args": {
+    "target": "date",
+    "date": "yesterday",
+    "length": "short"
+   }
+  },
+  {
+   "say": "أعطني أهم النقاط من تسجيل weekly sync",
+   "intent": "summarise",
+   "args": {
+    "target": "named",
+    "name": "weekly sync",
+    "length": "short"
+   }
+  },
+  {
+   "say": "لخص تسجيل يوم الاثنين بالإنجليزي",
+   "intent": "summarise",
+   "args": {
+    "target": "date",
+    "date": "monday",
+    "length": "short",
+    "lang": "en"
+   }
+  },
+  {
+   "say": "لو سمحت لخص لي آخر اجتماع",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "short"
+   }
+  },
+  {
+   "say": "what did I say about the budget?",
+   "intent": "ask",
+   "args": {
+    "question": "what did I say about the budget?",
+    "scope": "recordings"
+   }
+  },
+  {
+   "say": "what did we decide about the launch date yesterday",
+   "intent": "ask",
+   "args": {
+    "question": "what did we decide about the launch date yesterday",
+    "scope": "recordings",
+    "since": "yesterday"
+   }
+  },
+  {
+   "say": "when did we talk about the API keys last week?",
+   "intent": "ask",
+   "args": {
+    "question": "when did we talk about the API keys last week?",
+    "scope": "recordings",
+    "since": "last_week"
+   }
+  },
+  {
+   "say": "ماذا قلت عن الميزانية؟",
+   "intent": "ask",
+   "args": {
+    "question": "ماذا قلت عن الميزانية؟",
+    "scope": "recordings"
+   }
+  },
+  {
+   "say": "متى تكلمنا عن مفاتيح الـ API الأسبوع الماضي؟",
+   "intent": "ask",
+   "args": {
+    "question": "متى تكلمنا عن مفاتيح الـ API الأسبوع الماضي؟",
+    "scope": "recordings",
+    "since": "last_week"
+   }
+  },
+  {
+   "say": "copy my last transcript",
+   "intent": "copy_transcript",
+   "args": {
+    "target": "last"
+   }
+  },
+  {
+   "say": "copy the last dictation",
+   "intent": "copy_transcript",
+   "args": {
+    "target": "last_dictation"
+   }
+  },
+  {
+   "say": "copy the transcript of the weekly sync",
+   "intent": "copy_transcript",
+   "args": {
+    "target": "named",
+    "name": "weekly sync"
+   }
+  },
+  {
+   "say": "انسخ آخر تفريغ",
+   "intent": "copy_transcript",
+   "args": {
+    "target": "last"
+   }
+  },
+  {
+   "say": "انسخ آخر إملاء",
+   "intent": "copy_transcript",
+   "args": {
+    "target": "last_dictation"
+   }
+  },
+  {
+   "say": "translate my last transcript to Arabic",
+   "intent": "translate_transcript",
+   "args": {
+    "target": "last",
+    "lang": "ar"
+   }
+  },
+  {
+   "say": "translate the last dictation into English",
+   "intent": "translate_transcript",
+   "args": {
+    "target": "last_dictation",
+    "lang": "en"
+   }
+  },
+  {
+   "say": "translate the weekly sync to French",
+   "intent": "translate_transcript",
+   "args": {
+    "target": "named",
+    "name": "weekly sync",
+    "lang": "fr"
+   }
+  },
+  {
+   "say": "ترجم آخر تفريغ إلى الإنجليزية",
+   "intent": "translate_transcript",
+   "args": {
+    "target": "last",
+    "lang": "en"
+   }
+  },
+  {
+   "say": "ترجم آخر إملاء للعربي",
+   "intent": "translate_transcript",
+   "args": {
+    "target": "last_dictation",
+    "lang": "ar"
+   }
+  },
+  {
+   "say": "generate the documents for my last recording",
+   "intent": "documents",
+   "args": {
+    "target": "last"
+   }
+  },
+  {
+   "say": "make meeting notes for the weekly sync",
+   "intent": "documents",
+   "args": {
+    "target": "named",
+    "name": "weekly sync"
+   }
+  },
+  {
+   "say": "أنشئ المستندات لآخر تسجيل",
+   "intent": "documents",
+   "args": {
+    "target": "last"
+   }
+  },
+  {
+   "say": "اعمل محضر اجتماع لـ weekly sync",
+   "intent": "documents",
+   "args": {
+    "target": "named",
+    "name": "weekly sync"
+   }
+  },
+  {
+   "say": "open my last recording",
+   "intent": "open",
+   "args": {
+    "what": "recording",
+    "target": "last"
+   }
+  },
+  {
+   "say": "open yesterday's recording",
+   "intent": "open",
+   "args": {
+    "what": "recording",
+    "target": "date",
+    "date": "yesterday"
+   }
+  },
+  {
+   "say": "open the weekly sync",
+   "intent": "open",
+   "args": {
+    "what": "recording",
+    "target": "named",
+    "name": "weekly sync"
+   }
+  },
+  {
+   "say": "open the dictation page",
+   "intent": "open",
+   "args": {
+    "what": "dictation_page"
+   }
+  },
+  {
+   "say": "open the record page",
+   "intent": "open",
+   "args": {
+    "what": "record_page"
+   }
+  },
+  {
+   "say": "open my last dictation",
+   "intent": "open",
+   "args": {
+    "what": "dictation",
+    "target": "last_dictation"
+   }
+  },
+  {
+   "say": "open the settings",
+   "intent": "open",
+   "args": {
+    "what": "settings"
+   }
+  },
+  {
+   "say": "search for invoices",
+   "intent": "open",
+   "args": {
+    "what": "search",
+    "q": "invoices"
+   }
+  },
+  {
+   "say": "find the budget",
+   "intent": "open",
+   "args": {
+    "what": "search",
+    "q": "budget"
+   }
+  },
+  {
+   "say": "افتح آخر تسجيل",
+   "intent": "open",
+   "args": {
+    "what": "recording",
+    "target": "last"
+   }
+  },
+  {
+   "say": "افتح صفحة الإملاء",
+   "intent": "open",
+   "args": {
+    "what": "dictation_page"
+   }
+  },
+  {
+   "say": "ابحث عن الفواتير",
+   "intent": "open",
+   "args": {
+    "what": "search",
+    "q": "الفواتير"
+   }
+  },
+  {
+   "say": "start recording",
+   "intent": "record",
+   "args": {
+    "action": "start"
+   }
+  },
+  {
+   "say": "stop recording",
+   "intent": "record",
+   "args": {
+    "action": "stop"
+   }
+  },
+  {
+   "say": "record",
+   "intent": "record",
+   "args": {
+    "action": "start"
+   }
+  },
+  {
+   "say": "ابدأ التسجيل",
+   "intent": "record",
+   "args": {
+    "action": "start"
+   }
+  },
+  {
+   "say": "أوقف التسجيل",
+   "intent": "record",
+   "args": {
+    "action": "stop"
+   }
+  },
+  {
+   "say": "read it aloud",
+   "intent": "speak",
+   "args": {},
+   "speak": true
+  },
+  {
+   "say": "say that again",
+   "intent": "speak",
+   "args": {},
+   "speak": true
+  },
+  {
+   "say": "اقرأها بصوت عالٍ",
+   "intent": "speak",
+   "args": {},
+   "speak": true
+  },
+  {
+   "say": "أعد",
+   "intent": "speak",
+   "args": {},
+   "speak": true
+  },
+  {
+   "say": "is the worker online?",
+   "intent": "status",
+   "args": {}
+  },
+  {
+   "say": "what's in the queue?",
+   "intent": "status",
+   "args": {}
+  },
+  {
+   "say": "how many jobs are queued",
+   "intent": "status",
+   "args": {}
+  },
+  {
+   "say": "هل العامل متصل؟",
+   "intent": "status",
+   "args": {}
+  },
+  {
+   "say": "كم مهمة في الانتظار؟",
+   "intent": "status",
+   "args": {}
+  },
+  {
+   "say": "what can you do?",
+   "intent": "help",
+   "args": {}
+  },
+  {
+   "say": "help",
+   "intent": "help",
+   "args": {}
+  },
+  {
+   "say": "مساعدة",
+   "intent": "help",
+   "args": {}
+  },
+  {
+   "say": "ماذا تستطيع أن تفعل؟",
+   "intent": "help",
+   "args": {}
+  },
+  {
+   "say": "summarise my last recording and read it aloud",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "short"
+   },
+   "speak": true
+  },
+  {
+   "say": "لخص آخر تسجيل واقرأه",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "short"
+   },
+   "speak": true
+  },
+  {
+   "say": "hey assistant, could you please summarise my last recording",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "short"
+   }
+  },
+  {
+   "say": "summarise my last recording and then delete everything",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "summarise and then email it to Ahmed",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "send this to Ahmed",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "delete my recordings",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "run ls",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "احذف تسجيلاتي",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "أرسل هذا لأحمد",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "what's the weather?",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "can you tell me a joke",
+   "intent": null
+  },
+  {
+   "say": "translate it to French",
+   "intent": null
+  },
+  {
+   "say": "copy it",
+   "intent": null
+  },
+  {
+   "say": "summarise the dictation",
+   "intent": null
+  },
+  {
+   "say": "clear all my recordings",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "trash the last recording",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "export my last recording",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "move the last recording to trash",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "edit my last recording",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "call Ahmed",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "لخص آخر تسجيل وارسله لأحمد",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "وارسلها للجميع",
+   "intent": "none",
+   "args": {
+    "reason": "unsupported"
+   }
+  },
+  {
+   "say": "summarise my last call",
+   "intent": "summarise",
+   "args": {
+    "target": "last",
+    "length": "short"
+   }
+  },
+  {
+   "say": "summarise the \"Delete me\" meeting",
+   "intent": "summarise",
+   "args": {
+    "target": "named",
+    "name": "Delete me",
+    "length": "short"
+   }
+  }
+ ]
+}

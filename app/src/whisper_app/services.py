@@ -25,11 +25,13 @@ from .gpu_share import GpuShare
 from .health import HealthMonitor
 from .history import CLEARING_MESSAGE, HistoryClear
 from .host import HostHelper
+from .assistant import Assistant
 from .dictations import Dictations
 from .ids import now_iso, ulid
 from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
 from .jobs import (SOURCE_HOMEASSISTANT, JobStore, MarksInvalid, TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, parse_marks,
                    remove_file)
+from .dictation_preview import PreviewManager
 from .live import LiveManager
 from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES, PARAKEET, english_only_message,
                      english_only_unknown_message, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, TURBO_AR,
@@ -209,6 +211,10 @@ class Services:
                                     cleaned_segments=self.cleanup.segments)
         self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health, vocabulary=self.vocabulary,
                                 gpu_share=self.gpu_share)     # BUG-7: the speech-side decision for Live too
+        # P8.1 item 5: the dictation streaming preview rides Live's engine at the lowest priority
+        self.dictation_preview = PreviewManager(self.live, self.pool, self.tmp, self.runtime_settings,
+                                                gpu_share=self.gpu_share,
+                                                batch_active=lambda wid: wid in self.runner.active)
         # P3.8 S4: link import — yt-dlp runs in this container, then the file joins the normal queue.
         self.fetch = FetchManager(self.store, settings.sub("imports"), self.uploads, self.runtime_settings,
                                   self.runner.publish, self.import_fetched, max_concurrent=MAX_CONCURRENT)
@@ -232,6 +238,7 @@ class Services:
                                     cleanup=self.cleanup, runner=self.runner, fetch=self.fetch,
                                     health=self.health)
         self.dictations = Dictations(self)      # P8.1 item 1: the dictation history (a side table of the jobs)
+        self.assistant = Assistant(self)        # P8.1 item 4: the assistant key (tasks live in memory)
         # P10 MW2: Wyoming listeners for Home Assistant (one table for speech-to-text and text-to-speech).
         # Stage MT: Paradee (English, the tts-paradee companion) , Supertonic 3 (Arabic, the same companion).
         self.whisper_engine = WhisperEngine(self.pool, self.runtime_settings, self.vocabulary, self.tmp,
@@ -341,6 +348,7 @@ class Services:
             asyncio.create_task(self.health.run_forever(), name="health"),
             asyncio.create_task(retention.run_forever(self.sweep_now), name="retention"),
             asyncio.create_task(self.live.run_forever(), name="live-expiry"),
+            asyncio.create_task(self.dictation_preview.run_forever(), name="dictation-preview"),
             asyncio.create_task(self.host.run_forever(), name="host-helper"),
             asyncio.create_task(self.api_keys.run_forever(), name="api-key-usage"),
             backfill,
@@ -386,6 +394,7 @@ class Services:
         await self.cleanup.close()
         await self.fetch.close_all()
         await self.live.close_all()
+        await self.dictation_preview.close_all()
         await self.pool.aclose()
         try:
             self.api_keys.flush()                           # the usage buffered since the last flush
@@ -514,7 +523,9 @@ class Services:
                      # P6: the worker for new uploads / recordings / links when none is picked (None = local default)
                      job_default_worker=None,
                      # P8.1: keep every dictation take (owner 9 Nov: on by default, with a switch)
-                     dictation_history=True)
+                     dictation_history=True,
+                     # P8.1 item 5: the console master switch of the streaming preview (owner 10 Nov: on)
+                     dictation_live_preview=True)
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -583,6 +594,7 @@ class Services:
                    search_embed_model=self.db.get_setting("search_embed_model", EMBED_MODEL),
                    job_default_worker=self.db.get_setting("job_default_worker"),
                    dictation_history=bool(self.db.get_setting("dictation_history", True)),
+                   dictation_live_preview=bool(self.db.get_setting("dictation_live_preview", True)),
                    access_password_set=self.auth.password_set)
         return out
 

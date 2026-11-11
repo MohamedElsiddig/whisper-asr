@@ -78,8 +78,8 @@ async def reclean(svc, entry_id: str, style: str | None, timeout_sec) -> dict:
         raise DictationError(404, "not_found", "dictation not found")
     if d.is_running(r):
         raise DictationError(409, "running", "this dictation is still being transcribed")
-    if r["mode"] == "edit":
-        raise DictationError(409, "mode_unsupported", "an edit entry has nothing to clean up")
+    if r["mode"] in ("edit", "assistant"):
+        raise DictationError(409, "mode_unsupported", f"an {r['mode']} entry has nothing to clean up")
     view = d.view_one(entry_id)
     text = (view["text"]["translated"] or view["text"]["spoken"]) if view else None
     if not text:
@@ -143,8 +143,8 @@ async def retranscribe(svc, entry_id: str, *, model: str | None, language: str |
             raise DictationError(422, "unknown_worker", f"unknown or disabled worker: {worker_id}")
         if is_cloud(w):
             raise DictationError(422, "cloud_not_allowed", "dictations always run on a local worker")
-    if do_cleanup and r["mode"] == "edit":
-        raise DictationError(409, "mode_unsupported", "an edit entry has nothing to clean up")
+    if do_cleanup and r["mode"] in ("edit", "assistant"):
+        raise DictationError(409, "mode_unsupported", f"an {r['mode']} entry has nothing to clean up")
     if do_cleanup:
         _text_model_ready(svc)
     try:
@@ -217,6 +217,8 @@ async def _run(svc, entry_id: str, new_id: str, model: str, do_cleanup: bool, st
         steps["paste"] = paste                              # what happened to the first take stays true
     if entry["mode"] == "edit" and (edit_step := d.steps(entry).get("edit")) is not None:
         steps["edit"] = edit_step                           # the instruction is new; the edit is not re-run
+    if entry["mode"] == "assistant" and (a_step := d.steps(entry).get("assistant")) is not None:
+        steps["assistant"] = a_step                         # the command is new; the answer is not re-asked
     translated = None
     if entry["mode"] == "translate":
         try:

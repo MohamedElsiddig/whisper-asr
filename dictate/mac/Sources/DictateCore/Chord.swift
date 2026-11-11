@@ -25,6 +25,8 @@ public struct Chord: Equatable, Sendable {
     public static let defaultTranslate = "Ctrl+Alt+T"
     /// P8.1 item 3 (owner, 10 Nov): ⌃⌥E edit the selection by voice.
     public static let defaultEdit = "Ctrl+Alt+E"
+    /// P8.1 item 4 (owner answer A1, 10 Nov): ⌃⌥A ask the assistant.
+    public static let defaultAssistant = "Ctrl+Alt+A"
 
     static let modifierWords: [String: Mod] = ["meta": .meta, "super": .meta, "win": .meta, "ctrl": .ctrl,
                                               "control": .ctrl, "alt": .alt, "shift": .shift]

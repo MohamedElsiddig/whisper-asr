@@ -142,7 +142,7 @@ function job(p: Partial<Job> & { filename: string; created: number; dur: number 
 
 // ------------------------------------------------------------------ state
 function defaultSettings() {
-  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false, dictation_history: true };
+  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false, dictation_history: true, dictation_live_preview: true };
 }
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 
@@ -170,6 +170,9 @@ const S = {
   /** #73: the Tone per app settings ([sample] rules); `?tones=` on /__mock/reset picks a state. */
   tones: seedTones(),
   tonesMode: "ok" as "ok" | "error" | "slow" | "norecent",
+  /** #75: the Assistant settings; `?asst=` on /__mock/reset picks a state (off | error | slow). */
+  assistant: seedAssistant(),
+  asstMode: "ok" as "ok" | "error" | "slow",
   providers: [] as Provider[],
   settings: defaultSettings(),
   loaded: true,
@@ -760,6 +763,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     const tn = url.searchParams.get("tones");
     S.tones = seedTones(tn === "fresh");
     S.tonesMode = tn === "error" ? "error" : tn === "slow" ? "slow" : tn === "norecent" ? "norecent" : "ok";
+    // #75: asst=off (assistant off) | error (502) | slow (2 s)
+    const as = url.searchParams.get("asst");
+    S.assistant = seedAssistant(as === "off");
+    S.asstMode = as === "error" ? "error" : as === "slow" ? "slow" : "ok";
+    asstTokens.clear();
     if (dict === "off" || dict === "offkept") S.settings.dictation_history = false;
     emit("health", health());
     emit("host", hostInfo());
@@ -842,6 +850,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       if ("dictation_history" in b) {
         if (typeof b.dictation_history !== "boolean") return send(res, 422, { error: "dictation_history must be a boolean" }), true;
         next.dictation_history = b.dictation_history;
+      }
+      // #76: the console master Live preview switch (non-boolean/null 422, like the backend)
+      if ("dictation_live_preview" in b) {
+        if (typeof b.dictation_live_preview !== "boolean") return send(res, 422, { error: "dictation_live_preview must be a boolean" }), true;
+        next.dictation_live_preview = b.dictation_live_preview;
       }
       if (typeof b.live_default === "boolean") next.live_default = b.live_default;
       if (["faster", "balanced", "accurate"].includes(b.live_latency)) next.live_latency = b.live_latency;
@@ -1331,6 +1344,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
   if (path === "/api/dictations" || path.startsWith("/api/dictations/")) return dictationRoutes(req, res, url, M);
   // #73 (P8.1 item 2): tone per app — docs/API-CONTRACT.md "P8.1 — Tone per app".
   if (path === "/api/dictation/tones" || path === "/api/dictation/tones/resolve") return toneRoutes(req, res, url, M);
+  // #75 (P8.1 item 4): the assistant key — settings, and the console's confirm / cancel of an Ask again.
+  if (path === "/api/dictation/assistant") return assistantSettingsRoutes(req, res, M);
+  if (/^\/v1\/assistant\/[^/]+\/cancel$/.test(path)) return assistantTaskRoutes(req, res, path, M);
   if (path === "/api/jobs") {
     const q = (url.searchParams.get("q") ?? "").toLowerCase();
     const st = url.searchParams.get("status");
@@ -1490,13 +1506,17 @@ const LIVE_OTHERS = ["أيوه واضح، تمام.", "I think Sara can own it, 
 // ------------------------------------------------------------------ #72 dictation history ([sample] takes)
 type Dict = {
   id: string; job_id: string; created_at: string; updated_at: string; client: "mac" | "linux" | "other"; client_version: string | null;
-  mode: "dictate" | "translate" | "edit"; target: string | null; app: { id: string | null; name: string | null; site?: string | null } | null;
+  mode: "dictate" | "translate" | "edit" | "assistant"; target: string | null; app: { id: string | null; name: string | null; site?: string | null } | null;
   status: "running" | "ok" | "partial" | "failed"; language: string | null; audio_sec: number | null; audio_available: boolean;
   model: string | null; worker_label: string | null;
-  text: { spoken: string | null; translated: string | null; cleaned: string | null; copy: string | null; delivered: "cleaned" | "translated" | "spoken" | "edited" | "none"; truncated: boolean;
+  text: { spoken: string | null; translated: string | null; cleaned: string | null; copy: string | null; delivered: "cleaned" | "translated" | "spoken" | "edited" | "answered" | "none"; truncated: boolean;
     /** #74 edit entries: the instruction, the selection, the rewrite. */
-    instruction?: string | null; original?: string | null; edited?: string | null };
+    instruction?: string | null; original?: string | null; edited?: string | null;
+    /** #75 assistant entries: the question and the answer. */
+    command?: string | null; answer?: string | null };
   steps: Record<string, any>; attempts: number;
+  /** #75: the answer's sources / open target. */
+  links?: { path: string; label: string }[];
 };
 let dictVer = 0;
 function bumpDictations() {
@@ -1508,10 +1528,18 @@ function dictStatus(d: Dict): Dict["status"] {
   if (s.transcribe?.status === "running" || s.retranscribe?.status === "running") return "running";
   if (d.text.spoken == null && d.text.translated == null) return "failed";
   if (d.mode === "edit" && s.edit?.status !== "ok") return "partial";
+  if (d.mode === "assistant") {
+    if (["running", "confirm", "choose"].includes(s.assistant?.status)) return "running";
+    return ["ok", "chosen"].includes(s.assistant?.status) ? "ok" : "partial";
+  }
   if (s.translate?.status === "failed" || ["failed", "client-timeout"].includes(s.cleanup?.status) || ["denied", "failed"].includes(s.paste?.status)) return "partial";
   return "ok";
 }
 function dictOut(d: Dict): Dict {
+  if (d.mode === "assistant") {
+    const command = d.text.command ?? d.text.spoken;
+    return { ...d, text: { ...d.text, command, translated: null, cleaned: null, copy: d.text.answer ?? command ?? null }, status: dictStatus(d) };
+  }
   if (d.mode === "edit") {
     const instruction = d.steps.edit?.instruction ?? d.text.spoken;
     return { ...d, text: { ...d.text, instruction, translated: null, cleaned: null, copy: d.text.edited ?? d.text.original ?? null }, status: dictStatus(d) };
@@ -1540,13 +1568,13 @@ function seedDictations(now = Date.now()): Dict[] {
   return [
     D({ id: "smp-d1", mins: 4, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 6.2,
       spoken: "um hi Sara thanks for the notes I'll send the revised budget by Thursday", cleaned: "Hi Sara, thanks for the notes. I'll send the revised budget by Thursday.", delivered: "cleaned",
-      steps: { transcribe: { status: "ok", sec: 1.1, model: "turbo" }, cleanup: { status: "ok", style: "light", sec: 2.4 }, paste: { status: "pasted", via: "cmd-v" } } }),
+      steps: { preview: { status: "shown", model: "large-v3-turbo", language: "en", first_text_sec: 1.3, runs: 14, busy_skips: 0, sec: 6.2 }, transcribe: { status: "ok", sec: 1.1, model: "turbo" }, cleanup: { status: "ok", style: "light", sec: 2.4 }, paste: { status: "pasted", via: "cmd-v" } } }),
     D({ id: "smp-d2", mins: 11, app: { id: "com.tinyspeck.slackmacgap", name: "Slack" }, audio_sec: 4.8,
       spoken: "can we move the stand-up to ten thirty tomorrow, the client call runs over",
-      steps: { transcribe: { status: "ok", sec: 0.9, model: "turbo" }, cleanup: { status: "client-timeout", style: "light", sec: 15 }, paste: { status: "pasted", via: "cmd-v" } } }),
+      steps: { preview: { status: "paused", model: "large-v3-turbo", language: "en", first_text_sec: 1.1, runs: 4, busy_skips: 3, sec: 4.8 }, transcribe: { status: "ok", sec: 0.9, model: "turbo" }, cleanup: { status: "client-timeout", style: "light", sec: 15 }, paste: { status: "pasted", via: "cmd-v" } } }),
     D({ id: "smp-d3", mins: 26, mode: "translate", target: "en", app: { id: "com.apple.Notes", name: "Notes" }, language: "ar", audio_sec: 5.5, model: "large-v3",
       spoken: "ذكّرني أتصل بالبنك بخصوص التحويل يوم الأحد", translated: "Remind me to call the bank about the transfer on Sunday.", delivered: "translated",
-      steps: { transcribe: { status: "ok", sec: 1.6, model: "large-v3" }, translate: { status: "ok", path: "text_model", sec: 1.2 }, paste: { status: "copied", via: "clipboard", error: "Accessibility is off" } } }),
+      steps: { preview: { status: "unavailable", reason: "vram", model: "large-v3", language: null, runs: 0, busy_skips: 0 }, transcribe: { status: "ok", sec: 1.6, model: "large-v3" }, translate: { status: "ok", path: "text_model", sec: 1.2 }, paste: { status: "copied", via: "clipboard", error: "Accessibility is off" } } }),
     D({ id: "smp-d4", mins: 48, app: { id: "com.apple.Safari", name: "Safari" }, language: null, audio_sec: 9.1, model: null, delivered: "none",
       steps: { transcribe: { status: "failed", code: "worker_offline", error: "the worker was offline" } } }),
     D({ id: "smp-d5", mins: 95, client: "linux", app: null, audio_sec: 3.2, spoken: "docker compose logs app follow",
@@ -1598,6 +1626,46 @@ function seedDictations(now = Date.now()): Dict[] {
     D({ id: "smp-t6", mins: 52, app: { id: "com.apple.iWork.Pages", name: "Pages" }, audio_sec: 4.0,
       spoken: "chapter two starts on the train", cleaned: "Chapter two starts on the train.", delivered: "cleaned",
       steps: { transcribe: { status: "ok", sec: 0.8, model: "turbo" }, cleanup: { status: "ok", style: "light", sec: 1.6, model: "sample-7b-instruct", auto: true, tone: { source: "default", match: null } }, paste: { status: "pasted", via: "cmd-v" } } }),
+    ...seedAssistantTakes(now),
+  ];
+}
+
+/** #75: the review's seven [sample] assistant entries (design/whisper-ui/tools/p75-sample.cjs). */
+function seedAssistantTakes(now = Date.now()): Dict[] {
+  const at = (m: number) => iso(now - m * 60_000);
+  const sync = "01JMOCKJOBWEEKLY";
+  const A = (o: { id: string; mins: number; command: string; answer?: string | null; app?: Dict["app"]; language?: string; audio_sec?: number; links?: Dict["links"]; a: Record<string, any> }): Dict => {
+    const created = at(o.mins);
+    return {
+      id: o.id, job_id: `01JMOCKASK${o.id.slice(-2).toUpperCase()}`, created_at: created, updated_at: created, client: "mac", client_version: "0.1.0",
+      mode: "assistant", target: null, app: o.app ?? { id: null, name: null }, status: "ok", language: o.language ?? "en", audio_sec: o.audio_sec ?? 2,
+      audio_available: true, model: "large-v3-turbo", worker_label: "This Mac",
+      text: { spoken: o.command, command: o.command, answer: o.answer ?? null, translated: null, cleaned: null, copy: null, delivered: o.answer ? "answered" : "none", truncated: false },
+      steps: { transcribe: { at: created, status: "ok", sec: 0.6, model: "turbo" }, assistant: { at: created, source: "pattern", model: "sample-7b-instruct", engine: "local", ...o.a } },
+      attempts: 1, links: o.links ?? [],
+    };
+  };
+  return [
+    A({ id: "smp-a1", mins: 3, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 1.8, command: "summarise my last recording",
+      answer: "Weekly sync: the launch moves to 24 Nov; Sara owns the pricing page.\n• Launch date moved from 17 to 24 Nov (QA needs one more week).\n• Sara updates the pricing page by Thursday.\n• Open question: do we keep the free tier for existing teams?",
+      links: [{ path: `/#/job/${sync}`, label: "Weekly sync" }],
+      a: { status: "ok", intent: "summarise", args_public: { target: "last", length: "short", lang: "en" }, target_job_id: sync, sec: 6.8, client: ["copied"], understood: "Summarise “Weekly sync” (10 Nov, 42 min)" } }),
+    A({ id: "smp-a2", mins: 10, app: { id: "com.tinyspeck.slackmacgap", name: "Slack" }, audio_sec: 2.6, command: "what did we say about the budget last week",
+      answer: "You agreed to cap the Q1 tools budget at 4 000 and to review it again in January [1]. Ahmed asked for the hosting costs to be split per team [2].",
+      links: [{ path: `/#/job/${sync}?t=812`, label: "Weekly sync · 13:32" }, { path: "/#/job/01JMOCKJOBBUDGET?t=95", label: "Budget review · 01:35" }],
+      a: { status: "ok", intent: "ask", args_public: { scope: "recordings", since: "last_week", lang: "en" }, sec: 4.1, client: ["dismissed"], model: "sample-cloud-model", engine: "cloud", cloud: true, understood: "Search your recordings from last week for “the budget”" } }),
+    A({ id: "smp-a3", mins: 28, audio_sec: 2.2, command: "generate the documents for the weekly sync", links: [{ path: `/#/job/${sync}`, label: "Weekly sync" }],
+      a: { status: "declined", intent: "documents", args_public: { target: "named" }, target_job_id: sync, sec: 0.4, client: ["declined"], model: null, understood: "Generate documents for “Weekly sync” with Claude · Anthropic (cloud, paid)" } }),
+    A({ id: "smp-a4", mins: 63, language: "ar", app: { id: "com.apple.Notes", name: "Notes" }, command: "لخّص اجتماع أمس",
+      answer: "اجتماع التخطيط: تأجيل الإطلاق أسبوعاً واحداً.\n• نُقل موعد الإطلاق إلى ٢٤ نوفمبر.\n• سارة تحدّث صفحة الأسعار قبل الخميس.",
+      links: [{ path: "/#/job/01JMOCKJOBPLAN", label: "تخطيط الإطلاق" }],
+      a: { status: "ok", intent: "summarise", args_public: { target: "date", length: "short", lang: "ar" }, target_job_id: "01JMOCKJOBPLAN", sec: 7.9, client: ["copied"], understood: "لخّص «تخطيط الإطلاق» (٩ نوفمبر، ٢٨ دقيقة)" } }),
+    A({ id: "smp-a5", mins: 60 * 3, audio_sec: 1.5, command: "what's the weather tomorrow",
+      a: { status: "refused", intent: "none", code: "unsupported", source: "model", sec: 0.9, client: ["dismissed"], understood: "Not something I can do" } }),
+    A({ id: "smp-a6", mins: 60 * 5, audio_sec: 1.9, command: "summarise the design review",
+      a: { status: "failed", intent: "summarise", code: "no_choice", args_public: { target: "named" }, sec: 0.5, client: ["dismissed"], model: null, understood: "Summarise “design review” — 3 recordings match" } }),
+    A({ id: "smp-a7", mins: 60 * 20, audio_sec: 1.2, command: "open my last recording", answer: "Opening “Weekly sync”.", links: [{ path: `/#/job/${sync}`, label: "Weekly sync" }],
+      a: { status: "ok", intent: "open", args_public: { what: "last_recording" }, target_job_id: sync, model: null, engine: null, sec: 0.1, client: ["opened"], understood: "Open “Weekly sync”" } }),
   ];
 }
 const dictErr = (res: ServerResponse, status: number, code: string, error: string) => (send(res, status, { error, detail: error, code }), true);
@@ -1613,7 +1681,7 @@ async function dictationRoutes(req: IncomingMessage, res: ServerResponse, url: U
     const limit = Math.max(1, Math.min(100, Number(p.get("limit") ?? 50) || 50));
     const off = Number(p.get("cursor") ?? 0) || 0;
     const all = S.dictations.map(dictOut).filter((d) =>
-      (!q || [d.text.spoken, d.text.translated, d.text.cleaned, d.text.original, d.text.edited, d.app?.name, d.app?.site].some((x) => x?.toLowerCase().includes(q))) &&
+      (!q || [d.text.spoken, d.text.translated, d.text.cleaned, d.text.original, d.text.edited, d.text.command, d.text.answer, d.app?.name, d.app?.site].some((x) => x?.toLowerCase().includes(q))) &&
       (!p.get("status") || d.status === p.get("status")) && (!p.get("client") || d.client === p.get("client")) &&
       (!p.get("mode") || d.mode === p.get("mode")) && (!p.get("since") || d.created_at >= p.get("since")!));
     all.sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -1628,7 +1696,10 @@ async function dictationRoutes(req: IncomingMessage, res: ServerResponse, url: U
     bumpDictations();
     return send(res, 200, { deleted: n }), true;
   }
-  const m = path.match(/^\/api\/dictations\/([^/]+)(?:\/(retranscribe|cleanup|edit))?$/);
+  // #75: the console's answer to a confirm / choose (contract: /api/dictations/{id}/ask/confirm)
+  const cf = path.match(/^\/api\/dictations\/([^/]+)\/ask\/confirm$/);
+  if (cf && M === "POST") return assistantTaskRoutes(req, res, "/confirm", M);
+  const m = path.match(/^\/api\/dictations\/([^/]+)(?:\/(retranscribe|cleanup|edit|ask))?$/);
   const d = m ? S.dictations.find((x) => x.id === decodeURIComponent(m[1])) : undefined;
   if (!m || !d) return dictErr(res, 404, "not_found", "dictation not found");
   if (!m[2] && M === "GET") return send(res, 200, dictOut(d)), true;
@@ -1681,9 +1752,23 @@ async function dictationRoutes(req: IncomingMessage, res: ServerResponse, url: U
     bumpDictations();
     return send(res, 200, dictOut(d)), true;
   }
+  // #75: Ask again — reruns the question here (nothing is pasted). Documents ask first (a confirm token).
+  if (m[2] === "ask" && M === "POST") {
+    const b = await readJson(req);
+    if (d.mode !== "assistant") return dictErr(res, 409, "mode_unsupported", "only an assistant entry can be asked again");
+    if (dictStatus(d) === "running") return dictErr(res, 409, "running", "it is running");
+    if (!S.assistant.enabled) return dictErr(res, 409, "assistant_off", "the assistant is off");
+    const text = typeof b.text === "string" ? b.text.trim().replace(/\s+/g, " ") : d.text.command ?? "";
+    if (!text) return dictErr(res, 422, "text_required", "say or type a question");
+    if (text.length > 500) return dictErr(res, 413, "text_too_long", "500 characters at most");
+    d.text.command = text;
+    d.text.spoken = text;
+    const reply = askMock(d, text);
+    return send(res, reply.status === "running" ? 202 : 200, reply), true;
+  }
   if (m[2] === "cleanup" && M === "POST") {
     const b = await readJson(req);
-    if (d.mode === "edit") return dictErr(res, 409, "mode_unsupported", "an edit entry has nothing to clean up");
+    if (d.mode === "edit" || d.mode === "assistant") return dictErr(res, 409, "mode_unsupported", "this entry has nothing to clean up");
     const src = d.text.translated ?? d.text.spoken;
     if (!src) return dictErr(res, 409, "no_text", "the entry has no text");
     if (dictStatus(d) === "running") return dictErr(res, 409, "running", "it is running");
@@ -1826,4 +1911,129 @@ export function mockApi(): Plugin {
       server.middlewares.use(mw);
     },
   };
+}
+
+// ------------------------------------------------------------------ #75 the assistant ([sample] answers)
+function seedAssistant(off = false) {
+  return { enabled: !off, speak_answers: false, confirm_long_min: 30, documents: "confirm" as "confirm" | "off" };
+}
+/** The contract's GET/PUT answer: the settings, the Text model, the voices and the ten commands ([sample]). */
+function assistantView() {
+  const none = { available: false, model: null, voice: null, reason: "no_voice" };
+  return {
+    settings: S.assistant,
+    model: { name: "sample-7b-instruct", engine: "local", cloud: false, ready: true, reason: null },
+    speech: { en: none, ar: none },
+    commands: [
+      ["summarise", "Summarise my last recording", "لخّص آخر تسجيل"], ["ask", "What did I say about the budget?", "ماذا قلت عن الميزانية؟"],
+      ["copy_transcript", "Copy my last transcript", "انسخ آخر تفريغ"], ["translate_transcript", "Translate my last dictation to Arabic", "ترجم آخر إملاء إلى الإنجليزية"],
+      ["documents", "Generate the documents for my last recording", "أنشئ المستندات لآخر تسجيل"], ["open", "Open my last recording", "افتح آخر تسجيل"],
+      ["record", "Start recording", "ابدأ التسجيل"], ["speak", "Read it aloud", "اقرأها بصوت عالٍ"],
+      ["status", "Is the worker online?", "هل العامل متصل؟"], ["help", "What can you do?", "ماذا تستطيع أن تفعل؟"],
+    ].map(([intent, en, ar]) => ({ intent, en, ar })),
+  };
+}
+/** Confirm / choose tokens (single-use, 120 s) and running tasks, by id → the entry they belong to. */
+const asstTokens = new Map<string, { id: string; until: number; used: boolean }>();
+const asstTasks = new Map<string, { id: string; timer: ReturnType<typeof setTimeout> }>();
+let asstVer = 0;
+const bumpAssistant = () => {
+  emit("change", { topic: "assistant", v: ++asstVer });
+  bumpDictations();
+};
+/** The reply's fields from an entry. */
+function replyOf(d: Dict, status: string, extra: Record<string, unknown> = {}) {
+  const a = d.steps.assistant ?? {};
+  return {
+    id: a.task_id ?? ulid(), status, intent: a.intent ?? null, source: a.source ?? "pattern", understood: a.understood ?? null,
+    answer: d.text.answer ? { text: d.text.answer, lang: d.language ?? "en", truncated: false } : null, sources: [], actions: [], progress: a.progress ?? null,
+    confirm: null, choices: null, speech: { available: false, model: null, voice: null, reason: "no_voice" }, error: a.code ? { code: a.code } : null,
+    model: a.model ?? null, engine: a.engine ?? null, sec: a.sec ?? null, ...extra,
+  };
+}
+/** Run a [sample] answer: a documents question asks first; anything else runs for ~2.5 s, then answers. */
+function askMock(d: Dict, text: string) {
+  const now = iso(Date.now());
+  d.updated_at = now;
+  delete d.text.answer;
+  if (/document|meeting notes/i.test(text)) {
+    const token = ulid();
+    asstTokens.set(token, { id: d.id, until: Date.now() + 120_000, used: false });
+    d.steps.assistant = { status: "confirm", at: now, intent: "documents", source: "pattern", model: null, engine: null, understood: "Generate documents for “Weekly sync” with Claude · Anthropic (cloud, paid)", target_job_id: "01JMOCKJOBWEEKLY" };
+    bumpAssistant();
+    return replyOf(d, "confirm", { confirm: { token, prompt: "Generate documents for “Weekly sync” with Claude · Anthropic (cloud, paid)?", expires_sec: 120 } });
+  }
+  if (/weather|delete|send/i.test(text)) {
+    d.steps.assistant = { status: "refused", at: now, intent: "none", code: "unsupported", source: "model", sec: 0.4, understood: "Not something I can do" };
+    bumpAssistant();
+    return replyOf(d, "refused");
+  }
+  const task = ulid();
+  d.steps.assistant = { status: "running", at: now, intent: "summarise", source: "pattern", model: "sample-7b-instruct", engine: "local", task_id: task,
+    progress: { step: "summarising part 1 of 2", done: 0, total: 2 }, understood: "Summarise “Weekly sync” (10 Nov, 42 min)", target_job_id: "01JMOCKJOBWEEKLY" };
+  d.links = [{ path: "/#/job/01JMOCKJOBWEEKLY", label: "Weekly sync" }];
+  bumpAssistant();
+  const timer = setTimeout(() => {
+    asstTasks.delete(task);
+    d.text.answer = "Weekly sync: the launch moves to 24 Nov.\n• Sara updates the pricing page by Thursday.\n• QA needs one more week.";
+    d.text.delivered = "answered";
+    d.steps.assistant = { ...d.steps.assistant, status: "ok", sec: 2.5, progress: null, task_id: null, client: null };
+    d.updated_at = iso(Date.now());
+    bumpAssistant();
+  }, 2500);
+  asstTasks.set(task, { id: d.id, timer });
+  return replyOf(d, "running");
+}
+async function assistantTaskRoutes(req: IncomingMessage, res: ServerResponse, path: string, M: string): Promise<boolean> {
+  if (M !== "POST") return dictErr(res, 405, "bad_request", "POST only");
+  if (path === "/confirm") {
+    const b = await readJson(req);
+    const t = typeof b.token === "string" ? asstTokens.get(b.token) : undefined;
+    if (!t) return dictErr(res, 404, "unknown_token", "unknown token");
+    if (t.used) return dictErr(res, 409, "used", "this token was used");
+    if (Date.now() > t.until) return dictErr(res, 410, "expired", "That question expired — ask again");
+    t.used = true;
+    const d = S.dictations.find((x) => x.id === t.id);
+    if (!d) return dictErr(res, 404, "not_found", "dictation not found");
+    if (b.accept !== true) {
+      d.steps.assistant = { ...d.steps.assistant, status: "declined", client: ["declined"], sec: 0.4 };
+      bumpAssistant();
+      return send(res, 200, replyOf(d, "cancelled")), true;
+    }
+    d.text.answer = "Documents ready for “Weekly sync”: Meeting notes · Translation.";
+    d.text.delivered = "answered";
+    d.steps.assistant = { ...d.steps.assistant, status: "ok", client: ["confirmed"], sec: 9.2, model: "claude (sample)", engine: "cloud", cloud: true };
+    bumpAssistant();
+    return send(res, 200, replyOf(d, "done")), true;
+  }
+  const id = decodeURIComponent(path.split("/")[3]);
+  const task = asstTasks.get(id);
+  if (!task) return dictErr(res, 404, "not_found", "no such task");
+  clearTimeout(task.timer);
+  asstTasks.delete(id);
+  const d = S.dictations.find((x) => x.id === task.id);
+  if (d) {
+    d.steps.assistant = { ...d.steps.assistant, status: "cancelled", progress: null, task_id: null };
+    bumpAssistant();
+    return send(res, 200, replyOf(d, "cancelled")), true;
+  }
+  return dictErr(res, 404, "not_found", "dictation not found");
+}
+async function assistantSettingsRoutes(req: IncomingMessage, res: ServerResponse, M: string): Promise<boolean> {
+  res.setHeader("Cache-Control", "no-store");
+  if (S.asstMode === "error") return send(res, 502, { error: "the app didn't answer (502)", detail: "the app didn't answer (502)", code: "bad_gateway" }), true;
+  if (S.asstMode === "slow") await new Promise((r) => setTimeout(r, 2000));
+  if (M === "GET") return send(res, 200, assistantView()), true;
+  if (M === "PUT") {
+    const b = await readJson(req);
+    const extra = Object.keys(b).find((k) => !["enabled", "speak_answers", "confirm_long_min", "documents"].includes(k));
+    if (extra) return dictErr(res, 422, "bad_request", `unknown field: ${extra}`);
+    if (typeof b.enabled !== "boolean" || typeof b.speak_answers !== "boolean") return dictErr(res, 422, "bad_request", "enabled and speak_answers must be true or false");
+    if (!Number.isInteger(b.confirm_long_min) || b.confirm_long_min < 5 || b.confirm_long_min > 240) return dictErr(res, 422, "bad_request", "confirm_long_min must be a whole number from 5 to 240");
+    if (b.documents !== "confirm" && b.documents !== "off") return dictErr(res, 422, "bad_request", "documents must be confirm or off");
+    S.assistant = { ...S.assistant, enabled: b.enabled, speak_answers: b.speak_answers, confirm_long_min: b.confirm_long_min, documents: b.documents };
+    emit("change", { topic: "settings", v: ++asstVer });
+    return send(res, 200, assistantView()), true;
+  }
+  return dictErr(res, 405, "bad_request", "GET or PUT");
 }
