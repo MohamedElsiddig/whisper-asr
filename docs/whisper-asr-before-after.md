@@ -15,9 +15,9 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 77 |
+| Done & tested | Live, and your test is recorded | 78 |
 | Done (live) | Live and checked by QA, no owner test recorded | 22 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 1 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 0 |
 | In progress | Being built, designed or investigated now | 0 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 6 |
@@ -299,7 +299,7 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | Edit by voice | — | Select text, press ⌃⌥E, say "make it formal" / "shorter" / "translate to Arabic": the selection is rewritten (local text model, safety checks, ⌘Z undo, Copy original); edits in Dictation history with Re-run edit; new apps auto-detected by their declared type; you tested 10 Nov ("all good") | P8.1 item 3, #74 (74-1 A, 74-2–74-4), 10 Nov | Done & tested |
 | Assistant key | — | Press ⌃⌥A and ask: "summarise my last recording", "what did we say about the budget", translate/copy the last transcript, generate documents (asks first), open; answer card with Copy/Open; uses your Text model (local or cloud); own Assistant settings tile; answers in Dictation history with Ask again ; built and live 11 Nov (2eb4674); you tested 11 Nov | P8.1 item 4, #75 approved 10 Nov | Done & tested |
 | Streaming preview | — | words appear in the pill while you speak (~1.35 s to first words with a set language, ~2.3–2.7 s on auto); the document changes once at release; Live preview switch in the console, "Show words while speaking" on the Mac | P8.1 item 5, #76 approved 10 Nov; built and live 11 Nov; you tested 11 Nov | Done & tested |
-| Mini app on a remote server | APP_URL in a config file only; password only; self-signed https rejected | Settings → Server: pair with a code (or key/password) + Test; certificate pinned on first use, a changed certificate stops recording; console Pair panel, "Paired" keys, device name on entries; `make dictate-zip` installer (QA 19/19, reviewed; pushed 11 Nov; laptop certificate trust and pairing Mac → laptop tested by you 11 Nov (pair direct to the laptop, not via Caddy); Revoke / certificate change still to test) | P8.1 item 6 (#77) | Built – awaiting owner test |
+| Mini app on a remote server | APP_URL in a config file only; password only; self-signed https rejected | Settings → Server: pair with a code (or key/password) + Test; certificate pinned on first use, a changed certificate stops recording; console Pair panel, "Paired" keys, device name on entries; `make dictate-zip` installer (QA 19/19, reviewed; pushed 11 Nov; laptop certificate trust and pairing Mac → laptop tested by you 11 Nov (pair direct to the laptop, not via Caddy); Revoke, "Already removed", pair again and Unpair tested by you 11 Nov after the Mac's fixes; certificate change not tested) | P8.1 item 6 (#77) | Done & tested |
 | Speakers | — | Count and name speakers, remember voices, echo removal, "this is me" | P4 | Planned |
 | Notes & Collaboration | — | Notes workspace, AI Summary tab, ask your note, follow-up email draft, Share link, consent notice, resume a recording, connectors (Slack, Linear/GitHub) after approval | P9 | Planned |
 | Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?" from the dictation mini app, which detects the meeting (mic in use by Zoom/Teams/Meet, calendar event); documents with attendees and action-item owners | P5 | Planned |
