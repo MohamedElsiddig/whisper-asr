@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths  # noqa: E402,F401
@@ -155,6 +156,33 @@ class Render(unittest.TestCase):
             r.get_subtitle() for r in walk(win.content_stack.get_visible_child()) if isinstance(r, Adw.ActionRow)])
         win.show_page("connection")
         self.assertIn("Paired as “Work laptop”", labels(win.content_stack.get_visible_child()))
+
+    def test_text_model_picker_lists_and_saves(self):
+        calls = []
+
+        def fake(config, path, timeout=0, *, method="GET", body=None):
+            calls.append((method, path, body))
+            if path == core.TEXT_MODEL_PATH and method == "GET":
+                return 200, {"source": "lmstudio", "model": "qwen3.8-4b", "state": "ready"}
+            if path.startswith(core.TEXT_MODEL_PATH + "/models?source=lmstudio"):
+                return 200, {"running": True, "models": [{"key": "qwen3.8-4b"}, {"key": "lfm3-1.7b"}]}
+            if method == "PUT":
+                return 200, {"source": "lmstudio", "model": body["model"]}
+            return 404, None
+
+        with mock.patch.object(core, "_app_get_json", fake):
+            win = self.window()
+            win.show_page("cleanup")
+            render_util.pump(0.2)
+            row = [r for r in walk(win.content_stack.get_visible_child())
+                   if isinstance(r, Adw.ComboRow) and r.get_title() == "Text model"][0]
+            names = [row.get_model().get_string(i) for i in range(row.get_model().get_n_items())]
+            self.assertEqual(names, ["qwen3.8-4b", "lfm3-1.7b"])
+            self.assertEqual(row.get_selected(), 0)                       # the saved model is ticked
+            self.assertFalse([c for c in calls if c[0] == "PUT"])          # showing it saves nothing
+            row.set_selected(1)
+            render_util.pump(0.1)
+        self.assertIn(("PUT", core.TEXT_MODEL_PATH, {"source": "lmstudio", "model": "lfm3-1.7b"}), calls)
 
     def test_empty_state(self):
         win = self.window(items=[])

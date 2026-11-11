@@ -18,6 +18,8 @@ range() { awk -v a="$1" -v b="$2" 'index($0,a)==1{on=1} on&&index($0,b)==1{exit}
   range 'def host_port(' 'def source_host('
   range 'def short_model(' '# --------------------------------------------------------------------------- #62 /'
   range 'def pill_model(' 'DESKTOP_KEYS = '
+  range 'def source_host(' 'def tray_status('
+  range '# -- #61b: the text model picker' '# -- 62a: the tray menu'
 } > "$out"
 python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$out"
 echo "wrote $out"

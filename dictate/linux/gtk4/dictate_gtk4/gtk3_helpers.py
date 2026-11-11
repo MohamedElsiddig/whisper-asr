@@ -897,3 +897,218 @@ def _pill_model(state: str, *, elapsed: float, mode: str, model: str, language: 
                      drain=ERROR_HIDE)
 
 
+def source_host(base_url: str) -> str:
+    """`localhost:1234` from a source's Base URL (`http://127.0.0.1:1234/v1` → `127.0.0.1:1234`)."""
+    text = str(base_url or "").rstrip("/")
+    for suffix in ("/api/v1", "/v1"):
+        if text.endswith(suffix):
+            text = text[:-len(suffix)]
+            break
+    return host_port(text)
+
+
+# -- #61b: the text model picker ------------------------------------------------------------------------------
+TEXT_MODEL_TITLES = {"lmstudio": "LM Studio", "ollama": "Ollama", "builtin": "Built-in", "cloud": "Cloud"}
+TEXT_MODEL_MENU_HEIGHT = 340
+# Owner, 30 Oct: GTK3 draws a popover as a child window of the settings window (`popover_realize` in
+# gtkwindow.c), so anything wider than the window is cut at its edge and no scroll can bring it back. The
+# popover's width is therefore requested explicitly from the window's own width, and kept `EDGE` clear of
+# both sides; `min/max-content-width` cannot do this (they are only applied when the scroller has a
+# scrollbar on that axis — `gtk_scrolled_window_measure` reads them under `hscrollbar_policy != NEVER`).
+TEXT_MODEL_MENU_EDGE = 24          # the gap the popover keeps from the window's edge (design: `right:14px`)
+TEXT_MODEL_MENU_WIDTH = 300        # its inner width when the window is wide enough (the #61b sheet's 300 px)
+TEXT_MODEL_MENU_MIN_WIDTH = 200    # …and it never squeezes below this, even on a short screen
+TEXT_MODEL_TTL_SEC = 60.0          # #61b: opening the menu again within a minute does not re-ask LM Studio
+
+
+def text_model_menu_width(window_width) -> int:
+    """The popover's inner width for a settings window this wide (see TEXT_MODEL_MENU_EDGE).
+
+    Measured on the owner's 692 px client: 300 px inner + 30 px of GTK padding = 330 px, so the popover is
+    362 px narrower than the window's usable width and GTK's own clamp (`popover_get_rect` in gtkwindow.c,
+    which centres it on the button and then pins it inside the window) has nothing left to cut off.
+    """
+    width = int(window_width or 0)
+    if width <= 0:
+        return TEXT_MODEL_MENU_WIDTH
+    return max(TEXT_MODEL_MENU_MIN_WIDTH, min(TEXT_MODEL_MENU_WIDTH, width - 2 * TEXT_MODEL_MENU_EDGE))
+
+
+def text_model_menu_height(window_height) -> int:
+    """The list's cap: the design's 340 px, or the window less its own two edges on a short screen."""
+    height = int(window_height or 0)
+    if height <= 0:
+        return TEXT_MODEL_MENU_HEIGHT
+    return max(160, min(TEXT_MODEL_MENU_HEIGHT, height - 2 * TEXT_MODEL_MENU_EDGE))
+
+
+def text_model_cache_hit(fetched: float, has_lists: bool, now: float, refresh: bool = False,
+                         ttl: float = TEXT_MODEL_TTL_SEC) -> bool:
+    """Is the last menu answer still good? `Refresh List` (`refresh=True`) always says no."""
+    if refresh or not has_lists or not fetched:
+        return False
+    return now - fetched < ttl
+
+
+def text_model_label(state: dict | None) -> str:
+    """The closed picker's text: the model id, or `Choose a model…`."""
+    state = state if isinstance(state, dict) else {}
+    model = str(state.get("model") or "")
+    if not model:
+        return "Choose a model…"
+    if state.get("source") == "builtin":
+        return f"{model} · Built-in"
+    return model
+
+
+def text_model_owns_source(state: dict | None) -> str:
+    source = str((state or {}).get("source") or "lmstudio")
+    return source if source in TEXT_MODEL_TITLES else "lmstudio"
+
+
+def format_size(size_bytes) -> str:
+    """`1.4 GB` from a byte count; `""` when it is unknown (the picker then shows only the context)."""
+    try:
+        value = float(size_bytes or 0)
+    except (TypeError, ValueError):
+        return ""
+    if value <= 0:
+        return ""
+    return f"{value / (1024 ** 3):.1f} GB"
+
+
+def format_context(tokens) -> str:
+    try:
+        value = int(tokens or 0)
+    except (TypeError, ValueError):
+        return ""
+    if value <= 0:
+        return ""
+    return f"{round(value / 1024)}K"
+
+
+def model_row_hint(row: dict) -> str:
+    """`loaded · 15.6 GB · 128K` for one model row (the parts that are known, never an invented figure)."""
+    parts = []
+    if row.get("loaded"):
+        parts.append("loaded")
+    size = format_size(row.get("size_bytes"))
+    if size:
+        parts.append(size)
+    context = format_context(row.get("context_tokens"))
+    if context:
+        parts.append(context)
+    if row.get("installed") is False:
+        parts.append("not downloaded")
+    return " · ".join(parts)
+
+
+def text_model_rows(state: dict | None, lists: dict | None, *, saved: dict | None = None) -> list[dict]:
+    """The picker's rows: one header per source, its models, then Refresh and More Options (design #61b).
+
+    `state` is `GET /api/textmodel`; `lists` maps a source to its `GET /api/textmodel/models` answer (None = not
+    fetched yet). Cloud is never selectable (D3: dictation never sends the text to a cloud model); a Built-in row
+    that is not installed stays visible and disabled, with `not downloaded` as its reason.
+    """
+    state = state if isinstance(state, dict) else {}
+    lists = lists if isinstance(lists, dict) else {}
+    saved = saved if isinstance(saved, dict) else state
+    saved_source = text_model_owns_source(saved)
+    saved_model = str(saved.get("model") or "")
+    current = state
+    rows: list[dict] = []
+
+    def add_models(source: str) -> None:
+        answer = lists.get(source)
+        label = TEXT_MODEL_TITLES[source]
+        if source == "ollama" and answer is None and source != saved_source:
+            return                                   # design #61b: the Ollama block appears only when it answers
+        builtin_block = current.get("builtin") if isinstance(current.get("builtin"), dict) else {}
+        if source == "builtin" and isinstance(builtin_block.get("models"), list):
+            models = [{"key": m.get("key") or m.get("id"), "name": m.get("label") or m.get("name"),
+                       "installed": m.get("installed") is not False,
+                       "size_bytes": m.get("size_bytes")} for m in builtin_block["models"]]
+            answer = answer or {"running": builtin_block.get("available") is not False,
+                                "models": []}          # the worker's own block is the list: no probe needed
+        else:
+            models = (answer or {}).get("models") or []
+        running = (answer or {}).get("running", True)
+        detail = (answer or {}).get("detail")
+        if answer is not None and not running:
+            if source == "ollama" and source != saved_source:
+                return                               # it was never the saved source: no empty Ollama section
+            rows.append({"kind": "header", "title": f"{label} · not running", "hint": detail or ""})
+            return
+        if source == "builtin":
+            rows.append({"kind": "header", "title": f"{label} · on the worker"})
+        else:
+            base = str((answer or {}).get("base_url") or (current.get("base_url") if source == saved_source
+                                                          else "") or "")
+            rows.append({"kind": "header", "title": f"{label}{' · ' + source_host(base) if base else ''}"})
+        if answer is None:
+            rows.append({"kind": "item", "title": "Looking for models…", "enabled": False})
+            return
+        for model in models:
+            key = str(model.get("key") or model.get("id") or "")
+            name = str(model.get("name") or key)
+            installed = model.get("installed") is not False
+            checked = (source == saved_source and saved_model == key)
+            rows.append({"kind": "item", "title": name, "hint": model_row_hint(model),
+                         "enabled": bool(installed), "checked": checked,
+                         "pick": {"source": source, "model": key}})
+        if not models:
+            rows.append({"kind": "item", "title": "No models found", "enabled": False})
+
+    add_models("lmstudio")
+    add_models("ollama")
+    add_models("builtin")
+    rows.append({"kind": "separator"})
+    rows.append({"kind": "header", "title": "Cloud", "hint": "not used for dictation"})
+    rows.append({"kind": "item", "title": "Cloud isn't used for dictation — pick a local model.",
+                 "enabled": False})
+    rows.append({"kind": "separator"})
+    # An action row carries no `checked`/`pick`: it is always usable (C1 — the popover defaulted it disabled,
+    # which made `Refresh List` and `More Options…` dead and `refresh=1` unreachable).
+    rows.append({"kind": "action", "title": "Refresh List", "action": "refresh", "enabled": True})
+    rows.append({"kind": "action", "title": "More Options in Wording…", "action": "wording",
+                 "enabled": True})
+    return rows
+
+
+def text_model_line(state: dict | None, *, pending: dict | None = None, notice: str = "",
+                    saved: dict | None = None) -> str:
+    """The one line under the picker (design #61b states). `notice` is a ✓/⚠/⊗ sentence that outranks it."""
+    if notice:
+        return notice
+    saved = saved if isinstance(saved, dict) else state
+    state = state if isinstance(state, dict) else {}
+    if pending:
+        now = str((saved or {}).get("model") or "no model")
+        return f"ⓘ Changes when you press Apply · now {now}"
+    if state.get("state") == "unknown":
+        return "⚠ Can't reach Whisper ASR (the app didn't answer)."
+    if state.get("cloud") or state.get("source") == "cloud":
+        return f"⚠ {CLEANUP_CLOUD_LINE}"
+    if state.get("ready") and state.get("model"):
+        context = format_context(state.get("context_tokens"))
+        source = TEXT_MODEL_TITLES.get(str(state.get("source") or ""), "")
+        tail = " · ".join(part for part in (source, f"{context} context" if context else "") if part)
+        return f"● {state['model']}" + (f" · {tail}" if tail else "")
+    if state.get("state") == "no-model" or not state.get("model"):
+        return f"⚠ {CLEANUP_NO_MODEL_LINE}"
+    return f"⚠ {state.get('reason') or 'The text model is not reachable.'}"
+
+
+def text_model_put_body(pick: dict | None) -> dict | None:
+    """The `PUT /api/textmodel` body for one pick; None when the pick cannot be saved from dictation (cloud)."""
+    if not isinstance(pick, dict):
+        return None
+    source = str(pick.get("source") or "")
+    model = str(pick.get("model") or "")
+    if source in ("lmstudio", "ollama") and model:
+        return {"source": source, "model": model}
+    if source == "builtin" and model:
+        return {"source": "builtin", "builtin_model": model}
+    return None
+
+

@@ -346,12 +346,14 @@ def cleanup_page(win) -> Adw.PreferencesPage:
         title, subtitle = "No text model yet", "Takes are pasted as spoken"
     else:
         title, subtitle = "Text model", "Shown once the server answers"
-    # shortcut: read-only text model + console link (no picker as drawn), upgrade by porting the GTK 3 #61b picker.
-    tm_row = Adw.ActionRow(title="Text model", subtitle=subtitle)
-    tm_row.add_suffix(w.label(title, css=["dim-label"]))
-    tm_row.add_suffix(w.button(icon="adw-external-link-symbolic", css=["flat"], tooltip="Choose in the console",
-                               on_click=lambda: win.open_console("/#/system?tab=text")))
-    model.add(tm_row)
+    if read_only:                                          # a paired key never opens /api: show, don't pick
+        tm_row = Adw.ActionRow(title="Text model", subtitle=subtitle)
+        tm_row.add_suffix(w.label(title, css=["dim-label"]))
+        tm_row.add_suffix(w.button(icon="adw-external-link-symbolic", css=["flat"], tooltip="Choose in the console",
+                                   on_click=lambda: win.open_console("/#/system?tab=text")))
+        model.add(tm_row)
+    else:
+        model.add(text_model_picker(win, title, subtitle))
     policy = server.get("gpu_policy") or "smart"
     if read_only:
         gpu = Adw.ActionRow(title="GPU sharing", subtitle=GPU_HINTS.get(policy, ""))
@@ -367,6 +369,74 @@ def cleanup_page(win) -> Adw.PreferencesPage:
         model.add(gpu)
     page.add(model)
     return page
+
+
+def text_model_picker(win, title: str, subtitle: str) -> Adw.ComboRow:
+    """#61b in GTK 4: the models LM Studio / Ollama / Built-in offer, read fresh each time the page is built (so a
+    console change shows on reopen), saved with PUT /api/textmodel — the same call as the GTK 3 picker."""
+    config = win.controller.config
+    row = Adw.ComboRow(title="Text model", subtitle=subtitle)
+    row.set_model(Gtk.StringList.new([title or "Looking for models…"]))
+    row.set_sensitive(False)
+    row._picks = []                                        # noqa: SLF001 — index -> {source, model}
+
+    def fetch():
+        status, state = core._app_get_json(config, core.TEXT_MODEL_PATH)   # noqa: SLF001 — the core's own call
+        lists = {}
+        if status == 200 and isinstance(state, dict):
+            for source in ("lmstudio", "ollama", "builtin"):
+                code, answer = core._app_get_json(config, f"{core.TEXT_MODEL_PATH}/models?source={source}", 8)  # noqa: SLF001
+                if code == 200 and isinstance(answer, dict):
+                    lists[source] = answer
+        return status, state, lists
+
+    def loaded(result):
+        status, state, lists = result
+        if status != 200 or not isinstance(state, dict):
+            row.set_subtitle("Couldn't read the models — " + ("needs the console password" if status == 401
+                                                              else "Whisper ASR didn't answer"))
+            return
+        items = [r for r in g3.text_model_rows(state, lists) if r.get("kind") == "item" and r.get("pick")
+                 and r.get("enabled")]
+        if not items:
+            row.set_subtitle("No local models found — start LM Studio's server")
+            return
+        sources = {r["pick"]["source"] for r in items}
+        labels = [r["title"] + (f" · {g3.TEXT_MODEL_TITLES[r['pick']['source']]}" if len(sources) > 1 else "")
+                  for r in items]
+        row._picks = [r["pick"] for r in items]          # noqa: SLF001
+        row.set_model(Gtk.StringList.new(labels))
+        checked = next((i for i, r in enumerate(items) if r.get("checked")), Gtk.INVALID_LIST_POSITION)
+        row.set_selected(checked)
+        row.set_sensitive(True)
+        row.connect("notify::selected", picked)
+
+    def picked(widget, _pspec):
+        index = widget.get_selected()
+        if not 0 <= index < len(widget._picks):            # noqa: SLF001
+            return
+        body = g3.text_model_put_body(widget._picks[index])  # noqa: SLF001
+        if body is None:
+            return
+        name = body.get("model") or body.get("builtin_model") or ""
+        widget.set_subtitle("Saving…")
+
+        def saved(result):
+            status, _data = result
+            text = {200: f"Saved — dictation and Whisper ASR now use {name}",
+                    401: "Not saved — needs the console password",
+                    409: "Not saved — the worker is busy with a job; try again in a moment"}.get(
+                status, "Not saved — Whisper ASR didn't answer")
+            widget.set_subtitle(text if status != 200 else f"{g3.TEXT_MODEL_TITLES.get(body['source'], '')} · ready")
+            win.toast(text)
+            if status == 200:
+                win.refresh_server()                     # the cached server state (pill line, tray) follows
+
+        win._run(lambda: core._app_get_json(config, core.TEXT_MODEL_PATH, 20, method="PUT", body=body),  # noqa: SLF001
+                 saved)
+
+    win._run(fetch, loaded)                                # noqa: SLF001
+    return row
 
 
 # --------------------------------------------------------------------------- Recording
