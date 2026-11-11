@@ -23,6 +23,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 _DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
 for _candidate in (HERE, os.path.join(_DATA, "whisper-dictate"), os.environ.get("WHISPER_DICTATE_HOME") or ""):
     if _candidate and os.path.isfile(os.path.join(_candidate, "dictate_core.py")):
+        HERE = _candidate                    # installed: ~/.local/share/whisper-dictate holds the code and icons/
         for _path in (_candidate, os.path.join(_candidate, "gtk4")):
             if _path not in sys.path:
                 sys.path.insert(0, _path)

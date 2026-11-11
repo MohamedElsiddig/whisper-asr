@@ -184,6 +184,7 @@ chmod +x "$T/bin/kreadconfig6"
 
 export HOME="$T/home"
 export XDG_DATA_HOME="$T/home/.local/share" XDG_CONFIG_HOME="$T/home/.config" XDG_STATE_HOME="$T/home/.local/state"
+export DICTATE_SYSTEMD_RUN=""            # never start a real systemd unit from a test (its own case sets a fake)
 export XDG_RUNTIME_DIR="$T/run"          # never the owner's /run/user/…: the real app's pid file lives there
 mkdir -p "$T/run"
 # The rebind path only runs when a session bus looks reachable. Every tool it would talk to is a stub, so a
@@ -1193,7 +1194,7 @@ chmod 700 "$APPS"
 # kbuildsycoca6) is noted and never fails Enable, so the later steps still install the app and its shortcuts.
 cat > "$T/pkg/py" <<'EOF'
 #!/bin/sh
-# fake python3: `-c` is the Gtk3 check, `-` (stdin) is the AppIndicator typelib check
+# fake python3: `-c` is the GTK 4 + libadwaita check, `-` (stdin) is the Gtk4LayerShell typelib check
 case "${1:-}" in
   -c) exit "${FAKE_PY_GTK:-0}" ;;
   -) cat >/dev/null; exit "${FAKE_PY_IND:-0}" ;;
@@ -1265,11 +1266,15 @@ check "packages: the dry run runs nothing" '[ ! -s "$FAKE_PKG_CALLS" ]' "$(cat "
 pkg_case pw-record wtype xdotool notify-send
 pkg_mgr pacman
 run_pkg_step DICTATE_PKG=pacman FAKE_PY_GTK=1
-check "packages: missing PyGObject/GTK3 -> gtk3 python-gobject" \
-  '[ "$(dry_line)" = "sudo pacman -S --needed --noconfirm gtk3 python-gobject" ]' "$PKG_TEXT"
+check "packages: missing GTK 4 / libadwaita -> gtk4 libadwaita python-gobject" \
+  '[ "$(dry_line)" = "sudo pacman -S --needed --noconfirm gtk4 libadwaita python-gobject" ]' "$PKG_TEXT"
 run_pkg_step DICTATE_PKG=pacman FAKE_PY_IND=1
-check "packages: missing AppIndicator typelib -> libayatana-appindicator" \
-  '[ "$(dry_line)" = "sudo pacman -S --needed --noconfirm libayatana-appindicator" ]' "$PKG_TEXT"
+check "packages: no AppIndicator any more (the GTK 4 app draws its own tray); X11 needs no layer-shell" \
+  '[ "$PKG_TEXT" = "system packages: everything already installed" ]' "$PKG_TEXT"
+cp "$T/pkg/py" "$T/stubs/wl-paste"; cp "$T/pkg/py" "$T/stubs/wl-copy"
+run_pkg_step DICTATE_PKG=pacman FAKE_PY_IND=1 XDG_SESSION_TYPE=wayland
+check "packages: on Wayland, a missing Gtk4LayerShell typelib adds gtk4-layer-shell (optional)" \
+  '[ "$PKG_RC" = 0 ] && [ "$(dry_line)" = "sudo pacman -S --needed --noconfirm gtk4-layer-shell" ]' "$PKG_TEXT"
 
 pkg_case pw-record wtype xdotool
 pkg_mgr apt-get
@@ -1444,7 +1449,7 @@ check "packages: only optional components missing and no package manager -> succ
 pkg_case pw-record wtype xdotool notify-send
 run_pkg_step DICTATE_PKG=no-such-manager FAKE_PY_GTK=1
 check "packages: no supported package manager -> fails honestly and names the components" \
-  '[ "$PKG_RC" != 0 ] && printf "%s\n" "$PKG_TEXT" | grep -q "no supported package manager" && printf "%s\n" "$PKG_TEXT" | grep -q "GTK 3"' \
+  '[ "$PKG_RC" != 0 ] && printf "%s\n" "$PKG_TEXT" | grep -q "no supported package manager" && printf "%s\n" "$PKG_TEXT" | grep -q "GTK 4 + libadwaita"' \
   "$PKG_TEXT"
 
 check "packages: the step exists only for enable (turn_off refuses it)" \
@@ -2448,6 +2453,37 @@ check "p8.1 re-enable: the entries are back" '[ -f "$EENTRY" ] && [ -f "$AENTRY"
 act dictate-x04 dictate_uninstall
 wait_for 15 done_any dictate-x04
 check "p8.1 uninstall: no Edit or Assistant entry is left" '[ ! -e "$EENTRY" ] && [ ! -e "$AENTRY" ]' "$(ls "$APPS" 2>/dev/null)"
+
+# =========================================================== the GTK 4 app is what gets installed (owner, 11 Nov)
+G4="$T/src-gtk4"
+rm -rf "$G4"; cp -R "$T/src" "$G4"; mkdir -p "$G4/gtk4/dictate_gtk4/ui"
+printf '#!/usr/bin/env python3\n# gtk4 launcher\n' > "$G4/whisper-dictate-gtk4"
+: > "$G4/gtk4/dictate_gtk4/__init__.py"; : > "$G4/gtk4/dictate_gtk4/ui/window.py"
+mkdir -p "$SHARE/gtk4/dictate_gtk4"; : > "$SHARE/gtk4/dictate_gtk4/stale.py"
+DICTATE_SRC="$G4" sh "$T/repo/worker/dictate-install.sh" step enable app > "$T/g4.txt" 2>&1
+check "gtk4: the GTK 4 launcher becomes the installed app" \
+  'has "$APP_BIN" "^# gtk4 launcher$" && [ -x "$APP_BIN" ]' "$(cat "$T/g4.txt"; head -2 "$APP_BIN")"
+check "gtk4: its package is copied under the share folder, a stale module removed" \
+  '[ -f "$SHARE/gtk4/dictate_gtk4/__init__.py" ] && [ -f "$SHARE/gtk4/dictate_gtk4/ui/window.py" ] && [ ! -e "$SHARE/gtk4/dictate_gtk4/stale.py" ]' \
+  "$(find "$SHARE/gtk4" 2>/dev/null)"
+sh "$T/repo/worker/dictate-install.sh" step enable app > /dev/null 2>&1      # put the fixture app back
+
+# Start runs the app in its own app unit (KDE files its portal shortcuts under that id), never a terminal's.
+printf '%s\n' '#!/bin/sh' 'echo "systemd-run $*" >> "$T_SRUN_LOG"' \
+  'while [ $# -gt 0 ]; do case "$1" in -E) shift 2 ;; --*) shift ;; *) break ;; esac; done' \
+  '"$@" &' 'exit 0' > "$T/bin/systemd-run"
+printf '%s\n' '#!/bin/sh' 'exit 0' > "$T/bin/systemctl"
+chmod +x "$T/bin/systemd-run" "$T/bin/systemctl"
+HOME="$T/home" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" stop >/dev/null 2>&1
+: > "$T/srun.log"
+PATH="$T/bin:$PATH" T_SRUN_LOG="$T/srun.log" DICTATE_SYSTEMD_RUN="$T/bin/systemd-run" \
+  sh "$T/repo/worker/dictate-install.sh" start > "$T/srun.txt" 2>&1
+rc=$?
+check "start: the app runs in its own app-whisper\\x2ddictate@ unit" \
+  '[ "$rc" = 0 ] && grep -qF -- "--unit=app-whisper\\x2ddictate@" "$T/srun.log" && has "$T/srun.txt" "started (unit app-whisper"' \
+  "$(cat "$T/srun.txt") $(cat "$T/srun.log")"
+HOME="$T/home" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" stop >/dev/null 2>&1
+rm -f "$T/bin/systemctl"
 
 # =========================================================== the five language lists must not drift
 lang_out=$(python3 "$T/langcheck.py" "$ROOT" 2>&1); lang_rc=$?

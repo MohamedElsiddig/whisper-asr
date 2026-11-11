@@ -32,7 +32,7 @@ PASTE_CHORD_ITEMS = (("ctrl+v", "Ctrl+V"), ("shift+insert", "Shift+Insert"))
 SINGLE_KEY_ITEMS = (("", "None"), ("RightCtrl", "Right Ctrl"), ("RightAlt", "Right Alt"))
 ACTION_ROWS = (("dictate", "Dictate"), ("translate", "Translate"), ("edit", "Edit selection"),
                ("assistant", "Ask assistant"))
-GTK4_AUTOSTART = "whisper-dictate-gtk4.desktop"
+GTK4_AUTOSTART = "whisper-dictate.desktop"            # the installer's entry: one app, one autostart (GTK 3 is gone)
 
 
 def _page(title: str, icon: str) -> Adw.PreferencesPage:
@@ -189,16 +189,16 @@ def autostart_path() -> str:
 
 
 def set_autostart(on: bool) -> str:
-    """This app's own autostart entry (the GTK 3 app's `whisper-dictate.desktop` is left alone while both exist)."""
+    """The autostart entry the installer writes too (same file, same Exec), so the switch and the console agree."""
     path = autostart_path()
     try:
         if on:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            binary = shutil.which("whisper-dictate-gtk4") or "whisper-dictate-gtk4"
+            binary = shutil.which("whisper-dictate") or shutil.which("whisper-dictate-gtk4") or "whisper-dictate"
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write("[Desktop Entry]\nType=Application\nName=Whisper Dictate\n"
-                             f"Exec={binary}\nIcon=audio-input-microphone\nX-GNOME-Autostart-enabled=true\n"
-                             "NoDisplay=true\n")
+                             f'Exec="{binary}"\nIcon=audio-input-microphone\nTerminal=false\n'
+                             "StartupWMClass=whisper-dictate\nX-GNOME-Autostart-enabled=true\n")
             return "Saved — starts when you sign in"
         if os.path.exists(path):
             os.unlink(path)

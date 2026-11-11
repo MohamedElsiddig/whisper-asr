@@ -1199,7 +1199,7 @@ EOF
 # step FAILS with the exact command to run. Optional — notifications, the second typing path and KDE's menu-cache
 # refresher: installing them is still attempted, but they never fail Enable. When only optional ones stay missing
 # the step notes them and succeeds, so the later steps install the app, its menu entry, the shortcuts and Start.
-PKG_COMPONENTS="recorder wtype xdotool notify gtk indicator kservice clipboard"
+PKG_COMPONENTS="recorder wtype xdotool notify gtk layershell kservice clipboard"
 
 pkg_component_name() {  # component -> the owner-facing words used in errors
   case "$1" in
@@ -1207,8 +1207,8 @@ pkg_component_name() {  # component -> the owner-facing words used in errors
     wtype) printf 'typing (wtype)' ;;
     xdotool) printf 'typing fallback (xdotool)' ;;
     notify) printf 'notifications (notify-send)' ;;
-    gtk) printf 'GTK 3 (python3-gobject)' ;;
-    indicator) printf 'tray icon (AppIndicator)' ;;
+    gtk) printf 'GTK 4 + libadwaita (python3-gobject)' ;;
+    layershell) printf 'pill window (gtk4-layer-shell)' ;;
     kservice) printf 'KDE menu cache (kbuildsycoca6)' ;;
     clipboard) printf 'Wayland clipboard (wl-clipboard)' ;;
     *) printf '%s' "$1" ;;
@@ -1227,24 +1227,17 @@ pkg_component_kind() {  # component -> required | optional (depends on what else
   case "$1" in
     wtype) if have_cmd xdotool; then printf optional; else printf required; fi ;;
     xdotool) if have_cmd wtype; then printf optional; else printf required; fi ;;
-    notify|kservice|clipboard) printf optional ;;
-    *) printf required ;;      # recorder, gtk, indicator: no recording, no window and no tray icon without them
+    notify|kservice|clipboard|layershell) printf optional ;;
+    *) printf required ;;      # recorder, gtk: no recording and no window without them (the GTK 4 app draws its own tray)
   esac
 }
 
 pkg_is_required() { [ "$(pkg_component_kind "$1")" = required ]; }
 
-indicator_ok() {  # an AppIndicator typelib the app can import (the app tries Ayatana first, so does this check)
+layershell_ok() {  # the Gtk4LayerShell typelib the pill needs (without it the app falls back to notifications)
   "$PYTHON" - >/dev/null 2>&1 <<'PYEOF'
 import gi
-for ns in ("AyatanaAppIndicator3", "AppIndicator3"):
-    try:
-        gi.require_version(ns, "0.1")
-        getattr(__import__("gi.repository", fromlist=[ns]), ns)
-    except Exception:
-        continue
-    raise SystemExit(0)
-raise SystemExit(1)
+gi.require_version("Gtk4LayerShell", "1.0")
 PYEOF
 }
 
@@ -1254,8 +1247,8 @@ component_missing() {  # component -> 0 when it is NOT there (checked, never ass
     wtype) ! have_cmd wtype ;;
     xdotool) ! have_cmd xdotool ;;
     notify) ! have_cmd notify-send ;;
-    gtk) ! "$PYTHON" -c 'import gi; gi.require_version("Gtk", "3.0")' >/dev/null 2>&1 ;;
-    indicator) ! indicator_ok ;;
+    gtk) ! "$PYTHON" -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")' >/dev/null 2>&1 ;;
+    layershell) wayland_session || return 1; ! layershell_ok ;;
     kservice) [ "$(desktop_family)" = kde ] || return 1; ! have_cmd kbuildsycoca6 ;;
     # Wayland only: Edit selection reads the primary selection with wl-paste and the clipboard paths use wl-copy;
     # X11 uses xclip/xdotool instead. Optional — dictation still types without it (P8.1 item 3, LAPTOP-B 11 Nov).
@@ -1367,12 +1360,13 @@ pkg_name() {  # component manager -> the distribution's package name(s): a fixed
         dnf) printf 'libnotify' ;; zypper) printf 'libnotify-tools' ;;
       esac ;;
     gtk) case "$2" in
-        pacman) printf 'gtk3 python-gobject' ;; apt-get) printf 'gir1.2-gtk-3.0 python3-gi' ;;
-        dnf) printf 'gtk3 python3-gobject' ;; zypper) printf 'gtk3 python3-gobject' ;;
+        pacman) printf 'gtk4 libadwaita python-gobject' ;; apt-get) printf 'gir1.2-gtk-4.0 gir1.2-adw-1 python3-gi' ;;
+        dnf) printf 'gtk4 libadwaita python3-gobject' ;;
+        zypper) printf 'typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 python3-gobject' ;;
       esac ;;
-    indicator) case "$2" in
-        pacman) printf 'libayatana-appindicator' ;; apt-get) printf 'gir1.2-ayatanaappindicator3-0.1' ;;
-        dnf) printf 'libayatana-appindicator-gtk3' ;; zypper) printf 'libayatana-appindicator3-1' ;;
+    layershell) case "$2" in
+        pacman|dnf) printf 'gtk4-layer-shell' ;; apt-get) printf 'gir1.2-gtk4layershell-1.0' ;;
+        zypper) printf 'typelib-1_0-Gtk4LayerShell-1_0' ;;
       esac ;;
     kservice) case "$2" in
         pacman) printf 'kservice' ;; apt-get) printf 'kservice' ;;
@@ -1657,13 +1651,26 @@ step_app() {
     note "to revoke KDE's own record of the paste grant too: flatpak permission-remove remote-desktop \"\""
     return 0
   fi
-  if [ ! -f "$SRC/whisper-dictate" ]; then
-    die "Couldn't install Whisper Dictate — $SRC/whisper-dictate is missing from this checkout."
+  # The app is the GTK 4 one (owner, 11 Nov: "remove the gtk3 app"): its launcher becomes $BIN and finds
+  # dictate_core.py + gtk4/dictate_gtk4 under $SHARE. shortcut: a checkout without it (the test fixture) still
+  # installs the GTK 3 script; drop that branch when the fixture moves to GTK 4.
+  _app_src="$SRC/whisper-dictate-gtk4"
+  [ -f "$_app_src" ] || _app_src="$SRC/whisper-dictate"
+  if [ ! -f "$_app_src" ]; then
+    die "Couldn't install Whisper Dictate — $SRC/whisper-dictate-gtk4 is missing from this checkout."
   fi
   ensure_dir "$BIN_DIR"
   ensure_dir "$SHARE"
-  install_file "$SRC/whisper-dictate" "$BIN" 0755 \
+  install_file "$_app_src" "$BIN" 0755 \
     || die "Couldn't write $(pretty "$BIN") — the folder is read-only. Nothing else was changed."
+  if [ -d "$SRC/gtk4/dictate_gtk4" ]; then
+    rm -rf "$SHARE/gtk4" 2>/dev/null                # no stale module from an older copy survives
+    for _f in $(cd "$SRC/gtk4" && find dictate_gtk4 -name '*.py' -type f); do
+      ensure_dir "$SHARE/gtk4/${_f%/*}"
+      install_file "$SRC/gtk4/$_f" "$SHARE/gtk4/$_f" 0644 \
+        || die "Couldn't write $(pretty "$SHARE/gtk4/$_f") — the folder is read-only. Nothing else was changed."
+    done
+  fi
   if [ -f "$SRC/dictate.sh" ]; then          # the app's no-display fallback looks next to itself first
     install_file "$SRC/dictate.sh" "$BIN_DIR/dictate.sh" 0755 \
       || die "Couldn't write $(pretty "$BIN_DIR/dictate.sh") — the folder is read-only. Nothing else was changed."
@@ -2064,6 +2071,32 @@ start_app() {
   ensure_dir "$STATE"
   _args=""
   if [ "$1" = settings ]; then _args="--settings"; fi
+  # KDE files a GlobalShortcuts app under the systemd unit it runs in (11 Nov: started from a terminal, the shortcuts
+  # landed under Konsole; from the helper they'd land under the helper). So the app gets its own app unit,
+  # app-whisper\x2ddictate@….service — the same id KDE's autostart gives it — when a user manager is there.
+  # Test hook: DICTATE_SYSTEMD_RUN ("" = never; the setsid path below).
+  _srun=${DICTATE_SYSTEMD_RUN-systemd-run}
+  if [ -n "$_srun" ] && have_cmd "$_srun" && run_short 3 systemctl --user show-environment >/dev/null 2>&1; then
+    _unit="app-whisper\\x2ddictate@$(date +%s)$$.service"
+    _env=""
+    for _v in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
+        XDG_SESSION_DESKTOP DESKTOP_SESSION XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME HOME PATH LANG; do
+      eval "_val=\${$_v-}"
+      [ -n "$_val" ] && _env="$_env -E $_v=$_val"
+    done
+    # shellcheck disable=SC2086  # the -E words are built above, one per variable; values have no spaces in practice
+    if "$_srun" --user --quiet --collect --unit="$_unit" $_env -E "WD_LOG=$LOGF" \
+        /bin/sh -c 'exec "$0" "$@" >>"$WD_LOG" 2>&1 </dev/null' "$BIN" $_args >>"$LOGF" 2>&1; then
+      rm -f "$PIDF" 2>/dev/null || true              # systemd owns it; the app writes its own pid file
+      sleep 1
+      if run_short 3 systemctl --user is-active --quiet "$_unit" || [ -n "$(running_pid)" ]; then
+        note "started (unit $_unit)"
+        return 0
+      fi
+      die "Couldn't start Whisper Dictate — it exited at once. Last lines of $(pretty "$LOGF"): $(log_tail)"
+    fi
+    note "systemd-run refused the app unit; starting it directly"
+  fi
   # Detached: its own session, no terminal; DISPLAY / WAYLAND_DISPLAY / XDG_RUNTIME_DIR are inherited (from above
   # when the helper had none) so the pill, the tray and the typing land in this session.
   if have_cmd setsid; then
