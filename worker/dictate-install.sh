@@ -975,6 +975,10 @@ rebind_shortcuts() {  # dictate-chord translate-chord: make the pair live now (K
   kde_bind "$TENTRY" "$2"
   [ -n "${XCHORD_E:-}" ] && kde_bind "$EENTRY" "$XCHORD_E"
   [ -n "${XCHORD_A:-}" ] && kde_bind "$AENTRY" "$XCHORD_A"
+  # An extra left without a chord (it equalled Dictate/Translate's) must not keep KDE's remembered override, or the
+  # old chord comes back at the next sign-in and fights the pair for the grab (code review on 9782fc1).
+  if [ -z "${XCHORD_E:-}" ] && [ -f "$EENTRY" ]; then kde_forget "$EENTRY" || true; fi
+  if [ -z "${XCHORD_A:-}" ] && [ -f "$AENTRY" ]; then kde_forget "$AENTRY" || true; fi
   _rbr=0; _rbx=0
   kde_verify "$DENTRY" "$1" || _rbr=1
   kde_verify "$TENTRY" "$2" || _rbr=1

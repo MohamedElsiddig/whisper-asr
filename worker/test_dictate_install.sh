@@ -2416,6 +2416,26 @@ DICTATE_SHORTCUT_MODE=toggle sh "$T/repo/worker/dictate-install.sh" step set_sho
 check "p8.1 set_shortcuts: the stored edit / assistant chords are used and written back" \
   'has "$EENTRY" "^X-KDE-Shortcuts=Meta+Alt+9$" && has "$AENTRY" "^X-KDE-Shortcuts=Meta+Alt+8$" && has "$HOME/.local/state/whisper-asr/shortcuts.json" "\"edit\": \"Meta+Alt+9\""' \
   "$(cat "$T/x-store.txt") $(cat "$HOME/.local/state/whisper-asr/shortcuts.json")"
+# An edit chord equal to Dictate's is left off the entry AND its remembered KDE override is dropped (code review on
+# 9782fc1), so the old chord cannot come back at sign-in and fight the pair.
+printf '{"mode": "toggle", "requested": "toggle", "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T", "edit": "Meta+Alt+D", "assistant": "Meta+Alt+8"}, "hold_available": false, "written_at": 1}\n' > "$HOME/.local/state/whisper-asr/shortcuts.json"
+rm -f "$EENTRY" "$AENTRY"; : > "$FAKE_SEQ"
+DICTATE_SHORTCUT_MODE=toggle DICTATE_CHORD_DICTATE=Meta+Alt+D DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/x-conflict.txt" 2>&1
+check "p8.1 set_shortcuts: an edit chord equal to Dictate's is left off (E == D)" \
+  '! has "$EENTRY" "^X-KDE-Shortcuts=" && has "$AENTRY" "^X-KDE-Shortcuts=Meta+Alt+8$" && ! has "$FAKE_SEQ" "setShortcut whisper-dictate-edit.desktop [1-9]"' \
+  "$(cat "$T/x-conflict.txt") $(cat "$EENTRY") $(cat "$FAKE_SEQ")"
+check "p8.1 set_shortcuts: the cleared extra's remembered KDE override is forgotten" \
+  'has "$FAKE_SEQ" "^kwrite delete services\]\[whisper-dictate-edit.desktop$" && ! has "$FAKE_SEQ" "^kwrite delete services\]\[whisper-dictate-assistant.desktop$"' \
+  "$(cat "$FAKE_SEQ")"
+# A malformed stored chord is never written: the default stands in.
+printf '{"mode": "toggle", "requested": "toggle", "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T", "edit": "Meta+Alt+", "assistant": "rm -rf /"}, "hold_available": false, "written_at": 1}\n' > "$HOME/.local/state/whisper-asr/shortcuts.json"
+rm -f "$EENTRY" "$AENTRY"
+DICTATE_SHORTCUT_MODE=toggle DICTATE_CHORD_DICTATE=Meta+Alt+D DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/x-bad.txt" 2>&1
+check "p8.1 set_shortcuts: malformed stored edit / assistant chords fall back to the defaults" \
+  'has "$EENTRY" "^X-KDE-Shortcuts=Meta+Alt+E$" && has "$AENTRY" "^X-KDE-Shortcuts=Meta+Alt+A$"' \
+  "$(cat "$T/x-bad.txt") $(cat "$EENTRY") $(cat "$AENTRY")"
 printf 'PREVIEW=off\n' >> "$CONF"
 check "p8.1 status: PREVIEW=off in dictate.conf publishes preview.enabled false" \
   'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"preview\": {\"enabled\": false}"' "$(sh "$T/repo/worker/dictate-install.sh" status)"
