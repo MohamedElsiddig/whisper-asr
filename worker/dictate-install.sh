@@ -1669,12 +1669,18 @@ step_app() {
   install_file "$_app_src" "$BIN" 0755 \
     || die "Couldn't write $(pretty "$BIN") — the folder is read-only. Nothing else was changed."
   if [ -d "$SRC/gtk4/dictate_gtk4" ]; then
-    rm -rf "$SHARE/gtk4" 2>/dev/null                # no stale module from an older copy survives
-    for _f in $(cd "$SRC/gtk4" && find dictate_gtk4 -name '*.py' -type f); do
-      ensure_dir "$SHARE/gtk4/${_f%/*}"
-      install_file "$SRC/gtk4/$_f" "$SHARE/gtk4/$_f" 0644 \
-        || die "Couldn't write $(pretty "$SHARE/gtk4/$_f") — the folder is read-only. Nothing else was changed."
+    # Built beside the live copy and swapped in only when complete: a failed find/copy never leaves the app without
+    # its package, and no stale module from an older copy survives.
+    _g4files=$(cd "$SRC/gtk4" && find dictate_gtk4 -name '*.py' -type f) || _g4files=""
+    [ -n "$_g4files" ] || die "Couldn't install Whisper Dictate — $SRC/gtk4/dictate_gtk4 has no Python files."
+    rm -rf "$SHARE/gtk4.new" 2>/dev/null
+    for _f in $_g4files; do
+      ensure_dir "$SHARE/gtk4.new/${_f%/*}"
+      install_file "$SRC/gtk4/$_f" "$SHARE/gtk4.new/$_f" 0644 \
+        || die "Couldn't write $(pretty "$SHARE/gtk4.new/$_f") — the folder is read-only. Nothing else was changed."
     done
+    rm -rf "$SHARE/gtk4" 2>/dev/null
+    mv "$SHARE/gtk4.new" "$SHARE/gtk4" || die "Couldn't put $(pretty "$SHARE/gtk4") in place."
   fi
   if [ -f "$SRC/dictate.sh" ]; then          # the app's no-display fallback looks next to itself first
     install_file "$SRC/dictate.sh" "$BIN_DIR/dictate.sh" 0755 \
@@ -1866,6 +1872,9 @@ step_shortcuts() {
 }
 
 step_autostart() {
+  # The first GTK 4 build's Settings wrote its own entry (Exec = the old launcher): it would start a broken or second
+  # instance at sign-in. The installer's one entry replaces it everywhere.
+  rm -f "${AUTOSTART%/*}/whisper-dictate-gtk4.desktop" 2>/dev/null || true
   case "$MODE" in
     enable|set_autostart)
       if [ "$WANT_AUTOSTART" = 1 ]; then
@@ -2083,15 +2092,16 @@ start_app() {
   _srun=${DICTATE_SYSTEMD_RUN-systemd-run}
   if [ -n "$_srun" ] && have_cmd "$_srun" && run_short 3 systemctl --user show-environment >/dev/null 2>&1; then
     _unit="app-whisper\\x2ddictate@$(date +%s)$$.service"
-    _env=""
+    # One argv word per -E value (set --), so a path with a space or a glob character can't split the command.
+    set -- --user --quiet --collect --unit="$_unit" -E "WD_LOG=$LOGF"
     for _v in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
         XDG_SESSION_DESKTOP DESKTOP_SESSION XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME HOME PATH LANG; do
       eval "_val=\${$_v-}"
-      [ -n "$_val" ] && _env="$_env -E $_v=$_val"
+      [ -n "$_val" ] && set -- "$@" -E "$_v=$_val"
     done
-    # shellcheck disable=SC2086  # the -E words are built above, one per variable; values have no spaces in practice
-    if "$_srun" --user --quiet --collect --unit="$_unit" $_env -E "WD_LOG=$LOGF" \
-        /bin/sh -c 'exec "$0" "$@" >>"$WD_LOG" 2>&1 </dev/null' "$BIN" $_args >>"$LOGF" 2>&1; then
+    set -- "$@" /bin/sh -c 'exec "$0" "$@" >>"$WD_LOG" 2>&1 </dev/null' "$BIN"
+    [ -n "$_args" ] && set -- "$@" "$_args"
+    if "$_srun" "$@" >>"$LOGF" 2>&1; then
       rm -f "$PIDF" 2>/dev/null || true              # systemd owns it; the app writes its own pid file
       sleep 1
       if run_short 3 systemctl --user is-active --quiet "$_unit" || [ -n "$(running_pid)" ]; then

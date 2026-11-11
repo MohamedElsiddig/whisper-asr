@@ -2480,21 +2480,38 @@ check "gtk4: its package is copied under the share folder, a stale module remove
 sh "$T/repo/worker/dictate-install.sh" step enable app > /dev/null 2>&1      # put the fixture app back
 
 # Start runs the app in its own app unit (KDE files its portal shortcuts under that id), never a terminal's.
-printf '%s\n' '#!/bin/sh' 'echo "systemd-run $*" >> "$T_SRUN_LOG"' \
+printf '%s\n' '#!/bin/sh' 'echo "systemd-run $*" >> "$T_SRUN_LOG"; printf "arg:%s\\n" "$@" >> "$T_SRUN_LOG"' \
   'while [ $# -gt 0 ]; do case "$1" in -E) shift 2 ;; --*) shift ;; *) break ;; esac; done' \
   '"$@" &' 'exit 0' > "$T/bin/systemd-run"
 printf '%s\n' '#!/bin/sh' 'exit 0' > "$T/bin/systemctl"
 chmod +x "$T/bin/systemd-run" "$T/bin/systemctl"
 HOME="$T/home" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" stop >/dev/null 2>&1
 : > "$T/srun.log"
-PATH="$T/bin:$PATH" T_SRUN_LOG="$T/srun.log" DICTATE_SYSTEMD_RUN="$T/bin/systemd-run" \
+PATH="$T/bin:$PATH" T_SRUN_LOG="$T/srun.log" DICTATE_SYSTEMD_RUN="$T/bin/systemd-run" LANG="a b*" \
   sh "$T/repo/worker/dictate-install.sh" start > "$T/srun.txt" 2>&1
 rc=$?
 check "start: the app runs in its own app-whisper\\x2ddictate@ unit" \
   '[ "$rc" = 0 ] && grep -qF -- "--unit=app-whisper\\x2ddictate@" "$T/srun.log" && has "$T/srun.txt" "started (unit app-whisper"' \
   "$(cat "$T/srun.txt") $(cat "$T/srun.log")"
+check "start: a value with a space or a glob character stays one -E word" \
+  'grep -qxF "arg:LANG=a b*" "$T/srun.log"' "$(cat "$T/srun.log")"
 HOME="$T/home" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" stop >/dev/null 2>&1
 rm -f "$T/bin/systemctl"
+
+# A source with an empty GTK 4 package fails the step and leaves the installed package in place (review on 6070461).
+DICTATE_SRC="$G4" sh "$T/repo/worker/dictate-install.sh" step enable app > /dev/null 2>&1
+mkdir -p "$T/src-empty"; cp -R "$G4/." "$T/src-empty/"; find "$T/src-empty/gtk4/dictate_gtk4" -name '*.py' -delete
+DICTATE_SRC="$T/src-empty" sh "$T/repo/worker/dictate-install.sh" step enable app > "$T/g4e.txt" 2>&1
+rc=$?
+check "gtk4: an empty package is refused and the installed one survives" \
+  '[ "$rc" != 0 ] && [ -f "$SHARE/gtk4/dictate_gtk4/__init__.py" ] && [ ! -e "$SHARE/gtk4.new" ]' "$(cat "$T/g4e.txt"; find "$SHARE/gtk4" 2>/dev/null)"
+sh "$T/repo/worker/dictate-install.sh" step enable app > /dev/null 2>&1      # put the fixture app back
+
+# The first GTK 4 build's own autostart entry is removed (it would start a second, broken instance at sign-in).
+mkdir -p "$HOME/.config/autostart"; printf '[Desktop Entry]\nExec=whisper-dictate-gtk4\n' > "$HOME/.config/autostart/whisper-dictate-gtk4.desktop"
+DICTATE_AUTOSTART=1 sh "$T/repo/worker/dictate-install.sh" step enable autostart > /dev/null 2>&1
+check "autostart: the old whisper-dictate-gtk4.desktop entry is removed on enable" \
+  '[ ! -e "$HOME/.config/autostart/whisper-dictate-gtk4.desktop" ] && [ -f "$HOME/.config/autostart/whisper-dictate.desktop" ]' "$(ls "$HOME/.config/autostart")"
 
 # =========================================================== the five language lists must not drift
 lang_out=$(python3 "$T/langcheck.py" "$ROOT" 2>&1); lang_rc=$?

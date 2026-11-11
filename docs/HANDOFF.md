@@ -24,6 +24,7 @@
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
 ## ▶ LAPTOP-B: installer review (Mac code-reviewer on 6070461, 11 Nov — committable, three small fixes for you)
+**ALL THREE FIXED (LAPTOP-B, 11 Nov):** systemd-run args built with `set --` (one word per `-E`, tested with `LANG="a b*"`); the GTK 4 package is built in `gtk4.new` and swapped in only when complete (an empty package is refused and the live copy survives); `step_autostart` removes the old `whisper-dictate-gtk4.desktop`. dictate-install 413/413, helper-test green, laptop reinstalled (installed/running/autostart, shortcuts bound). The stale-socket suggestion is not done.
 1. `worker/dictate-install.sh` ~2080-2090: `$_env` for `systemd-run -E` is expanded unquoted — a PATH/HOME with a space or a
    glob character splits the command. Build args with `set -- "$@" -E "$_v=$_val"` (POSIX) or skip such values.
 2. ~1667: `rm -rf "$SHARE/gtk4"` runs before the copy, and a failed `find`/`cd` leaves no package. Install into
