@@ -84,7 +84,7 @@ private func fp(_ byte: UInt8) -> TLSFingerprint { TLSFingerprint(sha256: Data(r
         #expect(r4.control == .signedIn(device: "Studio Mac", prefix: "wak_k3x9…", button: "Unpair"))
         #expect(r4.hint == "Paired · key kept in your login Keychain.")
         let r5 = row(.enteringCode, error: PairingFailure.badCode.message)
-        #expect(r5.error == "That code didn't work — it may have expired or been used. Get a new one in the console.")
+        #expect(r5.error == "That code didn't work — it may have expired, or the server restarted since it was made. Make a new code in the console.")
         let r6 = row(.enteringKey)
         #expect(r6.control == .secureKey && r6.links.first == .pairWithCode && r6.links[0].title == "Pair with a code instead")
         #expect(r6.hint == "API key from the console (Transcription API). Kept in your login Keychain.")

@@ -27,3 +27,4 @@ dictate/mac/build.noindex/
 .env.wn.*
 .env.bak*
 .claude/worktrees/
+dictate/mac/.build/

@@ -32,6 +32,8 @@ import os
 import threading
 import time
 
+from .api_keys import KEY_RE
+
 log = logging.getLogger(__name__)
 
 SETTINGS_KEY = "access_password"
@@ -48,6 +50,7 @@ LOCK_WINDOW_SEC = 5 * 60
 LOCK_RETRY_AFTER_SEC = 30
 FAILS_MAX = 1000
 
+REVOKED_MESSAGE = "Sign-in refused — pair again"
 REALM = 'Basic realm="Whisper ASR", charset="UTF-8"'
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 OAI_PREFIXES = ("/v1", "/openai/v1")
@@ -367,14 +370,16 @@ class AccessAuthMiddleware:
         key_scope = scope_for_path(path) if self.keys is not None else None
         password = self.guard.password_set
         if not password and not (key_scope and self.keys.required(key_scope)):
-            if key_scope:
-                self._note_key(scope, key_scope)       # an open gate still counts a key's use
+            if key_scope and self._note_key(scope, key_scope, method, path):    # a dead key is never anonymous
+                return await self._deny(scope, send, 401, password, revoked=True)
             self._mark(scope, False)
             return await self.app(scope, receive, send)
         host = client                       # the lockout counts this; the loopback trust below looks at the TCP peer
         loopback = is_loopback(peer)
         env_strict = not password and bool(key_scope) and self.keys.env_gated(key_scope)
         if loopback and self.trust_loopback and not env_strict:
+            if key_scope and self._note_key(scope, key_scope, method, path):
+                return await self._deny(scope, send, 401, password, revoked=True)
             self._mark(scope, False)
             return await self.app(scope, receive, send)
         if not loopback and self.guard.locked(host):
@@ -397,25 +402,36 @@ class AccessAuthMiddleware:
             self.guard.record_failure(host)
         return await self._deny(scope, send, 401, password)
 
-    def _note_key(self, scope, key_scope: str) -> None:
+    def _note_key(self, scope, key_scope: str, method: str = "", path: str = "") -> bool:
+        """Counts a presented key's use and marks the request with it. True when the bearer is a dead `wak_` key
+        (revoked or unknown; live under another scope is not dead): the caller refuses it with 401 key_revoked.
+        DELETE .../dictate/pair is never refused here, so a client can still clean up (its route answers 410)."""
         secret = secret_from_headers(scope.get("headers", ()))
-        if secret:
-            self._mark_key(scope, self.keys.verify(secret, key_scope))
+        if not secret:
+            return False
+        key = self.keys.verify(secret, key_scope)
+        self._mark_key(scope, key)
+        if key or not KEY_RE.match(secret) or (method == "DELETE" and path.endswith("/dictate/pair")):
+            return False
+        return not any(self.keys.verify(secret, sc) for sc in ("v1", "mcp") if sc != key_scope)
 
-    async def _deny(self, scope, send, status: int, password: bool = True) -> None:
+    async def _deny(self, scope, send, status: int, password: bool = True, revoked: bool = False) -> None:
         path = scope.get("path", "")
         if is_openai_path(path):
             what = "access password" if password else "API key"
             message = (f"invalid or missing {what}" if status == 401
                        else f"too many failed attempts, retry in {LOCK_RETRY_AFTER_SEC} s")
-            body = {"error": {"message": message, "type": "authentication_error", "param": None,
-                              "code": "invalid_api_key" if status == 401 else "rate_limited"}}
+            code = "key_revoked" if revoked else "invalid_api_key" if status == 401 else "rate_limited"
+            body = {"error": {"message": REVOKED_MESSAGE if revoked else message, "type": "authentication_error",
+                              "param": None, "code": code}}
         else:
             error = "authentication required" if status == 401 else "too many failed attempts"
             detail = (("send HTTP Basic credentials: any username and the access password" if password
                        else "send Authorization: Bearer <API key>")
                       if status == 401 else f"retry in {LOCK_RETRY_AFTER_SEC} s")
             body = {"error": error, "detail": detail}
+            if revoked:
+                body = {"error": REVOKED_MESSAGE, "detail": REVOKED_MESSAGE, "code": "key_revoked"}
         payload = json.dumps(body).encode()
         head = scope.get("method") == "HEAD"     # a HEAD response must never carry a body
         headers = [(b"content-type", b"application/json; charset=utf-8"),

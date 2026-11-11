@@ -11,6 +11,7 @@ import dataclasses
 import json
 import re
 import socket
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -21,11 +22,13 @@ TIMEOUT = 10
 PATTERN = re.compile(r"^[A-HJ-NP-Z]{4}-[A-HJ-NP-Z2-9]{4}$")
 MAX_NAME = 64
 
-CODE_DID_NOT_WORK = "That code didn't work — it may have expired or been used. Get a new one in the console."
+CODE_DID_NOT_WORK = ("That code didn't work — it may have expired, or the server restarted since it was made. "
+                     "Make a new code in the console.")
+CODE_ALREADY_USED = "That code was already used. Make a new code in the console."
 
 
 def normalise_code(raw) -> str | None:
-    letters = "".join(ch for ch in str(raw or "").upper() if not ch.isspace() and ch != "-")
+    letters = "".join(ch for ch in str(raw or "").upper() if not ch.isspace() and ch != "\u2212" and unicodedata.category(ch) != "Pd")
     if len(letters) != 8:
         return None
     code = f"{letters[:4]}-{letters[4:]}"
@@ -33,7 +36,7 @@ def normalise_code(raw) -> str | None:
 
 
 def format_typing(raw) -> str:
-    letters = "".join(ch for ch in str(raw or "").upper() if not ch.isspace() and ch != "-")[:8]
+    letters = "".join(ch for ch in str(raw or "").upper() if not ch.isspace() and ch != "\u2212" and unicodedata.category(ch) != "Pd")[:8]
     return f"{letters[:4]}-{letters[4:]}" if len(letters) > 4 else letters
 
 
@@ -75,8 +78,10 @@ class Failure:
         k = self.kind
         if k == "malformed":
             return "A code looks like ABCD-EFG2 — check the characters."
-        if k in ("bad_code", "code_used"):
+        if k == "bad_code":
             return CODE_DID_NOT_WORK
+        if k == "code_used":
+            return CODE_ALREADY_USED
         if k == "key_limit":
             return "This server has reached its limit of API keys. Revoke one in the console, then try again."
         if k == "bad_device":

@@ -48,7 +48,9 @@ def classify(status: int, data, ms: int, error=None, *, fallback=None) -> dict:
     if status == 0:
         return {"state": "unreachable", "line": "Can't reach the server", "ms": None}
     if status == 401:
-        return {"state": "password", "line": "Sign-in refused", "ms": None}
+        err = data.get("error") if isinstance(data, dict) else None
+        revoked = isinstance(err, dict) and err.get("code") == "key_revoked"     # a revoked key, not a wrong password
+        return {"state": "password", "line": "Sign-in refused — pair again" if revoked else "Sign-in refused", "ms": None}
     if status in (404, 405) and fallback is not None:
         return fallback
     if status != 200 or not isinstance(data, dict):

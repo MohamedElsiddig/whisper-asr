@@ -129,6 +129,7 @@ struct ConnectStepView: View {
                                                                                  set: { connect.codeEdited($0) }))
                                     .textFieldStyle(.roundedBorder).font(.system(size: 12, design: .monospaced)).frame(width: 95)
                                     .onSubmit { Task { await connect.pair() } }
+                                    .autocorrectionDisabled()   // BUG-MAC-1: autocorrect off; any dash is normalised by PairingCode (and the server)
                                     .accessibilityLabel("Pairing code, eight characters")
                                 Button("Pair") { Task { await connect.pair() } }
                                     .buttonStyle(PrimaryButtonStyle())

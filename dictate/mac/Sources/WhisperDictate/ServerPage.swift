@@ -150,6 +150,7 @@ struct SignInRowView: View {
                                                                  set: { fields.code = server.codeEdited($0) }))
                     .textFieldStyle(.roundedBorder).font(.system(size: 12, design: .monospaced)).frame(width: 120)
                     .onSubmit { pair() }
+                    .autocorrectionDisabled()   // BUG-MAC-1: autocorrect off; any dash is normalised by PairingCode (and the server)
                     .accessibilityLabel("Pairing code, eight characters")
                 Button("Cancel") { fields.clear(); server.cancelEntry() }
                 Button("Pair") { pair() }

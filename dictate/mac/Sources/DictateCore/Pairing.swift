@@ -10,9 +10,14 @@ public enum PairingCode {
     public static let pattern = "^[A-HJ-NP-Z]{4}-[A-HJ-NP-Z2-9]{4}$"
     public static let length = 8
 
-    /// Typed or pasted text → `ABCD-EFG2`, or nil. Accepts lower case, spaces and the dash, with or without.
+    /// A dash of any kind (macOS smart dashes turn `-` into an en dash) or a space: not part of the code.
+    static func isSeparator(_ c: Character) -> Bool {
+        c.isWhitespace || c.unicodeScalars.contains { $0.properties.generalCategory == .dashPunctuation || $0.value == 0x2212 }
+    }
+
+    /// Typed or pasted text → `ABCD-EFG2`, or nil. Accepts lower case, spaces and any dash, with or without.
     public static func normalise(_ raw: String) -> String? {
-        let letters = raw.uppercased().filter { !$0.isWhitespace && $0 != "-" }
+        let letters = raw.uppercased().filter { !isSeparator($0) }
         guard letters.count == length else { return nil }
         let code = String(letters.prefix(4)) + "-" + String(letters.suffix(4))
         return code.range(of: pattern, options: .regularExpression) != nil ? code : nil
@@ -20,7 +25,7 @@ public enum PairingCode {
 
     /// What the field shows while typing: upper case, at most 8 characters, the dash after the fourth.
     public static func formatTyping(_ raw: String) -> String {
-        let letters = String(raw.uppercased().filter { !$0.isWhitespace && $0 != "-" }.prefix(length))
+        let letters = String(raw.uppercased().filter { !isSeparator($0) }.prefix(length))
         return letters.count > 4 ? String(letters.prefix(4)) + "-" + String(letters.dropFirst(4)) : letters
     }
 }
@@ -81,13 +86,15 @@ public enum PairingFailure: Error, Equatable, Sendable {
     /// The code did not look like a code: nothing was sent.
     case malformedCode
 
-    public static let codeDidNotWork = "That code didn't work — it may have expired or been used. Get a new one in the console."
+    public static let codeDidNotWork = "That code didn't work — it may have expired, or the server restarted since it was made. Make a new code in the console."
+    public static let codeAlreadyUsed = "That code was already used. Make a new code in the console."
 
     public var message: String {
         switch self {
         case .malformedCode: return "A code looks like ABCD-EFG2 — check the characters."
         // 77-7 state 5 (approved image): one sentence for a wrong, expired or used code.
-        case .badCode, .codeUsed: return Self.codeDidNotWork
+        case .badCode: return Self.codeDidNotWork
+        case .codeUsed: return Self.codeAlreadyUsed
         case let .keyLimit(detail): return "This server has reached its limit of API keys" + (detail.isEmpty ? "." : " (\(detail)).")
             + " Revoke one in the console, then try again."
         case .badDevice: return "The server didn't accept this Mac's name. Try again, or use a key instead."

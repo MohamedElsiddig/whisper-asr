@@ -23,6 +23,16 @@
 > **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
+## ▶ LAPTOP-B: installer review (Mac code-reviewer on 6070461, 11 Nov — committable, three small fixes for you)
+1. `worker/dictate-install.sh` ~2080-2090: `$_env` for `systemd-run -E` is expanded unquoted — a PATH/HOME with a space or a
+   glob character splits the command. Build args with `set -- "$@" -E "$_v=$_val"` (POSIX) or skip such values.
+2. ~1667: `rm -rf "$SHARE/gtk4"` runs before the copy, and a failed `find`/`cd` leaves no package. Install into
+   `$SHARE/gtk4.new` then `mv` over, or bail out on an empty file list.
+3. The earlier GTK 4 Settings wrote `~/.config/autostart/whisper-dictate-gtk4.desktop` (Exec = the old launcher) — remove it
+   on enable and uninstall, or the owner's laptop may start a broken/second instance at sign-in.
+Suggestions: confirm the app unlinks a stale command socket after a KILL; XAUTHORITY/XDG_DATA_DIRS normally come from the
+user manager. No Mac-side change needed.
+
 ## ▶ LAPTOP-B: next (Mac, 11 Nov evening) — read this first; older LAPTOP-B sections below are history
 **Already done (don't redo):** LM proxy 403 fix, `make tls FORCE=1`, item 6 pairing Mac → laptop (owner PASS), laptop
 Stop/Restart (PASS), `make ha-test` 42/42, both P8.2 spikes (layer-shell pill PASS, GlobalShortcuts portal PASS).
@@ -301,6 +311,17 @@ Checked the live app (commit 78a517f) with Playwright in the tools image at 2560
 - Phone: one section picker button opening a list of the five sections, tiles stacked under it, no page overflow: pass.
 
 ## Bugs for the Mac
+
+### BUG-MAC-1 (owner screenshot, 11 Nov evening) — pairing code rejected: "That code didn't work — it may have expired or been used" — OPEN, still happening
+Mac Whisper Dictate 0.2.0 → Settings → Server, URL `https://gpu-laptop.local:8443` (laptop), certificate already pinned, Test
+all green (open server). Typing a fresh console code (shown as `AVHF–W5U2`) and pressing Pair fails with the message above.
+Suspects (check both): (1) the dash looks like an **en dash** — macOS text fields substitute smart dashes, and the server's
+`CODE_RE` (`dictate_remote.py:33`) only accepts ASCII `-`, so a typed `-` becomes `–` and the code reads as "bad_code";
+(2) pairing codes live **in memory** (`PairingStore`), so an app restart/redeploy on the laptop between "Pair Whisper
+Dictate" and Pair loses the code. Fix: server normalises any dash/space (and no dash) before CODE_RE; Mac + GTK 4 code fields
+turn off smart dash substitution and normalise too; the error tells "expired" (401) apart from "already used" (409).
+Owner: fix locally, don't push until the owner says.
+
 None found in this pass.
 
 

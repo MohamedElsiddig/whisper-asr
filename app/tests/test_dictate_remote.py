@@ -811,3 +811,57 @@ def test_no_app_mount_exposes_the_tls_private_key(name):
 def test_the_exposure_check_itself_catches_the_mistakes():
     assert exposes_tls_dir("./run") and exposes_tls_dir(".") and exposes_tls_dir("./run/tls") and exposes_tls_dir("run/tls/server.key")
     assert not exposes_tls_dir("./run/tls/public") and not exposes_tls_dir("./run/helper/requests") and not exposes_tls_dir("${HOME}/Documents")
+
+
+
+@pytest.mark.parametrize("sep", ["-", "\u2013", "\u2014", "\u2212", "\u2010", " ", ""])
+def test_a_code_typed_with_a_smart_dash_or_no_dash_is_accepted(locked, sep):
+    """BUG-MAC-1: a macOS smart dash turns the code's "-" into an en dash; the server maps any dash back."""
+    store = locked.app.state.dictate_pairings
+    p = store.create(None)
+    head, tail = p.code.split("-")
+    assert store.claim(f" {head.lower()}{sep}{tail} ") is p
+
+
+def test_a_code_with_other_characters_is_still_refused(locked):
+    store = locked.app.state.dictate_pairings
+    p = store.create(None)
+    head, tail = p.code.split("-")
+    with pytest.raises(dr.PairError) as e:
+        store.claim(f"{head}x{tail}")
+    assert e.value.status == 401
+
+
+@pytest.mark.parametrize("route", ["/v1/dictate/state", "/openai/v1/dictate/state", "/v1/models/x", "/v1/audio/transcriptions"])
+async def test_an_open_server_refuses_a_dead_key_and_still_serves_no_key_and_a_live_key(locked, route):
+    """A revoked/unknown `wak_` key is 401 key_revoked (not anonymous) on an open server, from the LAN and loopback."""
+    h = locked
+    live_row, live = h.svc.api_keys.create("live", ["v1"])
+    body = (await pair(h, (await make_code(h))["code"])).json()
+    h.svc.api_keys.revoke(body["key_id"])
+    h.svc.auth.clear_password()
+    for client in (lan(h.app, key=body["key"]), lan(h.app, key="wak_abcdefgh_" + "A" * 43), loop(h.app)):
+        async with client as c:
+            if client is not None and "authorization" not in c.headers:
+                c.headers["authorization"] = f"Bearer {body['key']}"          # loopback with the dead key
+            r = await c.get(route)
+            assert r.status_code == 401, route
+            assert "pair again" in r.text and "key_revoked" in r.text
+    if route.endswith("/dictate/state"):
+        async with lan(h.app) as c:
+            assert (await c.get(route)).status_code == 200                     # no key: open server
+        async with lan(h.app, key=live) as c:
+            assert (await c.get(route)).status_code == 200                     # live key
+
+
+async def test_a_dead_key_from_trusted_loopback_is_refused_too(settings, make_harness):
+    settings.auth_trust_loopback = True
+    h = await make_harness()
+    h.svc.auth.set_password(PASSWORD)
+    row, secret = h.svc.api_keys.create("mac", ["v1"])
+    h.svc.api_keys.revoke(row["id"])
+    async with loop(h.app) as c:
+        assert (await c.get("/v1/dictate/state")).status_code == 200              # no key: trusted
+        c.headers["authorization"] = f"Bearer {secret}"
+        r = await c.get("/v1/dictate/state")
+        assert r.status_code == 401 and r.json()["error"]["code"] == "key_revoked"

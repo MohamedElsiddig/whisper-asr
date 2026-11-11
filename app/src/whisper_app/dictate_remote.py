@@ -31,6 +31,17 @@ log = logging.getLogger(__name__)
 
 CODE_TTL_S = 10 * 60
 CODE_RE = re.compile(r"^[A-HJ-NP-Z]{4}-[A-HJ-NP-Z2-9]{4}$")
+
+
+def normalise_code(raw) -> str:
+    """Typed text -> `ABCD-EFG2` shape: whitespace out, any Unicode dash (a smart-dash en dash, minus sign...) or
+    none at all accepted, upper case. Anything else is left for CODE_RE to refuse."""
+    if not isinstance(raw, str):
+        return ""
+    chars = "".join(ch for ch in raw.upper() if not ch.isspace() and ch != "\u2212" and unicodedata.category(ch) != "Pd")
+    return f"{chars[:4]}-{chars[4:]}" if len(chars) == 8 else chars
+
+
 CLIENT_RE = re.compile(r"^[a-z]{1,16}/[A-Za-z0-9._+-]{1,32}$")
 PAIR_LIMIT = 30
 PAIR_WINDOW_S = 60
@@ -182,7 +193,7 @@ class PairingStore:
     def claim(self, code) -> Pairing:
         """Take the pairing a code belongs to. 401 bad_code (unknown, wrong shape, expired, cancelled), 409
         code_used. The caller finishes it with `done()` or gives it back with `release()`."""
-        text = (code or "").strip().upper() if isinstance(code, str) else ""
+        text = normalise_code(code)
         now = self.clock()
         with self._lock:
             match = None

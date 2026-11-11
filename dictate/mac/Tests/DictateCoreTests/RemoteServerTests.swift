@@ -450,13 +450,13 @@ struct StateRouteTests {
 @Suite("remote server: pairing", .serialized)
 struct PairingTests {
     @Test func codeNormalisation() {
-        for ok in ["ABCD-EFG2", "abcd-efg2", "abcdefg2", "ABCD EFG2", " abcd-efg2 ", "AbCd-EfG2"] { #expect(PairingCode.normalise(ok) == "ABCD-EFG2", Comment(rawValue: ok)) }
+        for ok in ["ABCD-EFG2", "abcd-efg2", "abcdefg2", "ABCD EFG2", " abcd-efg2 ", "AbCd-EfG2", "ABCD–EFG2", "ABCD—EFG2", "ABCD−EFG2", "ABCD‐EFG2"] { #expect(PairingCode.normalise(ok) == "ABCD-EFG2", Comment(rawValue: ok)) }
         // The #50 alphabet: no I, O in the letters; the second half's digits are 2–9.
         for bad in ["", "ABCD", "ABCD-EFG", "ABCD-EFG22", "IBCD-EFG2", "OBCD-EFG2", "ABCD-EFG1", "ABCD-EFG0", "1BCD-EFG2", "ABC!-EFG2"] {
             #expect(PairingCode.normalise(bad) == nil, Comment(rawValue: bad))
         }
         #expect(PairingCode.formatTyping("abcdefg2xyz") == "ABCD-EFG2" && PairingCode.formatTyping("ab") == "AB" && PairingCode.formatTyping("abcd") == "ABCD")
-        #expect(PairingCode.formatTyping("abcde") == "ABCD-E")
+        #expect(PairingCode.formatTyping("abcde") == "ABCD-E" && PairingCode.formatTyping("ABCD–EFG2") == "ABCD-EFG2")
     }
 
     @Test func deviceNameIsCleanedAndCapped() {
@@ -508,8 +508,8 @@ struct PairingTests {
         #expect(f(404) == .unsupported && f(405) == .unsupported)
         #expect(f(500, #"{"detail": "boom"}"#) == .http(500, "boom"))
         #expect(f(201, "{}") == .badReply)
-        #expect(PairingFailure.badCode.message == "That code didn't work — it may have expired or been used. Get a new one in the console.")
-        #expect(PairingFailure.codeUsed.message == PairingFailure.badCode.message)
+        #expect(PairingFailure.badCode.message == "That code didn't work — it may have expired, or the server restarted since it was made. Make a new code in the console.")
+        #expect(PairingFailure.codeUsed.message == "That code was already used. Make a new code in the console.")
         #expect(PairingFailure.tooManyTries(retryAfter: 30).message == "Too many tries — wait 30 s, then try again.")
     }
 

@@ -509,7 +509,7 @@ struct ServerSettingsTests {
         defer { r.stop() }
         r.server.beginPairing()
         await r.server.pair(code: "ABCD-EFG2")
-        #expect(r.server.mode == .enteringCode && r.server.pairError == PairingFailure.codeDidNotWork)
+        #expect(r.server.mode == .enteringCode && r.server.pairError == PairingFailure.codeAlreadyUsed)
         app.update { $0.pairStatus = 401 }
         await r.server.pair(code: "ABCD-EFG2")
         #expect(r.server.pairError == PairingFailure.codeDidNotWork)

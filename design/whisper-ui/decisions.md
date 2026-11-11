@@ -1273,3 +1273,4 @@ Open questions: (1) 79-1 A, B or C? (2) 79-2 A or B? (3) 79-3 A or B? (4) 79-5 A
 
 **Renamed (owner, 11 Nov):** the Linux mini app GTK 4 work (P12-1, P12-2 and "P12 GTK 4 part 1" above, file names `p12-*`) is phase **P8.2**. P12 is again only the parked console desktop app; if it is built, its Linux side uses GTK 4 + libadwaita.
 **P8.2 part 2 (owner, 11 Nov):** the done pill reads **"Pasted · cleaned up"** (as the approved mockup) when the text was pasted; "Replaced · Ctrl+Z to undo" must not be cut off.
+**Revoke must cut a device off (owner, 11 Nov evening, "do both"):** (A) a revoked/unknown `wak_` key is refused (401 "Sign-in refused — pair again") even on an open server; requests with no key still work there. (B) the laptop turns on **Require a key for /v1** (setting, done on the laptop console). Clients without a key (e.g. Chapper TTS) then need their own API key.

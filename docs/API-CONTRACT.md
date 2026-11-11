@@ -5409,7 +5409,10 @@ conf; skip `POST /api/dictate/listener` for a non-loopback `APP_URL`; GTK Settin
   key only) → `204`, `Cache-Control: no-store`; the key then answers `401`. A caller that is the console password,
   an open server or loopback has no key to revoke → `409 {error:{…, code: "not_a_key"}}` (`/v1` error shape).
   A legacy key (`API_KEY` env, prefix `legacy-env`) is a key but not a paired device: the same `409 not_a_key`.
-  On an open server a revoked or unknown `wak_`-shaped Bearer passes the gate as anonymous: that answers
+  On an open server (and from trusted loopback) a revoked or unknown `wak_`-shaped Bearer is refused on every
+  `/v1` and `/openai/v1` route with `401 key_revoked` ("Sign-in refused — pair again"), never treated as anonymous
+  (BUG-MAC-1, 11 Nov); a request with no key keeps working. `DELETE .../dictate/pair` is the one exception, so the
+  client can clean up: it answers
   `410 already_revoked` (idempotent; the app treats Unpair as done). No key or a password stays `409 not_a_key`.
   Fires the `api_keys` change topic (#69).
 - **`GET /api/keys`** rows gain additive `paired: {device, client} | null`: set for a key made by
@@ -5463,3 +5466,7 @@ conf; skip `POST /api/dictate/listener` for a non-loopback `APP_URL`; GTK Settin
 - **Accepted risk — `PAIR_GLOBAL_LIMIT` (300 attempts/min across all addresses).** An unauthenticated LAN host that
   spreads attempts over ~10 source addresses can hold `/v1/dictate/pair` at `429` for about 60 s for everyone. It
   never touches the password lockout (separate counters), and a code still needs to be guessed, so this is accepted.
+
+- **Pairing code shape (BUG-MAC-1, 11 Nov):** `POST /v1/dictate/pair` trims the code, upper-cases it and accepts any
+  Unicode dash (a smart-dash en dash, minus sign...) or none as the separator. Wrong or expired is `401 bad_code`; a
+  code already spent is `409 code_used`. Codes live in memory: a server restart drops them (`401 bad_code`).

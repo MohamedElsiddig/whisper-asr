@@ -119,6 +119,8 @@ class Pairing(unittest.TestCase):
         self.assertIsNone(pairing.normalise_code("KXPT-7M3"))
         self.assertIsNone(pairing.normalise_code("KXPI-7M3Q"))    # I is not in the alphabet
         self.assertIsNone(pairing.normalise_code("KXPT-7M1Q"))    # nor 1
+        for dash in "\u2013\u2014\u2212\u2010":                  # a smart-dash en dash must not break a code
+            self.assertEqual(pairing.normalise_code(f"KXPT{dash}7M3Q"), "KXPT-7M3Q")
         self.assertEqual(pairing.format_typing("kxpt7m"), "KXPT-7M")
         self.assertEqual(pairing.format_typing("kxp"), "KXP")
 
@@ -140,9 +142,12 @@ class Pairing(unittest.TestCase):
         busy = pairing.classify(429, None, {"Retry-After": "60"})
         self.assertEqual((busy.kind, busy.retry_after), ("too_many", 60))
         self.assertIn("60 s", busy.message)
+        self.assertEqual(server_state.classify(401, {"error": {"code": "key_revoked"}}, 5)["line"], "Sign-in refused — pair again")
+        self.assertEqual(server_state.classify(401, None, 5)["line"], "Sign-in refused")
         self.assertEqual(pairing.classify(404, None).kind, "unsupported")
         self.assertEqual(pairing.classify(500, None).message, "The server answered HTTP 500.")
         self.assertEqual(pairing.Failure("bad_code").message, pairing.CODE_DID_NOT_WORK)
+        self.assertEqual(pairing.Failure("code_used").message, pairing.CODE_ALREADY_USED)
 
     def test_unpair_outcomes(self):
         import urllib.error
