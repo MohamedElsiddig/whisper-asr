@@ -38,6 +38,12 @@ if the GTK 3 source changes and a copy is stale.
    overlay layer, anchor bottom, margin 72, keyboard interactivity NONE, exclusive zone 0. Prove: above a full-screen
    app, never takes focus, follows the screen. Then write `LayerShellPill` (the `.osd` pill, bars, preview, edit and the
    assistant answer card). Until then **Ask Assistant** says "comes with the pill" and sends nothing.
+   - **Spike 1 result (LAPTOP-B, 11 Nov): PASS on Plasma 6 Wayland.** Arch package `gtk4-layer-shell` 1.3.0 (not `gir1.2-…`). With `LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so`, the typelib is `Gtk4LayerShell-1.0` and `is_supported()` = True.
+     - Settings: OVERLAY, bottom anchor, margin 72, keyboard NONE, exclusive zone 0, namespace `whisper-dictate-pill`. `is_layer_window` = True.
+     - The pill showed bottom-centre on the external monitor, above the app, with a transparent window around the rounded `.osd` label. Owner confirmed with a photo.
+     - `is_active()` stayed False for all 45 s while the owner kept typing in other windows, so it never takes focus.
+     - PyGObject gotcha: `get_layer()` / `get_keyboard_mode()` return plain enums (no `.value_nick`).
+     - Not separately checked: above a full-screen window (OVERLAY is above full screen by protocol), and moving to the other monitor (no `set_monitor` = the compositor picks the active output).
 2. **Spike 2 — GlobalShortcuts portal.** `shortcuts_portal.py`: `bind_request()` is built and tested; `available()` is
    False. Prove on Plasma 6 Wayland: CreateSession → BindShortcuts → `Activated` **and** `Deactivated` arrive (Hold
    without the input group?), and whether ConfigureShortcuts exists (the Change… button; today it opens `kcm_keys`).
