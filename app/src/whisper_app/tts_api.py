@@ -209,6 +209,9 @@ def build_speech_router(prefix: str) -> APIRouter:
             return oai_error(413, f"input is longer than {max_chars()} characters", "input", "text_too_long")
         engine = _engine(svc, model)
         voices = engine.voices()
+        short = [v.name for v in voices if body.voice and v.name.split("_", 1)[-1] == body.voice]
+        if body.voice and body.voice not in {v.name for v in voices} and len(short) == 1:
+            body.voice = short[0]                           # clients like Chapper send "heart" for "af_heart"
         if body.voice is not None and body.voice not in {v.name for v in voices}:
             names = ", ".join(v.name for v in voices)
             return oai_error(422, f"unknown voice; this model has: {names}", "voice", "unknown_voice")

@@ -171,6 +171,12 @@ async def test_speech_refusals(tts_settings, body, status, code):
     assert r.status_code == status and r.json()["error"]["code"] == code
 
 
+async def test_speech_takes_a_short_voice_name(tts_settings):
+    async with tts_app(tts_settings) as h:                     # Chapper sends "heart" for "af_heart"
+        r = await h.client.post("/v1/audio/speech", json={"model": "paradee", "input": "Hello.", "voice": "heart"})
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/wav"
+
+
 async def test_speech_pcm_error_before_audio_is_a_status(tts_settings):
     async with tts_app(tts_settings, companion=Companion(loaded=False)) as h:
         r = await h.client.post("/v1/audio/speech", json={"model": "paradee", "input": "Hi.", "response_format": "pcm"})
