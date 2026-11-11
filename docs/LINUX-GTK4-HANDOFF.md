@@ -48,6 +48,16 @@ if the GTK 3 source changes and a copy is stale.
    False. Prove on Plasma 6 Wayland: CreateSession → BindShortcuts → `Activated` **and** `Deactivated` arrive (Hold
    without the input group?), and whether ConfigureShortcuts exists (the Change… button; today it opens `kcm_keys`).
 
+   - **Spike 2 result (LAPTOP-B, 11 Nov): PASS on Plasma 6 Wayland. Hold to talk works through the portal without the input group.**
+     - The portal `version` is **2**, so **ConfigureShortcuts exists** and the Change… button can call it instead of opening `kcm_keys`.
+     - `CreateSession` returned at once. `BindShortcuts` showed KDE's dialog with the `preferred_trigger` (`CTRL+ALT+d`) pre-filled; the owner allowed it, and the response carried `trigger_description` `Ctrl+Alt+D`.
+     - The owner held the chord 3 times. Each press gave **`Activated` then `Deactivated`**, with releases after about 0.82 s, 0.87 s and 0.59 s of wall-clock time.
+     - **Gotchas:**
+       - KDE sends **timestamp 0** in both signals, so measure the hold with the app's own monotonic clock.
+       - `org.freedesktop.host.portal.Registry.Register(app_id)` fails with "App info not found" unless an installed `.desktop` file matches the id. The installed app should register its real desktop id (`whisper-dictate-gtk4`) before `CreateSession`, so KDE lists the shortcuts under the app name. Without it, the bind still works.
+       - Subscribe to `Request.Response` before calling (the token path is `/org/freedesktop/portal/desktop/request/<sender>/<token>`).
+     - Script: CreateSession → BindShortcuts → listen; about 90 lines of Gio, nothing installed.
+
 ## How to run on the laptop
 ```
 git pull && git checkout <branch>
