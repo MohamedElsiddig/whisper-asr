@@ -111,3 +111,58 @@ def history_act(log):
 
 
 MICS = [{"name": "alsa_input.pci-0000_00_1f.3.analog-stereo", "label": "Built-in Audio", "default": True}]
+
+
+# --------------------------------------------------------------------------- the pill (P8.2 part 2)
+class SampleEngine:
+    """A take for the pill captures and the render probe: only what `TakeController.view()` reads."""
+
+    def __init__(self, mode="dictate", seconds=7.0, selection=""):
+        self.mode, self.seconds, self.selection, self.instruction, self.target = mode, seconds, selection, "", None
+
+    def elapsed(self):
+        return self.seconds
+
+
+PREVIEW_EN = {"state": "live", "stable": "So the meeting moved to Wednesday", "tentative": "at ten, and Sara…"}
+PREVIEW_AR = {"state": "live", "stable": "تم نقل الاجتماع إلى يوم الأربعاء", "tentative": "الساعة العاشرة"}
+DONE_TEXT = "So the meeting moved to Wednesday at ten."
+ANSWER = core.AssistantReply(
+    id="t1", status="done", understood="What did I decide about the vendor call?", model="sample-7b-instruct", sec=2.1,
+    answer="You agreed to move the vendor call to Thursday at 15:00 and to send them the revised quote first. "
+           "Sara takes the notes.",
+    actions=[{"kind": "open", "label": "Open Recording", "path": "/#/recordings/r1"}],
+    sources=[{"title": "Weekly sync · 10 Nov · 12:40", "t": None, "path": "/#/recordings/r1"}])
+
+
+def pill_scenes():
+    """(name, controller fields) for the approved pill / edit / assistant states."""
+    from dictate_gtk4 import gtk3_helpers as g3
+    idle = {"engine": None, "card": None, "_preview": None, "_last_result": None, "_assistant_reply": None,
+            "mode": "dictate", "last_text": "", "message": ""}
+    scenes = [
+        ("listening", {"state": "listening", "engine": SampleEngine(seconds=7)}),
+        ("preview", {"state": "listening", "engine": SampleEngine(seconds=9), "_preview": PREVIEW_EN}),
+        ("preview-ar", {"state": "listening", "engine": SampleEngine(seconds=9), "_preview": PREVIEW_AR}),
+        ("transcribing", {"state": "transcribing", "engine": SampleEngine(seconds=9)}),
+        ("done", {"state": "done-pasted", "last_text": DONE_TEXT,
+                  "_last_result": core.Result("done-pasted", text=DONE_TEXT, cleaned=True)}),
+        ("error", {"state": "app-unreachable"}),
+        ("edit-listening", {"state": "listening", "mode": "edit",
+                            "engine": SampleEngine("edit", 3, selection="send the draft by friday")}),
+        ("edit-replaced", {"state": "done-edited", "mode": "edit", "last_text": "Could you send the draft by Friday?",
+                           "_last_result": core.Result("done-edited", text="Could you send the draft by Friday?",
+                                                       transcript="send the draft by friday", edit=True)}),
+        ("thinking", {"state": "thinking", "mode": "assistant", "_assistant_command": "What did I decide?",
+                      "_assistant_reply": core.AssistantReply(id="t1", status="running",
+                                                              understood="Search recordings · last 7 days")}),
+        ("answer", {"state": "idle", "mode": "assistant", "_assistant_reply": ANSWER,
+                    "card": g3.answer_card(ANSWER)}),
+    ]
+    return [(name, dict(idle, **fields)) for name, fields in scenes]
+
+
+def show_scene(ctl, fields) -> None:
+    for key, value in fields.items():
+        setattr(ctl, key, value)
+    ctl.refresh_pill()

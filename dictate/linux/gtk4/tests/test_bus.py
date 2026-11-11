@@ -4,6 +4,9 @@
 * the tray: our StatusNotifierItem registers with a fake `org.kde.StatusNotifierWatcher`, Plasma's view of the menu
   (`GetLayout`, `GetGroupProperties`) has the approved rows, a click (`Event … clicked`) reaches the app, a menu change
   emits `LayoutUpdated`, and no label carries a transcript (W5);
+* the GlobalShortcuts portal (P8.2 part 2): a fake portal (version 2, timestamp 0, Register refused) — Register →
+  CreateSession → BindShortcuts with each Request.Response subscribed first, Activated / Deactivated → press /
+  release, ConfigureShortcuts, and a hold through the real controller with the old KDE entry firing too (one take);
 * the keyring: a real Secret Service (gnome-keyring, unlocked with a throwaway password) round-trips the paired key
   through `SecretStore`, per origin.
 """
@@ -11,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unittest
 
@@ -28,7 +32,7 @@ import gi  # noqa: E402
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 
-from dictate_gtk4 import tray_model, tray_sni  # noqa: E402
+from dictate_gtk4 import conf, controller, shortcuts_portal, tray_model, tray_sni  # noqa: E402
 from dictate_gtk4.keyring_store import SecretStore  # noqa: E402
 
 HAS_BUS = bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS"))
@@ -154,6 +158,187 @@ def start_keyring():
             key, value = line.split("=", 1)
             os.environ[key] = value
     return proc.returncode == 0
+
+
+PORTAL_XML = """
+<node>
+  <interface name="org.freedesktop.portal.GlobalShortcuts">
+    <method name="CreateSession"><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
+    <method name="BindShortcuts"><arg type="o" direction="in"/><arg type="a(sa{sv})" direction="in"/>
+      <arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
+    <method name="ConfigureShortcuts"><arg type="o" direction="in"/><arg type="s" direction="in"/>
+      <arg type="a{sv}" direction="in"/></method>
+    <property name="version" type="u" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.host.portal.Registry">
+    <method name="Register"><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/></method>
+  </interface>
+</node>
+"""
+
+
+@unittest.skipUnless(HAS_BUS, "no private session bus")
+class ShortcutsPortalOnBus(unittest.TestCase):
+    """A fake xdg-desktop-portal GlobalShortcuts (version 2, KDE's habits: timestamp 0, Register refused when the
+    .desktop file is not installed) against the real PortalShortcuts and TakeController."""
+
+    def setUp(self):
+        self.calls = []
+        self.bind_answer = "ok"
+        self.session = "/org/freedesktop/portal/desktop/session/test/s1"
+        node = Gio.DBusNodeInfo.new_for_xml(PORTAL_XML)
+
+        def method(_c, sender, _p, iface, name, params, invocation):
+            args = params.unpack()
+            self.calls.append((name, args))
+            if name == "Register":
+                invocation.return_dbus_error("org.freedesktop.portal.Error.Failed", "App info not found")
+                return
+            if name == "ConfigureShortcuts":
+                invocation.return_value(None)
+                return
+            if name == "BindShortcuts" and self.bind_answer == "refused":
+                invocation.return_dbus_error("org.freedesktop.portal.Error.Failed", "no")
+                return
+            options = args[-1]
+            path = shortcuts_portal.request_path(sender, options["handle_token"])
+            invocation.return_value(GLib.Variant("(o)", (path,)))
+            if name == "CreateSession":
+                results = {"session_handle": GLib.Variant("s", self.session)}
+            else:
+                results = {"shortcuts": GLib.Variant("a(sa{sv})", [
+                    (action, {"description": GLib.Variant("s", "x"), "trigger_description": GLib.Variant(
+                        "s", "Ctrl+Alt+D" if action == "dictate" else "")}) for action, _o in args[1]])}
+            code = 1 if name == "BindShortcuts" and self.bind_answer == "cancelled" else 0
+            self.bus.emit_signal(sender, path, "org.freedesktop.portal.Request", "Response",
+                                 GLib.Variant("(ua{sv})", (code, {} if code else results)))
+
+        # The portal runs on its own thread and main context: the app makes blocking calls (version, Register,
+        # ConfigureShortcuts) that a same-thread fake could never answer.
+        ready = threading.Event()
+        self.loop = None
+
+        def serve():
+            context = GLib.MainContext.new()
+            context.push_thread_default()
+            self.bus = Gio.DBusConnection.new_for_address_sync(
+                Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None),
+                Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+                None, None)
+            for iface in node.interfaces:
+                self.bus.register_object(shortcuts_portal.PATH, iface, method, lambda *_a: GLib.Variant("u", 2),
+                                         None)
+            self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                               "RequestName", GLib.Variant("(su)", (shortcuts_portal.PORTAL, 4)), None,
+                               Gio.DBusCallFlags.NONE, 2000, None)
+            self.loop = GLib.MainLoop.new(context, False)
+            ready.set()
+            self.loop.run()
+            self.bus.close_sync(None)
+
+        self.thread = threading.Thread(target=serve, daemon=True)
+        self.thread.start()
+        ready.wait(5)
+        self.client = Gio.DBusConnection.new_for_address_sync(
+            Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None),
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+        self.events = []
+        self.logs = []
+        self.owner = []
+        self.portal = shortcuts_portal.PortalShortcuts(on_pressed=lambda a: self.events.append(("press", a)),
+                                                       on_released=lambda a: self.events.append(("release", a)),
+                                                       logger=self.logs.append, connection=self.client,
+                                                       on_bound=lambda: self.owner.append("bound"),
+                                                       on_lost=lambda: self.owner.append("lost"))
+
+    def tearDown(self):
+        self.portal.close()
+        self.client.close_sync(None)
+        self.loop.quit()
+        self.thread.join(5)
+
+    def emit(self, signal, action):
+        self.bus.emit_signal(None, shortcuts_portal.PATH, shortcuts_portal.IFACE, signal,
+                             GLib.Variant("(osta{sv})", (self.session, action, 0, {})))   # KDE: timestamp 0
+
+    def bind(self):
+        self.assertEqual(self.portal.version(), 2)
+        self.assertTrue(self.portal.available())
+        self.assertTrue(self.portal.bind({"dictate": "Meta+Ctrl+D", "edit": "Meta+Ctrl+E"}))
+        self.assertTrue(spin(lambda: self.portal.triggers), self.logs)
+
+    def test_register_create_bind_then_press_and_release(self):
+        self.bind()
+        names = [name for name, _a in self.calls]
+        self.assertEqual(names, ["Register", "CreateSession", "BindShortcuts"])   # Register first
+        self.assertEqual(self.calls[0][1][0], "whisper-dictate-gtk4")
+        self.assertTrue(any("App info not found" in line for line in self.logs))  # logged, then carried on
+        bound = dict(self.calls[2][1][1])
+        self.assertEqual(sorted(bound), ["assistant", "dictate", "edit", "translate"])
+        self.assertEqual(bound["dictate"]["preferred_trigger"], "LOGO+CTRL+d")
+        self.assertEqual(self.portal.session, self.session)
+        self.assertEqual(self.portal.triggers["dictate"], "Ctrl+Alt+D")
+        self.emit("Activated", "dictate")
+        self.emit("Deactivated", "dictate")
+        self.assertTrue(spin(lambda: len(self.events) == 2))
+        self.assertEqual(self.events, [("press", "dictate"), ("release", "dictate")])
+
+    def test_cancel_or_refusal_never_takes_the_chords(self):
+        """W1: a cancelled or refused BindShortcuts leaves the chords to evdev + the KDE entries (on_bound not called)."""
+        for answer in ("cancelled", "refused"):
+            self.bind_answer = answer
+            self.portal.session = ""
+            self.calls.clear()
+            self.assertTrue(self.portal.bind({"dictate": "Meta+Ctrl+D"}))
+            self.assertTrue(spin(lambda: any(n == "BindShortcuts" for n, _a in self.calls)))
+            spin(lambda: False, 0.3)
+            self.assertFalse(self.portal.bound, answer)
+            self.assertEqual(self.owner, [], answer)
+
+    def test_session_closed_hands_the_chords_back(self):
+        self.bind()
+        self.assertEqual(self.owner, ["bound"])
+        self.bus.emit_signal(None, self.session, "org.freedesktop.portal.Session", "Closed",
+                             GLib.Variant("(a{sv})", ({},)))
+        self.assertTrue(spin(lambda: self.owner == ["bound", "lost"]), self.owner)
+        self.assertFalse(self.portal.bound)
+
+    def test_configure_shortcuts(self):
+        self.assertFalse(self.portal.configure())                       # no session yet
+        self.bind()
+        self.assertTrue(self.portal.configure())
+        self.assertEqual(self.calls[-1], ("ConfigureShortcuts", (self.session, "", {})))
+
+    def test_hold_through_the_controller(self):
+        """The real TakeController on the portal: hold 0.4 s of wall clock (timestamp 0) → one take, stopped."""
+        from test_controller import FakeEngine, Scheduler        # the same fakes as the controller suite
+        from test_pure import FakeSecret
+
+        engines = []
+        ctl = controller.TakeController(conf.Credentials(SecretStore(FakeSecret()), self.conf_path()),
+                                        scheduler=Scheduler(), notify=lambda *a, **k: None, log=lambda *a, **k: None,
+                                        engine_factory=lambda c, m: engines.append(FakeEngine(c, m)) or engines[-1],
+                                        spawn=lambda fn, name: fn())
+        ctl.load_config()
+        ctl.shortcut_state = {"mode": "hold"}
+        self.portal.on_pressed, self.portal.on_released = ctl.portal_pressed, ctl.portal_released
+        self.bind()
+        self.emit("Activated", "dictate")
+        self.assertTrue(spin(lambda: ctl.state == "listening"))
+        ctl.dispatch("toggle")                                          # the old KDE entry on the same chord
+        self.assertEqual((ctl.state, len(engines)), ("listening", 1))   # one take per press
+        spin(lambda: False, 0.4)
+        self.emit("Deactivated", "dictate")
+        self.assertTrue(spin(lambda: engines[0].finished))
+        self.assertEqual(len(engines), 1)
+
+    @staticmethod
+    def conf_path():
+        import tempfile
+        import dictate_core as core
+        path = os.path.join(tempfile.mkdtemp(prefix="wd4-bus-"), "dictate.conf")
+        core.Config(app_url="http://127.0.0.1:9000", password="").save(path)
+        return path
 
 
 @unittest.skipUnless(HAS_BUS, "no private session bus")

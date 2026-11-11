@@ -10,7 +10,7 @@ from gi.repository import Adw, GLib, Gtk
 
 import dictate_core as core
 
-from .. import conf, gtk3_helpers as g3, server_url, shortcuts_portal
+from .. import conf, gtk3_helpers as g3, server_url
 from . import widgets as w
 
 MODEL_PRESETS = ("large-v3-turbo", "large-v3")
@@ -231,12 +231,12 @@ def shortcuts_page(win) -> Adw.PreferencesPage:
         mode.add(row)
     page.add(mode)
 
-    portal = shortcuts_portal.PortalShortcuts()
+    portal = ctl.shortcuts
     actions = _group("Global shortcuts",
-                     "Assigned by KDE through the GlobalShortcuts portal" if portal.available()
-                     else "Assigned in KDE System Settings → Shortcuts (the portal comes after the laptop spike)")
-    change = w.button("Change…", tooltip="Opens KDE's shortcut settings",
-                      on_click=lambda: win.open_kde_shortcuts())
+                     "Assigned by KDE through the GlobalShortcuts portal — no keyboard access needed, Hold too"
+                     if portal is not None else "Assigned in KDE System Settings → Shortcuts")
+    change = w.button("Change…", tooltip="Opens KDE's editor for these shortcuts" if portal is not None
+                      else "Opens KDE's shortcut settings", on_click=lambda: win.open_kde_shortcuts())
     actions.set_header_suffix(change)
     assistant_on = (ctl.server or {}).get("assistant") is not False
     for name, title in ACTION_ROWS:
@@ -245,7 +245,10 @@ def shortcuts_page(win) -> Adw.PreferencesPage:
         row = Adw.ActionRow(title=title)
         chord = chords.get(name, "")
         accel = w.chord_accelerator(chord)
-        if accel:
+        trigger = (portal.triggers.get(name) or "") if portal is not None else ""
+        if trigger:                                       # what KDE actually bound (it may differ from the hint)
+            row.add_suffix(w.label(trigger, css=["dim-label"]))
+        elif accel:
             row.add_suffix(Gtk.ShortcutLabel(accelerator=accel, valign=Gtk.Align.CENTER))
         elif chord:
             row.add_suffix(w.label(core.shortcut_display(chord), css=["dim-label"]))
@@ -460,17 +463,18 @@ def access_page(win) -> Adw.PreferencesPage:
     page = _page("Access", "security-high-symbolic")
     group = _group()
     group.add(paste_row(win))
-    portal = shortcuts_portal.PortalShortcuts()
+    portal = win.controller.shortcuts
     shortcuts = Adw.ActionRow(title="Global shortcuts",
-                              subtitle="GlobalShortcuts portal" if portal.available()
-                              else "KDE custom commands today — the portal comes after the laptop spike")
+                              subtitle="GlobalShortcuts portal — no keyboard access needed" if portal is not None
+                              else "KDE custom commands (the GlobalShortcuts portal isn't available)")
     shortcuts.add_prefix(Gtk.Image(icon_name="dialog-information-symbolic", css_classes=["dim-label"]))
     shortcuts.add_suffix(w.button("Change…", on_click=win.open_kde_shortcuts))
     group.add(shortcuts)
     listener = read_listener()
     needs = listener.get("state")
     keyboard = Adw.ActionRow(title="Keyboard access",
-                             subtitle="Only needed for a single key (Right Ctrl / Right Alt) and Hold to talk")
+                             subtitle="Only needed for a single key (Right Ctrl / Right Alt)" if portal is not None
+                             else "Only needed for a single key (Right Ctrl / Right Alt) and Hold to talk")
     keyboard.add_prefix(Gtk.Image(icon_name="dialog-information-symbolic", css_classes=["dim-label"]))
     word = {"ready": "Granted", "no-permission": "Not granted", "failed": "Not working", "off": "Not needed"}.get(
         needs, "Not needed")

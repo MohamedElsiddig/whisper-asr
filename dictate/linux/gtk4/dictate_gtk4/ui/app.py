@@ -11,10 +11,11 @@ from gi.repository import Adw, GLib, Gio
 
 import dictate_core as core
 
-from .. import APP_ID, conf, controller as ctl_mod, gtk3_helpers as g3, server_state, tls, tray_model
+from .. import (APP_ID, conf, controller as ctl_mod, gtk3_helpers as g3, pill, server_state, shortcuts_portal,
+               tls, tray_model)
 from ..active_window import ActiveWindow
 from ..keyring_store import SecretStore
-from . import widgets as w
+from . import pill_view, widgets as w
 
 GTK4_APP_ID = APP_ID + ".Gtk4"      # its own id while it runs beside the GTK 3 app (they share the command socket)
 
@@ -44,6 +45,14 @@ class DictateApplication(Adw.Application):
                                                  clipboard=self.clipboard_set, log=self.log, keeper=keeper,
                                                  active_window=finder, evdev=self._module("dictate_evdev"))
         ctl = self.controller
+        shell = pill_view.layer_shell(self.log)
+        if shell is not None:
+            ctl.surface = pill_view.LayerShellPill(ctl, shell)
+        rest = pill.without_preload(os.environ.get("LD_PRELOAD", ""))   # loaded now; children don't inherit it
+        if rest:
+            os.environ["LD_PRELOAD"] = rest
+        else:
+            os.environ.pop("LD_PRELOAD", None)
         ctl.on_first_run = self.open_welcome
         ctl.on_certificate = self._certificate
         ctl.listeners.append(self._refresh_tray)
@@ -59,6 +68,7 @@ class DictateApplication(Adw.Application):
         self._start_tray()
         self._start_portal()
         ctl.watch_shortcuts()
+        self._start_shortcuts()
         GLib.timeout_add(ctl_mod.SHORTCUT_WATCH_MS, ctl.watch_shortcuts)
         GLib.timeout_add(ctl_mod.APP_WATCH_MS, ctl.watch_app)
         ctl.probe()
@@ -192,6 +202,27 @@ class DictateApplication(Adw.Application):
                 Gio.AppInfo.launch_default_for_uri(config.app_url, None)
             except GLib.Error:
                 pass
+
+    # -- GlobalShortcuts portal: chords press / release here; evdev keeps the single keys ---------------------------
+    def _start_shortcuts(self) -> None:
+        ctl = self.controller
+        portal = shortcuts_portal.PortalShortcuts(on_pressed=ctl.portal_pressed, on_released=ctl.portal_released,
+                                                  logger=self.log, connection=self.get_dbus_connection())
+        if not portal.available():
+            self.log("shortcuts portal: not available; KDE command entries and the evdev listener as before")
+            return
+        portal.on_bound = lambda: self._shortcuts_owner(portal)
+        portal.on_lost = lambda: self._shortcuts_owner(None)
+        portal.bind(ctl.chords())
+
+    def _shortcuts_owner(self, portal) -> None:
+        """The portal owns the chords only while a bind that returned shortcuts holds; else evdev + KDE entries."""
+        ctl = self.controller
+        if portal is None:
+            ctl.portal_lost()
+        ctl.shortcuts = portal
+        ctl.apply_shortcuts(ctl.shortcut_state)
+        self._refresh_tray()
 
     # -- paste portal --------------------------------------------------------------------------------------------
     def _start_portal(self) -> None:

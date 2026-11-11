@@ -2,9 +2,11 @@
 imports Gtk 3 at load time and cannot be imported next to Gtk 4. Regenerate with `tools/copy_gtk3_helpers.sh`; the test
 `test_pure.Gtk3Helpers` checks every copied function still matches its GTK 3 source. Dedupe into a shared module when the
 GTK 3 app is retired. Covered: the microphone list (62d), launch at login (62e), the KDE paste row (45f), the app JSON
-call and the shortcut-mode change through the host installer.
+call, the shortcut-mode change through the host installer, and (P8.2 part 2) the pill's words: `pill_model` with its
+clean-up / edit / preview / assistant states and the answer card (`answer_card`, `card_return_action`).
 """
 import contextlib
+import dataclasses
 import http.client
 import json
 import os
@@ -14,4 +16,23 @@ import urllib.error
 import urllib.request
 
 import dictate_core as core
+from gi.repository import GLib
+
+# The GTK 3 constants the copied pill functions read (same values; test_pure.Gtk3Copies checks each one).
+DONE_HIDE = 5.0
+PASTE_HIDE = 8.0                  # a paste/copy the user may have to redo: the error dwell, not 5 s
+ERROR_HIDE = 8.0
+QUOTE_CHARS = 35                  # measured on the real pill: the collapsed slot leaves line 2
+RECENT_COPIED_HIDE = 2.0          # the `Copied · Mail 13:21` pill after a Recent Dictations click
+PASTED_TOOLTIP = "Pasted with Ctrl+V — if nothing appeared, press Copy."
+ASSISTANT_LINE = "Ask about your recordings"      # P8.1 item 4 (#75-4 state 1)
+NO_VOICE_HELP = "No voice installed — download one in System → Voices"
+COMPANION_OFFLINE_HELP = "The voice companion is offline — start it in System → Voices"
+ASSISTANT_DWELL = core.ASSISTANT_ANSWER_DWELL
+ASSISTANT_NOTICE = core.ASSISTANT_NOTICE_DWELL
+PREVIEW_DIM = "55%"               # still-changing words (and every word once paused or after release)
+EDIT_NOTICE_HIDE = 4.0            # P8.1 item 3: a refusal before anything was sent (no selection, a password field)
+RAW_STATES = core.RAW_OUTCOMES
+LANGUAGE_NAMES = {"ar": "Arabic", "en": "English"}
+WORDING_PATH = "/#/system?tab=text"     # the console's System → Wording (the 58d `Set Up` action)
 

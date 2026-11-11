@@ -32,8 +32,10 @@ Stop/Restart (PASS), `make ha-test` 42/42, both P8.2 spikes (layer-shell pill PA
    **"Already removed on the server"** (was 409, fixed 55c7b8d + 409c992). Switch **Require a key for /v1** on, pair again,
    Revoke → the Mac pill says **"Sign-in refused"**, browser not locked out. Pair again → Unpair → key gone from the list.
    `ROTATE_KEY=1 make tls` → the Mac shows **"Certificate changed · nothing recorded"** and Start stays blocked until reviewed.
-3. **P8.2 part 2 on KDE** (GTK 4 pill + KDE shortcuts) — only once its push lands; checklist in `docs/LINUX-GTK4-HANDOFF.md`.
-   Part 1 (Settings, History, Welcome/pairing, tray) can be tried now with `dictate/linux/whisper-dictate-gtk4`.
+3. **P8.2 parts 1 + 2 on KDE** (pushed 11 Nov): run `dictate/linux/whisper-dictate-gtk4` and work through the part 1 and
+   part 2 checklists in `docs/LINUX-GTK4-HANDOFF.md` — especially: typing in Kate while the answer card appears (no key may
+   land in it), cancelling KDE's shortcut dialog (old keys keep working), a <0.25 s tap records nothing, portal restart
+   during a hold stops the take.
 4. **Linux P8.1 items 1–5 on KDE** (GTK 3 app): the 26-step checklist in `docs/LINUX-P8.1-HANDOFF.md`; plus the far-field
    switch with Home Assistant; fix the installer follow-ups listed under "Linux installer follow-ups" below.
 5. Report under "## Laptop results" (no real IPs/host names/keys), bugs under "## Bugs for the Mac", small pushes.

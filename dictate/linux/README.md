@@ -12,6 +12,7 @@ codes:
 |---|---|
 | `whisper-dictate` | **the app** (design #42): floating pill + tray icon + settings window, GTK3 |
 | `dictate.sh` | the headless fallback for SSH, a broken Python or no display (GS-6: + clean-up and the dictionary guard) |
+| `whisper-dictate-gtk4` | **P12, in testing (KDE Plasma 6 only):** the GTK 4 + libadwaita app — Settings + History window, Welcome/pairing with certificate pinning, own tray; P8.2 part 2: the pill on gtk4-layer-shell (needs `/usr/lib/libgtk4-layer-shell.so`; without it notifications + tray) with live preview, edit and the assistant answer card, and global shortcuts through the GlobalShortcuts portal (Hold without the input group). Run only one of the two apps. See `docs/LINUX-GTK4-HANDOFF.md`; tests `make dictate-linux-gtk4-test` |
 
 ## The app — `whisper-dictate`
 

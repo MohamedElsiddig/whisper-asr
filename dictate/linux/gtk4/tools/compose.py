@@ -44,15 +44,22 @@ APPROVED = {"settings-connection": "mini-gtk4-settings-connection-shortcuts", "s
             "settings-cleanup": "mini-gtk4-settings-language-cleanup", "settings-recording":
             "mini-gtk4-settings-recording-paste-access", "settings-paste": "mini-gtk4-settings-recording-paste-access",
             "settings-access": "mini-gtk4-settings-recording-paste-access", "history": "mini-gtk4-history",
-            "welcome": "mini-gtk4-pairing"}
+            "welcome": "mini-gtk4-pairing", "pill": "mini-gtk4-pill", "assistant-edit": "mini-gtk4-assistant-edit"}
+# P8.2 part 2: the pill states (approved vs built only — the GTK 3 pill is not rendered here). The pill mockup's lower
+# part is the GNOME panel (not built: KDE only), so only its top is the NEW column.
+PILLS = [("pill", "2 · Recording pill (P8.2 part 2)",
+          ["listening", "preview", "transcribing", "done", "error", "preview-ar"]),
+         ("assistant-edit", "7 · Edit by voice and Assistant (P8.2 part 2)",
+          ["edit-listening", "edit-replaced", "thinking", "answer"])]
+MOCK_HEIGHT = {"pill": 0.53, "assistant-edit": 0.9}
 
 
 def font(size, bold=False):
     return ImageFont.truetype(BOLD if bold else FONT, size)
 
 
-def fit(image, box_w, box_h):
-    scale = min(box_w / image.width, box_h / image.height, 1.0)
+def fit(image, box_w, box_h, grow=1.0):
+    scale = min(box_w / image.width, box_h / image.height, grow)
     return image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.LANCZOS)
 
 
@@ -64,7 +71,7 @@ def tag(draw, x, y, text, fill, ink):
     return x + w + 44
 
 
-def panel(sheet, draw, box, label_tag, label, image, colors, fill):
+def panel(sheet, draw, box, label_tag, label, image, colors, fill, grow=1.0):
     x0, y0, x1, y1 = box
     draw.rounded_rectangle(box, 24, fill=colors["panel"])
     nx = tag(draw, x0 + 32, y0 + 28, label_tag, fill, colors["ink"])
@@ -74,7 +81,7 @@ def panel(sheet, draw, box, label_tag, label, image, colors, fill):
         draw.text((inner[0] + 20, inner[1] + 20), "No window: the GTK 3 app keeps only the last take in memory;\n"
                   "every older take is in the console's Dictation page.", font=font(36), fill=colors["dim"])
         return
-    shot = fit(image, inner[2] - inner[0], inner[3] - inner[1])
+    shot = fit(image, inner[2] - inner[0], inner[3] - inner[1], grow)
     sheet.paste(shot, (inner[0] + (inner[2] - inner[0] - shot.width) // 2, inner[1]), shot if shot.mode == "RGBA"
                 else None)
 
@@ -107,7 +114,31 @@ def side_by_side(images, gap=40):
     return out
 
 
+def pill_grid(names, theme):
+    """The pill shots, labelled, on the mockup's wallpaper gradient (the .osd pill reads on any wallpaper)."""
+    shots = [(n, load(f"pill-{n}-{theme}.png")) for n in names]
+    shots = [(n, i) for n, i in shots if i is not None]
+    col_w = max(i.width for _n, i in shots) + 80
+    row_h = max(i.height for _n, i in shots) + 110
+    cols = 2
+    rows = (len(shots) + cols - 1) // cols
+    out = Image.new("RGBA", (cols * col_w + 80, rows * row_h + 60))
+    draw = ImageDraw.Draw(out)
+    top, bottom = ((164, 184, 222), (228, 196, 190)) if theme == "light" else ((28, 34, 60), (64, 40, 62))
+    for y in range(out.height):
+        t = y / max(1, out.height - 1)
+        draw.line([(0, y), (out.width, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bottom)) + (255,))
+    for index, (name, image) in enumerate(shots):
+        x, y = 60 + (index % cols) * col_w, 40 + (index // cols) * row_h
+        draw.text((x, y), name.upper().replace("-", " "), font=font(34, True), fill=THEMES[theme]["ink"])
+        out.paste(image, (x, y + 60), image)
+    return out
+
+
 def new_image(key, theme):
+    for pill_key, _title, names in PILLS:
+        if key == pill_key:
+            return pill_grid(names, theme)
     if key == "welcome":
         return side_by_side([load(f"welcome-{theme}.png"), stack([load(f"welcome-trust-{theme}.png"),
                                                                   load(f"welcome-paired-{theme}.png")])])
@@ -147,7 +178,7 @@ def approved(key, title, theme):
         return
     colors = THEMES[theme]
     mock = Image.open(path).convert("RGBA")
-    mock = mock.crop((mock.width // 2, 0, mock.width, mock.height))       # the mockup's NEW column
+    mock = mock.crop((mock.width // 2, 0, mock.width, int(mock.height * MOCK_HEIGHT.get(key, 1.0))))  # NEW column
     out = Image.new("RGB", (W, H), colors["bg"])
     draw = ImageDraw.Draw(out)
     draw.text((PAD, 40), f"{title} — approved mockup vs built", font=font(52, True), fill=colors["ink"])
@@ -155,7 +186,7 @@ def approved(key, title, theme):
     panel(out, draw, (PAD, 140, split - 20, H - PAD), "APPROVED", f"{APPROVED[key]} (NEW column)", mock, colors,
           colors["cur"])
     panel(out, draw, (split + 20, 140, W - PAD, H - PAD), "BUILT", "GTK 4 + libadwaita, rendered in Docker",
-          new_image(key, theme), colors, colors["new"])
+          new_image(key, theme), colors, colors["new"], grow=2.0 if key in MOCK_HEIGHT else 1.0)
     out.save(os.path.join(OUT, f"p12-approved-vs-built-{key}-{theme}.png"))
     print(f"p12-approved-vs-built-{key}-{theme}.png")
 
@@ -164,4 +195,6 @@ os.makedirs(OUT, exist_ok=True)
 for theme in ("light", "dark"):
     for key, title, current_key, current_label, new_label in SURFACES:
         sheet(key, title, current_key, current_label, new_label, theme)
+        approved(key, title, theme)
+    for key, title, _names in PILLS:
         approved(key, title, theme)

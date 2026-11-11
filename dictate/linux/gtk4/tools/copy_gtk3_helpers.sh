@@ -13,6 +13,11 @@ range() { awk -v a="$1" -v b="$2" 'index($0,a)==1{on=1} on&&index($0,b)==1{exit}
   range 'DESKTOP_KEYS = ' 'def find_headless_script('
   range 'DICTATE_INFO_PATH = ' 'LISTENER_STATES = '; echo; echo
   range 'def app_json(' '# --------------------------------------------------------------------------- settings window'
+  echo; echo; echo '@dataclasses.dataclass'
+  range 'class PillModel:' 'def disc_radius('
+  range 'def host_port(' 'def source_host('
+  range 'def short_model(' '# --------------------------------------------------------------------------- #62 /'
+  range 'def pill_model(' 'DESKTOP_KEYS = '
 } > "$out"
 python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$out"
 echo "wrote $out"

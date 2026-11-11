@@ -1,12 +1,13 @@
-"""STUB — the floating pill (spec §2 row 2, `mini-gtk4-pill`): a libadwaita `.osd` capsule on a gtk4-layer-shell
-overlay surface (layer OVERLAY, anchor bottom, margin 72, keyboard interactivity NONE, exclusive zone 0).
+"""The floating pill (spec §2 row 2, `mini-gtk4-pill`), pure half: the notice filter and the layer-shell decision.
 
-Waits for LAPTOP SPIKE 1 (docs/LINUX-GTK4-HANDOFF.md): does `gi.require_version("Gtk4LayerShell", "1.0")` work from
-Python on KWin with `LD_PRELOAD=libgtk4-layer-shell.so` in the launcher, is the surface above full-screen apps and never
-focused? Until then the app has NO pill: the tray icon changes per state (listening / transcribing / cleaning / error)
-and errors arrive as notifications (`Gio.Notification`, never the transcript).
+Spike 1 (LAPTOP-B, 11 Nov) passed on Plasma 6 Wayland: gtk4-layer-shell from Python works when the library is
+preloaded (`LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so`, typelib `Gtk4LayerShell-1.0`). The launcher re-runs itself
+with that preload when the library exists (`preload_env`), so the autostart entry, the .desktop file and a hand start
+all get it. The surface itself is `ui/pill_view.LayerShellPill` (OVERLAY layer, bottom anchor, margin 72, keyboard
+NONE except while the answer card shows, exclusive zone 0, namespace `whisper-dictate-pill`, no set_monitor).
 
-`PillModel` is the interface the real surface will draw; `NotifyPill` is the stand-in the app uses today.
+Without the library the app keeps part 1's fallback: no pill, the tray icon per state and notifications
+(`NotifyPill`). Errors are notified in both modes (the pill shows them 8 s as well); never the transcript.
 """
 from __future__ import annotations
 
@@ -14,6 +15,10 @@ import dataclasses
 import os
 
 LAYER_SHELL_LIB = "libgtk4-layer-shell.so"
+# shortcut: Arch's path only (the owner's laptop, spike 1); add Debian's multiarch .so.0 if another distro needs it.
+LAYER_SHELL_SO = "/usr/lib/libgtk4-layer-shell.so"
+NAMESPACE = "whisper-dictate-pill"
+MARGIN = 72
 
 
 @dataclasses.dataclass
@@ -38,8 +43,23 @@ def placement(environ=None) -> str:
     return "layer-shell" if wayland and layer_shell_preloaded(env) else "none"
 
 
+def preload_env(environ=None, exists=os.path.exists) -> dict | None:
+    """The environment to re-run the launcher with (layer-shell preloaded), or None: already preloaded, not a
+    Wayland session, or the library is not installed (then the app falls back to notifications)."""
+    env = dict(os.environ if environ is None else environ)
+    if layer_shell_preloaded(env) or not env.get("WAYLAND_DISPLAY") or not exists(LAYER_SHELL_SO):
+        return None
+    env["LD_PRELOAD"] = " ".join(p for p in (env.get("LD_PRELOAD", ""), LAYER_SHELL_SO) if p)
+    return env
+
+
+def without_preload(value: str) -> str:
+    """LD_PRELOAD minus the layer-shell library: the app's children (wl-copy, the browser, pw-play) must not load it."""
+    return " ".join(p for p in str(value or "").split() if LAYER_SHELL_LIB not in p)
+
+
 class NotifyPill:
-    """Today's stand-in: nothing on screen; `show()` forwards errors to the notifier. Swap for `LayerShellPill`."""
+    """The notice filter: `show()` forwards errors to the notifier (with or without the layer-shell pill)."""
 
     # States that need no notification: a paste, or a copy the engine already announced ("press Ctrl+V").
     QUIET_STATES = ("idle", "busy", "listening", "transcribing", "done-typed", "done-pasted", "done-copied",
@@ -56,14 +76,3 @@ class NotifyPill:
 
     def hide(self) -> None:
         self.shown = None
-
-    @property
-    def visible(self) -> bool:
-        return False                                     # nothing is drawn: callers settle results at once
-
-
-class LayerShellPill:                                    # pragma: no cover — LAPTOP SPIKE 1
-    """Placeholder for the real surface (Gtk.Window + Gtk4LayerShell + `.osd` CSS + bars draw func)."""
-
-    def __init__(self, *_args, **_kwargs):
-        raise NotImplementedError("the layer-shell pill waits for P12 spike 1 on the laptop")

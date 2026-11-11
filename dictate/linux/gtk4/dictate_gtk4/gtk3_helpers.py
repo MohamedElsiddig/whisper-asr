@@ -2,9 +2,11 @@
 imports Gtk 3 at load time and cannot be imported next to Gtk 4. Regenerate with `tools/copy_gtk3_helpers.sh`; the test
 `test_pure.Gtk3Helpers` checks every copied function still matches its GTK 3 source. Dedupe into a shared module when the
 GTK 3 app is retired. Covered: the microphone list (62d), launch at login (62e), the KDE paste row (45f), the app JSON
-call and the shortcut-mode change through the host installer.
+call, the shortcut-mode change through the host installer, and (P8.2 part 2) the pill's words: `pill_model` with its
+clean-up / edit / preview / assistant states and the answer card (`answer_card`, `card_return_action`).
 """
 import contextlib
+import dataclasses
 import http.client
 import json
 import os
@@ -14,6 +16,25 @@ import urllib.error
 import urllib.request
 
 import dictate_core as core
+from gi.repository import GLib
+
+# The GTK 3 constants the copied pill functions read (same values; test_pure.Gtk3Copies checks each one).
+DONE_HIDE = 5.0
+PASTE_HIDE = 8.0                  # a paste/copy the user may have to redo: the error dwell, not 5 s
+ERROR_HIDE = 8.0
+QUOTE_CHARS = 35                  # measured on the real pill: the collapsed slot leaves line 2
+RECENT_COPIED_HIDE = 2.0          # the `Copied · Mail 13:21` pill after a Recent Dictations click
+PASTED_TOOLTIP = "Pasted with Ctrl+V — if nothing appeared, press Copy."
+ASSISTANT_LINE = "Ask about your recordings"      # P8.1 item 4 (#75-4 state 1)
+NO_VOICE_HELP = "No voice installed — download one in System → Voices"
+COMPANION_OFFLINE_HELP = "The voice companion is offline — start it in System → Voices"
+ASSISTANT_DWELL = core.ASSISTANT_ANSWER_DWELL
+ASSISTANT_NOTICE = core.ASSISTANT_NOTICE_DWELL
+PREVIEW_DIM = "55%"               # still-changing words (and every word once paused or after release)
+EDIT_NOTICE_HIDE = 4.0            # P8.1 item 3: a refusal before anything was sent (no selection, a password field)
+RAW_STATES = core.RAW_OUTCOMES
+LANGUAGE_NAMES = {"ar": "Arabic", "en": "English"}
+WORDING_PATH = "/#/system?tab=text"     # the console's System → Wording (the 58d `Set Up` action)
 
 
 def short_source_name(description: str, name: str = "") -> str:
@@ -381,5 +402,498 @@ def change_shortcut_mode(config, mode: str, *, settle: float = MODE_SETTLE_SEC,
             return {"ok": False, "fallback": False,
                     "error": last_error or "the app didn't switch in time"}
         sleep(MODE_POLL_SEC)
+
+
+
+
+@dataclasses.dataclass
+class PillModel:
+    line1: str
+    line2: str
+    action: str | None = None
+    bars: bool = False
+    spinner: bool = False
+    tone: str = "normal"                   # normal | error | muted
+    drain: float | None = None             # seconds until auto-hide
+    tooltip: str | None = None             # line 1's tooltip, when the state has to explain itself
+    cancel: bool = False                   # 62b: hovering swaps the level bars for a × that cancels the take
+    offer: bool = False                    # 62b B2: "Settings changed — Retry the last take?" (own ×, no Stop)
+    action2: str | None = None             # P8.1 item 3 (#74-3): `Replaced · [Original] [Result]`
+    preview: tuple | None = None           # P8.1 item 5: (Pango markup, rtl) of the words so far, or None
+
+
+def quote_preview(text: str, limit: int = QUOTE_CHARS) -> str:
+    collapsed = " ".join(str(text or "").split())
+    if not collapsed:
+        return ""
+    shortened = collapsed[:limit] + ("…" if len(collapsed) > limit else "")
+    return f"“{shortened}”"
+
+
+def host_port(url: str) -> str:
+    return str(url or "").split("://", 1)[-1]
+
+
+def short_model(name) -> str:
+    """#58b/58d line 2: `gemma-4-26b` from `google/gemma-4-26b-a4b-qat` — the publisher dropped and the name cut
+    after its size (`26b`, `1.7b`, `350m`); a name without a size is kept whole; none is `text model`."""
+    name = str(name or "")
+    if not name:
+        return "text model"
+    base = name.split("/")[-1]
+    parts = base.split("-")
+    for index, part in enumerate(parts):
+        low = part.lower()
+        if low[-1:] in ("b", "m") and low[:-1] and low[0].isdigit() and all(
+                c.isdigit() or c == "." for c in low[:-1]):
+            return "-".join(parts[:index + 1])
+    return base
+
+
+def cleanup_pill(state: str, *, text: str = "", fallback: str = "", fallback_reason: str = "",
+                 text_model: str = "", cleanup_retry: bool = False, phase_seconds: float = 0.0,
+                 cleaned: bool = False) -> PillModel | None:
+    """58d: the GTK pill's clean-up states (the Mac's #58b strings, Ctrl+V). None when `state` is not one."""
+    short = short_model(text_model)
+    if state == "cleaning-up":
+        if cleanup_retry:
+            return PillModel("Cleaning up…", f"Retrying · {short}", None, spinner=True,
+                             tooltip="Cleaning the text again — it is copied when ready. A new take stops it.")
+        return PillModel("Cleaning up…", f"{core.mmss(phase_seconds)} · {short}", "As spoken", spinner=True,
+                         tooltip="Cleaning up with the text model. As spoken pastes the words now.")
+    if state in ("done-typed", "done-pasted") and cleaned:
+        return PillModel("Done · cleaned up", quote_preview(text), "Copy", drain=PASTE_HIDE,
+                         tooltip=f"Cleaned by {short}, pasted with Ctrl+V.")
+    if state == "done-copied" and cleaned:
+        return PillModel("Copied · cleaned up", "Press Ctrl+V to paste", "Copy", tone="muted",
+                         drain=PASTE_HIDE)
+    if state in RAW_STATES:
+        copied = state == "done-copied-raw"
+        title = "Copied as spoken" if copied else "Pasted as spoken"
+        lead = ("The text as spoken is on the clipboard — press Ctrl+V. " if copied
+                else "The text was typed as spoken. ")
+        line = core.cleanup_pill_line(fallback, fallback_reason)
+        if fallback == "no-text-model":
+            return PillModel(title, line, "Set Up", drain=ERROR_HIDE,
+                             tooltip=lead + "No text model is set up — pick one in Whisper ASR → System → Wording.")
+        return PillModel(title, line, "Retry", drain=ERROR_HIDE,
+                         tooltip=lead + core.cleanup_fallback_line(fallback, fallback_reason) + ". "
+                         "Retry cleans it again and copies it.")
+    if state == "done-cleaned-copied":
+        return PillModel("Cleaned text copied", "Press Ctrl+V to use it", "Copy", drain=PASTE_HIDE,
+                         tooltip="The cleaned text is on the clipboard — the text already typed is unchanged.")
+    if state == "dictionary-echo":
+        return PillModel("Didn't paste", "That sounded like your dictionary list", "Copy", tone="error",
+                         drain=ERROR_HIDE,
+                         tooltip=core.DICTIONARY_ECHO_MESSAGE + " — Copy puts what was heard on the clipboard.")
+    return None
+
+
+def edit_copied_line(reason: str) -> str:
+    """Why the edited text was copied instead of pasted (#74-3, Linux words)."""
+    return {"terminal": "Terminal · press Ctrl+Shift+V", "moved": "Selection changed · press Ctrl+V",
+            "read-only": "Read-only text · press Ctrl+V"}.get(reason, "Couldn't paste · press Ctrl+V")
+
+
+def edit_pill(state: str, *, text: str = "", reason: str = "", copy_reason: str = "", rejected: bool = False,
+              op: str | None = None, code: str = "", message: str = "", timeout: int = core.EDIT_TIMEOUT_DEFAULT,
+              edit_key: str = "Meta+Alt+E", phase_seconds: float = 0.0, instruction: str = "") -> PillModel | None:
+    """P8.1 item 3 (#74-3, the Mac's states in the GTK pill). None when `state` is not an edit state."""
+    if state == "editing":
+        said = quote_preview(instruction, 18) if instruction else "your instruction"
+        return PillModel("Editing…", f"{core.mmss(phase_seconds)} · {said}", None, spinner=True,
+                         tooltip="The text model is rewriting the selection — × stops it; nothing is pasted then.",
+                         cancel=True)
+    if state == "done-edited":
+        return PillModel("Replaced · Ctrl+Z to undo", quote_preview(text, 24), "Original", action2="Result",
+                         drain=PASTE_HIDE,
+                         tooltip="The edited text replaced the selection — Ctrl+Z in the app brings the original "
+                                 "back. Original and Result copy, they never paste.")
+    if state == "done-edit-copied":
+        return PillModel("Edited text copied", edit_copied_line(copy_reason), "Copy", tone="muted",
+                         drain=PASTE_HIDE,
+                         tooltip={"terminal": "Terminals are copy-only (a pasted line break could run a command).",
+                                  "moved": "Another app came to the front or the selection changed, so nothing was "
+                                           "pasted."}.get(copy_reason, "Nothing could paste here.")
+                         + " The edited text is on the clipboard.")
+    if state == "edit-unchanged":
+        return PillModel("Not changed", core.edit_reason_words(reason, op), "Result" if rejected else None,
+                         tone="muted", drain=ERROR_HIDE,
+                         tooltip="The text model's rewrite was refused — the text is unchanged."
+                                 + (" Result copies the refused rewrite." if rejected else ""))
+    if state == "edit-not-an-edit":
+        return PillModel("That isn't an edit", "Try “make it shorter”", None, tone="muted", drain=ERROR_HIDE,
+                         tooltip="Say how to change the selected text — a question or a command is refused.")
+    if state == "edit-timeout":
+        return PillModel("Edit took too long", f"Text unchanged · {timeout} s", "Retry", tone="error",
+                         drain=ERROR_HIDE)
+    if state == "edit-failed":
+        if code == "no_text_model":
+            return PillModel("No text model", "Set one in Wording · text unchanged", "Set Up", tone="error",
+                             drain=ERROR_HIDE)
+        detail = " ".join(str(message or "").split())
+        return PillModel("Couldn't edit", detail or "text unchanged", "Retry", tone="error", drain=ERROR_HIDE)
+    if state == "edit-no-selection":
+        return PillModel("Select some text first", f"Then press {edit_key} and say the change", None, tone="muted",
+                         drain=EDIT_NOTICE_HIDE)
+    if state == "edit-secure":
+        return PillModel("Can't edit a password field", "Nothing was read", None, tone="muted",
+                         drain=EDIT_NOTICE_HIDE)
+    if state == "edit-too-long":
+        return PillModel("Selection too long to edit", "Max 20 000 characters", None, tone="muted",
+                         drain=EDIT_NOTICE_HIDE)
+    if state == "edit-no-tool":
+        return PillModel("Can't read the selection", "Install wl-clipboard (or xclip on X11)", None, tone="muted",
+                         drain=ERROR_HIDE)
+    return None
+
+
+def preview_markup(snapshot: dict | None, *, dim_all: bool = False,
+                   limit: int = core.PREVIEW_PILL_CHARS) -> tuple[str, bool] | None:
+    """#76-1 A: the words so far as Pango markup — settled words normal, still-changing words dimmed (all of them
+    while paused or after release), the tail kept with `…`, and whether the paragraph reads right to left. None
+    while there are no words (today's pill)."""
+    if not snapshot or snapshot.get("state") not in ("live", "paused"):
+        return None
+    stable, tentative = core.preview_split(snapshot.get("stable", ""), snapshot.get("tentative", ""), limit)
+    if not (stable or tentative):
+        return None
+    rtl = core.preview_direction(" ".join(p for p in (stable, tentative) if p)) == "rtl"
+    dim = dim_all or snapshot.get("state") == "paused"
+    parts = []
+    if stable:
+        text = GLib.markup_escape_text(stable)
+        parts.append(f'<span alpha="{PREVIEW_DIM}">{text}</span>' if dim else text)
+    if tentative:
+        parts.append(f'<span alpha="{PREVIEW_DIM}">{GLib.markup_escape_text(tentative)}</span>')
+    return " ".join(parts), rtl
+
+
+def preview_note(snapshot: dict | None) -> str:
+    """Line 2's note: `no preview` (refused, or stopped by an error), `preview paused` (the worker busy > 5 s)."""
+    state = (snapshot or {}).get("state")
+    if state == "failed":
+        return "no preview"
+    if state == "paused":
+        return "preview paused"
+    return ""
+
+
+def assistant_step_title(step: str) -> str:
+    """`summarising part 2 of 4` → `Summarising… part 2 of 4`; any other step capitalised with `…`."""
+    words = " ".join(str(step or "").split()).split(" ", 1)
+    if not words[0]:
+        return "Working…"
+    head = words[0][:1].upper() + words[0][1:]
+    return f"{head}… {words[1]}" if len(words) > 1 and words[1] else f"{head}…"
+
+
+def assistant_pill(state: str, *, reply=None, failure: dict | None = None, command: str = "", app_url: str = "",
+                   can_retry: bool = False, speaking: dict | None = None) -> PillModel | None:
+    """P8.1 item 4 (#75-4): the assistant's pill states. None when `state` is not one (the card draws the rest)."""
+    if state == "assistant-speaking":
+        voice = str((speaking or {}).get("voice") or "Voice")
+        return PillModel("Reading aloud…", voice[:1].upper() + voice[1:], "Stop", drain=ASSISTANT_DWELL,
+                         tooltip="Reading the answer aloud — Stop or Escape ends it.")
+    if state == "thinking":
+        said = quote_preview(command, 26) if command else "your question"
+        if reply is not None and reply.status == "running" and reply.progress and reply.progress.get("step"):
+            line = " · ".join(p for p in (reply.understood or said, short_model(reply.model) if reply.model else "")
+                              if p)
+            return PillModel(assistant_step_title(reply.progress["step"]), line, None, spinner=True, cancel=True,
+                             tooltip="The assistant is working on it. × cancels.")
+        return PillModel("Thinking…", (reply.understood if reply is not None and reply.understood else said), None,
+                         spinner=True, cancel=True,
+                         tooltip="The assistant is working on it. × cancels; nothing is pasted.")
+    if state != "assistant-notice":
+        return None
+    retry = "Retry" if can_retry else None
+    if failure is not None:
+        code, detail = failure.get("code", ""), " ".join(str(failure.get("detail") or "").split())
+        notices = {
+            "no_text_model": ("Needs a text model", "Set one in the console", "Set Up", "error"),
+            "assistant_off": ("The assistant is off", "Turn it on in the console", "Open", "muted"),
+            "busy": ("The assistant is busy", "Try again in a moment", retry, "muted"),
+            "expired": ("That question expired", "Ask again", None, "muted"),
+            "used": ("That question expired", "Ask again", None, "muted"),
+            "unknown_token": ("That question expired", "Ask again", None, "muted"),
+            "not_found": ("That question expired", "The app restarted — ask again", None, "muted"),
+            "unauthorized": ("Wrong password", "Check Settings → Password", "Open", "error"),
+            "unreachable": ("Can't reach the app", host_port(app_url), retry, "error"),
+            "timeout": ("The answer took too long", "Nothing changed", retry, "error"),
+            "client_timeout": ("The answer took too long", "Nothing changed · 2:05", retry, "error"),
+            "no_assistant_endpoint": ("No assistant in this app", "Update Whisper ASR to ask questions", None,
+                                      "muted"),
+            "text_too_long": ("I can't do that", "Try a shorter question", None, "muted"),
+            "text_required": ("Nothing heard", "Press the key, ask, press it again", None, "muted"),
+            "bad_request": ("I can't do that", "Try a shorter question", None, "muted"),
+        }
+        title, line, action, tone = notices.get(code, ("The assistant failed", detail or "Nothing changed", retry,
+                                                       "error"))
+        return PillModel(title, line, action, tone=tone, drain=ASSISTANT_NOTICE, tooltip=detail or None)
+    if reply is None:
+        return PillModel("The assistant failed", "Nothing changed", retry, tone="error", drain=ASSISTANT_NOTICE)
+    said = " ".join(str(reply.answer or "").split()) or None
+    if reply.status == "cancelled":
+        return PillModel("Cancelled", said or "Nothing was done", None, tone="muted", drain=ASSISTANT_NOTICE)
+    if reply.status == "refused":
+        if reply.error_code == "no_match":
+            return PillModel("Couldn't find it", said or "No recording has that name", None, tone="muted",
+                             drain=ASSISTANT_NOTICE, tooltip=said)
+        if reply.error_code == "no_provider":
+            return PillModel("No document provider", "Add one in the console",
+                             "Open" if reply.open_action else None, tone="muted", drain=ASSISTANT_NOTICE)
+        return PillModel("I can't do that", "Try “summarise my last recording”", None, tone="muted",
+                         drain=ASSISTANT_NOTICE, tooltip=said)
+    detail = said or " ".join(str(reply.error_detail or "").split()) or None
+    words = {"timeout": ("The answer took too long", "Nothing changed"),
+             "model_failed": ("The text model failed", detail or "Nothing changed"),
+             "bad_summary": ("Couldn't write a summary", "Nothing changed — try again"),
+             "expired": ("That question expired", "Ask again")}
+    title, line = words.get(reply.error_code or "", ("The assistant failed", detail or "Nothing changed"))
+    return PillModel(title, line, None if reply.error_code == "expired" else retry, tone="error",
+                     drain=ASSISTANT_NOTICE, tooltip=detail)
+
+
+def _clock(seconds: float) -> str:
+    seconds = max(0, int(-(-float(seconds) // 1)))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def answer_card(reply, *, can_speak: bool = False, shown_for: float = 0.0) -> dict | None:
+    """#75-4 A: the answer / confirm / choose card as words and buttons (the AnswerCard window draws it).
+
+    buttons: `(action, label, enabled, default, tooltip)`; action ∈ speak · open · copy · cancel · go. A documents
+    or cloud Go is never the plain Return (Ctrl+Return or a click)."""
+    if reply is None:
+        return None
+    if reply.status == "done":
+        meta = " · ".join(p for p in (reply.model, reply.provider if reply.cloud else None,
+                                      f"{reply.sec:.1f} s" if reply.sec is not None else None) if p)
+        buttons = []
+        reason = (reply.speech or {}).get("reason")
+        if reply.has_speak or (reply.speech or {}).get("available") or reason in ("no_voice", "companion_offline"):
+            help_text = ("Read the answer aloud" if can_speak else
+                         COMPANION_OFFLINE_HELP if reason == "companion_offline" else NO_VOICE_HELP)
+            buttons.append(("speak", "Read aloud", bool(can_speak), False, help_text))
+        if reply.open_action:
+            label = reply.open_action["label"]
+            buttons.append(("open", label, True, False, f"{label} in the browser"))
+        if reply.copy_text:
+            buttons.append(("copy", "Copy", True, True, "Copy the answer — nothing is pasted (Return)"))
+        numbered = len(reply.sources) > 1
+        sources = []
+        for index, source in enumerate(reply.sources[:5]):
+            at = f" {core.mmss(source['t'])}" if source.get("t") is not None else ""
+            sources.append(((f"[{index + 1}] " if numbered else "") + source["title"] + at, source["path"]))
+        rtl = reply.rtl
+        cloud = (f"Answered by {reply.provider or 'a cloud model'} (cloud): the matching transcript lines left this "
+                 "machine. Audio stayed here.") if reply.cloud else None
+        return {"kind": "answer", "title": reply.understood or "Answer", "meta": meta, "body": reply.answer or "",
+                "rtl": rtl, "sources_label": "المصدر" if rtl else ("Sources" if len(sources) > 1 else "Source"),
+                "sources": sources, "cloud": cloud, "buttons": buttons, "choices": [], "footer": None,
+                "dwell": ASSISTANT_DWELL}
+    if reply.status == "confirm":
+        prompt = (reply.confirm or {}).get("prompt") or reply.answer or ""
+        left = max(0.0, float((reply.confirm or {}).get("expires_sec") or core.ASSISTANT_TOKEN_SEC) - shown_for)
+        question, go = {"documents": ("Generate documents?", "Generate"),
+                        "summarise": ("Summarise this recording?", "Summarise"),
+                        "record": ("Open the Record page?", "Open"),
+                        "translate_transcript": ("Translate this transcript?", "Translate"),
+                        "ask": ("Answer this question?", "Go")}.get(reply.intent or "", ("Go ahead?", "Go"))
+        rtl = reply.rtl or core.text_direction(prompt) == "rtl"
+        guarded = reply.intent == "documents" or reply.cloud or "(cloud" in prompt or "سحابي" in prompt
+        meta = " · ".join(p for p in (reply.understood, f"expires in {_clock(left)}") if p)
+        buttons = [("cancel", "Cancel", True, False, "Cancel — nothing is done (Escape)"),
+                   ("go", go, True, not guarded,
+                    f"{go} — click or press Ctrl+Return (it leaves this machine or costs money)" if guarded
+                    else f"{go} (Return)")]
+        return {"kind": "confirm", "title": prompt if rtl else question, "meta": meta, "body": "" if rtl else prompt,
+                "rtl": rtl, "sources_label": "", "sources": [], "cloud": None, "buttons": buttons, "choices": [],
+                "footer": None, "guarded": guarded, "dwell": max(1.0, left), "token": (reply.confirm or {}).get("token")}
+    if reply.status == "choose":
+        left = max(0.0, core.ASSISTANT_TOKEN_SEC - shown_for)
+        choices = []
+        for index, choice in enumerate(reply.choices[:3]):
+            parts = choice["label"].split(" · ")
+            choices.append((index + 1, parts[0], " · ".join(parts[1:]), choice["token"]))
+        title = " ".join(str(reply.answer or "").split()) or "Which one?"
+        return {"kind": "choose", "title": title, "meta": f"{len(choices)} recordings match · expires in {_clock(left)}",
+                "body": "", "rtl": reply.rtl, "sources_label": "", "sources": [], "cloud": None,
+                "buttons": [("cancel", "Cancel", True, False, "Cancel — nothing is done (Escape)")],
+                "choices": choices, "footer": f"Press 1–{len(choices)}" if len(choices) > 1 else "Press 1",
+                "dwell": max(1.0, left)}
+    return None
+
+
+def card_return_action(card: dict | None, shown_for: float, control: bool = False) -> str | None:
+    """What Return (Ctrl+Return) does `shown_for` seconds after the card showed: nothing in the first 0.6 s."""
+    if card is None or shown_for < core.ASSISTANT_RETURN_GUARD:
+        return None
+    if control and card.get("guarded"):
+        return "go"
+    for action, _label, enabled, default, _tip in card.get("buttons") or []:
+        if default and enabled:
+            return action
+    return None
+
+
+def retry_offer_pill() -> PillModel:
+    """62b B2: after Apply changed App URL/Password while a failed take kept its audio (the Mac's own offer).
+
+    The take is retried with the *current* settings; its language, mode and target stay frozen (option B).
+    """
+    return PillModel("Settings changed", "Retry the last take?", "Retry", drain=PASTE_HIDE,
+                     tooltip="Retry with the new settings (the same language and mode).",
+                     offer=True)
+
+
+def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
+               model: str = "large-v3-turbo", language: str = "auto", text: str = "",
+               duration: float = 0.0, message: str = "", app_url: str = "",
+               waiting: bool = False, auto_stopped: bool = False, quiet: float | None = None,
+               paste_slow: bool = False,
+               translate_target: str = core.DEFAULT_TRANSLATE_TARGET, cleaned: bool = False,
+               fallback: str = "", fallback_reason: str = "", text_model: str = "",
+               cleanup_retry: bool = False, phase_seconds: float = 0.0,
+               mic_notice: str = "", edit: dict | None = None, assistant: dict | None = None,
+               preview: dict | None = None) -> PillModel:
+    """The drawn states plus the failure states, with the §7 copy (and 58d's clean-up states).
+
+    `edit` (P8.1 item 3): the edit take's facts — preview, selection state, copy reason, refused rewrite, op, code,
+    timeout, key, instruction."""
+    model = _pill_model(state, elapsed=elapsed, mode=mode, model=model, language=language, text=text,
+                        duration=duration, message=message, app_url=app_url, waiting=waiting,
+                        auto_stopped=auto_stopped, quiet=quiet, paste_slow=paste_slow,
+                        translate_target=translate_target, cleaned=cleaned, fallback=fallback,
+                        fallback_reason=fallback_reason, text_model=text_model, cleanup_retry=cleanup_retry,
+                        phase_seconds=phase_seconds, mic_notice=mic_notice, edit=edit, assistant=assistant)
+    # P8.1 item 5 (#76-1 A): the words while listening; dimmed under Transcribing… until the final text is in.
+    if preview and state in ("listening", "transcribing", "limit-reached"):
+        model.preview = preview_markup(preview, dim_all=state != "listening")
+        note = preview_note(preview)
+        if state == "listening" and note and quiet is None:
+            model.line2 = f"{model.line2} · {note}"
+    return model
+
+
+def _pill_model(state: str, *, elapsed: float, mode: str, model: str, language: str, text: str, duration: float,
+                message: str, app_url: str, waiting: bool, auto_stopped: bool, quiet: float | None,
+                paste_slow: bool, translate_target: str, cleaned: bool, fallback: str, fallback_reason: str,
+                text_model: str, cleanup_retry: bool, phase_seconds: float, mic_notice: str, edit: dict | None,
+                assistant: dict | None) -> PillModel:
+    assistant = dict(assistant or {})
+    asked = assistant_pill(state, reply=assistant.get("reply"), failure=assistant.get("failure"),
+                           command=assistant.get("command", ""), app_url=app_url,
+                           can_retry=bool(assistant.get("can_retry")), speaking=assistant.get("speaking"))
+    if asked is not None:
+        return asked
+    if state == "listening" and mode == "assistant":
+        return PillModel(core.mmss(elapsed), ASSISTANT_LINE if quiet is None else f"Ask · quiet {quiet:.1f} s",
+                         "Stop", bars=True, cancel=True, tooltip="Ask about your recordings, then stop.")
+    edit = dict(edit or {})
+    edited = edit_pill(state, text=text, reason=edit.get("reason", ""), copy_reason=edit.get("copy_reason", ""),
+                       rejected=bool(edit.get("rejected")), op=edit.get("op"), code=edit.get("code", ""),
+                       message=message, timeout=edit.get("timeout", core.EDIT_TIMEOUT_DEFAULT),
+                       edit_key=edit.get("key", "Meta+Alt+E"), phase_seconds=phase_seconds,
+                       instruction=edit.get("instruction", ""))
+    if edited is not None:
+        return edited
+    if state == "listening" and mode == "edit":
+        preview = edit.get("preview") or ""
+        second = f"Edit · {preview}" if preview else "Edit · reading the selection…"
+        if quiet is not None:
+            second = f"Edit · quiet {quiet:.1f} s"
+        return PillModel(core.mmss(elapsed), second, "Stop", bars=True, cancel=True,
+                         tooltip="Say how to change the selected text, then stop.")
+    cleanup = cleanup_pill(state, text=text, fallback=fallback, fallback_reason=fallback_reason,
+                           text_model=text_model, cleanup_retry=cleanup_retry,
+                           phase_seconds=phase_seconds, cleaned=cleaned)
+    if cleanup is not None:
+        return cleanup
+    if state == "listening":
+        if mode == "translate":
+            # 45d: the auto-stop count gets the tail of line 2, and while it runs the target name
+            # is dropped: `Translate → Vietnamese · quiet 2.5 s` is 198 px against the 190 px line
+            # the level slot and the Stop button leave (205 px at the 30 s setting), so Pango
+            # ellipsised the countdown itself. `Translate · quiet 30.0 s` is 123 px.
+            second = "Translate"
+            if quiet is None:
+                second += f" → {core.translate_target_name(translate_target)}"
+        else:
+            second = "Dictate"
+            if language in LANGUAGE_NAMES:
+                second += f" · {LANGUAGE_NAMES[language]}"
+        if quiet is not None:                 # 45d: the auto-stop counts up before it fires
+            second += f" · quiet {quiet:.1f} s"
+        if mic_notice and quiet is None:      # 62d: a missing saved mic names the one actually used
+            second = mic_notice
+        return PillModel(core.mmss(elapsed), second, "Stop", bars=True, cancel=True)
+    if state == "transcribing":
+        if auto_stopped:
+            second = f"Auto-stopped · {core.human_duration(duration)} of audio"
+        elif waiting:
+            second = "still waiting — the app is busy"
+        else:
+            second = f"{core.human_duration(duration)} of audio · {model}"
+        return PillModel("Transcribing…", second, None, spinner=True)
+    if state == "limit-reached":
+        return PillModel("Limit reached", f"Transcribing {core.human_duration(duration)} of audio",
+                         None, spinner=True)
+    if state == "done-typed":
+        return PillModel("Done · typed", quote_preview(text), "Copy", drain=DONE_HIDE)
+    if state == "done-pasted":
+        # The clipboard got it and an xdotool Ctrl+V was sent: a native Wayland window may ignore
+        # that keystroke, so the quote, Copy and the 8 s error dwell (with the tooltip) stay.
+        return PillModel("Done · pasted", quote_preview(text), "Copy", drain=PASTE_HIDE,
+                         tooltip=PASTED_TOOLTIP)
+    # 45f: the KDE portal asks for its grant while the app sits at rest. `Copy` only appears when
+    # there is a transcript to copy, and the copy explains itself when the dialog opened behind us.
+    if state == "paste-waiting":
+        second = ("Still waiting — look behind this window" if paste_slow
+                  else "Allow Whisper Dictate to paste")
+        return PillModel("Waiting for permission…", second,
+                         "Copy" if text else None, spinner=True, tone="muted")
+    if state == "paste-denied":
+        # The transcript is on the clipboard (D2), so nothing is lost: say what to do instead.
+        return PillModel("Not allowed to paste", "Copied instead — press Ctrl+V",
+                         "Copy" if text else None, tone="error", drain=PASTE_HIDE)
+    if state == "done-copied":
+        # 45g: line 1 names the one thing left to do, and 5 s is too short for a manual paste.
+        return PillModel("Copied", "Press Ctrl+V to paste", "Copy", tone="muted", drain=PASTE_HIDE)
+    if state == "nothing-heard":
+        return PillModel("Nothing heard",
+                         f"{core.human_duration(duration)} of audio — try again", "Retry",
+                         tone="muted", drain=ERROR_HIDE)
+    if state == "app-unreachable":
+        return PillModel("Can't reach the app", host_port(app_url), "Retry", tone="error",
+                         drain=ERROR_HIDE)
+    if state == "wrong-password":
+        return PillModel("Wrong password", "Check Settings → Password", "Open", tone="error",
+                         drain=ERROR_HIDE)
+    if state == "recorder-failed":
+        return PillModel("Couldn't record", "pw-record didn't start", "Retry", tone="error",
+                         drain=ERROR_HIDE)
+    if state == "translate-failed":
+        detail = " ".join(str(message or "").split())
+        prefix = "Couldn't translate — "
+        if detail.startswith(prefix):
+            detail = detail[len(prefix):]
+        return PillModel("Couldn't translate", detail or "the app didn't answer", "Retry",
+                         tone="error", drain=ERROR_HIDE)
+    if state == "first-run":
+        return PillModel("Set up Whisper Dictate", "No config yet — two fields", "Open")
+    if state == "recent-copied":
+        # P8.1 item 1 (#72-4): a Recent Dictations row was clicked — copied, never pasted.
+        return PillModel(message or "Copied", "Press Ctrl+V to paste", None, tone="muted",
+                         drain=RECENT_COPIED_HIDE, tooltip="Copied to the clipboard — press Ctrl+V to paste")
+    if state == "idle":
+        return PillModel("", "", None)
+    # A failure's reason is one line and the label ellipsises it at the line's width (234 px, ~36
+    # characters); cutting it here as well only shortened what the tooltip could have carried.
+    detail = " ".join(str(message or "").split())
+    action = "Open" if state == "config-error" else "Retry"
+    return PillModel("Failed", detail or "something went wrong", action, tone="error",
+                     drain=ERROR_HIDE)
 
 

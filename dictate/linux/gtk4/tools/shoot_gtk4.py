@@ -117,4 +117,14 @@ narrow.show_page("history")
 narrow.split.set_show_content(True)
 render_util.pump(0.5)
 shoot(narrow, "history-narrow")
+
+# P8.2 part 2: the pill surface as a plain window (Broadway has no layer-shell), one shot per approved state.
+from dictate_gtk4.ui import pill_view  # noqa: E402
+
+pill_ctl, _creds = sample.make_controller(tempfile.mkdtemp(prefix="wd4-pill-"))
+pill_ctl.config.language = "en"                         # the mockup's `Dictate · English`
+surface = pill_ctl.surface = pill_view.LayerShellPill(pill_ctl, None)
+for scene, fields in sample.pill_scenes():
+    sample.show_scene(pill_ctl, fields)
+    shoot(surface, f"pill-{scene}")
 render_util.stop(PROC)

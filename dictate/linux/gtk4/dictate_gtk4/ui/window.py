@@ -287,6 +287,10 @@ class MainWindow(Adw.ApplicationWindow):
             self.open_uri(config.app_url.rstrip("/") + path)
 
     def open_kde_shortcuts(self) -> None:
+        """Change…: KDE's editor for our portal shortcuts (ConfigureShortcuts, portal v2), else KDE's Shortcuts page."""
+        portal = self.controller.shortcuts
+        if portal is not None and portal.configure():
+            return
         binary = shutil.which("systemsettings") or shutil.which("kcmshell6")
         if binary is None:
             self.toast("Open System Settings → Keyboard → Shortcuts")

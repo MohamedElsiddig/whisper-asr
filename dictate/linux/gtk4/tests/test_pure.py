@@ -14,6 +14,7 @@ import _paths  # noqa: E402,F401
 
 import dictate_core as core  # noqa: E402
 from dictate_gtk4 import conf, history, pairing, pill, server_state, server_url, shortcuts_portal, tls  # noqa: E402
+from dictate_gtk4 import gtk3_helpers as g3  # noqa: E402
 from dictate_gtk4 import tray_model  # noqa: E402
 from dictate_gtk4.keyring_store import SecretStore  # noqa: E402
 
@@ -443,15 +444,16 @@ class Tray(unittest.TestCase):
         self.assertEqual(tray_model.icon_state("idle", certificate=True), "error")
 
 
-# --------------------------------------------------------------------------- stubs (their pure parts)
-class Stubs(unittest.TestCase):
+# --------------------------------------------------------------------------- pill + portal (their pure parts)
+class PillAndPortal(unittest.TestCase):
     def test_portal_request(self):
         self.assertEqual(shortcuts_portal.preferred_trigger("Meta+Ctrl+D"), "LOGO+CTRL+d")
         request = shortcuts_portal.bind_request({"dictate": "Meta+Ctrl+D"})
         self.assertEqual([a for a, _o in request], ["dictate", "translate", "edit", "assistant"])
         self.assertEqual(request[0][1]["preferred_trigger"].unpack(), "LOGO+CTRL+d")
         self.assertNotIn("preferred_trigger", request[1][1])
-        self.assertFalse(shortcuts_portal.PortalShortcuts().available())
+        self.assertEqual(shortcuts_portal.request_path(":1.42", "wd7"),
+                         "/org/freedesktop/portal/desktop/request/1_42/wd7")
 
     def test_pill_placement(self):
         self.assertEqual(pill.placement({"WAYLAND_DISPLAY": "wayland-0",
@@ -463,7 +465,36 @@ class Stubs(unittest.TestCase):
         stand_in.show(pill.PillModel("app-unreachable", "Can't reach the app", "Retry from the tray"))
         stand_in.show(pill.PillModel("done-pasted", "Pasted"))
         self.assertEqual(said, ["Can't reach the app — Retry from the tray"])
-        self.assertFalse(stand_in.visible)
+
+    def test_launcher_preload(self):
+        """The launcher re-runs itself with LD_PRELOAD only on Wayland, only when the .so exists, only once."""
+        wayland = {"WAYLAND_DISPLAY": "wayland-0", "LD_PRELOAD": "/opt/other.so"}
+        env = pill.preload_env(wayland, exists=lambda path: path == pill.LAYER_SHELL_SO)
+        self.assertEqual(env["LD_PRELOAD"], "/opt/other.so " + pill.LAYER_SHELL_SO)
+        self.assertEqual(pill.placement(env), "layer-shell")
+        self.assertIsNone(pill.preload_env(env, exists=lambda _p: True))           # already preloaded: no loop
+        self.assertIsNone(pill.preload_env(wayland, exists=lambda _p: False))      # not installed: fallback
+        self.assertIsNone(pill.preload_env({"DISPLAY": ":0"}, exists=lambda _p: True))  # X11: never preloaded
+        self.assertEqual(pill.without_preload(env["LD_PRELOAD"]), "/opt/other.so")   # children don't inherit it
+        self.assertEqual(pill.without_preload(pill.LAYER_SHELL_SO), "")
+
+    def test_pill_words_are_the_gtk3_ones(self):
+        """The pill draws `g3.pill_model` (the GTK 3 copy): the states the approved images show."""
+        listening = g3.pill_model("listening", elapsed=7, mode="dictate", language="en")
+        self.assertEqual((listening.line1, listening.line2, listening.action, listening.bars),
+                         ("00:07", "Dictate · English", "Stop", True))
+        edit = g3.pill_model("listening", elapsed=3, mode="edit", edit={"instruction": "make it polite"})
+        self.assertTrue(edit.line2.startswith("Edit"))
+        replaced = g3.pill_model("done-edited", text="Thank you")
+        self.assertEqual((replaced.action, replaced.action2), ("Original", "Result"))
+        error = g3.pill_model("app-unreachable", app_url="https://gpu-laptop.local:8443")
+        self.assertEqual((error.line1, error.action, error.tone, error.drain),
+                         ("Can't reach the app", "Retry", "error", 8.0))
+        arabic = g3.pill_model("listening", elapsed=9, preview={"state": "live", "stable": "مرحبا بكم",
+                                                                 "tentative": "في الاجتماع"})
+        self.assertTrue(arabic.preview[1])                                           # right to left
+        thinking = g3.pill_model("thinking", assistant={"command": "What did I decide?"})
+        self.assertEqual((thinking.line1, thinking.cancel, thinking.spinner), ("Thinking…", True, True))
 
 
 # --------------------------------------------------------------------------- copies of GTK 3 code stay identical
@@ -495,6 +526,20 @@ class Gtk3Copies(unittest.TestCase):
             return [ast.dump(stmt) for stmt in ast.parse(text).body[0].body[1:]]
 
         self.assertEqual(code(copied), code(gtk3["listener_bindings"]))
+
+    def test_copied_constants_match(self):
+        import ast
+
+        def consts(path):
+            with open(path, encoding="utf-8") as handle:
+                tree = ast.parse(handle.read())
+            return {node.targets[0].id: ast.dump(node.value) for node in tree.body
+                    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
+        gtk3 = consts(os.path.join(_paths.LINUX, "whisper-dictate"))
+        helpers = consts(os.path.join(_paths.GTK4, "dictate_gtk4", "gtk3_helpers.py"))
+        self.assertIn("ASSISTANT_DWELL", helpers)
+        for name, value in helpers.items():               # every constant the copied pill functions read
+            self.assertEqual(value, gtk3[name], name)
 
 
 if __name__ == "__main__":

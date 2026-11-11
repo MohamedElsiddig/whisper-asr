@@ -11,9 +11,10 @@ It shares the command socket with the GTK 3 app (`whisper-dictate`): whichever r
 (`whisper-dictate --toggle`, …) reach it either way. Run only one of the two. Not started automatically: Settings →
 Launch at login writes its own `~/.config/autostart/whisper-dictate-gtk4.desktop`.
 
-The floating pill (gtk4-layer-shell) and the GlobalShortcuts portal are stubs until the two laptop spikes
-(docs/LINUX-GTK4-HANDOFF.md). For the pill spike, start it with
-    LD_PRELOAD=libgtk4-layer-shell.so whisper-dictate-gtk4
+The floating pill needs gtk4-layer-shell preloaded before libwayland: when /usr/lib/libgtk4-layer-shell.so exists
+the launcher re-runs itself with LD_PRELOAD set (so the autostart entry, a .desktop file and a hand start all get
+it); without it the app uses notifications and the tray icon. Global shortcuts go through the GlobalShortcuts portal
+when it is there (docs/LINUX-GTK4-HANDOFF.md).
 """
 import os
 import sys
@@ -53,6 +54,13 @@ def main(argv) -> int:
     if core.send_verb("status") is not None:               # an app (GTK 3 or 4) already owns the runtime
         ok = all(core.send_verb(verb) is not None for verb in verbs)
         return 0 if ok else 1
+    from dictate_gtk4 import pill
+    env = pill.preload_env()
+    if env is not None:                                    # once: the re-run sees the preload and skips this
+        try:
+            os.execve(sys.executable, [sys.executable] + sys.orig_argv[1:], env)
+        except OSError as exc:                             # no pill then: notifications + the tray, as without the .so
+            print(f"whisper-dictate-gtk4: could not preload gtk4-layer-shell ({exc.strerror or exc})", file=sys.stderr)
     from dictate_gtk4.ui import app
     icons = os.path.join(HERE, "icons")
     return app.run(verbs, icons_dir=icons if os.path.isdir(icons) else "")

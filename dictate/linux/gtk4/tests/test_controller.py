@@ -138,7 +138,7 @@ class Takes(Base):
         self.ctl.stop()
         self.assertEqual(self.notes, ["Failed — the app answered HTTP 503"])
 
-    def test_assistant_waits_for_the_pill(self):
+    def test_assistant_needs_the_pill(self):
         class Asking(FakeEngine):
             def finish(self, limit=False):
                 return core.Result("assistant", text=SECRET_TEXT)
@@ -175,6 +175,269 @@ class Takes(Base):
         bindings, _ = controller.listener_bindings({"mode": "hold", "chords": {"dictate": "Meta+Alt+D"}})
         self.assertEqual(bindings["dictate"], ("Meta", "Alt", "D"))
         self.assertIn("edit", bindings)
+
+
+class FakeSurface:
+    """Stands in for ui/pill_view.LayerShellPill: records what the pill would draw."""
+
+    def __init__(self):
+        self.renders = []
+
+    def render(self, model, *, state="", mode="dictate", card=None, levels=None, speaking=False):
+        self.renders.append((state, model, card))
+
+    @property
+    def last(self):
+        return self.renders[-1]
+
+
+class FakeSession:
+    """Stands in for core.AssistantSession (no HTTP)."""
+    made = []
+
+    def __init__(self, config, dictation_id, app, on_update=None, logger=None):
+        self.on_update, self.asked, self.answers, self.cancelled, self.closed = on_update, [], [], False, False
+        self.last = None
+        FakeSession.made.append(self)
+
+    def ask(self, command):
+        self.asked.append(command)
+
+    def answer(self, token, accept):
+        self.answers.append((token, accept))
+
+    def cancel(self):
+        self.cancelled = True
+
+    def close(self):
+        self.closed = True
+
+    def reply(self, **fields):
+        reply = core.AssistantReply(id="t1", **fields)
+        self.last = {"kind": "reply", "reply": reply}
+        self.on_update(self.last)
+
+
+class Pill(Base):
+    """P8.2 part 2: with the layer-shell surface, results dwell on the pill; the assistant answers on the card."""
+
+    def setUp(self):
+        super().setUp()
+        self.surface = self.ctl.surface = FakeSurface()
+        self.clip = []
+        self.ctl.clipboard = lambda text: self.clip.append(text) or True
+        self.scheduler = self.ctl.scheduler
+
+    def fire_last_timeout(self):
+        _ms, fn = self.scheduler.timeouts[-1]
+        fn()
+
+    def test_listening_then_done_dwells_then_hides(self):
+        self.ctl.start("dictate")
+        state, model, _card = self.surface.last
+        self.assertEqual((state, model.line1, model.action, model.bars), ("listening", "00:03", "Stop", True))
+        self.ctl.stop()
+        self.assertEqual(self.ctl.state, "done-pasted")              # dwells on the pill (no longer idle at once)
+        self.assertEqual(self.scheduler.timeouts[-1][0], 8000)         # PASTE_HIDE
+        self.fire_last_timeout()
+        self.assertEqual(self.ctl.state, "idle")
+        self.assertEqual(self.surface.last[1].line1, "")               # idle: the surface hides
+
+    def test_error_shows_8s_and_notifies_without_text(self):
+        self.ctl._engine_factory = lambda config, mode: self.engines.append(FakeEngine(config, mode, "http-error")) \
+            or self.engines[-1]
+        self.ctl.start("dictate")
+        self.ctl.stop()
+        _state, model, _card = self.surface.last
+        self.assertEqual((model.line1, model.action, model.tone), ("Failed", "Retry", "error"))
+        self.assertEqual(self.scheduler.timeouts[-1][0], 8000)
+        self.assertEqual(self.notes, ["Failed — the app answered HTTP 503"])
+
+    def test_a_cleaned_paste_reads_pasted(self):
+        """Owner, 11 Nov: "Pasted · cleaned up" (the GTK 3 copy says "Done · cleaned up" — changed in the GTK 4 view)."""
+        self.ctl.state, self.ctl.last_text = "done-pasted", SECRET_TEXT
+        self.ctl._last_result = core.Result("done-pasted", text=SECRET_TEXT, cleaned=True)
+        self.assertEqual(self.ctl.pill_words().line1, "Pasted · cleaned up")
+        self.ctl.state = "done-typed"
+        self.assertEqual(self.ctl.pill_words().line1, "Done · cleaned up")
+
+    def test_edit_original_and_result_copy_never_paste(self):
+        self.ctl._last_result = core.Result("done-edited", text="Thank you kindly", transcript="thanks", edit=True)
+        self.assertTrue(self.ctl.copy_edit_part("Original"))
+        self.ctl.pill_action("Result")
+        self.assertEqual(self.clip, ["thanks", "Thank you kindly"])
+
+    def assistant(self):
+        FakeSession.made = []
+        original = core.AssistantSession
+        core.AssistantSession = FakeSession
+        self.addCleanup(setattr, core, "AssistantSession", original)
+
+        class Asking(FakeEngine):
+            answered_id, dictation_id, app = "d1", "d1", None
+            reported = []
+
+            def finish(self, limit=False):
+                return core.Result("assistant", text="What did I decide about the vendor call?")
+
+            def report_assistant(self, outcome, answered=True):
+                self.reported.append(outcome)
+
+        Asking.reported = []
+        self.ctl._engine_factory = lambda config, mode: self.engines.append(Asking(config, mode)) or self.engines[-1]
+        self.ctl.start("assistant")
+        self.ctl.stop()
+        self.assertEqual(self.ctl.state, "thinking")
+        self.assertEqual(self.surface.last[1].line1, "Thinking…")
+        return FakeSession.made[-1], Asking.reported
+
+    def test_assistant_answer_card_keys(self):
+        session, reported = self.assistant()
+        self.assertEqual(session.asked, ["What did I decide about the vendor call?"])
+        session.reply(status="done", understood="What did I decide?", answer=SECRET_TEXT,
+                      actions=[{"kind": "open", "label": "Open Recording", "path": "/#/recordings/r1"}],
+                      sources=[{"title": "Weekly sync", "t": None, "path": "/#/recordings/r1"}])
+        card = self.surface.last[2]
+        self.assertEqual(card["kind"], "answer")
+        self.assertEqual([(b[1], b[2]) for b in card["buttons"]],
+                         [("Read aloud", False), ("Open Recording", True), ("Copy", True)])   # no voice yet
+        self.assertTrue(self.ctl.card_key("Return"))                   # within the 0.6 s guard: nothing
+        self.assertEqual(self.clip, [])
+        self.ctl._card_shown_at -= 1.0
+        self.ctl.card_key("Return")                                    # Copy is the default
+        self.assertEqual(self.clip, [SECRET_TEXT])
+        self.assertEqual(reported, ["copied"])
+        self.assertTrue(self.ctl.card_key("Escape"))
+        self.assertIsNone(self.ctl.card)
+        self.assertIsNone(self.surface.last[2])
+
+    def test_assistant_choose_card_number_keys(self):
+        session, _reported = self.assistant()
+        session.reply(status="choose", answer="Which one?",
+                      choices=[{"token": "c1", "label": "Weekly sync · 10 Nov"},
+                               {"token": "c2", "label": "Vendor call · 7 Nov"}])
+        self.assertEqual(self.surface.last[2]["kind"], "choose")
+        self.assertFalse(self.ctl.card_key("x"))
+        self.assertTrue(self.ctl.card_key("2"))
+        self.assertEqual(session.answers, [("c2", True)])
+        self.assertEqual(self.ctl.state, "thinking")
+
+    def test_assistant_cancel_and_new_take_drop_the_question(self):
+        session, _reported = self.assistant()
+        self.ctl.pill_cancel()                                         # × while thinking
+        self.assertTrue(session.cancelled)
+        self.assertEqual(self.ctl.state, "assistant-notice")
+        self.assertEqual(self.surface.last[1].line1, "Cancelled")
+
+    def test_without_surface_the_assistant_is_not_asked(self):
+        self.ctl.surface = None
+        FakeSession.made = []
+        original = core.AssistantSession
+        core.AssistantSession = FakeSession
+        self.addCleanup(setattr, core, "AssistantSession", original)
+
+        class Asking(FakeEngine):
+            def finish(self, limit=False):
+                return core.Result("assistant", text=SECRET_TEXT)
+        self.ctl._engine_factory = lambda config, mode: Asking(config, mode)
+        self.ctl.start("assistant")
+        self.ctl.stop()
+        self.assertEqual(FakeSession.made, [])
+        self.assertIn("needs the pill", self.notes[0])
+        self.assertEqual(self.ctl.state, "idle")
+
+
+class PortalKeys(Base):
+    """Activated / Deactivated from the GlobalShortcuts portal (KDE's timestamp is 0: the app's own clock)."""
+
+    def hold_mode(self):
+        self.ctl.shortcut_state = {"mode": "hold"}
+
+    def test_hold_to_talk(self):
+        self.hold_mode()
+        self.ctl.portal_pressed("dictate")
+        self.assertEqual(self.ctl.state, "listening")
+        self.ctl._portal_down["dictate"] -= 0.8                         # held 0.8 s
+        self.ctl.portal_released("dictate")
+        self.assertTrue(self.engines[0].finished)
+
+    def test_a_slip_records_nothing(self):
+        self.hold_mode()
+        self.ctl.portal_pressed("translate")
+        self.assertEqual(self.engines[0].mode, "translate")
+        self.ctl.portal_released("translate")                          # released at once (< 0.25 s)
+        self.assertTrue(self.engines[0].cancelled)
+        self.assertFalse(self.engines[0].finished)
+
+    def test_a_slip_records_nothing_with_a_slow_recorder_start(self):
+        """QA: the recorder start blocks ~0.3 s; that time is not "held" (KDE's Deactivated arrives after it)."""
+        import time
+
+        class SlowStart(FakeEngine):
+            def start(self):
+                time.sleep(0.3)
+                return super().start()
+
+        self.hold_mode()
+        self.ctl._engine_factory = lambda config, mode: self.engines.append(SlowStart(config, mode)) or self.engines[-1]
+        self.ctl.portal_pressed("dictate")
+        self.ctl.portal_released("dictate")
+        self.assertTrue(self.engines[0].cancelled)
+        self.assertFalse(self.engines[0].finished)
+
+    def test_portal_lost_during_a_hold_stops_the_take(self):
+        """No Deactivated after Session.Closed / the portal leaving: the hold take stops instead of running to the limit."""
+        self.hold_mode()
+        self.ctl.portal_pressed("dictate")
+        self.ctl.portal_lost()
+        self.assertTrue(self.engines[0].finished)
+        self.assertEqual(self.ctl._hold, "")
+        self.ctl.portal_lost()                                         # nothing held: nothing happens
+        self.assertEqual(len(self.engines), 1)
+
+    def test_press_mode_toggles_on_activated_only(self):
+        self.ctl.portal_pressed("dictate")
+        self.ctl.portal_released("dictate")
+        self.assertEqual(self.ctl.state, "listening")
+        self.ctl._press = None                                         # the next press, later
+        self.ctl.portal_pressed("dictate")
+        self.assertTrue(self.engines[0].finished)
+
+    def test_one_take_per_press_with_the_old_kde_entry(self):
+        self.ctl.portal_pressed("dictate")
+        self.ctl.dispatch("toggle")                                    # the KDE command entry on the same chord
+        self.assertEqual(self.ctl.state, "listening")
+        self.assertEqual(len(self.engines), 1)
+        self.ctl.cancel()
+        self.ctl._press = None
+        self.ctl.dispatch("toggle")                                    # the other order
+        self.ctl.portal_pressed("dictate")
+        self.assertEqual(self.ctl.state, "listening")
+        self.assertEqual(len(self.engines), 2)
+
+    def test_the_portal_owns_the_chords(self):
+        started = []
+
+        class Listener:
+            def __init__(self, bindings, **_kw):
+                started.append(bindings)
+
+            def start(self):
+                return 1
+
+            def stop(self):
+                pass
+
+        class Evdev:
+            EvdevListener, EvdevError = Listener, OSError
+
+        self.ctl.evdev = Evdev
+        state = {"mode": "hold", "chords": {"dictate": "Meta+Alt+D", "translate": "RightCtrl"}}
+        self.ctl.apply_shortcuts(state)
+        self.assertIn("dictate", started[-1])
+        self.ctl.shortcuts = object()
+        self.ctl.apply_shortcuts(state)
+        self.assertEqual(started[-1], {"translate": ("RightCtrl",)})   # the single key stays on evdev
 
 
 class RemoteServer(Base):

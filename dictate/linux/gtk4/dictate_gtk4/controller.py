@@ -1,25 +1,30 @@
 """The take controller: the GTK 3 app's take wiring (start / stop / deliver / retry, the command socket, the evdev
 listener, the KDE paste portal) without any widget, so it is tested with fakes and drives the GTK 4 windows, the tray
-and — later — the layer-shell pill through one `on_change` callback.
+and the layer-shell pill (`surface`).
 
 Everything that records, uploads, cleans up, pastes and reports is `dictate_core` / `paste_portal` / `dictate_evdev`,
-unchanged. What is new here is item 6: a certificate issue or a password that would cross plain http stops a take
-BEFORE it records ("nothing recorded", 77-12), and the secret comes from the keyring through `conf.load_config`.
+unchanged. P8.2 part 2 adds the layer-shell pill (`surface`, drawn from the GTK 3 `pill_model` words), the assistant
+(question → answer card), the live preview and the GlobalShortcuts portal (press / release, one take per press). Part
+1 added item 6: a certificate issue or a password that would cross plain http stops a take BEFORE it records
+("nothing recorded", 77-12), and the secret comes from the keyring through `conf.load_config`.
 
 Main-loop discipline: public methods run on the main loop; worker threads hand their results back through
 `scheduler.idle`. No method logs dictated text, a selection, a window title or an answer.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
+import shutil
+import subprocess
 import threading
 import time
 
 import dictate_core as core
 
-from . import conf, pill, server_state, server_url, tls
+from . import conf, gtk3_helpers as g3, pill, server_state, server_url, tls
 
 LIVE_STATES = ("listening", "transcribing", "limit-reached", "cleaning-up", "editing")
 DONE_STATES = ("done-typed", "done-pasted", "done-copied", "paste-denied", "done-cleaned-copied", "done-edited",
@@ -28,6 +33,9 @@ SHORTCUT_WATCH_MS = 2000
 APP_WATCH_MS = 30000
 TICK_MS = 100
 LISTENER_RETRY_SEC = 30.0
+PRESS_DEDUPE_SEC = 0.6          # a portal press and a KDE command entry for the same chord: one take, not two
+PORTAL_HOLD_MIN = 0.25          # dictate_evdev.LONE_HOLD_MIN: a shorter portal hold was a slip, it records nothing
+PREVIEW_STATES = ("listening", "transcribing", "limit-reached")
 
 
 class GLibScheduler:
@@ -140,6 +148,27 @@ class TakeController:
         self.shortcut_state: dict = {}
         self.paste_state = "unknown"
         self._quitting = False
+        # P8.2 part 2: the layer-shell pill (ui/pill_view.LayerShellPill) or None (notifications + tray only).
+        self.surface = None
+        self.shortcuts = None                        # shortcuts_portal.PortalShortcuts once bound, else None
+        self._hide = None
+        self._phase_started = 0.0
+        self._preview = None
+        self._levels = None
+        self._last_result = None
+        self._press = None                           # (source, action, monotonic) of the last take key
+        self._portal_down = {}                       # action → monotonic press time (KDE's timestamp is 0)
+        self._assistant = None                       # core.AssistantSession
+        self._assistant_engine = None
+        self._assistant_reply = None
+        self._assistant_failure = None
+        self._assistant_command = ""
+        self.card = None                             # g3.answer_card(...) while the card shows
+        self._card_shown_at = 0.0
+        self._card_hide = None
+        self._speaking = None
+        self._speaker = None
+        self._speech_path = ""
 
     # -- config ------------------------------------------------------------------------------------------------
     def load_config(self) -> core.Config | None:
@@ -162,6 +191,62 @@ class TakeController:
     def changed(self) -> None:
         for listener in list(self.listeners):
             listener()
+        self.refresh_pill()
+
+    # -- the pill (P8.2 part 2): the GTK 3 words, drawn by the layer-shell surface ---------------------------------
+    def view(self):
+        """The pill's words for the current state (`g3.pill_model`, the GTK 3 copy)."""
+        config = self.config or core.Config()
+        engine = self.engine
+        result = self._last_result if self.state not in LIVE_STATES else None
+        edit = {"key": core.shortcut_display(self.chords().get("edit") or "Meta+Alt+E"),
+                "timeout": core.parse_edit_timeout(config.edit_timeout_sec)}
+        if engine is not None and getattr(engine, "mode", "") == "edit":
+            if getattr(engine, "selection", ""):
+                edit["preview"] = core.selection_preview(engine.selection)
+            edit["instruction"] = getattr(engine, "instruction", "")
+        if result is not None and result.edit:
+            edit.update(reason=result.fallback_reason, copy_reason=result.copy_reason,
+                        rejected=bool(result.rejected), op=result.edit_op, code=result.code)
+        return g3.pill_model(
+            self.state, elapsed=engine.elapsed() if engine is not None else 0.0, mode=self.mode, model=config.model,
+            language=config.language, text=self.last_text, duration=engine.elapsed() if engine is not None else 0.0,
+            message=self.message, app_url=config.app_url,
+            translate_target=getattr(engine, "target", None) or config.translate_target,
+            cleaned=bool(result is not None and result.cleaned),
+            fallback=result.fallback if result is not None else "",
+            fallback_reason=result.fallback_reason if result is not None else "",
+            text_model=result.cleanup_model if result is not None else "",
+            phase_seconds=max(0.0, time.monotonic() - self._phase_started)
+            if self.state in ("cleaning-up", "editing", "thinking") else 0.0,
+            edit=edit, preview=self._preview,
+            assistant={"reply": self._assistant_reply, "failure": self._assistant_failure,
+                       "command": self._assistant_command, "can_retry": bool(self._assistant_command),
+                       "speaking": self._speaking})
+
+    def pill_words(self):
+        """`view()` plus the GTK 4 wording the owner chose over the GTK 3 copy (11 Nov): a cleaned take that was pasted
+        reads "Pasted · cleaned up", as in the approved image."""
+        model = self.view()
+        if self.state == "done-pasted" and model.line1 == "Done · cleaned up":
+            model.line1 = "Pasted · cleaned up"
+        return model
+
+    def refresh_pill(self) -> None:
+        if self.surface is not None:
+            self.surface.render(self.pill_words(), state=self.state, mode=self.mode, card=self.card, levels=self._levels,
+                                speaking=self._speaking is not None)
+
+    def _arm_hide(self, seconds: float) -> None:
+        self.scheduler.cancel(self._hide)
+        self._hide = self.scheduler.timeout(int(seconds * 1000), self._hide_now)
+
+    def _hide_now(self) -> bool:
+        self._hide = None
+        if self.state not in LIVE_STATES and self.state != "thinking":
+            self.state = "idle"
+            self.changed()
+        return False
 
     # -- helpers the UI reads -------------------------------------------------------------------------------------
     def certificate_issue(self):
@@ -203,6 +288,9 @@ class TakeController:
     def start(self, mode: str = "dictate") -> bool:
         if self.state in LIVE_STATES:
             return False
+        self._end_assistant("dismissed")             # a new key press replaces the card or the question
+        self.scheduler.cancel(self._hide)
+        self._hide = None
         self.load_config()
         refused = self.refusal()
         if refused is not None:
@@ -228,6 +316,12 @@ class TakeController:
         self.mode = mode
         self.state = "listening"
         self.message = ""
+        self._preview = None
+        self._levels = None
+        self._last_result = None
+        if self.surface is not None and hasattr(engine, "start_preview") and engine.start_preview(
+                on_update=lambda snapshot: self.scheduler.idle(self._preview_update, engine, snapshot)):
+            self.log("preview: started")
         self._lookup_app(engine)
         if mode == "edit":
             engine.edit_verifier = self._edit_verifier
@@ -276,14 +370,23 @@ class TakeController:
         self._silence = None
         self.changed()
 
+    def _preview_update(self, engine, snapshot) -> None:
+        if engine is self.engine and self.state in PREVIEW_STATES:
+            self._preview = snapshot
+            self.refresh_pill()
+
     def _finished(self, engine, result) -> None:
         if engine is not self.engine:
             return
+        self._preview = None                         # the final text is in: the preview words go
         if result.outcome == "assistant":
-            # shortcut: the assistant's question is not sent (no answer card without the layer-shell surface), upgrade
-            # in part 2 once spike 1 passes — the GTK 3 app keeps the assistant on this machine until then.
-            self._apply(core.Result("assistant-unavailable", core.EXIT_APP,
-                                    message="the assistant answer card comes with the pill (P12 part 2)"))
+            if self.surface is None:
+                # shortcut: no question is sent without the layer-shell pill (the answer card lives on it); a
+                # notification-only answer would leave the answer in Plasma's notification history.
+                self._apply(core.Result("assistant-unavailable", core.EXIT_APP,
+                                        message="Ask Assistant needs the pill (install gtk4-layer-shell)"))
+                return
+            self._start_assistant(engine, result.text)
             return
         if result.outcome != "text":
             self._apply(result)
@@ -310,6 +413,7 @@ class TakeController:
         self._apply(done)
 
     def _apply(self, result) -> None:
+        self._last_result = result
         self.state = result.outcome
         self.message = result.message
         if result.outcome in DONE_STATES:
@@ -324,10 +428,14 @@ class TakeController:
         self._settle()
 
     def _settle(self) -> None:
-        """No pill yet: nothing dwells, so the app is at rest at once (never stuck in a result state)."""
-        if not self.pill.visible and self.state not in LIVE_STATES:
-            self.state = "idle"
-            self.changed()
+        """With the pill a result dwells for its drain time (errors 8 s); without it the app is at rest at once."""
+        if self.state in LIVE_STATES:
+            return
+        if self.surface is not None:
+            self._arm_hide(self.view().drain or g3.DONE_HIDE)
+            return
+        self.state = "idle"
+        self.changed()
 
     # -- retry / copy ------------------------------------------------------------------------------------------
     def retry(self) -> bool:
@@ -341,12 +449,16 @@ class TakeController:
                 self.on_certificate(self.certificate_issue())
             return False
         engine, current = self.engine, (None if self.config_error else self.config)
-        self.state = "transcribing"
+        edit = self.state in ("edit-timeout", "edit-failed")
+        self.state = "editing" if edit else "transcribing"
+        self._phase_started = time.monotonic()
         self.changed()
 
         def work():
             try:
-                result = engine.retry(self.mode, current)
+                result = engine.retry_edit(current) if edit else engine.retry(self.mode, current)
+                if result is None and edit:
+                    result = core.Result("edit-failed", core.EXIT_APP, message="the retry failed", edit=True)
             except Exception as exc:                    # noqa: BLE001
                 self.log(f"retry failed: {exc.__class__.__name__}")
                 result = core.Result("http-error", core.EXIT_APP, message="the retry failed")
@@ -441,6 +553,16 @@ class TakeController:
             self._ticker = self.scheduler.timeout(TICK_MS, self._tick)
 
     def _tick(self) -> bool:
+        if self.state in LIVE_STATES and self.state != "listening" and self.engine is not None \
+                and self.surface is not None:
+            phase = getattr(self.engine, "state", "")
+            if phase in ("cleaning-up", "editing") and phase != self.state:
+                self.state = phase                       # the engine moved on: Cleaning up… / Editing…
+                self._phase_started = time.monotonic()
+                self.changed()
+            else:
+                self.refresh_pill()                      # the phase clock
+            return True
         if self.state != "listening" or self.engine is None:
             self._ticker = None
             return False
@@ -449,8 +571,11 @@ class TakeController:
             self.stop(limit=True)
             self._ticker = None
             return False
+        levels, rms = core.wav_meter(self.engine.wav_path) if (self.surface or self._silence) else ([], 0.0)
+        if self.surface is not None:
+            self._levels = levels
+            self.refresh_pill()
         if self._silence is not None:
-            _levels, rms = core.wav_meter(self.engine.wav_path)
             if self._silence.update(time.monotonic(), rms):
                 self.log(f"auto-stop after {self.config.silence_sec:g}s of silence; transcribing")
                 self.stop()
@@ -467,11 +592,18 @@ class TakeController:
         self.scheduler.idle(self.dispatch, verb)
         return "ok"
 
+    def first_of_press(self, source: str, action: str) -> bool:
+        """One take per press: the portal chord and an old KDE command entry on the same keys both arrive within
+        PRESS_DEDUPE_SEC; the second (from the other source) is dropped."""
+        now = time.monotonic()
+        last, self._press = self._press, (source, action, now)
+        return not (last and last[0] != source and last[1] == action and now - last[2] < PRESS_DEDUPE_SEC)
+
     def dispatch(self, verb: str) -> None:
-        if verb in ("toggle", "dictate"):
-            self.toggle("dictate")
-        elif verb in ("translate", "edit", "assistant"):
-            self.toggle(verb)
+        if verb in ("toggle", "dictate", "translate", "edit", "assistant"):
+            action = "dictate" if verb == "toggle" else verb
+            if self.first_of_press("socket", action):
+                self.toggle(action)
         elif verb == "cancel":
             self.cancel()
         elif verb in ("settings", "quit", "history"):
@@ -496,6 +628,10 @@ class TakeController:
         self._stop_listener()
         self._listener_retry_at = 0.0
         bindings, problems = listener_bindings(state)
+        if self.shortcuts is not None:               # the portal owns every chord: evdev keeps the single keys only
+            bindings = {name: keys for name, keys in bindings.items()
+                        if len(keys) == 1 and core.is_single_key(keys[0])}
+            problems = []
         if problems:
             self._write_listener_state("failed", 0, problems[0])
             return True
@@ -572,6 +708,356 @@ class TakeController:
         else:
             self.stop()
 
+    # -- GlobalShortcuts portal (P8.2 part 2): Activated / Deactivated → press / release -------------------------
+    def portal_pressed(self, action: str) -> None:
+        """Hold mode: start, the release stops. Press mode: toggle. One take per press (`first_of_press`)."""
+        if not self.first_of_press("portal", action) or self._quitting:
+            return
+        if str(self.shortcut_state.get("mode") or "toggle") != "hold":
+            self.toggle(action)
+            return
+        if self.state in LIVE_STATES:
+            return
+        self._hold = "portal"
+        self.start(action if action in core.TAKE_MODES else "dictate")
+        self._portal_down[action] = time.monotonic()   # after start(): the recorder's ~0.3 s start is not "held"
+        if self.state != "listening":
+            self._hold = ""
+
+    def portal_lost(self) -> None:
+        """The portal session closed or the portal left the bus: no Deactivated will come, so a portal hold stops now
+        (it would otherwise record to the length limit)."""
+        if self._hold == "portal" and self.state == "listening":
+            self._hold = ""
+            self.log("hold: the shortcuts portal went away during a hold; transcribing")
+            self.stop()
+
+    def portal_released(self, action: str) -> None:
+        held = time.monotonic() - self._portal_down.pop(action, time.monotonic())
+        if self._hold != "portal" or self.state != "listening" or action != self.mode:
+            return
+        self._hold = ""
+        if held < PORTAL_HOLD_MIN:
+            self.log(f"hold: released after {held:.2f} s — too short, nothing recorded")
+            self.cancel()
+        else:
+            self.stop()
+
+    # -- the pill's buttons --------------------------------------------------------------------------------------
+    def pill_action(self, action: str) -> None:
+        state = self.state
+        if action == "Stop":
+            self.stop()
+        elif action == "Copy":
+            self.copy_last()
+        elif action in ("Original", "Result"):
+            self.copy_edit_part(action)
+        elif action == "Retry" and state == "assistant-notice":
+            self.retry_assistant()
+        elif action == "Retry":
+            self.retry()
+        elif action == "Open" and state == "assistant-notice":
+            self._assistant_open_notice()
+        elif action == "Open":
+            self._open_verb("settings")
+        elif action == "Set Up":
+            self._open_console(g3.WORDING_PATH)
+
+    def pill_cancel(self) -> None:
+        """× : the take is thrown away; while an edit runs it stops waiting; while thinking the question ends."""
+        if self.state == "editing" and self.engine is not None:
+            self.engine.cancel_edit()
+        elif self.state == "thinking":
+            self.cancel_assistant()
+        else:
+            self.cancel()
+
+    def _open_verb(self, verb: str) -> None:
+        for listener in list(self.verb_handlers):
+            listener(verb)
+
+    def _open_console(self, path: str) -> bool:
+        """Only a console path under APP_URL (`core.assistant_open_url`); anything else is refused."""
+        url = core.assistant_open_url(self.config.app_url, path) if self.config else None
+        if url is None:
+            self.log("assistant: refused to open a path that is not a console page")
+            return False
+        try:
+            from gi.repository import Gio
+            Gio.AppInfo.launch_default_for_uri(url, None)
+        except Exception as exc:                        # noqa: BLE001 — no browser handler
+            self.log(f"could not open the page ({exc.__class__.__name__})")
+            return False
+        return True
+
+    def copy_edit_part(self, which: str) -> bool:
+        """`Original` / `Result`: COPY (never paste) the selection as it was, or the rewrite (the refused one)."""
+        result = self._last_result
+        if result is None or not result.edit:
+            return False
+        text = {"Original": result.transcript, "Result": result.rejected or result.text}.get(which) or ""
+        if not text:
+            return False
+        if self.keeper is not None:
+            self.keeper.cancel()
+        ok = bool(core.set_clipboard(text, self.clipboard, self.log))
+        self._notify(f"{which} copied — press Ctrl+V to paste" if ok else "Couldn't copy — no clipboard tool")
+        return ok
+
+    # -- the assistant (#75-4 A on the pill + answer card) -------------------------------------------------------
+    def _start_assistant(self, engine, command: str) -> None:
+        """Ask: `POST /v1/assistant` on a worker thread (core.AssistantSession polls a running task)."""
+        self._end_assistant(None)
+        self._assistant_engine, self._assistant_command = engine, command
+        self._assistant_reply = self._assistant_failure = None
+        if not command:
+            self._assistant_notice(failure={"code": "text_required", "detail": ""})
+            return
+        session = core.AssistantSession(
+            self.config, engine.answered_id or engine.dictation_id, engine.app,
+            on_update=lambda update: self.scheduler.idle(self._assistant_update, session, update), logger=self.log)
+        self._assistant = session
+        self.state = "thinking"
+        self._phase_started = time.monotonic()
+        self.changed()
+        session.ask(command)
+
+    def _assistant_update(self, session, update) -> None:
+        if session is not self._assistant:
+            return                                       # a newer question, a dismissed card
+        if update["kind"] == "failed":
+            if update.get("code") == "client_timeout" and self._assistant_engine is not None:
+                self._assistant_engine.report_assistant("client-timeout", answered=False)
+            self._assistant_notice(failure=update)
+            return
+        reply = self._assistant_reply = update["reply"]
+        if reply.status == "running":
+            self.state = "thinking"
+            self.changed()
+        elif reply.status in ("done", "confirm", "choose"):
+            self._show_card(reply)
+            if reply.status == "done" and reply.speak and self._can_speak(reply):
+                self.speak_answer()
+        else:
+            self._assistant_notice(reply=reply)
+
+    def _assistant_notice(self, *, reply=None, failure=None) -> None:
+        self._hide_card()
+        self._assistant_reply, self._assistant_failure = reply, failure
+        self.state = "assistant-notice"
+        self.changed()
+        self._arm_hide(self.view().drain or g3.ASSISTANT_NOTICE)
+
+    def cancel_assistant(self) -> bool:
+        session, self._assistant = self._assistant, None
+        if session is None:
+            return False
+        session.cancel()
+        self.log("assistant: cancelled by ×")
+        self._assistant_notice(reply=core.AssistantReply(id="", status="cancelled"))
+        return True
+
+    def retry_assistant(self) -> bool:
+        if self._assistant_engine is None or not self._assistant_command:
+            return False
+        self._start_assistant(self._assistant_engine, self._assistant_command)
+        return True
+
+    def _assistant_open_notice(self) -> None:
+        reply, failure = self._assistant_reply, self._assistant_failure
+        code = (failure or {}).get("code")
+        if code == "assistant_off":
+            self._open_console(core.ASSISTANT_SETTINGS_PAGE)
+        elif code == "unauthorized":
+            self._open_verb("settings")
+        elif reply is not None and reply.open_action:
+            self._open_console(reply.open_action["path"])
+
+    def _end_assistant(self, outcome) -> None:
+        """Drop the question (no late update reaches the pill); `outcome` is reported for a shown answer."""
+        session, self._assistant = self._assistant, None
+        if session is not None:
+            last = session.last
+            if last is None or (last.get("kind") == "reply" and last["reply"].status == "running"):
+                session.cancel()
+            session.close()
+        if self.card is not None and outcome and self._assistant_engine is not None:
+            self._assistant_engine.report_assistant(outcome)
+        self.stop_speaking()
+        self._hide_card()
+
+    def _show_card(self, reply) -> None:
+        card = g3.answer_card(reply, can_speak=self._can_speak(reply))
+        if card is None:
+            return
+        self._assistant_reply = reply
+        self.card = card
+        self._card_shown_at = time.monotonic()
+        self.state = "idle"                              # the pill's job is done: the card shows the answer
+        self.scheduler.cancel(self._card_hide)
+        self._card_hide = self.scheduler.timeout(int(max(1.0, card.get("dwell") or g3.ASSISTANT_DWELL) * 1000),
+                                                 self._card_timed_out)
+        self.changed()
+
+    def _card_timed_out(self) -> bool:
+        self._card_hide = None
+        if self.card is not None and self._assistant_engine is not None:
+            self._assistant_engine.report_assistant("dismissed", answered=self.card["kind"] == "answer")
+        self._hide_card()
+        return False
+
+    def _hide_card(self) -> None:
+        self.scheduler.cancel(self._card_hide)
+        self._card_hide = None
+        if self.card is not None:
+            self.card = None
+            self.changed()
+
+    def card_action(self, action: str, arg=None) -> None:
+        """A card button, a source link (`arg` = its path), a choice (`arg` = its token), Escape (`dismiss`)."""
+        reply, engine, card = self._assistant_reply, self._assistant_engine, self.card
+        if card is None or reply is None:
+            return
+        if action == "copy" and reply.copy_text:
+            if self.keeper is not None:
+                self.keeper.cancel()
+            ok = bool(core.set_clipboard(reply.copy_text, self.clipboard, self.log))
+            self._notify("Answer copied — press Ctrl+V to paste" if ok else "Couldn't copy — no clipboard tool")
+            if engine is not None and ok:
+                engine.report_assistant("copied")
+        elif action == "open" and reply.open_action:
+            if self._open_console(reply.open_action["path"]) and engine is not None:
+                engine.report_assistant("opened")
+        elif action == "link" and arg:
+            self._open_console(arg)
+        elif action == "speak" and self._speaking is not None:
+            self.stop_speaking()
+        elif action == "speak":
+            self.speak_answer()
+        elif action == "go" and card["kind"] == "confirm" and card.get("token"):
+            self._answer_card(card["token"], True, "confirmed")
+        elif action == "choice" and arg:
+            self._answer_card(arg, True, "confirmed")
+        elif action in ("cancel", "dismiss"):
+            if card["kind"] in ("confirm", "choose"):
+                token = card.get("token") or (reply.choices[0]["token"] if reply.choices else None)
+                if token:
+                    self._answer_card(token, False, "declined")
+                    return
+            if engine is not None:
+                engine.report_assistant("dismissed")
+            self.stop_speaking()
+            self._assistant = None
+            self._hide_card()
+
+    def _answer_card(self, token: str, accept: bool, outcome: str) -> None:
+        session, engine = self._assistant, self._assistant_engine
+        if engine is not None:
+            engine.report_assistant(outcome, answered=False)
+        self._hide_card()
+        if session is None:
+            return
+        if not accept:
+            self._assistant_reply = None                 # the app ends the task; its `cancelled` answer is shown
+        self.state = "thinking"
+        self._phase_started = time.monotonic()
+        self.changed()
+        session.answer(token, accept)
+
+    def card_key(self, key: str, control: bool = False) -> bool:
+        """`Escape` · `Return` (Ctrl+Return; nothing in the first 0.6 s) · `1`–`3` on a choose card."""
+        card = self.card
+        if card is None:
+            return False
+        if key == "Escape":
+            if self._speaking is not None:
+                self.stop_speaking()
+            else:
+                self.card_action("dismiss")
+            return True
+        if key == "Return":
+            action = g3.card_return_action(card, time.monotonic() - self._card_shown_at, control)
+            if action:
+                self.card_action(action)
+            return True
+        if card["kind"] == "choose" and key in ("1", "2", "3"):
+            for index, _title, _meta, token in card["choices"]:
+                if index == int(key):
+                    self.card_action("choice", token)
+                    return True
+        return False
+
+    # Read aloud: `/v1/audio/speech` → a 0600 WAV in the runtime dir → pw-play / paplay
+    @staticmethod
+    def _player() -> str | None:
+        return shutil.which("pw-play") or shutil.which("paplay")
+
+    def _can_speak(self, reply) -> bool:
+        speech = (reply.speech or {}) if reply is not None else {}
+        return bool(speech.get("available") and speech.get("model") and self._player())
+
+    def speak_answer(self) -> bool:
+        reply, engine = self._assistant_reply, self._assistant_engine
+        if reply is None or not reply.answer or not self._can_speak(reply):
+            return False
+        speech, config, player = reply.speech, self.config, self._player()
+        self._speaking = {"voice": speech.get("voice") or speech.get("model")}
+        self.refresh_pill()
+
+        def work():
+            audio = core.fetch_speech(config, reply.answer, speech["model"], speech.get("voice"))
+            self.scheduler.idle(self._speech_ready, audio, player, engine)
+
+        self._spawn(work, "dictate-speech")
+        return True
+
+    def _speech_ready(self, audio, player, engine) -> None:
+        if self._speaking is None:
+            return                                       # stopped while it was being made
+        if not audio:
+            self._speaking = None
+            self._notify("Couldn't read the answer aloud")
+            self.refresh_pill()
+            return
+        self._drop_speech_file()
+        try:
+            self._speech_path = core.write_private_file(core.app_runtime_dir(), "answer-", ".wav", audio)
+            self._speaker = subprocess.Popen([player, self._speech_path], stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            self.log(f"assistant: could not play the answer ({exc.__class__.__name__})")
+            self.stop_speaking()
+            return
+        if engine is not None:
+            engine.report_assistant("spoken")
+        self.scheduler.timeout(250, self._watch_speaker)
+
+    def _watch_speaker(self) -> bool:
+        if self._speaker is not None and self._speaker.poll() is None:
+            return True
+        self._speaker = None
+        if self._speaking is not None:
+            self._speaking = None
+            self.refresh_pill()
+        self._drop_speech_file()
+        return False
+
+    def _drop_speech_file(self) -> None:
+        path, self._speech_path = self._speech_path, ""
+        if path:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+
+    def stop_speaking(self) -> None:
+        speaker, self._speaker = self._speaker, None
+        was = self._speaking is not None
+        self._speaking = None
+        if speaker is not None and speaker.poll() is None:
+            speaker.terminate()
+        self._drop_speech_file()
+        if was:
+            self.refresh_pill()
+
     # -- KDE paste portal --------------------------------------------------------------------------------------
     def _portal_ready(self) -> bool:
         paste = self.portal
@@ -643,5 +1129,8 @@ class TakeController:
     def shutdown(self) -> None:
         self._quitting = True
         self._stop_listener()
+        self._end_assistant(None)
+        if self.shortcuts is not None:
+            self.shortcuts.close()
         if self.engine is not None and self.state == "listening":
             self.engine.cancel()

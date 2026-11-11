@@ -18,7 +18,7 @@ import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gtk, Pango  # noqa: E402
 
 import dictate_core as core  # noqa: E402
 import sample  # noqa: E402
@@ -285,6 +285,87 @@ class Render(unittest.TestCase):
         self.assertEqual(changed.get_default_response(), "keep")
         self.assertEqual(changed.get_close_response(), "keep")
         self.assertEqual(changed.get_response_appearance("trust"), Adw.ResponseAppearance.DESTRUCTIVE)
+
+
+@unittest.skipUnless(HAVE_DISPLAY, "no broadwayd")
+class PillRender(unittest.TestCase):
+    """P8.2 part 2. Broadway has no layer-shell, so (1) the fallback path is what the app takes here, and (2) the pill
+    surface is drawn as a plain window (`shell=None`) — the same widgets the layer surface holds."""
+
+    def setUp(self):
+        from dictate_gtk4.ui import pill_view
+        self.pill_view = pill_view
+        home = tempfile.mkdtemp(prefix="wd4-pill-")
+        self.ctl, _creds = sample.make_controller(home)
+        self.surface = self.ctl.surface = pill_view.LayerShellPill(self.ctl, None)
+        self.addCleanup(self.surface.destroy)
+
+    def show(self, name):
+        sample.show_scene(self.ctl, dict(sample.pill_scenes())[name])
+        render_util.pump(0.2)
+
+    def test_fallback_without_layer_shell(self):
+        said = []
+        self.assertIsNone(self.pill_view.layer_shell(said.append, {"WAYLAND_DISPLAY": "wayland-0"}))
+        self.assertIsNone(self.pill_view.layer_shell(said.append, {}))
+        self.assertEqual(len(said), 2)
+        self.assertIn("notifications", said[0])
+
+    def test_every_state_draws_light_and_dark(self):
+        manager = Adw.StyleManager.get_default()
+        for scheme in (Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK):
+            manager.set_color_scheme(scheme)
+            for name, _fields in sample.pill_scenes():
+                self.show(name)
+                self.assertTrue(self.surface.get_visible(), name)
+                texture = None
+                for _ in range(20):                             # a resized surface needs a frame first
+                    texture = render_util.snapshot_texture(self.surface, 1.0)
+                    if texture is not None:
+                        break
+                    render_util.pump(0.1)
+                self.assertIsNotNone(texture, name)
+                self.assertGreaterEqual(texture.get_width(), self.pill_view.PILL_WIDTH, name)
+        manager.set_color_scheme(Adw.ColorScheme.DEFAULT)
+
+    def test_listening_and_result_words(self):
+        self.show("listening")
+        self.assertIn("00:07", labels(self.surface.pill))
+        self.assertEqual(self.surface.pill.lead.get_visible_child_name(), "bars")
+        stop = [b for b in walk(self.surface.pill) if isinstance(b, Gtk.Button)]
+        self.assertEqual([b.get_tooltip_text() for b in stop], ["Stop"])
+        self.show("edit-replaced")
+        self.assertIn("Replaced · Ctrl+Z to undo", labels(self.surface.pill))
+        self.assertEqual(self.surface.pill.line1.get_ellipsize(), Pango.EllipsizeMode.NONE)   # never cut
+        self.assertIn("Original", labels(self.surface.pill))
+        self.assertIn("Result", labels(self.surface.pill))
+        sample.show_scene(self.ctl, {"state": "idle", "card": None})
+        self.assertFalse(self.surface.get_visible())
+
+    def test_arabic_preview_is_right_to_left(self):
+        self.show("preview-ar")
+        self.assertTrue(self.surface.pill.preview.get_visible())
+        self.assertEqual(self.surface.pill.preview.get_direction(), Gtk.TextDirection.RTL)
+        self.show("preview")
+        self.assertEqual(self.surface.pill.preview.get_direction(), Gtk.TextDirection.LTR)
+
+    def test_answer_card_buttons_and_keys(self):
+        self.show("answer")
+        self.assertFalse(self.surface.pill.get_visible())
+        found = labels(self.surface.card)
+        for word in ("Read aloud", "Open Recording", "Copy", "▶ Weekly sync · 10 Nov · 12:40"):
+            self.assertIn(word, found)
+        buttons = {b.get_label(): b for b in walk(self.surface.card) if isinstance(b, Gtk.Button) and b.get_label()}
+        self.assertFalse(buttons["Read aloud"].get_sensitive())         # no voice installed
+        self.assertTrue(buttons["Copy"].has_css_class("suggested-action"))
+        self.assertFalse(self.surface.keyboard)                          # W2: shown without taking the keyboard
+        hover = [c for c in self.surface.card.observe_controllers() if isinstance(c, Gtk.EventControllerMotion)][0]
+        hover.emit("enter", 10.0, 10.0)
+        self.assertTrue(self.surface.keyboard)                           # the pointer on the card: ON_DEMAND
+        self.ctl._assistant_engine = None
+        self.assertTrue(self.surface._on_key(None, Gdk.KEY_Escape, 0, 0))
+        self.assertIsNone(self.ctl.card)
+        self.assertFalse(self.surface.get_visible())
 
 
 def tearDownModule():
