@@ -576,3 +576,22 @@ def test_database_hook_never_breaks_a_write(tmp_path):
     db.on_write = bad
     db.set_setting("a", 1)
     assert db.get_setting("a") == 1
+
+
+def test_gpu_row_accepts_a_raw_sqlite_row():
+    """host.py probes a raw sqlite3.Row (no .get): the 2 s TTL check must not crash /api/host (bug 11 Nov)."""
+    import sqlite3
+    from whisper_app.workers import WorkerPool
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    row = c.execute("SELECT 'w1' AS id, 1 AS enabled, 'openai_compatible' AS kind").fetchone()
+
+    class Store:
+        _models_capable = {"w1": True}
+    pool = WorkerPool.__new__(WorkerPool)
+    pool.store = Store()
+    assert pool.gpu_row(row) is True
+    Store._models_capable = {}
+    assert pool.gpu_row(row) is False
+    assert pool.gpu_row({"id": "w1", "enabled": 1, "kind": "openai_compatible", "models_capable": True}) is True
+    assert pool.gpu_row(None) is False

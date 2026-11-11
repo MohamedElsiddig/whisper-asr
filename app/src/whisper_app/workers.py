@@ -524,11 +524,15 @@ class WorkerPool:
         self._note_change(row["id"], info)
         return info
 
-    @staticmethod
-    def gpu_row(row) -> bool:
+    def gpu_row(self, row) -> bool:
         """An enabled model-managing GPU worker (the openai_compatible kind our CUDA worker registers as). Only
-        these are probed every 2 s while a console is open; a native Mac, a plain server and a cloud one are not."""
-        return bool(row and row["enabled"] and row["kind"] == "openai_compatible" and row.get("models_capable"))
+        these are probed every 2 s while a console is open; a native Mac, a plain server and a cloud one are not.
+        `row` may be a store dict (with `models_capable`) or a raw sqlite3.Row (host.py), which has no `.get`."""
+        if not row or not row["enabled"] or row["kind"] != "openai_compatible":
+            return False
+        if "models_capable" in row.keys():
+            return bool(row["models_capable"])
+        return bool(self.store._models_capable.get(row["id"], False))
 
     def connected(self) -> bool:
         return bool(self.fast_fn is not None and self.fast_fn())
