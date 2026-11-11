@@ -143,6 +143,17 @@ class Pairing(unittest.TestCase):
         self.assertEqual(pairing.classify(500, None).message, "The server answered HTTP 500.")
         self.assertEqual(pairing.Failure("bad_code").message, pairing.CODE_DID_NOT_WORK)
 
+    def test_unpair_outcomes(self):
+        import urllib.error
+
+        def opener(status):
+            class O:
+                def open(self, *_a, **_k):
+                    raise urllib.error.HTTPError("https://a.invalid", status, "x", {}, None)
+            return O()
+        for status, want in ((401, "already_gone"), (410, "already_gone"), (500, "not_reached")):
+            self.assertEqual(pairing.unpair("https://a.invalid", "wak_x", opener=opener(status)), want)
+
     def test_malformed_code_sends_nothing(self):
         class Boom:
             def open(self, *_a, **_k):

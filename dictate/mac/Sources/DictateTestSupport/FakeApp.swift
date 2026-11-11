@@ -85,6 +85,8 @@ public final class FakeApp: @unchecked Sendable {
         public var pairErrorCode = ""
         public var pairKey = "wak_k3x9test0123456789abcdef"
         public var pairKeyID = "key-1"
+        /// `DELETE /v1/dictate/pair` with a key that is not live: 401 (locked server) or 410 (open server).
+        public var unpairDeadKeyStatus = 401
         public var vocabulary: String = #"{"on": true, "budget": 550, "terms": [{"term": "SABIC", "enabled": true}, {"term": "Nawaf Al-Harbi", "enabled": true}]}"#
         public var vocabularyStatus = 200
         public var healthBody = #"{"status": "ok", "worker": {"loaded_model": "large-v3-turbo"}}"#
@@ -410,7 +412,9 @@ extension FakeApp {
             return r
         case "DELETE":
             let bearer = req.header("authorization") ?? ""
-            guard s.acceptedKeys.contains(where: { bearer == "Bearer \($0)" }) else { return err(401, "invalid_api_key") }
+            guard s.acceptedKeys.contains(where: { bearer == "Bearer \($0)" }) else {
+                return s.unpairDeadKeyStatus == 410 ? err(410, "already_revoked") : err(401, "invalid_api_key")
+            }
             update { sc in sc.acceptedKeys = sc.acceptedKeys.filter { bearer != "Bearer \($0)" } }
             return HTTPResponse(status: 204)
         default:

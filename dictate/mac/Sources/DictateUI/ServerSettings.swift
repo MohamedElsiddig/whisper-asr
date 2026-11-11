@@ -472,7 +472,7 @@ public struct CertificateWindowPolicy: Equatable, Sendable {
         }
         switch outcome {
         case .revoked: unpairNote = "Unpaired — the key was revoked on the server."
-        case .alreadyGone: unpairNote = c.kind == .key ? "Unpaired — the server had already revoked the key." : "Signed out."
+        case .alreadyGone: unpairNote = c.kind == .key ? "Already removed on the server." : "Signed out."
         case let .notReached(why):
             unpairNote = "Unpaired here, but the server couldn't be reached (\(why)) — revoke the key in the console too."
         }

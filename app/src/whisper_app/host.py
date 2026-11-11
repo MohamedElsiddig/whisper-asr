@@ -319,6 +319,15 @@ def _code(value) -> str | None:
     return value if isinstance(value, str) and re.fullmatch(r"[a-z_]{1,40}", value) else None
 
 
+def _restart_hint(error, platform: str) -> str | None:
+    """An action the running helper doesn't know means it predates the checkout's host-helper.sh: say what to do.
+    shortcut: matches the helper's rejection text, no script hash compare (the container can't see the repo file)."""
+    if error != "rejected: unknown action":
+        return error
+    how = "`make helper-start`" if platform == "darwin" else "`systemctl --user restart whisper-asr-helper.service`"
+    return f"Helper out of date — restart it ({how})"
+
+
 def _read_json(path: str) -> dict | None:
     try:
         with open(path, encoding="utf-8") as f:
@@ -692,8 +701,8 @@ class HostHelper:
         steps = [{"key": str(s.get("key")), "label": str(s.get("label")), "status": s.get("status")}
                  for s in a.get("steps") or [] if isinstance(s, dict)]
         return {"id": aid, "action": a.get("action"), "status": a.get("status"), "steps": steps,
-                "error": a.get("error"), "code": _code(a.get("code")), "params": params_view(a.get("params")),
-                "log_tail": self._log_tail(aid)}
+                "error": _restart_hint(a.get("error"), self.platform()), "code": _code(a.get("code")),
+                "params": params_view(a.get("params")), "log_tail": self._log_tail(aid)}
 
     def _log_tail(self, aid: str) -> str:
         path = os.path.join(self.dir, "logs", f"{aid}.log")
@@ -825,7 +834,7 @@ class HostHelper:
         steps = [{"key": str(s.get("key")), "label": str(s.get("label")), "status": s.get("status")}
                  for s in a.get("steps") or [] if isinstance(s, dict)]
         out = {"id": a["id"], "action": a.get("action"), "status": a.get("status"), "steps": steps,
-               "error": a.get("error")}
+               "error": _restart_hint(a.get("error"), self.platform())}
         if a.get("action") in NETWORK_ACTIONS:        # P10 MW3 (the dictation card's shape stays as it was)
             out.update(code=_code(a.get("code")), params=params_view(a.get("params")))
         return out
@@ -922,6 +931,8 @@ class HostHelper:
         b = self.workers.db.one("SELECT * FROM workers WHERE builtin=1")
         probe = await self.pool.probe(b) if b is not None else {}
         act = self.latest()
+        if act:                                      # the worker cards show the error too
+            act = {**act, "error": _restart_hint(act.get("error"), self.platform())}
         mode = self.mode()
         if self.platform() == "linux":
             g = self._gpu_row()

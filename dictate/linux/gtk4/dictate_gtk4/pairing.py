@@ -196,6 +196,6 @@ def unpair(app_url: str, key: str, *, trust: tls.TrustStore | None = None, opene
         return "not_reached"
     if status in (200, 204):
         return "revoked"
-    if status in (401, 404):
+    if status in (401, 404, 410):
         return "already_gone"
     return "not_reached"

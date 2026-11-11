@@ -23,6 +23,21 @@
 > **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
+## ▶ LAPTOP-B: next (Mac, 11 Nov evening) — read this first; older LAPTOP-B sections below are history
+**Already done (don't redo):** LM proxy 403 fix, `make tls FORCE=1`, item 6 pairing Mac → laptop (owner PASS), laptop
+Stop/Restart (PASS), `make ha-test` 42/42, both P8.2 spikes (layer-shell pill PASS, GlobalShortcuts portal PASS).
+1. `git pull` → `make redeploy-app` → `make verify-live`. If `worker/host-helper.sh` changed in the pull:
+   `systemctl --user restart whisper-asr-helper.service` (a stale helper now shows "Helper out of date — restart it").
+2. **Item 6, the rest** (with the owner): on the laptop console revoke the Mac's key, then on the Mac press Unpair → expect
+   **"Already removed on the server"** (was 409, fixed 55c7b8d + 409c992). Switch **Require a key for /v1** on, pair again,
+   Revoke → the Mac pill says **"Sign-in refused"**, browser not locked out. Pair again → Unpair → key gone from the list.
+   `ROTATE_KEY=1 make tls` → the Mac shows **"Certificate changed · nothing recorded"** and Start stays blocked until reviewed.
+3. **P8.2 part 2 on KDE** (GTK 4 pill + KDE shortcuts) — only once its push lands; checklist in `docs/LINUX-GTK4-HANDOFF.md`.
+   Part 1 (Settings, History, Welcome/pairing, tray) can be tried now with `dictate/linux/whisper-dictate-gtk4`.
+4. **Linux P8.1 items 1–5 on KDE** (GTK 3 app): the 26-step checklist in `docs/LINUX-P8.1-HANDOFF.md`; plus the far-field
+   switch with Home Assistant; fix the installer follow-ups listed under "Linux installer follow-ups" below.
+5. Report under "## Laptop results" (no real IPs/host names/keys), bugs under "## Bugs for the Mac", small pushes.
+
 ## Clean-up batch (11 Nov) — MERGED 318eb8a, owner-tested on the Mac (details below)
 Four commits, one per item (plan `docs/CLEANUP-BATCH-PLAN.md`, owner answers all 13 recommended, UI approved without mockups):
 - **4 Restart/Stop + network warning** — Linux state from the CUDA row + `run/helper/gpu.state`; helper actions `stop_gpu` / `restart_gpu` (compose stop; stop + `up -d --force-recreate`, never down) and Mac `restart`; 409 `jobs_running` + `force` ("Stop anyway"); `app_published` in `GET /api/settings` (+ `run/helper/tls.state`), banner in Storage & access, header pill, Workers footer; Add-worker note wording (Apple Silicon / Intel).
@@ -32,7 +47,7 @@ Four commits, one per item (plan `docs/CLEANUP-BATCH-PLAN.md`, owner answers all
 **LAPTOP REQUIRED:** real `stop_gpu` / `restart_gpu` against the CUDA container, `gpu.state` / `tls.state` with real Docker, HA answering after a restart, the far-field switch off/on with a quiet command, Ollama and `reasoning_effort`, `make verify-live`. Never `docker compose up` in `worker/cuda/` from the Mac.
 Tracker (`docs/whisper-asr-before-after.md`) not updated by this build.
 
-## P12 part 1 — Linux GTK 4 + libadwaita app: MERGED to main (11 Nov; QA + 2 reviews + re-review), LAPTOP-B to test on KDE
+## P8.2 part 1 (was "P12") — Linux GTK 4 + libadwaita mini app: MERGED to main (11 Nov; QA + 2 reviews + re-review), LAPTOP-B to test on KDE
 Branch `worktree-agent-a1c5cfc04fe1269f1` (fixes 856f1b7 + 6eba7c3: one plain-http password gate, change_server clears secret/pin, first-pair pin saved).
 `dictate/linux/gtk4/` + launcher `whisper-dictate-gtk4` beside the untouched GTK 3 app: Settings (7 AdwPreferencesPages,
 instant apply), History page, Welcome/pairing with SPKI pinning + keyring (item 6 on Linux), own SNI tray. Pill
@@ -48,7 +63,7 @@ card); streaming preview (two-line pill, PREVIEW key). `make dictate-linux-test`
 desktop must prove, the install steps and the open points are in **`docs/LINUX-P8.1-HANDOFF.md`**. Owner, 11 Nov: keep the
 browser-title site key on Linux; tray Recent Dictations rows stay without words. Review/QA fixes committed on the branch
 (raw category header, preview app headers, per-user runtime dir + private files, KWin sender check, `edit.via: primary` —
-server side in 9782fc1). Item 6 (pairing/TLS) on Linux comes with the GTK 4 app (P12 part 1).
+server side in 9782fc1). Item 6 (pairing/TLS) on Linux comes with the GTK 4 app (P8.2 part 1).
 
 ## P8.1 item 1 — dictation history: BUILT and live on the Mac (9 Nov), owner test next
 Commit 719da7a. App container redeployed (verify-live PASS); Whisper Dictate reinstalled and restarted (owner: reinstall without asking).
@@ -118,7 +133,7 @@ console → Trust This Server → Test → dictate (entry shows the Mac's device
 not locked out) → pair again → Unpair. Then `ROTATE_KEY=1 make tls` on the laptop → the Mac shows "Certificate changed ·
 nothing recorded" and Start is blocked until reviewed. Mac HTTPS proxy stays stopped (it binds 0.0.0.0). `.env.bak*` and `.claude/worktrees/` are now git-ignored.
 
-## P12 split changed — owner chose "option 2" (11 Nov, later): the MAC writes the GTK 4 app, LAPTOP-B spikes, tests and fixes
+## P8.2 (was "P12") split changed — owner chose "option 2" (11 Nov, later): the MAC writes the GTK 4 app, LAPTOP-B spikes, tests and fixes
 - **LAPTOP-B, right after the current tests:** run the two spikes FIRST and report under "## Laptop results" (they decide how
   the pill and keys are built): (1) gtk4-layer-shell from Python (LD_PRELOAD; pill bottom-centre, no focus, above full-screen);
   (2) GlobalShortcuts portal press/release for Hold to talk without the input group. Also note the laptop's libadwaita version.
@@ -128,7 +143,7 @@ nothing recorded" and Start is blocked until reviewed. Mac HTTPS proxy stays sto
   Handoff doc: `docs/LINUX-GTK4-HANDOFF.md` (arrives with that branch). The GTK 3 app stays untouched while you test it.
 - The section below still applies for design, owner answers and rules; its "LAPTOP-B owns the port" line is replaced by this split.
 
-## LAPTOP-B: P12 — port the Linux mini app to GTK 4 + libadwaita (owner, 11 Nov) — AFTER the tests below
+## LAPTOP-B: P8.2 (was "P12") — port the Linux mini app to GTK 4 + libadwaita (owner, 11 Nov) — AFTER the tests below
 **Order (owner):** first test everything the Mac pushes (LM proxy 403 fix below, the P8.1 Linux items 1–5 GTK 3 code with
 docs/LINUX-P8.1-HANDOFF.md, the clean-up batch LAPTOP checks, item 6 when pushed) and fix what fails, so the port starts
 from clean, working features. **Then** LAPTOP-B owns the GTK 4 port of `dictate/linux` (the Mac won't edit it meanwhile;
@@ -242,8 +257,8 @@ Microsoft/Google stages.
   - **Bug for the Mac (minor, owner screenshot 11 Nov):** the owner revoked and purged the Mac's key in the console (`DELETE /api/keys/<id>` then `?purge=1`, both 200), then pressed Unpair on the Mac. `DELETE /v1/dictate/pair` → **409 `not_a_key`**. The laptop runs as an open server (no key required), so the gate passes the revoked `wak_` key as anonymous and `api_keys.unpair(None)` raises 409. The Mac then says "server couldn't be reached (HTTP 409) — revoke the key in the console too", but the key was already gone.
     - Fix: when the request carries an unknown or revoked `wak_` key, `DELETE /v1/dictate/pair` should be idempotent (204, or 410 `already_revoked`). The Mac message for that case should be "Already removed on the server", not "couldn't be reached".
     - Note: on an open server a revoked key still transcribes, so the "Sign-in refused" check needs **Require a key for /v1** switched on first.
-- **P12 spike 1 (gtk4-layer-shell pill): PASS.** Owner installed `gtk4-layer-shell` 1.3.0. The pill shows bottom-centre, above apps, and never takes focus. Details in `docs/LINUX-GTK4-HANDOFF.md`; `LayerShellPill` can be built. Spike 2 (portal keys) is next.
-- **P12 spike 2 (GlobalShortcuts portal): PASS.** Portal v2 (ConfigureShortcuts available). KDE's dialog takes the suggested Ctrl+Alt+D. Each hold gives Activated + Deactivated, so Hold to talk works without the input group. KDE's timestamps are 0, so time the hold yourself. Registry.Register needs the installed `.desktop` id. Details in `docs/LINUX-GTK4-HANDOFF.md`. Both spikes are done: the Mac can build `LayerShellPill` and flip `PortalShortcuts.available()`.
+- **P8.2 spike 1 (gtk4-layer-shell pill): PASS.** Owner installed `gtk4-layer-shell` 1.3.0. The pill shows bottom-centre, above apps, and never takes focus. Details in `docs/LINUX-GTK4-HANDOFF.md`; `LayerShellPill` can be built. Spike 2 (portal keys) is next.
+- **P8.2 spike 2 (GlobalShortcuts portal): PASS.** Portal v2 (ConfigureShortcuts available). KDE's dialog takes the suggested Ctrl+Alt+D. Each hold gives Activated + Deactivated, so Hold to talk works without the input group. KDE's timestamps are 0, so time the hold yourself. Registry.Register needs the installed `.desktop` id. Details in `docs/LINUX-GTK4-HANDOFF.md`. Both spikes are done: the Mac can build `LayerShellPill` and flip `PortalShortcuts.available()`.
   - Test now reads "Reached <laptop>.local" after a re-test, so the earlier stt.local line was a stale list, not a bug.
   - **For the Mac:** after a `git pull` that changes `worker/host-helper.sh`, the running helper keeps the old actions. The installer or `make redeploy-app` could restart `whisper-asr-helper.service` when the script's hash changes. Or the console could show "helper out of date" instead of a bare "unknown action".
 
@@ -3914,12 +3929,12 @@ the owner picks from a shortlist + listening test.
   starts one (true today). Lock it with a test in the DR-1 stage.
 - **P12 Desktop app — parked (owner):** a note/separate phase only; recommended shape is the console in a native
   window inside the Mac and Linux apps (not native rebuilds). Revisit after P8.1, the laptop workers and Home Assistant.
-- **P12 Linux direction — GTK 4 + libadwaita (owner, 11 Nov):** after seeing the toolkit grid (GTK 3 / GTK 4 / Qt-Kirigami on KDE
+- **P8.2 Linux mini app — GTK 4 + libadwaita (owner, 11 Nov; first filed as "P12", renamed 11 Nov — P12 stays the parked console desktop app; if built, its Linux side uses GTK 4 too):** after seeing the toolkit grid (GTK 3 / GTK 4 / Qt-Kirigami on KDE
   and GNOME) and the mini app old-vs-new, the owner chose GTK 4: "this looks way better than gtk3". Design (exploration, not
   committed): `design/whisper-ui/mockups/p12-gtk4-mini-app.html` + `-spec.md`, images `review-out/p12/mini-gtk4-*`. A port, not a
   rewrite (PyGObject; dictate_core/paste_portal/evdev reused). Needs: own StatusNotifierItem tray, gtk4-layer-shell pill
   (LD_PRELOAD spike on the laptop), GlobalShortcuts portal spike. Design approved as drawn (owner, 11 Nov); LAPTOP-B
-  builds it after testing the Mac's pushes — see "LAPTOP-B: P12" at the top.
+  builds it after testing the Mac's pushes — see "LAPTOP-B: P8.2" at the top.
 
 ### MW3 — P10: Wyoming network switch, app side + helper action (2026-10-30, BUILT, API only, awaiting QA + review; not committed)
 - **New:** `app/src/whisper_app/wyoming_network.py` (pure: validation, address view, state, `same_as_running`),

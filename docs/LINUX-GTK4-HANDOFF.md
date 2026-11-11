@@ -1,4 +1,4 @@
-# Linux GTK 4 app (P12 part 1) — handoff to LAPTOP-B (written on the Mac, 11 Nov)
+# Linux GTK 4 mini app (P8.2 part 1; first filed as "P12") — handoff to LAPTOP-B (written on the Mac, 11 Nov)
 
 Owner plan, 11 Nov ("option 2"): the Mac writes the GTK 4 + libadwaita app, **LAPTOP-B pulls it, runs it on KDE Plasma 6
 Wayland, tests and fixes**. Nothing here ran on a real KDE session. Design: `design/whisper-ui/mockups/p12-gtk4-mini-app.html`

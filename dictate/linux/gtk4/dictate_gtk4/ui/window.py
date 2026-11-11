@@ -231,7 +231,7 @@ class MainWindow(Adw.ApplicationWindow):
             self.credentials.forget(url)
             self.controller.load_config()
             self.toast({"revoked": "Unpaired — the key was revoked on the server",
-                        "already_gone": "Unpaired — the key was already revoked"}.get(
+                        "already_gone": "Already removed on the server"}.get(
                 outcome, "Unpaired here — revoke the key in the console too"))
             self.refresh_server()
 

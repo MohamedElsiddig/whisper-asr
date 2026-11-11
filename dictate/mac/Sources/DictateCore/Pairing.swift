@@ -106,7 +106,7 @@ public enum PairingFailure: Error, Equatable, Sendable {
 public enum UnpairOutcome: Equatable, Sendable {
     /// 204: the server revoked the key.
     case revoked
-    /// 401: the key was already revoked or never worked.
+    /// 401 (locked server) or 410 `already_revoked` (open server): the key was already revoked or never worked.
     case alreadyGone
     /// The server could not be asked (offline, certificate): the key stays on the server until revoked in the console.
     case notReached(String)
@@ -182,7 +182,7 @@ public struct PairingClient: Sendable {
             let resp = try await transport.send(req)
             switch resp.status {
             case 200, 204: return .revoked
-            case 401, 404: return .alreadyGone
+            case 401, 404, 410: return .alreadyGone
             default: return .notReached("HTTP \(resp.status)")
             }
         } catch { return .notReached(error.description) }

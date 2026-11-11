@@ -2,7 +2,7 @@
 
   GET    /v1|/openai/v1/dictate/state     one read for the dictation app (`v1` key, password, loopback or open)
   POST   /v1|/openai/v1/dictate/pair      trade a pairing code for a `v1` key (exempt from the gate: the code is the credential)
-  DELETE /v1|/openai/v1/dictate/pair      self-unpair: revoke the calling key (204; 409 not_a_key without one)
+  DELETE /v1|/openai/v1/dictate/pair      self-unpair: revoke the calling key (204; 409 not_a_key without one; 410 already_revoked for a dead wak_ key on an open server)
   POST   /api/dictate/pairings            the console makes a code
   GET    /api/dictate/pairings/{id}       waiting | paired | expired | cancelled (never the code, never a key)
   DELETE /api/dictate/pairings/{id}       cancel (idempotent)
@@ -18,8 +18,8 @@ from fastapi.responses import JSONResponse
 
 from . import dictate_remote as dr
 from . import tls_info
-from .api_keys import ApiKeyError
-from .auth import request_authorized, request_key_id
+from .api_keys import KEY_RE, ApiKeyError
+from .auth import request_authorized, request_key_id, secret_from_headers
 from .client_ip import request_client_ip
 from .host_api import check_origin
 from .openai_api import PREFIXES, oai_error
@@ -98,8 +98,17 @@ def build_router(prefix: str) -> APIRouter:
     async def unpair(request: Request):
         if (refusal := denied(request)) is not None:
             return refusal
+        key_id = request_key_id(request)
+        sent = secret_from_headers(request.scope["headers"])
+        # no key id but a wak_ bearer: an open server lets a dead key through as anonymous; loopback trust skips
+        # verification even for a live one, so only a key that really is dead gets 410
+        if key_id is None and sent and KEY_RE.match(sent):
+            live = request.app.state.services.api_keys.verify(sent, "v1")
+            if live is None:
+                return _v1_error(ApiKeyError(410, "already_revoked", "this key is already revoked or removed"))
+            key_id = live["id"]
         try:
-            request.app.state.services.api_keys.unpair(request_key_id(request))
+            request.app.state.services.api_keys.unpair(key_id)
         except ApiKeyError as e:
             return _v1_error(e)
         return Response(status_code=204, headers=NO_STORE)

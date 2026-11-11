@@ -555,6 +555,16 @@ struct ServerSettingsTests {
         #expect(del.method == "DELETE" && del.header("authorization") == "Bearer wak_k3x9test0123456789abcdef")
     }
 
+    @Test func unpairOfAKeyTheOpenServerAlreadyRemovedSaysSo() async throws {
+        let r = try await rig(url: remoteHTTP)
+        defer { r.stop() }
+        await r.server.pair(code: "ABCD-EFG2")
+        r.app.update { $0.acceptedKeys = []; $0.unpairDeadKeyStatus = 410 }       // revoked and purged in the console
+        await r.server.unpair()
+        #expect(try r.secrets.secret(for: remoteHTTP) == nil && r.server.mode == .signedOut)
+        #expect(r.server.unpairNote == "Already removed on the server.")
+    }
+
     @Test func unpairWhenTheServerIsGoneStillDeletesTheItem() async throws {
         let r = try await rig(url: remoteHTTP)
         defer { r.cleanup() }

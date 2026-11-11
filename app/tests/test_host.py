@@ -191,6 +191,20 @@ async def test_setup_flow_request_status_cancel(h, helper):
     assert (await h.client.post("/api/host/actions", json={"action": "start"})).status_code == 202
 
 
+async def test_unknown_action_says_the_helper_is_out_of_date(h, helper):
+    helper.alive()
+    helper.host()
+    aid = "01bbbbbbbbbbbbbbbbbbbbbbbb"
+    helper.status(aid, "setup", "failed", error="rejected: unknown action")
+    a = (await h.client.get(f"/api/host/actions/{aid}")).json()
+    assert a["error"] == "Helper out of date — restart it (`make helper-start`)"
+    helper.host(platform="linux")
+    a = (await h.client.get(f"/api/host/actions/{aid}")).json()
+    assert "systemctl --user restart whisper-asr-helper.service" in a["error"]
+    helper.status(aid, "setup", "failed", error="Checking Python failed")          # other errors pass through
+    assert (await h.client.get(f"/api/host/actions/{aid}")).json()["error"] == "Checking Python failed"
+
+
 async def test_failed_setup_is_error_state(h, helper):
     helper.alive()
     helper.host()
@@ -203,6 +217,16 @@ async def test_failed_setup_is_error_state(h, helper):
     assert info["worker"]["detail"] == "Checking Python failed: Python 3.10+ is needed"
     a = (await h.client.get("/api/host/actions/01aaaaaaaaaaaaaaaaaaaaaaaa")).json()
     assert a["error"].startswith("Checking Python failed") and a["steps"][0]["status"] == "failed"
+
+
+async def test_worker_card_shows_the_restart_hint(h, helper):
+    helper.alive()
+    helper.host()
+    helper.status("01cccccccccccccccccccccccc", "setup", "failed", error="rejected: unknown action")
+    h.worker.online = False
+    h.svc.pool.forget_probe(h.svc.workers.default()["id"])
+    info = (await h.client.get("/api/host")).json()
+    assert info["worker"]["state"] == "error" and info["worker"]["detail"].startswith("Helper out of date")
 
 
 async def test_start_gpu_is_passed_to_the_helper(h, helper):

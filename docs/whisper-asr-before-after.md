@@ -3,13 +3,13 @@
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
-References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = design decisions in `design/whisper-ui/decisions.md` · BUG-NN = bug entries in `docs/HANDOFF.md` · R1–R4 / A1–A85 = your requests (original / added during the build) · "tested" = you tested it and the result is recorded.
+References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 … = stages inside a phase · #NN = design decisions in `design/whisper-ui/decisions.md` · BUG-NN = bug entries in `docs/HANDOFF.md` · R1–R4 / A1–A85 = your requests (original / added during the build) · "tested" = you tested it and the result is recorded.
 
 ## Now
 
 - **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
 - **Just finished:** #71 System tab overhaul — tested by you on the Mac (9 Nov, "perfect"); pushed to GitHub, the laptop pulls and redeploys next (8c80ca6, 9 Nov): tiles + one open section per tab, one Workers tile, one status chip, switches, Storage and Text as tiles, phone picker. QA walked 60 views (desktop/phone, light/dark, Linux and offline variants); the laptop gets it after your test and the push. The Mac also has the laptop's 7–9 Nov work live and its Wyoming ports back.
-- **Now:** pushed to GitHub 11 Nov (ef3c665): P8.1 item 6, the clean-up batch (you tested it on the Mac), the Linux P8.1 items 1–5 and the P12 GTK 4 design. The laptop tests next — item 6 with you (Mac → laptop), Linux P8.1 on KDE (Stop/Restart passed 11 Nov) — then runs the two GTK 4 trial checks. The Mac is writing the GTK 4 app (part 1: Settings, History, Welcome/pairing, tray). Then P4 Speakers → P9 Notes → P5 Meet and Teams.
+- **Now:** pushed 11 Nov (11d915d): P8.2 part 1 — the GTK 4 Linux mini app (Settings, History, Welcome/pairing, tray), QA'd and reviewed; both laptop trial checks passed (pill on top, KDE hold to talk) and part 2 (pill + KDE keys) is building. Laptop results 11 Nov: item 6 pairing Mac → laptop passes (you tested it); laptop Stop/Restart passes; Chapper TTS works (mp3/opus/aac/flac); System → This machine 500 fixed; `make ha-test` 42/42; libadwaita 1.10 / GTK 4.24.1. Still on the laptop: item 6 revoke/unpair/rotate, Linux P8.1 on KDE, far-field with HA, then the GTK 4 part 2 test on KDE. Mac to fix: Unpair after a console revoke returns 409 on an open server. Then P4 Speakers → P9 Notes → P5 Meet and Teams.
 
 ## Status legend
 
@@ -18,11 +18,11 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | Done & tested | Live, and your test is recorded | 76 |
 | Done (live) | Live and checked by QA, no owner test recorded | 22 |
 | Built – awaiting owner test | Built and deployed, your test still owed | 1 |
-| In progress | Being built, designed or investigated now | 0 |
-| Designed – not built | Mockup approved, no code yet | 1 |
-| Planned | In the plan, nothing built | 5 |
+| In progress | Being built, designed or investigated now | 1 |
+| Designed – not built | Mockup approved, no code yet | 0 |
+| Planned | In the plan, nothing built | 6 |
 | Dropped | Dropped or parked by your decision | 9 |
-| **Total** |  | **114** |
+| **Total** |  | **115** |
 
 ## Phase plan
 
@@ -43,12 +43,13 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); built, QA-passed and live on the Mac 6 Nov | ✅ |
 | P7 Laptop and merge | Laptop app + CUDA worker from this repo, Turbo/Large-v3, VRAM, password, stats-only dashboard | 23 Oct; you tested 23 Oct | ✅ |
 | P8 Dictation anywhere | Whisper Dictate on the Mac and Linux: hotkey, hold-to-talk, translate, clean-up | Mac you tested 1 Nov; Linux you tested 2 Nov | ✅ |
-| P8.1 Dictation extras | Dictation history, tone per app, edit by voice, assistant key, streaming | After P6 | ⬜ |
+| P8.1 Dictation extras | Dictation history, tone per app, edit by voice, assistant key, streaming; item 6 mini app on a remote server | Mac: items 1–5 you tested 9–11 Nov; item 6 pairing Mac → laptop you tested 11 Nov (revoke/unpair/rotate left). Linux GTK 3 items 1–5 built and pushed; KDE test on the laptop next | 🟡 |
 | P9 Notes & Collaboration | Notes workspace, AI Summary, ask your note, follow-up email, Share, consent notice | After P4 | ⬜ |
 | P10 Home Assistant | Wyoming speech-to-text and text-to-speech, LM Studio proxy, GPU hand-over | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (laptop) | Parakeet v2 for English on the laptop, in jobs and Home Assistant | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker | Built and live on the Mac 6 Nov; you tested 9 Nov | ✅ |
-| P12 Desktop app | Linux mini app ported to GTK 4 + libadwaita (owner chose it over GTK 3 and Qt/Kirigami and approved the design, 11 Nov); built on the laptop after it tests the Mac's pushes | Design approved 11 Nov; next on the laptop | ⬜ |
+| P8.2 Linux mini app in GTK 4 | Whisper Dictate on Linux rebuilt in GTK 4 + libadwaita, KDE Plasma only (owner chose it over GTK 3 and Qt/Kirigami, design approved 11 Nov): part 1 Settings, History, Welcome/pairing, tray; part 2 pill + KDE shortcuts; then KDE test and switch-over from GTK 3 | Part 1 pushed 11 Nov; both laptop trial checks passed; part 2 building | 🔵 |
+| P12 Desktop app | The console in its own window on the Mac and Linux (instead of a browser tab) | Parked 30 Oct. If built, Linux uses GTK 4 + libadwaita like the mini app (owner liked the look, 11 Nov) | ⬜ |
 
 ## 1. Transcription & jobs
 
@@ -305,7 +306,8 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | Small items | — | "thinking" level per task (refusals remembered only after a retry works), keys checked as you type (format at once, then a free live check; link-local/metadata blocked), a visible far-field boost switch, laptop Restart/Stop (QA + 2 reviews; merged 318eb8a; you tested on the Mac 11 Nov; laptop Stop/Restart tested 11 Nov) | OpenWhispr sweep, #70, A64/A65/A76 | Done & tested |
 | Laptop Restart/Stop button | Shows "Set up" when the worker already runs | Restart / Stop, plus a warning when the app is open on the network | small follow-up · **after P8.1, before the next phase (owner, 10 Nov)** | Planned |
 | Mac as a remote worker | Setup from another app fails on a Mac ("no checkout"; wrong "CPU" message; port bugs) | Pair this Mac's existing worker with its own token on port 9002 (local app untouched); a Mac with no worker downloads the worker from the app (no repo), runs at login; correct Apple Silicon / Intel messages | #50 fix, plan docs/WORKER-MAC-PAIRING-PLAN.md · **after P8.1, before the next phase (owner, 10 Nov)** | Planned |
-| Desktop app | Linux mini app in GTK 3; console in a browser tab | Linux mini app ported to GTK 4 + libadwaita: dark OSD pill on layer-shell, settings pages, History, Welcome/pairing; KDE Plasma only, GNOME dropped for now (owner, 11 Nov) | P12 (laptop, after its tests) | Designed – not built |
+| Linux mini app in GTK 4 | Linux mini app in GTK 3 (Breeze-GTK look, hand-built pickers, last take only) | GTK 4 + libadwaita: settings pages that save at once, History, Welcome/pairing with the certificate check, own tray; dark pill on layer-shell and KDE shortcuts with hold to talk (part 2); KDE Plasma only, GNOME dropped for now (owner, 11 Nov) | P8.2 (part 1 pushed 11 Nov; part 2 building) | In progress |
+| Desktop app | Console in a browser tab | Console in its own window on the Mac and Linux | P12 (parked) | Planned |
 
 ## Dropped by decision
 

@@ -1270,3 +1270,6 @@ Open questions: (1) 79-1 A, B or C? (2) 79-2 A or B? (3) 79-3 A or B? (4) 79-5 A
 
 **Linux P8.1 (owner, 11 Nov):** (1) per-site tone on Linux reads the browser window title (browsers only, never logged, only the site key sent) — **keep**. (2) Linux tray "Recent dictations" rows stay **without the dictated words** (W5: the tray menu is readable by every process in the session); the full text lives in History (console, and the GTK 4 app's History page in P12).
 **P12 GTK 4 part 1 (owner, 11 Nov):** when the GTK 3 app is retired, the GTK 4 app takes over its app id, launcher name and autostart entry (until then it runs beside it as `com.whisperasr.Dictate.Gtk4`). Built deviations shown to the owner, not separately answered: Clean Up → Style is a drop-down (six tone styles), Text model read-only with a console link.
+
+**Renamed (owner, 11 Nov):** the Linux mini app GTK 4 work (P12-1, P12-2 and "P12 GTK 4 part 1" above, file names `p12-*`) is phase **P8.2**. P12 is again only the parked console desktop app; if it is built, its Linux side uses GTK 4 + libadwaita.
+**P8.2 part 2 (owner, 11 Nov):** the done pill reads **"Pasted · cleaned up"** (as the approved mockup) when the text was pasted; "Replaced · Ctrl+Z to undo" must not be cut off.

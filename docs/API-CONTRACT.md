@@ -5409,6 +5409,8 @@ conf; skip `POST /api/dictate/listener` for a non-loopback `APP_URL`; GTK Settin
   key only) → `204`, `Cache-Control: no-store`; the key then answers `401`. A caller that is the console password,
   an open server or loopback has no key to revoke → `409 {error:{…, code: "not_a_key"}}` (`/v1` error shape).
   A legacy key (`API_KEY` env, prefix `legacy-env`) is a key but not a paired device: the same `409 not_a_key`.
+  On an open server a revoked or unknown `wak_`-shaped Bearer passes the gate as anonymous: that answers
+  `410 already_revoked` (idempotent; the app treats Unpair as done). No key or a password stays `409 not_a_key`.
   Fires the `api_keys` change topic (#69).
 - **`GET /api/keys`** rows gain additive `paired: {device, client} | null`: set for a key made by
   `POST /v1/dictate/pair` (`device` = the name the Mac sent, cleaned; `client` = `"mac/0.2.0"`), else `null`.

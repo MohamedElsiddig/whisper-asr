@@ -522,6 +522,34 @@ async def test_unpair_without_a_key_is_409_not_a_key(locked):
         assert (await c.delete("/v1/dictate/pair")).status_code == 409
 
 
+async def test_unpair_of_a_dead_key_on_an_open_server_is_410(locked):
+    h = locked
+    body = (await pair(h, (await make_code(h))["code"])).json()
+    h.svc.api_keys.revoke(body["key_id"])
+    h.svc.auth.clear_password()
+    async with lan(h.app, key=body["key"]) as c:                                # revoked, server open
+        r = await c.delete("/v1/dictate/pair")
+        assert r.status_code == 410 and r.json()["error"]["code"] == "already_revoked"
+    async with lan(h.app, key="wak_abcdefgh_" + "A" * 43) as c:                 # never existed
+        assert (await c.delete("/v1/dictate/pair")).status_code == 410
+    async with lan(h.app, key="not-a-wak") as c:                                # not wak_-shaped
+        assert (await c.delete("/v1/dictate/pair")).status_code == 409
+
+
+async def test_unpair_with_loopback_trust_never_410s_a_live_key(settings, make_harness):
+    settings.auth_trust_loopback = True
+    h = await make_harness()
+    h.svc.auth.set_password(PASSWORD)
+    row, secret = h.svc.api_keys.create("mac", ["v1"])
+    async with loop(h.app) as c:
+        c.headers["authorization"] = f"Bearer {secret}"
+        r = await c.delete("/v1/dictate/pair")
+        assert r.status_code == 204                                             # live: unpaired normally
+        r = await c.delete("/v1/dictate/pair")
+        assert r.status_code == 410                                             # now dead
+    assert h.svc.api_keys.get(row["id"])["revoked_at"]
+
+
 async def test_unpair_of_a_legacy_key_is_409(settings, make_harness):
     settings.api_key = "legacy-env-key-123456"
     settings.auth_trust_loopback = False

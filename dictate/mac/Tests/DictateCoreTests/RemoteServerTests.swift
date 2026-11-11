@@ -535,6 +535,8 @@ struct PairingTests {
         #expect(del.method == "DELETE" && del.headers["authorization"] == "Bearer \(key)")
         #expect(!app.script.acceptedKeys.contains(key))
         #expect(await c.unpair(key: key) == .alreadyGone, "a second time: 401, already revoked")
+        app.update { $0.unpairDeadKeyStatus = 410 }
+        #expect(await c.unpair(key: key) == .alreadyGone, "an open server: 410 already_revoked")
         app.stop()
         if case .notReached = await c.unpair(key: key) {} else { Issue.record("an offline server is not reached") }
     }
