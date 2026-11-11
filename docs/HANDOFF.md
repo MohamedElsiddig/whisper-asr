@@ -54,6 +54,28 @@ Owner: "for cloud job routing and transcription it should be used by Home Assist
 privacy notice; key never logged; tests with fake providers only. **Owner, 9 Nov: both, per listener** — creating a new listener or editing an existing one, choose "Runs on" a cloud worker (always cloud) or "cloud as backup" (local first, cloud when the local worker is offline/busy). Speech-to-text listeners only (Speak/TTS stays local); privacy note + per-listener cost shown (recommended defaults, owner may still change).
 **Parked 9 Nov (owner agreed):** listeners live in the laptop app, so "cloud as backup" rarely helps; local 4070 + far-field boost + Arabic dialect model are better; privacy/cost per command. Revisit if HA moves to a machine without a GPU. No code was written.
 
+## LAPTOP-B: test now (11 Nov) — LM proxy 403 fix + pull P8.1 items 4–5
+Pushed as GitHub 6ba7917 (Mac commit 584b2d5). Read-only for the laptop's code: pull, redeploy, test, report.
+1. `git pull` → `make redeploy-app` → `make verify-live` (must PASS). After a power-off: `sudo systemctl start docker`,
+   `make up`, `make gpu-start`, `make status` first (see `make help` → "After a restart").
+2. **LM proxy 403 fix** (`app/src/whisper_app/lm_proxy.py`). Use the laptop's own LM proxy URL and an `lmp_` client key
+   (never paste either into the repo):
+   - 403 plugin path: POST `<proxy>/api/v1/chat` with `{"model":"<a loaded model>","input":"Hi","stream":false,
+     "integrations":["mcp/nonexistent"]}` → expect **502, code `lmstudio_forbidden`**, message starting
+     `LM Studio refused plugin 'mcp/nonexistent'.` + LM Studio's own text + `(param: integrations)`. Must NOT be
+     `lmstudio_auth`, must not tell you to check the token.
+   - Happy path: the same with `"stream":true,"integrations":["mcp/web-search"]` (note the hyphen) → streams normally.
+   - 401 unchanged: a wrong LM Studio token still gives `lmstudio_auth`.
+   - Health + MCP bridge after the rebuild: `GET <app>/api/health` and the MCP `initialize` call both answer.
+   - No token, `sk-lm-…`, `lmp_…` or Authorization value appears in any response or in `docker logs whisper-asr-app-1`.
+3. **P8.1 items 4–5 on the laptop console** (backend + web only; the Linux GTK app side waits for the owner's go):
+   System → Machines & models shows the **Assistant** tile; Dictation card shows **Live preview** (and the 4th row only
+   when a dictation app publishes `shortcuts.assistant`). Optional: `curl -X POST <app>/v1/assistant` with
+   `{"text":"what can you do"}` (+ key if required) answers the help list. Streaming preview on the CUDA worker: open/push
+   per docs/API-CONTRACT.md "P8.1 — Streaming preview" and note first-words latency, and that Home Assistant commands
+   are not slowed while a preview runs (LAPTOP REQUIRED check from the plan).
+4. Report under "## Laptop results" with codes/messages (no real IPs, host names or keys). Bugs → "## Bugs for the Mac".
+
 ## Plan for 11 Nov (owner, 10 Nov evening)
 Goal: every remaining phase fully planned AND designed, so only code is left.
 **All plans written and ANSWERED by the owner on 10 Nov** (answers recorded at the top of each doc):
