@@ -3,6 +3,11 @@
 
 Run with:  ~/whisper-env/bin/python worker/worker.py
 Stdlib + mlx + mlx_whisper + numpy only. Binds 127.0.0.1 and requires X-Worker-Token.
+#50 S2 (docs/WORKER-MAC-PAIRING-PLAN.md): a second listener (default 0.0.0.0:9002) exists only while at least one
+remote app is paired (worker/paired_tokens.py, `paired-apps.json`, picked up within 5 s, no restart). It accepts the
+paired apps' tokens only (never WORKER_TOKEN); the primary listener accepts WORKER_TOKEN only (never a paired token).
+A paired app may transcribe/detect/download/unload/generate text; /config, /text/context and /shutdown answer 403
+`not_for_paired_app` and its /health has no local paths.
 
 Endpoints (see docs/API-CONTRACT.md, "Worker"):
   GET  /health      model/memory state
@@ -46,6 +51,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import mlx.core as mx
 import numpy as np
+
+PAIRED_TOKENS_VERSION = 1   # the setup agent greps for this marker: a worker without it cannot pair (keep in sync)
 
 HOST = os.environ.get("WORKER_HOST", "127.0.0.1")
 PORT = int(os.environ.get("WORKER_PORT", "9001"))
@@ -141,9 +148,30 @@ def _load_idletimers():
 
 # The Mac worker loads worker/cuda/idletimers.py by path (not `import`): keep that file next to this one.
 idletimers = _load_idletimers()
+
+
+def _load_paired_tokens():
+    """worker/paired_tokens.py (stdlib only), loaded by path like `idletimers`: the per-app tokens of remote apps."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "paired_tokens.py")
+    if not os.path.exists(path):
+        raise SystemExit(f"ERROR the native worker needs {path} (paired apps); it is missing — restore it from git "
+                         "(git checkout -- worker/paired_tokens.py)")
+    spec = importlib.util.spec_from_file_location("whisper_worker_paired_tokens", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+paired_tokens = _load_paired_tokens()
 # MI: where the owner's idle timers are saved (`idle.json`). Outside the repo, so a re-clone keeps them.
 DATA_DIR = os.path.expanduser(os.environ.get("WORKER_DATA_DIR",
                                              "~/Library/Application Support/Whisper ASR/worker"))
+PAIRED = paired_tokens.PairedStore(paired_tokens.file_path(DATA_DIR))       # #50 S2: remote apps' tokens
+PAIRED_POLL_S = float(os.environ.get("WORKER_PAIRED_POLL_S", "5"))          # how often the LAN listener is synced
+# What a paired (remote) app may NOT call: they change this Mac owner's settings or stop the worker.
+PAIRED_FORBIDDEN = ("/config", "/text/context", "/shutdown")
+# Keys dropped from a paired app's /health: where things live on this Mac is nobody else's business.
+PAIRED_HIDE_KEYS = frozenset({"model_path", "models_root", "models_root_kind", "path"})
 # The kinds this worker does not have at all: their `/config` key is refused (contract: `not_on_this_worker`).
 IDLE_NOT_HERE = {"tts": "not_on_this_worker"}
 
@@ -1138,6 +1166,8 @@ class Handler(BaseHTTPRequestHandler):
         log.info("%s %s", self.address_string(), fmt % args)
 
     def _send(self, status, obj):
+        if self._scope() == "paired":
+            obj = _paired_view(obj)          # no local path leaves this Mac, whatever the route answered
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1145,8 +1175,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _scope(self):
+        return getattr(self.server, "scope", "primary")     # "paired" only on the LAN listener (#50 S2)
+
     def _auth(self):
         given = self.headers.get("X-Worker-Token", "")
+        if self._scope() == "paired":
+            # Only a paired app's token (and only from its address) opens this listener; WORKER_TOKEN never does.
+            if PAIRED.match(given, self.client_address[0]) is None:
+                raise HttpError(401, "missing or invalid X-Worker-Token")
+            return
         if not hmac.compare_digest(given.encode(), TOKEN.encode()):
             raise HttpError(401, "missing or invalid X-Worker-Token")
 
@@ -1178,6 +1216,9 @@ class Handler(BaseHTTPRequestHandler):
             if route is None:
                 raise HttpError(404, "not found")
             self._auth()
+            if self._scope() == "paired" and self.path.split("?", 1)[0] in PAIRED_FORBIDDEN:
+                raise HttpError(403, "this route is for the app on this Mac, not for a paired remote app",
+                                "not_for_paired_app")
             status, obj = route()
             self._send(status, obj)
         except HttpError as e:
@@ -1187,12 +1228,18 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("request failed")
             self.close_connection = True
             try:
-                self._send(500, {"error": f"{type(e).__name__}: {e}"})
+                self._send(500, {"error": "internal error" if self._scope() == "paired"
+                                 else f"{type(e).__name__}: {e}"})
             except OSError:
                 pass
 
     def do_GET(self):
-        self._dispatch({"/health": lambda: (200, STATE.health())})
+        self._dispatch({"/health": self._health})
+
+    def _health(self):
+        if self._scope() != "paired":
+            return 200, STATE.health()
+        return 200, {**_paired_view(STATE.health()), "scope": "paired"}
 
     def do_POST(self):
         self._dispatch({"/transcribe": self._transcribe, "/unload": self._unload, "/config": self._config,
@@ -1435,6 +1482,91 @@ class Handler(BaseHTTPRequestHandler):
         return 200, {"ok": True, **STATE.health(), "ignored": ignored}
 
 
+def _paired_view(obj):
+    """A /health body as a paired app sees it: no local paths (known keys dropped, the home folder shortened)."""
+    home = os.path.expanduser("~")
+    if isinstance(obj, dict):
+        return {k: _paired_view(v) for k, v in obj.items() if k not in PAIRED_HIDE_KEYS}
+    if isinstance(obj, list):
+        return [_paired_view(v) for v in obj]
+    if isinstance(obj, str) and home != "/" and home in obj:
+        return obj.replace(home, "~")
+    return obj
+
+
+class LanListener:
+    """The second listener: open while at least one app is paired, closed when the last is revoked."""
+
+    def __init__(self, store, handler, primary_port):
+        self.store, self.handler, self.primary_port = store, handler, primary_port
+        self.server = None
+        self.addr = None             # the address we want open (None = closed)
+        self.known = None            # what was last logged, so a change is logged once
+        self.failed = None           # the address that could not be opened (logged once, retried every tick)
+
+    def sync(self):
+        data = self.store.refresh()
+        if self.store.error:
+            if self.known != "error":
+                self.known = "error"
+                log.error("paired apps file unreadable (%s): no remote app is paired", self.store.error)
+        else:
+            ids = [a["id"] for a in data["apps"]]
+            if self.known != ids:
+                self.known = ids
+                log.info("paired apps: %s",
+                         ", ".join(f"{a['id']} ({a['label']})" for a in data["apps"]) or "none")
+        want = (data["lan"]["bind"], data["lan"]["port"]) if data["apps"] else None
+        if want == self.addr and (want is None or self.server is not None):
+            return
+        if self.server is not None:
+            self._close()
+        self.addr = want
+        if want is not None:
+            self._open(want)
+
+    def _open(self, addr):
+        if addr[1] == self.primary_port:
+            if self.failed != addr:
+                log.error("paired LAN port %s is the worker's own port: not opening it", addr[1])
+            self.failed = addr
+            return
+        try:
+            server = ThreadingHTTPServer(addr, self.handler)
+        except OSError as exc:
+            if self.failed != addr:
+                log.error("cannot open the paired LAN listener on %s:%s: %s (retrying)", addr[0], addr[1], exc)
+            self.failed = addr
+            return
+        server.daemon_threads = True
+        server.scope = "paired"
+        threading.Thread(target=server.serve_forever, daemon=True, name="paired-lan").start()
+        self.server, self.failed = server, None
+        log.info("paired LAN listener open on http://%s:%d (paired tokens only)", addr[0], addr[1])
+
+    def _close(self):
+        server, self.server = self.server, None
+        server.shutdown()
+        server.server_close()
+        log.info("paired LAN listener closed")
+
+    def close(self):
+        if self.server is not None:
+            self._close()
+
+
+LAN = None
+
+
+def _lan_loop():
+    while True:
+        try:
+            LAN.sync()
+        except Exception:
+            log.exception("paired LAN sync failed")
+        time.sleep(PAIRED_POLL_S)
+
+
 def _idle_loop():
     while True:
         time.sleep(10)
@@ -1461,6 +1593,9 @@ def main():
     STATE = ModelState(IDLE.value("whisper"))
     TEXT_STATE = TextModelState(IDLE.value("text"))
     threading.Thread(target=_idle_loop, daemon=True, name="idle-unload").start()
+    global LAN
+    LAN = LanListener(PAIRED, Handler, PORT)
+    threading.Thread(target=_lan_loop, daemon=True, name="paired-lan-sync").start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
     log.info("worker on http://%s:%d device=%s model=%s models_root=%s (%s) text_model=%s text_n_ctx=%s",
@@ -1472,6 +1607,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        LAN.close()
         server.server_close()
 
 

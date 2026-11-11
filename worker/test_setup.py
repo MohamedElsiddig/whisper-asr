@@ -437,13 +437,13 @@ exit 0
         ctx = os.path.join(os.path.dirname(os.path.dirname(SCRIPT)), "worker", "cuda")
         self.ctx, self.compose = ctx, os.path.join(ctx, "docker-compose.yaml")
 
-    def gpu_start(self, *present, **env):
+    def gpu_start(self, *present, cmd="gpu-start", **env):
         for tag in present:
             open(os.path.join(self.images, tag.replace(":", "_")), "w").close()
         e = {"HOME": self.home, "RUN_DIR": self.run_dir, "SETUP_UNAME_S": "Linux", "SETUP_UNAME_M": "x86_64",
              "PATH": self.bin + ":" + os.environ["PATH"], "FAKE_DOCKER_CALLS": self.calls,
              "FAKE_DOCKER_ENV": self.envs, "FAKE_DOCKER_IMAGES": self.images, **env}
-        p = subprocess.run(["sh", SCRIPT, "gpu-start"], env=e, capture_output=True, text=True, timeout=120)
+        p = subprocess.run(["sh", SCRIPT, cmd], env=e, capture_output=True, text=True, timeout=120)
         return p.returncode, p.stdout + p.stderr
 
     def docker_calls(self):
@@ -520,6 +520,44 @@ exit 0
                      "build whisper-asr-api", f"docker compose -f {self.compose} up -d",
                      f"docker compose -f {self.compose} ps"):
             self.assertIn(want, out)
+
+    # ---------------------------------------------------------------- A76: gpu-stop / gpu-restart
+    def test_gpu_stop_is_compose_stop_of_the_cuda_project_only(self):
+        code, out = self.gpu_start(cmd="gpu-stop")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.docker_calls(), ["compose version", f"compose -f {self.compose} stop"])
+        self.assertIn("CUDA worker stopped", out)
+
+    def test_gpu_stop_failure_is_reported(self):
+        code, out = self.gpu_start(cmd="gpu-stop", FAKE_DOCKER_FAIL="stop")
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR docker compose stop failed", out)
+
+    def test_gpu_restart_stops_then_recreates_and_never_goes_down(self):
+        code, out = self.gpu_start("whisper-asr:cuda", "whisper-asr-api:local", cmd="gpu-restart")
+        self.assertEqual(code, 0, out)
+        calls = self.docker_calls()
+        stop, up = f"compose -f {self.compose} stop", f"compose -f {self.compose} up -d --force-recreate"
+        self.assertLess(calls.index(stop), calls.index(up))
+        self.assertFalse([c for c in calls if " down" in c or " rm" in c or "-v" in c.split()], calls)
+
+    def test_gpu_restart_does_not_start_when_the_stop_failed(self):
+        code, out = self.gpu_start("whisper-asr:cuda", "whisper-asr-api:local", cmd="gpu-restart", FAKE_DOCKER_FAIL=" stop")
+        self.assertEqual(code, 1)
+        self.assertFalse([c for c in self.docker_calls() if "up -d" in c])
+
+    def test_gpu_restart_still_exports_the_env_file_values(self):
+        envf = self.env_file(WORKER_TOKEN="t" * 32, WORKER_HOST_BIND="127.0.0.1")
+        code, out = self.gpu_start("whisper-asr:cuda", "whisper-asr-api:local", cmd="gpu-restart", ENV_FILE=envf)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.docker_env("--force-recreate")["WORKER_TOKEN"], "t" * 32)
+
+    def test_dry_run_of_stop_and_restart_prints_the_commands(self):
+        code, out = self.gpu_start(cmd="gpu-stop", DRY_RUN="1")
+        self.assertIn(f"+ docker compose -f {self.compose} stop", out)
+        code, out = self.gpu_start(cmd="gpu-restart", DRY_RUN="1")
+        self.assertIn(f"+ docker compose -f {self.compose} up -d --force-recreate", out)
+        self.assertEqual(self.docker_calls(), [])
 
     # ---------------------------------------------------------------- #50 S0: the values compose needs
     def env_file(self, **values):

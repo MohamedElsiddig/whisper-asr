@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt
 from . import dictation_cleanup as dc
 from .translate import MAX_TEXT_CHARS, NAMES, _engine, _model, _reason, _terms, terms_line
 from .translate import system_prompt as translate_system_prompt
-from .text_models import TextModelError
+from .text_models import TextModelError, thinking_task
 
 log = logging.getLogger(__name__)
 
@@ -477,7 +477,8 @@ async def _generate(svc, config, system: str, user: str, max_tokens: int, timeou
     async def work() -> str:
         async with svc.gpu_share.for_text(config, task="dictation-edit") as event:
             seen["gpu"] = event
-            return await svc.text_models.generate(system, user, max_tokens=max_tokens, timeout=timeout)
+            with thinking_task("edit"):
+                return await svc.text_models.generate(system, user, max_tokens=max_tokens, timeout=timeout)
 
     task = asyncio.create_task(work(), name="dictation-edit")
     done, _ = await asyncio.wait({task}, timeout=timeout)

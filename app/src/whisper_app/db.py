@@ -259,6 +259,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS wyoming_listeners_name ON wyoming_listeners(na
 
 # Additive migrations for DBs created by an earlier schema: (table, column, definition).
 COLUMNS = [
+    ("api_keys", "paired", "TEXT"),      # item 6: JSON {device, client} for a key made by a dictation pairing code
     ("jobs", "chunks_total", "INTEGER"),
     ("jobs", "chunks_done", "INTEGER NOT NULL DEFAULT 0"),
     ("jobs", "chunk_bounds", "TEXT"),

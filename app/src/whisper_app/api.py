@@ -14,12 +14,14 @@ from .docs_gen.prompt_store import PromptInvalid, PromptStore
 from .docs_gen.prompts import KINDS
 from .docs_gen.service import DocsConflict, DocsNotFound
 from .exports import content_disposition, to_json, to_srt, to_text, to_timestamped, to_vtt
+from .client_ip import request_client_ip
 from .host_api import check_origin
 from .imports import LinkError
 from .jobs import MarksInvalid, decode_cursor, parse_marks
 from .live import MAX_WINDOW_SEC, LiveError
 from .variants import VariantError
-from .providers import DEFAULT_BASE_URL, KINDS as PROVIDER_KINDS, ProviderError, ProviderInvalid, ProviderNeedsKey
+from .providers import (DEFAULT_BASE_URL, KINDS as PROVIDER_KINDS, ProviderError, ProviderInvalid, ProviderNeedsKey,
+                        check_probe_url)
 from .services import IngestError, Services
 
 SOURCES = ("upload", "record", "api", "mcp", "link", "homeassistant", "dictation")   # P8.1 filter
@@ -171,6 +173,15 @@ class ProviderCreate(BaseModel):
     api_key: str | None = Field(None, max_length=1000)
     is_default: bool = False
     enabled: bool = True
+
+
+class ProviderCheck(BaseModel):
+    """`POST /api/providers/check` (A65): a typed key, checked without saving it."""
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["anthropic", "openai", "opencode_zen", "opencode_go", "openai_compatible"]
+    api_key: str = Field(..., min_length=1, max_length=512)
+    base_url: str | None = Field(None, max_length=500)
+    provider_id: str | None = Field(None, max_length=64)     # a saved custom provider: its saved base_url is used
 
 
 class ProviderPatch(BaseModel):
@@ -572,6 +583,44 @@ def build_router() -> APIRouter:
         if not _svc(request).providers.delete(pid):
             raise HTTPException(404, "provider not found")
         return Response(status_code=204)
+
+    @r.post("/providers/check")
+    async def check_provider_key(request: Request, body: ProviderCheck):
+        """A65: is this typed key accepted? A free model-list call with the key (never a completion), nothing saved,
+        nothing cached, the key never logged or echoed, and a coarse answer (ok / key_rejected / unreachable).
+        A custom endpoint is a saved provider (`provider_id`: its own saved URL) or, for one not saved yet, a typed
+        `base_url` that must be http(s) and not link-local / metadata. 10 a minute per client (charged after the
+        input is validated), then 429."""
+        check_origin(request)
+        svc = _svc(request)
+        base_url = None
+        if body.kind == "openai_compatible":
+            if body.provider_id and body.base_url:
+                return _err(422, "send provider_id or base_url, not both")
+            if body.provider_id:
+                row = svc.providers.row(body.provider_id)
+                if row is None or row["kind"] != "openai_compatible":
+                    return _err(422, "unknown provider")
+                base_url = row["base_url"]
+            elif body.base_url:
+                # a lookup is work too: even a refused address is counted (generously) before it is resolved, and the
+                # blocking getaddrinfo runs off the event loop
+                if not svc.docs.clients.resolve_limiter.allow(request_client_ip(request)):
+                    return _err(429, "too many key checks — wait a minute")
+                try:
+                    base_url = await asyncio.to_thread(check_probe_url, body.base_url)
+                except ProviderInvalid as e:
+                    return _err(422, str(e))
+            else:
+                return _err(422, "base_url or provider_id is required for openai_compatible")
+        elif body.provider_id or body.base_url:
+            return _err(422, "base_url and provider_id are only for a custom (openai_compatible) provider")
+        clients = svc.docs.clients
+        if not clients.check_limiter.allow(request_client_ip(request)):
+            return _err(429, "too many key checks — wait a minute")
+        if body.kind in ("opencode_zen", "opencode_go"):
+            base_url = DEFAULT_BASE_URL[body.kind]
+        return await clients.check_key(body.kind, body.api_key, base_url)
 
     @r.post("/providers/{pid}/test")
     async def test_provider(request: Request, pid: str):

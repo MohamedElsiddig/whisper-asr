@@ -1569,6 +1569,28 @@ table.dt td.muted { color: var(--muted); }
 .hmerr, .hmnote { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border-radius: var(--r-ctl); font-size: 12.5px; color: var(--text-2); }
 .hmerr { background: var(--red-soft); border: 1px solid color-mix(in srgb, var(--red) 35%, var(--border)); }
 .hmnote { background: var(--inset); border: 1px solid var(--border); }
+/* A76: the banner in Storage & access (the header pill is .pill.warn.netpill) */
+.ha-ff { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--inset); }
+.ha-ff .ha-ffl { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
+.ha-ff .ha-ffl .muted { color: var(--muted); font-size: 12px; }
+.ha-ff .err { flex-basis: 100%; font-size: 12px; }
+.ha-lv-off { opacity: .7; }
+/* A65: the status line under a key field */
+.keyst { display: block; min-height: 0; font-size: 12px; line-height: 1.4; margin-top: 4px; color: var(--faint); flex-basis: 100%; }
+.keyst:empty { display: none; }
+.keyst.ok { color: var(--green); font-weight: 600; } .keyst.ok::before { content: "✓ "; }
+.keyst.bad { color: var(--red); font-weight: 600; } .keyst.bad::before { content: "✗ "; }
+.keyst.warn { color: var(--amber); font-weight: 600; }
+.keyst .btn { margin-left: 8px; }
+.tmthink { margin-top: 14px; padding: 10px 13px 0; border-top: 1px solid var(--border); }
+.tmthink .subh { margin: 0 0 4px; }
+.tmthink > p { margin: 0 0 8px; font-size: 12px; color: var(--muted); }
+.netwarn { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; padding: 9px 12px; border-radius: var(--r-ctl); font-size: 12.5px; color: var(--text-2); background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border)); }
+.netwarn > span { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.netwarn b { color: var(--amber); }
+a.pill.netpill { text-decoration: none; }
+/* a phone has no room for words: the warning dot alone, the link still says it (aria-label, title) */
+@media (max-width: 700px) { .netpill .np-long { display: none; } .top .pill.netpill { padding: 0 9px; } }
 .hmerr > span, .hmnote > span { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .hmerr details, .hmnote details { flex-basis: 100%; order: 3; }
 .hmerr summary, .hmnote summary { cursor: pointer; font-weight: 600; font-size: 12px; color: var(--text); }
@@ -4507,6 +4529,70 @@ table.dt td.muted { color: var(--muted); }
   .asst-cmds td.ar, .asst-cmds th[lang=ar] { display: none; }
 }
 
+/* ===================== #77 Whisper Dictate against a remote server (owner-approved 11 Nov) ===================== */
+/* Values from design/whisper-ui/changes/77-remote-server.js (`.p77-*`), renamed to the card they live in. */
+/* 77-1 A: the pairing code card (same box as the shown-once key, .ak-new). */
+.akp { margin: 12px 13px 0; padding: 12px 14px; border: 1px solid var(--primary-soft-border); background: var(--primary-soft); border-radius: var(--r-ctl); min-width: 0; }
+.akp:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.akp.bad { border-color: color-mix(in srgb, var(--red) 35%, var(--border)); background: var(--red-soft); }
+.akp.done { border-color: color-mix(in srgb, var(--green) 35%, var(--border)); background: var(--green-soft); }
+.akp.off { border-color: var(--border); background: var(--inset); }
+.akp-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.akp-h b { font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.akp-h .end { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.akp-left { font: 600 12px var(--sans); color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.akp-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 14px 28px; margin-top: 12px; align-items: start; }
+.akp-code { font: 600 30px/1 var(--mono); letter-spacing: .08em; color: var(--text); padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-ctl); user-select: all; -webkit-user-select: all; font-feature-settings: normal; white-space: nowrap; }
+.akp-code.wait { color: var(--faint); }
+.akp-codeh { margin: 6px 0 0; font-size: 12px; color: var(--text-2); max-width: 300px; }
+.akp-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; font-size: 12px; align-items: center; margin: 0; }
+.akp-kv dt { color: var(--text-2); font-weight: 600; }
+.akp-kv dd { margin: 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; color: var(--text); }
+.akp-kv dd .sub { color: var(--text-2); }
+.akp-kv code, .akp-fp, .akp-msg code { font: 12px var(--mono); color: var(--text); font-feature-settings: normal; overflow-wrap: anywhere; }
+.akp-fpw { display: inline-flex; gap: 5px; align-items: center; }
+.akp-fpw svg.i { width: 13px; height: 13px; }
+.akp-fp { letter-spacing: .02em; }
+.akp-amber { color: var(--amber); font-weight: 500; }
+.akp-amber svg.i { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; }
+.akp-amber code { color: inherit; }
+.akp-wait { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.akp-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--primary) 25%, transparent); border-top-color: var(--primary); animation: spin .8s linear infinite; flex: none; }
+@media (prefers-reduced-motion: reduce) { .akp-spin { animation: none; } }
+.akp-msg { margin: 8px 0 0; font-size: 12px; color: var(--text-2); }
+/* 77-2: a key made by pairing — the device glyph, the neutral Paired chip on the scope line. */
+.ak-l2w { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.ak-dev { display: inline-flex; color: var(--text-2); }
+.ak-dev svg.i { width: 15px; height: 15px; }
+.ak-paired { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: var(--r-pill); font-size: 11px; font-weight: 600; white-space: nowrap; background: var(--inset); color: var(--text-2); border: 1px solid var(--border); }
+/* 77-3 B: the Dictation card's one row when the app sends to another server. */
+.dict .dremote { flex-wrap: wrap; border-bottom: 0; }
+.dict .dremote .dt1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dict .dremote .dt1 .schip { font-size: 12px; }
+.dict .dremote .sub b { color: var(--text-2); font-weight: 600; }
+.dict .dremote-open { margin-left: auto; flex: none; gap: 6px; text-decoration: none; display: inline-flex; align-items: center; }
+.dict .dremote-open svg.i { width: 11px; height: 11px; }
+/* 77-4 A: the device word in an entry's meta line. */
+.dk-dev { display: inline-flex; align-items: center; gap: 4px; }
+.dk-dev svg.i { width: 12px; height: 12px; }
+/* 77-5: the HTTPS row on the Access password card. */
+.sysaccess .https-row { display: flex; gap: 8px 10px; align-items: center; flex-wrap: wrap; }
+.sysaccess .https-url { font: 12px var(--mono); font-feature-settings: normal; color: var(--text); overflow-wrap: anywhere; }
+.sysaccess .https-fp { display: inline-flex; gap: 5px; align-items: center; font: 12px var(--mono); letter-spacing: .02em; font-feature-settings: normal; color: var(--text); overflow-wrap: anywhere; }
+.sysaccess .https-fp svg.i { width: 13px; height: 13px; }
+.sysaccess .https-note { flex-basis: 100%; }
+.sysaccess .https-row code { font: 11.5px var(--mono); font-feature-settings: normal; color: var(--text-2); }
+@media (max-width: 700px) {
+  .akp-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .akp-code { font-size: 26px; text-align: center; }
+  .akp-codeh { max-width: none; }
+  .akp-kv { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
+  .akp-kv dd { margin-bottom: 6px; }
+  .akp .btn, .ak .ch .btn, .dict .dremote .btn, .sysaccess .https-row .btn { min-height: 44px; }
+  .dict .dremote .dtext { flex: 1 1 calc(100% - 52px); }
+  .dict .dremote-open { margin-left: 41px; }
+}
+
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the
    same controls sit at 30–33 px on a desktop. This block raises the measured ones to ≥44 px (40 px for a
@@ -4568,3 +4654,4 @@ table.dt td.muted { color: var(--muted); }
   .ak .ak-chk input { margin-top: 0; }
   .ak .field { height: 44px; }
 }
+

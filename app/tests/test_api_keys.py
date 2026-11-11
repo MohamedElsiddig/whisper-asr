@@ -117,7 +117,7 @@ def test_rotate_name_scope_limits(tmp_path):
         keys.purge(keys.create("live", ["v1"])[0]["id"])
     assert e.value.code == "not_revoked"
     keys.purge(item["id"])
-    assert [k["name"] for k in keys.list()] == ["x" * 64, "live"]
+    assert sorted(k["name"] for k in keys.list()) == ["live", "x" * 64]      # created in the same second: order is not defined
     with pytest.raises(ApiKeyError) as e:
         keys.get(item["id"])
     assert e.value.status == 404
@@ -294,7 +294,7 @@ async def test_env_api_key_keeps_todays_rule(settings, make_harness):
         assert await post(lan) == 401 and await post(lan, "wrong") == 401 and await post(lan, "env-key-1") == 404
         _, key = h.svc.api_keys.create("new", ["v1"])
         assert await post(lan, key) == 404                      # a new key is accepted next to it
-        h.svc.api_keys.revoke(h.svc.api_keys.list()[0]["id"])   # revoking the legacy row ends the env value
+        h.svc.api_keys.revoke(next(k["id"] for k in h.svc.api_keys.list() if k["legacy"]))   # revoking the legacy row ends the env value
         assert await post(lan, "env-key-1") == 401 and await post(lan, key) == 404
         async with _loop(h.app) as loop:
             assert await post(loop) == 401 and await post(loop, key) == 404   # today's rule: no loopback pass
@@ -343,7 +343,7 @@ async def test_api_shapes_never_leak_and_no_store(gate, caplog):
     created = r.json()
     key, item = created["key"], created["item"]
     assert ak.KEY_RE.match(key) and set(item) == {"id", "name", "prefix", "scopes", "created_at", "last_used_at",
-                                                  "revoked_at", "legacy", "uses_24h", "uses_7d"}
+                                                  "revoked_at", "legacy", "uses_24h", "uses_7d", "paired"}
     assert item["scopes"] == ["v1", "mcp"] and item["legacy"] is False and item["prefix"] == key[:12]
     secret = key.split("_", 2)[2]
     digest = hash_key(key)
@@ -592,3 +592,67 @@ async def test_env_key_and_password_both_set_trusts_loopback(settings, make_harn
     h.svc.auth.set_password(PASSWORD)
     async with _loop(h.app) as loop, _lan(h.app) as lan:
         assert await post(loop) == 404 and await post(lan) == 401
+
+
+# ---------------------------------------------------------------- item 6: paired keys, info(), self-unpair
+def test_paired_column_is_an_idempotent_migration(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    old = sqlite3.connect(path)                                  # a DB from before item 6: no `paired` column
+    old.executescript("""CREATE TABLE api_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL UNIQUE,
+        key_hash TEXT NOT NULL, scopes TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT,
+        legacy INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO api_keys(id, name, prefix, key_hash, scopes, created_at) VALUES('k1','Old','wak_oldoldol','h','v1','2026-11-01T00:00:00Z');""")
+    old.commit()
+    old.close()
+    for _ in range(2):                                           # opening it twice never fails
+        db = Database(path)
+        cols = [r["name"] for r in db.all("PRAGMA table_info(api_keys)")]
+        assert cols.count("paired") == 1
+    keys = ApiKeys(db)
+    assert keys.list()[0]["paired"] is None                      # the old row reads as "not paired"
+
+
+def test_create_with_paired_and_the_listing(tmp_path):
+    keys, db = _keys(tmp_path)
+    plain, _ = keys.create("by hand", ["v1"])
+    paired, secret = keys.create("Whisper Dictate — Studio Mac", ["v1"], paired={"device": "Studio Mac", "client": "mac/0.2.0"})
+    assert plain["paired"] is None and paired["paired"] == {"device": "Studio Mac", "client": "mac/0.2.0"}
+    by_id = {k["id"]: k["paired"] for k in keys.list()}        # same-second rows have no defined order
+    assert by_id == {plain["id"]: None, paired["id"]: {"device": "Studio Mac", "client": "mac/0.2.0"}}
+    raw = db.one("SELECT paired FROM api_keys WHERE id=?", (paired["id"],))["paired"]
+    assert secret not in raw and json.loads(raw)["device"] == "Studio Mac"
+    db.execute("UPDATE api_keys SET paired='not json' WHERE id=?", (paired["id"],))
+    assert keys.get(paired["id"])["paired"] is None              # a damaged value never breaks the listing
+
+
+def test_info_is_memory_only_and_never_has_the_hash(tmp_path):
+    keys, _ = _keys(tmp_path, env="legacy-env-key-123")
+    item, _ = keys.create("Hermes", ["v1"])
+    info = keys.info(item["id"])
+    assert info == {"id": item["id"], "name": "Hermes", "prefix": item["prefix"], "legacy": False}
+    assert keys.info("nope") is None and keys.info(None) is None
+    legacy = next(k for k in keys.list() if k["legacy"])
+    assert keys.info(legacy["id"])["legacy"] is True
+    keys.revoke(item["id"])
+    assert keys.info(item["id"]) is None                         # a revoked key is no longer "calling"
+
+
+def test_unpair_revokes_a_device_key_and_refuses_the_rest(tmp_path):
+    keys, _ = _keys(tmp_path, env="legacy-env-key-123")
+    item, key = keys.create("dev", ["v1"])
+    assert keys.unpair(item["id"])["revoked_at"] and keys.verify(key, "v1") is None
+    for bad in (None, "", "missing", next(k["id"] for k in keys.list() if k["legacy"]), item["id"]):
+        with pytest.raises(ApiKeyError) as e:
+            keys.unpair(bad)
+        assert e.value.status == 409 and e.value.code == "not_a_key"
+
+
+async def test_api_keys_routes_carry_paired(h):
+    created = (await h.client.post("/api/keys", json={"name": "by hand", "scopes": ["v1"]})).json()
+    assert created["item"]["paired"] is None
+    h.svc.api_keys.create("Whisper Dictate — Mac", ["v1"], paired={"device": "Mac", "client": "mac/0.2.0"})
+    rows = (await h.client.get("/api/keys")).json()["keys"]
+    assert {r["name"]: r["paired"] for r in rows} == {"by hand": None, "Whisper Dictate — Mac": {"device": "Mac", "client": "mac/0.2.0"}}
+    renamed = (await h.client.patch(f"/api/keys/{next(r['id'] for r in rows if r['paired'])}", json={"name": "Renamed"})).json()
+    assert renamed["paired"] == {"device": "Mac", "client": "mac/0.2.0"}                   # a rename keeps the mark

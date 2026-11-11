@@ -22,7 +22,8 @@ umask 077
 
 PROG=$(basename "$0")
 CONF=${XDG_CONFIG_HOME:-${HOME:-/tmp}/.config}/whisper-asr/dictate.conf
-RUNDIR=${XDG_RUNTIME_DIR:-/tmp}/whisper-asr-dictate
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then RUNDIR=$XDG_RUNTIME_DIR/whisper-asr-dictate
+else RUNDIR=/tmp/whisper-asr-dictate-$(id -u); fi   # per user, like dictate_core.runtime_dir()
 STATEDIR=${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/whisper-asr
 LOG=$STATEDIR/dictate.log
 WAV=$RUNDIR/rec.wav
@@ -564,12 +565,18 @@ for arg in "$@"; do
 done
 
 mkdir -p "$RUNDIR" 2>/dev/null || fail 1 "cannot create $RUNDIR"
+# The take folder must be ours: a real directory (not a symlink) owned by this user, then 0700.
+{ [ -d "$RUNDIR" ] && [ ! -L "$RUNDIR" ] && [ -O "$RUNDIR" ]; } || fail 1 "$RUNDIR is not a private folder of this user"
+chmod 700 "$RUNDIR" 2>/dev/null || fail 1 "cannot make $RUNDIR private"
 
 # The GUI app (whisper-dictate) owns the take when it is running: forward the press to its socket
 # instead of starting a second recorder. When nobody answers, everything below is unchanged.
-APPSOCK=${XDG_RUNTIME_DIR:-/tmp}/whisper-asr/dictate.sock
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then APPSOCK=$XDG_RUNTIME_DIR/whisper-asr/dictate.sock
+else APPSOCK=/tmp/whisper-asr-$(id -u)/dictate.sock; fi   # dictate_core.app_runtime_dir()
 forward_to_app() {  # $1 verb; 0 when the running app answered
   [ -S "$APPSOCK" ] || return 1
+  appdir=$(dirname "$APPSOCK")    # only a socket in our own real folder is the app's
+  { [ ! -L "$appdir" ] && [ -O "$appdir" ]; } || return 1
   command -v python3 >/dev/null 2>&1 || return 1
   python3 - "$APPSOCK" "$1" <<'PY' >/dev/null 2>&1
 import socket, sys

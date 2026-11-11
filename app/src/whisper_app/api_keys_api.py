@@ -8,7 +8,8 @@ cross-site browser request (`check_origin`, 403). No key (not even a valid one) 
     PATCH  /api/keys/{id}          {name?, scopes?} -> Key
     DELETE /api/keys/{id}          revoke -> Key; `?purge=1` deletes an already revoked key -> {id, deleted: true}
 
-Key = {id, name, prefix, scopes, created_at, last_used_at, revoked_at, legacy, uses_24h, uses_7d}
+Key = {id, name, prefix, scopes, created_at, last_used_at, revoked_at, legacy, uses_24h, uses_7d, paired}
+(paired = {device, client} for a key made by a dictation pairing code (item 6), else null)
 (uses_24h = today, UTC; uses_7d = the last 7 UTC days; both include what is not written yet).
 require.<scope> = {on, source: "setting" | "env" | "default"}.
 Errors: `{error, detail, code, field?}`; a 422 never repeats the value that was sent.

@@ -10,10 +10,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import (__version__, api, api_keys_api, assistant_api, cleanup, dictate_api, dictation_tones_api, dictations_api, edits, gpu_share_api, host_api, imports, lm_proxy_api,
+from . import (__version__, api, api_keys_api, assistant_api, cleanup, dictate_api, dictate_remote, dictate_remote_api, dictation_tones_api, dictations_api, edits, gpu_share_api, host_api, imports, lm_proxy_api,
                openai_api, search_api, textmodel_api, tts_api, vocabulary_api, worker_dashboard, worker_setup,
                workers_api, wyoming_api)
 from .auth import AccessAuthMiddleware, is_loopback
+from .client_ip import ProxyTrust
 from .config import Settings
 from .events import ClientIdMiddleware
 from .mcp_tools import LocalBackend, build_mcp
@@ -87,6 +88,8 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.include_router(workers_api.build_router())   # before /api/* catch-alls
     app.include_router(worker_dashboard.build_router())   # app-issued dashboard session (2026-10-27)
     app.include_router(host_api.build_router())
+    app.state.dictate_pairings = dictate_remote.PairingStore(services)
+    app.include_router(dictate_remote_api.build_console_router())   # item 6: /api/dictate/pairings, /api/tls (before /api/dictate)
     app.include_router(dictate_api.build_router())     # change 42i: /api/dictate (dictation setup card)
     app.include_router(dictation_tones_api.build_router())  # P8.1 item 2: /api/dictation/tones
     app.include_router(dictations_api.build_router())  # P8.1: /api/dictations (dictation history)
@@ -110,10 +113,13 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
         app.include_router(router)
     for router in assistant_api.build_routers():   # P8.1 item 4: /v1/assistant (+ /openai/v1)
         app.include_router(router)
+    for router in dictate_remote_api.build_routers():   # item 6: /v1/dictate/state, /v1/dictate/pair
+        app.include_router(router)
     app.router.routes.extend(mcp_app.routes)  # POST/GET/DELETE /mcp
     # Optional access password (raw ASGI so SSE and audio streaming are never buffered).
     app.add_middleware(AccessAuthMiddleware, guard=services.auth,
-                       trust_loopback=settings.auth_trust_loopback, keys=services.api_keys)
+                       trust_loopback=settings.auth_trust_loopback, keys=services.api_keys,
+                       proxy=ProxyTrust(settings.trusted_proxy_ips))
     app.add_middleware(ClientIdMiddleware)      # #69: X-Client-Id -> the origin of a change event
 
     @app.exception_handler(StarletteHTTPException)

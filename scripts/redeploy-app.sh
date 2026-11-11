@@ -8,6 +8,8 @@ ROOT=${VERIFY_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 cd "$ROOT" || exit 2
 APP=${APP_CONTAINER:-whisper-asr-app-1}
 die() { echo "redeploy-app: $*" >&2; exit 1; }
+# item 6: compose bind-mounts ./run/tls/public (read-only); a missing host directory would be created root-owned
+mkdir -p run/tls/public 2>/dev/null || true
 
 # 1. refuse when HEAD's compose files differ from the working tree (the build uses HEAD's, `up` uses the tree's)
 cf=$(sed -n 's/^COMPOSE_FILE=//p' .env 2>/dev/null | tail -n 1 | tr -d '"'"'")

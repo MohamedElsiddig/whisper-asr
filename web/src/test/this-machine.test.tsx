@@ -197,3 +197,81 @@ describe("#69 live updates", () => {
     expect(await screen.findByText(/Apple M6 Ultra/)).toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------- A76: Restart / Stop + the Linux state
+describe("A76 Restart / Stop", () => {
+  const linuxHost = (w: Partial<HostInfo["worker"]> = {}) =>
+    host({ platform: "linux", os: "Linux", chip: null, gpu: { vendor: "nvidia", name: "NVIDIA RTX 4070", docker_gpu: true }, models: [] }, { worker_id: "wk_gpu", ...w });
+  const gpuRow: WorkerInfo = { ...mac, id: "wk_gpu", name: "GPU worker (this machine)", kind: "openai_compatible", builtin: false };
+  const mountLinux = (h: HostInfo) => {
+    vi.spyOn(api, "host").mockResolvedValue(h);
+    act(() => setStateForTests({ host: h, hostStatus: "ok", workers: [gpuRow] }));
+    return render(<ThisMachineCard />);
+  };
+
+  it("Linux ready: Restart and Stop, never Set up", () => {
+    mountLinux(linuxHost());
+    expect(screen.getByRole("button", { name: "Restart GPU worker" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop GPU worker" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Set up/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Start the GPU worker/ })).toBeNull();
+  });
+
+  it("Linux stopped: Start the GPU worker and a Stopped chip", () => {
+    mountLinux(linuxHost({ state: "stopped", detail: "worker not running" }));
+    expect(screen.getByRole("button", { name: "Start the GPU worker" })).toBeInTheDocument();
+    expect(screen.getByText("Stopped", { selector: ".schip" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop GPU worker" })).toBeNull();
+  });
+
+  it("Restart and Stop both ask first: Restart says the container is re-created, Stop names Home Assistant", async () => {
+    const run = vi.spyOn(api, "hostAction").mockResolvedValue({ id: "r1" });
+    vi.spyOn(api, "hostActionStatus").mockResolvedValue(action({ id: "r1", action: "restart_gpu", steps: [] }));
+    const { unmount } = mountLinux(linuxHost());
+    fireEvent.click(screen.getByRole("button", { name: "Restart GPU worker" }));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(/container is re-created.*models and data stay/);
+    expect(run).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    await waitFor(() => expect(run).toHaveBeenCalledWith("restart_gpu", undefined));
+    unmount();
+    run.mockClear();
+    mountLinux(linuxHost());
+    fireEvent.click(screen.getByRole("button", { name: "Stop GPU worker" }));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(/Home Assistant/);
+    expect(run).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(run).toHaveBeenCalledWith("stop_gpu", undefined));
+  });
+
+  it("refused while a job runs: says so, and Stop anyway sends force", async () => {
+    const run = vi.spyOn(api, "hostAction")
+      .mockRejectedValueOnce(new ApiError(409, "a job is running", "a job is running", { code: "jobs_running" }))
+      .mockResolvedValueOnce({ id: "s1" });
+    vi.spyOn(api, "hostActionStatus").mockResolvedValue(action({ id: "s1", action: "stop_gpu", steps: [] }));
+    mountLinux(linuxHost());
+    fireEvent.click(screen.getByRole("button", { name: "Stop GPU worker" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(await screen.findByText(/A job is running on this worker/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop anyway" }));
+    await waitFor(() => expect(run).toHaveBeenLastCalledWith("stop_gpu", undefined, true));
+  });
+
+  it("another action running stays the old message (not the job guard)", async () => {
+    vi.spyOn(api, "hostAction").mockRejectedValue(new ApiError(409, "another action is running (setup)", null, { error: "x" }));
+    mountLinux(linuxHost());
+    fireEvent.click(screen.getByRole("button", { name: "Restart GPU worker" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    expect(await screen.findByText("Another action is already running on this machine.")).toBeInTheDocument();
+    expect(screen.queryByText(/A job is running/)).toBeNull();
+  });
+
+  it("Mac ready: Restart worker and Stop worker next to Remove", async () => {
+    const run = vi.spyOn(api, "hostAction").mockResolvedValue({ id: "m1" });
+    vi.spyOn(api, "hostActionStatus").mockResolvedValue(action({ id: "m1", action: "restart", steps: [] }));
+    mount(host());
+    expect(screen.getByRole("button", { name: "Stop worker" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove worker from this machine" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Restart worker" }));
+    await waitFor(() => expect(run).toHaveBeenCalledWith("restart", undefined));
+  });
+});

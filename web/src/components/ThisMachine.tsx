@@ -1,7 +1,7 @@
 /**
  * Change 27a (decision 29): "This machine" card at the top of System.
  * The host helper (started by `make up`) detects this machine and runs an allowlisted action
- * (setup / start / stop / uninstall / start_gpu). While an action runs we poll it; when it ends,
+ * (setup / start / stop / restart / uninstall / start_gpu / stop_gpu / restart_gpu). While an action runs we poll it; when it ends,
  * workers, health and the host info are refreshed.
  */
 import { useChange } from "../api/changes";
@@ -41,12 +41,15 @@ function actionTitle(a: HostActionKind, h: HostInfo): string {
     setup: `Setting up ${m} as a worker`,
     start: "Starting the worker",
     stop: "Stopping the worker",
+    restart: "Restarting the worker",
+    stop_gpu: "Stopping the GPU worker",
+    restart_gpu: "Restarting the GPU worker",
     uninstall: `Removing the worker from ${m}`,
     start_gpu: "Starting the GPU worker",
     detect: `Detecting ${m}`,
   }[a];
 }
-const ACTION_NAME: Record<HostActionKind, string> = { detect: "Detection", setup: "Setup", start: "Start", stop: "Stop", uninstall: "Remove", start_gpu: "GPU worker start" };
+const ACTION_NAME: Record<HostActionKind, string> = { detect: "Detection", setup: "Setup", start: "Start", stop: "Stop", restart: "Restart", uninstall: "Remove", start_gpu: "GPU worker start", stop_gpu: "GPU worker stop", restart_gpu: "GPU worker restart" };
 
 const Ok = () => <span className="okc">✓</span>;
 
@@ -147,7 +150,7 @@ function machineState(host: HostInfo, live: HostActionRef | null, health: Parame
   if (view === "busy") {
     const cur = live ?? (host.action && RUNNING(host.action.status) ? host.action : null);
     const k = cur?.action ?? "setup";
-    return { tone: "busy", word: k === "uninstall" ? "Removing…" : k === "stop" ? "Stopping…" : k === "setup" ? "Setting up…" : "Starting…" };
+    return { tone: "busy", word: k === "uninstall" ? "Removing…" : k === "stop" || k === "stop_gpu" ? "Stopping…" : k === "restart" || k === "restart_gpu" ? "Restarting…" : k === "setup" ? "Setting up…" : "Starting…" };
   }
   if (view === "detecting") return { tone: "off", word: "Checking…" };
   // Ruling 12: the host's own out-of-vocabulary states keep their meaning even when the worker answers.
@@ -160,6 +163,8 @@ function machineState(host: HostInfo, live: HostActionRef | null, health: Parame
     }
     return hv;
   }
+  // A76: a stopped GPU container says so, instead of the worker row's generic "Offline".
+  if (view === "linux" && host.worker.state === "stopped") return { tone: "off", word: "Stopped", sub: "GPU worker stopped" };
   if (!health) return hostOnlyState(host, view, workers);
   const ws = workerState(health, host, workers, jobs, settings);
   return ws.loading ? hostOnlyState(host, view, workers) : ws;
@@ -178,6 +183,9 @@ export function ThisMachineCard() {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [ask, setAsk] = useState<"stop" | "restart" | null>(null);
+  // A76: Restart / Stop refused with 409 jobs_running: the kind the owner may force ("Stop anyway").
+  const [blocked, setBlocked] = useState<HostActionKind | null>(null);
 
   // Host info on open. #69: the 15 s refresh became events — the helper's own `host` event (online/offline, an
   // action) updates the store directly, and a worker or model change re-reads it here.
@@ -238,16 +246,19 @@ export function ThisMachineCard() {
 
   if (status === "absent") return null; // older backend without the host helper API
 
-  const run = async (action: HostActionKind, reuseEnv?: boolean) => {
+  const run = async (action: HostActionKind, reuseEnv?: boolean, force?: boolean) => {
     setErr(null);
     setBusy(true);
     setConfirm(false);
+    setAsk(null);
+    setBlocked(null);
     try {
-      const { id } = await api.hostAction(action, reuseEnv);
+      const { id } = await (force ? api.hostAction(action, reuseEnv, true) : api.hostAction(action, reuseEnv));
       setAct({ id, action, status: "queued", steps: [], error: null, log_tail: null });
       setActId(id);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) setErr("Another action is already running on this machine.");
+      if (e instanceof ApiError && e.status === 409 && (e.body as { code?: string } | null)?.code === "jobs_running") setBlocked(action);
+      else if (e instanceof ApiError && e.status === 409) setErr("Another action is already running on this machine.");
       else if (e instanceof ApiError && e.status === 503) setErr("The host helper is offline. Run make up to enable it.");
       else setErr(e instanceof Error ? e.message : String(e));
       void loadHost();
@@ -329,6 +340,49 @@ export function ThisMachineCard() {
     </div>
   );
 
+  // A76: Restart / Stop for the running worker (the Mac's native one, or the Linux CUDA container).
+  const restartKind: HostActionKind = mac ? "restart" : "restart_gpu";
+  const stopKind: HostActionKind = mac ? "stop" : "stop_gpu";
+  const wName = mac ? "worker" : "GPU worker";
+  const controls = (
+    <>
+      <div className="hma">
+        {/* On Linux a restart re-creates the container: say what that drops before doing it (A76) */}
+        <button type="button" className="btn" aria-expanded={ask === "restart"} aria-controls="hm-ask" disabled={busy} onClick={() => (mac ? void run(restartKind) : setAsk((c) => (c === "restart" ? null : "restart")))}>Restart {wName}</button>
+        <button type="button" className="btn danger" aria-expanded={ask === "stop"} aria-controls="hm-ask" disabled={busy} onClick={() => setAsk((c) => (c === "stop" ? null : "stop"))}>Stop {wName}</button>
+        <span className="muted">{mac ? "the worker runs natively on this Mac" : "stop keeps the container and its models"}</span>
+      </div>
+      {ask && (
+        <div className="confirm rmc" id="hm-ask" role="alertdialog" aria-labelledby="hm-ask-t">
+          <p id="hm-ask-t">
+            {ask === "stop" ? (
+              <>
+                <b>Stop the {wName}?</b>{" "}
+                {mac ? "Jobs wait until you start it again." : "Home Assistant voice commands (speech to text) and jobs on this worker stop until you start it again."}
+              </>
+            ) : (
+              <>
+                <b>Restart the {wName}?</b> The container is re-created (it re-reads .env and the code). Downloaded models and data stay, because they live in
+                folders on this machine; whatever the worker is doing and the models it holds in GPU memory are dropped, and Home Assistant speech to text pauses for a minute.
+              </>
+            )}
+          </p>
+          <div className="cbtns">
+            <button type="button" className="btn sm danger" disabled={busy} onClick={() => void run(ask === "stop" ? stopKind : restartKind)}>{ask === "stop" ? "Stop" : "Restart"}</button>
+            <button type="button" className="btn sm" autoFocus onClick={() => setAsk(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+  const blockedBar = blocked && (
+    <div className="hmnote" role="alert">
+      <span><b>A job is running on this worker.</b> {blocked === restartKind ? "Restarting" : "Stopping"} it now would break the job.</span>
+      <button type="button" className="btn sm danger" disabled={busy} onClick={() => void run(blocked, undefined, true)}>{blocked === restartKind ? "Restart anyway" : "Stop anyway"}</button>
+      <button type="button" className="btn sm" onClick={() => setBlocked(null)}>Cancel</button>
+    </div>
+  );
+
   const prog = stepProgress(live && live.id === cur?.id ? live : null);
   const steps = live && live.id === cur?.id ? live.steps : [];
 
@@ -398,7 +452,7 @@ export function ThisMachineCard() {
             </div>
           )}
 
-          {view === "ready" && remove}
+          {view === "ready" && <>{controls}{remove}</>}
 
           {view === "stopped" && (
             <>
@@ -420,7 +474,7 @@ export function ThisMachineCard() {
                     <button type="button" className="btn" disabled={busy} onClick={() => void run("setup")}>Set up again</button>
                   </>
                 ) : (
-                  <button type="button" className="btn primary" disabled={busy || (host.gpu ? !host.gpu.docker_gpu : false)} onClick={() => void run("start_gpu")}>Start the GPU worker</button>
+                  <button type="button" className="btn primary" disabled={busy || (host.gpu ? !host.gpu.docker_gpu : false)} onClick={() => void run("restart_gpu")}>Restart the GPU worker</button>
                 )}
               </div>
               {remove}
@@ -453,6 +507,8 @@ export function ThisMachineCard() {
             </div>
           )}
 
+          {view === "linux" && host.worker.state === "ready" && controls}
+
           {view === "linux" && host.worker.state !== "ready" && (
             <div className="hma">
               <button type="button" className="btn primary" disabled={busy || (host.gpu ? !host.gpu.docker_gpu : false)} onClick={() => void run("start_gpu")}>
@@ -462,6 +518,7 @@ export function ThisMachineCard() {
             </div>
           )}
 
+          {blockedBar}
           {err && <p className="err hmerrline" role="alert">{err}</p>}
         </div>
       </div>

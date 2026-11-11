@@ -981,7 +981,7 @@ async def test_table_schema_and_idempotent_create(h):
     cols = [r["name"] for r in h.svc.db.all("PRAGMA table_info(dictations)")]
     assert cols == ["id", "job_id", "client", "client_version", "mode", "target", "app_id", "app_name", "api_key_id",
                     "translated_text", "cleaned_text", "truncated", "delivered", "steps", "attempts", "created_at",
-                    "updated_at", "app_site", "app_category", "selection_text", "edited_text", "answer_text"]
+                    "updated_at", "app_site", "app_category", "selection_text", "edited_text", "answer_text", "device"]
     assert any(r["name"] == "dictations_created" for r in h.svc.db.all("PRAGMA index_list(dictations)"))
     fks = h.svc.db.all("PRAGMA foreign_key_list(dictations)")
     assert fks[0]["table"] == "jobs" and fks[0]["on_delete"] == "CASCADE"
@@ -1117,3 +1117,45 @@ async def test_dictation_list_carries_total_ignoring_filters(h, wav):
     body = (await h.client.get("/api/dictations?client=linux&limit=1")).json()
     assert body["total"] == 3 and len(body["items"]) == 1
     assert (await h.client.get("/api/dictations?q=nothing-matches")).json()["total"] == 3
+
+
+# ------------------------------------------------------------------ item 6: `device` = the key's name at request time
+async def test_device_is_the_key_name_for_key_entries_and_null_otherwise(keyed, wav):
+    h, ca, cb, admin = keyed
+    await say(h, wav, headers=tag(ID), client=ca)
+    await say(h, wav, headers=tag(ID2), client=cb)
+    await say(h, wav, headers=tag("cccccccc-1111-4222-8333-444444444444"), client=admin)       # the password: no device
+    items = {i["id"]: i["device"] for i in (await admin.get("/api/dictations")).json()["items"]}
+    assert items == {ID: "Mac A", ID2: "Mac B", "cccccccc-1111-4222-8333-444444444444": None}
+    assert (await admin.get(f"/api/dictations/{ID}")).json()["device"] == "Mac A"
+    assert (await ca.get("/v1/dictations")).json()["items"][0]["device"] == "Mac A"
+    assert (await ca.get(f"/v1/dictations/{ID}")).json()["device"] == "Mac A"
+    # a later rename does not rewrite history
+    key_id = next(k["id"] for k in h.svc.api_keys.list() if k["name"] == "Mac A")
+    h.svc.api_keys.update(key_id, name="Renamed")
+    assert (await admin.get(f"/api/dictations/{ID}")).json()["device"] == "Mac A"
+
+
+async def test_device_is_null_in_open_mode_and_on_loopback(h, wav):
+    await say(h, wav, headers=tag())
+    entry = await get_entry(h)
+    assert "device" in entry and entry["device"] is None
+    assert (await h.client.get("/v1/dictations")).json()["items"][0]["device"] is None
+
+
+def test_device_column_is_an_idempotent_migration(tmp_path):
+    import sqlite3
+    from whisper_app.db import Database
+    from whisper_app.dictations import Dictations, SCHEMA
+    path = str(tmp_path / "old.db")
+    db = Database(path)
+    db.execute("DROP TABLE IF EXISTS dictations")
+    db.execute(SCHEMA)                                           # the table as an earlier build made it: no `device`
+    class Svc:                                                   # Dictations only needs the db at construction
+        pass
+    svc = Svc()
+    svc.db = db
+    for _ in range(2):
+        Dictations(svc)
+        cols = [c["name"] for c in db.all("PRAGMA table_info(dictations)")]
+        assert cols.count("device") == 1

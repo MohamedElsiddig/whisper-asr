@@ -23,6 +23,25 @@
 > **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
+## Clean-up batch (11 Nov) — MERGED 318eb8a, owner-tested on the Mac (details below)
+Four commits, one per item (plan `docs/CLEANUP-BATCH-PLAN.md`, owner answers all 13 recommended, UI approved without mockups):
+- **4 Restart/Stop + network warning** — Linux state from the CUDA row + `run/helper/gpu.state`; helper actions `stop_gpu` / `restart_gpu` (compose stop; stop + `up -d --force-recreate`, never down) and Mac `restart`; 409 `jobs_running` + `force` ("Stop anyway"); `app_published` in `GET /api/settings` (+ `run/helper/tls.state`), banner in Storage & access, header pill, Workers footer; Add-worker note wording (Apple Silicon / Intel).
+- **3 Far-field switch** — `GET /api/wyoming` `farfield`; global switch on the Home Assistant card; "boost off" tag in Recent.
+- **2 Keys as you type** — `lib/keys.ts` + `KeyStatus`; `POST /api/providers/check`, `POST /api/textmodel/lmstudio-token/check`; cloud STT reuses the draft test. **Left for the Mac build:** the Mac app's password-on-Return check (Swift).
+- **1 Thinking per task** — `text_model_thinking`, `thinking_task()` context manager in the callers, provider retry-without-field, `high` doubles the local token budget; Thinking rows in the Text model card.
+**LAPTOP REQUIRED:** real `stop_gpu` / `restart_gpu` against the CUDA container, `gpu.state` / `tls.state` with real Docker, HA answering after a restart, the far-field switch off/on with a quiet command, Ollama and `reasoning_effort`, `make verify-live`. Never `docker compose up` in `worker/cuda/` from the Mac.
+Tracker (`docs/whisper-asr-before-after.md`) not updated by this build.
+
+## P8.1 Linux GTK side, items 1–5: MERGED to main (11 Nov; QA + 2 reviews), LAPTOP-B to test on KDE
+Branch `worktree-agent-ab52d5c614f7abb0d`, one commit per item (not pushed, merged or deployed). History headers + report +
+failed take kept with its id + tray Recent Dictations; tone per app (KWin script / xprop app lookup, .desktop Categories,
+browser site key); edit by voice (primary selection, verified paste, terminals copy-only); assistant key (session + answer
+card); streaming preview (two-line pill, PREVIEW key). `make dictate-linux-test`: 734 + 179 + 31 pass. Everything a KDE
+desktop must prove, the install steps and the open points are in **`docs/LINUX-P8.1-HANDOFF.md`**. Owner, 11 Nov: keep the
+browser-title site key on Linux; tray Recent Dictations rows stay without words. Review/QA fixes committed on the branch
+(raw category header, preview app headers, per-user runtime dir + private files, KWin sender check, `edit.via: primary` —
+server side in 9782fc1). Item 6 (pairing/TLS) has no Linux counterpart yet.
+
 ## P8.1 item 1 — dictation history: BUILT and live on the Mac (9 Nov), owner test next
 Commit 719da7a. App container redeployed (verify-live PASS); Whisper Dictate reinstalled and restarted (owner: reinstall without asking).
 Backend + /v1/dictations + /api/dictations + Dictation page (#72 B) + Keep dictation history switch + Mac Recent Dictations menu.
@@ -53,6 +72,75 @@ Owner: "for cloud job routing and transcription it should be used by Home Assist
 "Runs on" may pick a cloud worker and/or use cloud as a fallback when the local worker is offline/busy; per-request cost;
 privacy notice; key never logged; tests with fake providers only. **Owner, 9 Nov: both, per listener** — creating a new listener or editing an existing one, choose "Runs on" a cloud worker (always cloud) or "cloud as backup" (local first, cloud when the local worker is offline/busy). Speech-to-text listeners only (Speak/TTS stays local); privacy note + per-listener cost shown (recommended defaults, owner may still change).
 **Parked 9 Nov (owner agreed):** listeners live in the laptop app, so "cloud as backup" rarely helps; local 4070 + far-field boost + Arabic dialect model are better; privacy/cost per command. Revisit if HA moves to a machine without a GPU. No code was written.
+
+## P8.1 Linux side — owner plan (11 Nov, "option 1")
+The Mac writes the Linux GTK code for P8.1 items 1–5 (dictate/linux, unit tests in Docker) and pushes it with
+docs/LINUX-P8.1-HANDOFF.md. **LAPTOP-B then pulls, installs, runs it on KDE/Wayland, does the required testing and fixes
+any desktop-specific issue it finds** (keys, KWin active window, primary selection, paste, tray/pill, live preview +
+Home Assistant timing on the CUDA worker), reporting under "Laptop results". Item 6's Linux part follows the Mac version.
+
+## Clean-up batch (A64 thinking level, A65 key check, #70 boost switch, A76 laptop Restart/Stop) — MERGED 318eb8a, live on the Mac (11 Nov)
+backend-dev; QA + code-reviewer twice (SSRF hardening, refusal memory, queue hold on stop/restart); merge unified the real-client
+logic on item 6's `client_ip.py` (reviewed committable). App 9e7676a01217 on 318eb8a, verify-live PASS. **Owner tested on the
+Mac, all pass (11 Nov):** thinking level per task, key format + live check, far-field switch, phone header dot, Mac Restart,
+Whisper Dictate 0.2.0 + Server page + dictation unchanged.
+LAPTOP checks after the push: real Stop/Restart (asks first, re-creates the worker container), far-field with HA, `make ha-test`,
+Ollama `reasoning_effort`. Accepted risk: DNS rebinding on the key check (API-CONTRACT).
+
+## Linux installer follow-ups (code-reviewer on 9782fc1, 11 Nov — committable; fix with LAPTOP-B's KDE test)
+- `worker/dictate-install.sh` ~975-985: an edit/assistant `kde_verify` failure sets the shared `_rbr`, so the whole rebind says
+  "applies at next sign-in" though dictate/translate were confirmed — give the extras their own flag.
+- Same lines: 4 sequential `kde_verify` budgets → up to ~40 s with a wedged KGlobalAccel; use one shared deadline for the extras.
+- ~538: `write_shortcuts_state` doesn't write back a chord changed in KDE's editor for edit/assistant — decide which is authoritative.
+- A conflict-cleared extra chord doesn't `kde_forget` an old override. Tests missing: E == D conflict, malformed stored chord.
+- `worker/host-helper.sh` passes only dictate/translate chords to the installer; console edits of edit/assistant don't reach Linux yet.
+
+## P8.1 item 6 — Whisper Dictate on a remote server: BUILT, committed locally (11 Nov), not deployed/pushed
+tech-lead pipeline: contract (API-CONTRACT last section), server (`dictate_remote*.py`, `client_ip.py`, `tls_info.py`,
+`make tls` keeps the key / `ROTATE_KEY=1`), console 77-1..5, Mac app (SPKI pin TOFU, Keychain, Server page, certificate
+window, pills), `make dictate-zip`. QA 9/9 server+web, 10/10 Mac over real TLS; final review no Critical. Owner: 77-9
+window-4 (Trust disabled 1 s after a take) approved; pills 77-12-5/6 awaiting. Push waits for the rest of P8.1 (owner).
+Owner-only checks: `make dictate-zip` with the real identity, quarantined install in a 2nd macOS user, Login Items,
+Local Network prompt. **Owner tests item 6 against the LAPTOP (11 Nov; the Mac console is localhost-only with no password,
+so "Pair Whisper Dictate" on the Mac correctly refuses with "Open this page by its network address first"). LAPTOP-B, after the
+pull:** `make redeploy-app` + `make verify-live`, then `make tls FORCE=1` once (keeps the key; `/api/tls` must stop returning
+null). Owner then: laptop console (opened by its network name, not localhost) → Storage & access → API keys → Pair Whisper
+Dictate → code; Mac Whisper Dictate → Settings → Server → `https://<laptop>:8443` + code → fingerprint matches the laptop
+console → Trust This Server → Test → dictate (entry shows the Mac's device name) → Revoke (pill "Sign-in refused", browser
+not locked out) → pair again → Unpair. Then `ROTATE_KEY=1 make tls` on the laptop → the Mac shows "Certificate changed ·
+nothing recorded" and Start is blocked until reviewed. Mac HTTPS proxy stays stopped (it binds 0.0.0.0). `.env.bak*` and `.claude/worktrees/` are now git-ignored.
+
+## P12 split changed — owner chose "option 2" (11 Nov, later): the MAC writes the GTK 4 app, LAPTOP-B spikes, tests and fixes
+- **LAPTOP-B, right after the current tests:** run the two spikes FIRST and report under "## Laptop results" (they decide how
+  the pill and keys are built): (1) gtk4-layer-shell from Python (LD_PRELOAD; pill bottom-centre, no focus, above full-screen);
+  (2) GlobalShortcuts portal press/release for Hold to talk without the input group. Also note the laptop's libadwaita version.
+- **Mac (frontend-dev, now):** builds the parts that don't depend on the spikes in a new app beside the GTK 3 one
+  (`dictate/linux/gtk4/`, launcher `whisper-dictate-gtk4`): Settings pages, History, Welcome/pairing (item 6 on Linux), own SNI
+  tray. Pill and portal keys are stubs until the spike results land; then the Mac fills them in and LAPTOP-B tests on KDE.
+  Handoff doc: `docs/LINUX-GTK4-HANDOFF.md` (arrives with that branch). The GTK 3 app stays untouched while you test it.
+- The section below still applies for design, owner answers and rules; its "LAPTOP-B owns the port" line is replaced by this split.
+
+## LAPTOP-B: P12 — port the Linux mini app to GTK 4 + libadwaita (owner, 11 Nov) — AFTER the tests below
+**Order (owner):** first test everything the Mac pushes (LM proxy 403 fix below, the P8.1 Linux items 1–5 GTK 3 code with
+docs/LINUX-P8.1-HANDOFF.md, the clean-up batch LAPTOP checks, item 6 when pushed) and fix what fails, so the port starts
+from clean, working features. **Then** LAPTOP-B owns the GTK 4 port of `dictate/linux` (the Mac won't edit it meanwhile;
+record a LOCK line under "Who works on what").
+- **Design, approved by the owner (11 Nov):** `design/whisper-ui/mockups/p12-gtk4-mini-app.html` + `p12-gtk4-mini-app-spec.md`
+  (8 surfaces, CURRENT GTK 3 | NEW GTK 4; regenerate images with `design/whisper-ui/tools/run.sh p12-gtk4-shot.cjs`), decision
+  P12-1 in `design/whisper-ui/decisions.md`. Owner answers: settings **apply at once** (no Apply/Close; toast confirms),
+  **History lives in the mini app**, the libadwaita look on Plasma is **OK**. **GNOME support is DROPPED for now** (owner,
+  11 Nov): target KDE Plasma 6 only — require gtk4-layer-shell and the KDE tray; no GNOME fallback pill, no GNOME testing.
+- **Port, not rewrite:** PyGObject stays; `dictate_core.py`, `paste_portal.py`, `dictate_evdev.py`, `dictate.sh`, icons and
+  the pure copy functions in `whisper-dictate` stay and their tests must keep passing.
+- **Spikes first (report results before building):** (1) gtk4-layer-shell from Python — needs `LD_PRELOAD`, so the launcher
+  and autostart entry change; pill anchored bottom-centre, no keyboard focus, above full-screen. (2) GlobalShortcuts portal —
+  do press/release signals give Hold to talk without the input group? Single key (Right Ctrl) keeps the evdev listener.
+  (3) libadwaita version on the laptop (segmented control needs 1.7) — note the fallback if older.
+- **Build order:** tray (own StatusNotifierItem + DBusMenu over Gio, or libayatana-appindicator-glib) → pill on layer-shell →
+  Settings as AdwPreferences pages (7 tabs, password to the keyring) → History page → Welcome/pairing (#77) → edit/assistant card.
+- Same rules: Docker for tests, never install on the host without asking, design-review captures of the real built app
+  vs the mockup, qa-engineer + code-reviewer before each commit, small pushed commits, sanitize before push. Report under
+  "## Laptop results".
 
 ## LAPTOP-B: test now (11 Nov) — LM proxy 403 fix + pull P8.1 items 4–5
 Pushed as GitHub 6ba7917 (Mac commit 584b2d5). Read-only for the laptop's code: pull, redeploy, test, report.
@@ -85,7 +173,7 @@ Goal: every remaining phase fully planned AND designed, so only code is left.
 - P4 Speakers: docs/P4-SPEAKERS-PLAN.md (all recommended; spike first; owner provides recordings + accepts pyannote terms). Mockups #78.
 - P9 Notes: docs/P9-NOTES-PLAN.md (agreed on all). Mockups #79.
 - P5 Meet and Teams: docs/P5-MEETINGS-PLAN.md (recommended + changes: cloud allowed, public AND home-network ICS, attendee emails kept locally, Live transcription during mini-app call recording IN P5). Mockups #80.
-**11 Nov — START THE MOCKUPS (owner: "tomorrow we start the mockups")**: show #77 (item 6) first, then run ui-ux-designer for
+**11 Nov — DONE: every design approved** (#77 item 6, #78 P4, #79 P9 incl. 79-16 chat, #80 P5 — see decisions.md). Only implementation remains. Was: **START THE MOCKUPS (owner: "tomorrow we start the mockups")**: show #77 (item 6) first, then run ui-ux-designer for
 #78 P4, #79 P9, #80 P5 (design-review, real-app CURRENT vs NEW, one change at a time, images checked before opening).
 After approval only implementation remains. Build order: finish P8.1 (items 4–5 in QA → owner test; item 6; Linux side after
 the owner's go) → clean-up → P4 (spike) → P9 → P5. Owner later: Microsoft Entra app + Google Cloud project before P5's
@@ -3799,6 +3887,12 @@ the owner picks from a shortlist + listening test.
   starts one (true today). Lock it with a test in the DR-1 stage.
 - **P12 Desktop app — parked (owner):** a note/separate phase only; recommended shape is the console in a native
   window inside the Mac and Linux apps (not native rebuilds). Revisit after P8.1, the laptop workers and Home Assistant.
+- **P12 Linux direction — GTK 4 + libadwaita (owner, 11 Nov):** after seeing the toolkit grid (GTK 3 / GTK 4 / Qt-Kirigami on KDE
+  and GNOME) and the mini app old-vs-new, the owner chose GTK 4: "this looks way better than gtk3". Design (exploration, not
+  committed): `design/whisper-ui/mockups/p12-gtk4-mini-app.html` + `-spec.md`, images `review-out/p12/mini-gtk4-*`. A port, not a
+  rewrite (PyGObject; dictate_core/paste_portal/evdev reused). Needs: own StatusNotifierItem tray, gtk4-layer-shell pill
+  (LD_PRELOAD spike on the laptop), GlobalShortcuts portal spike. Design approved as drawn (owner, 11 Nov); LAPTOP-B
+  builds it after testing the Mac's pushes — see "LAPTOP-B: P12" at the top.
 
 ### MW3 — P10: Wyoming network switch, app side + helper action (2026-10-30, BUILT, API only, awaiting QA + review; not committed)
 - **New:** `app/src/whisper_app/wyoming_network.py` (pure: validation, address view, state, `same_as_running`),

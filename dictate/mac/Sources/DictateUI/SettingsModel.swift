@@ -197,7 +197,46 @@ public enum SettingsField: String, CaseIterable, Sendable {
         guard let host = c.host, !host.isEmpty else { return example }
         if let port = c.port, !(1...65535).contains(port) { return "The port must be 1–65535" }
         if c.query != nil || c.fragment != nil || c.user != nil { return example }
+        // P8.1 item 6 (#77-10): plain http to a real domain name is refused (macOS blocks it); the value is not saved.
+        if case let .refuse(why) = ServerURL.evaluate(url) { return why }
         return nil
+    }
+
+    /// P8.1 item 6: change the server settings that have no text field of their own (`APP_URL` with its pin and
+    /// credential, `AUTH`, `TLS_PIN`, `ALLOW_PLAIN_PASSWORD`, `PASSWORD`) in one atomic save, on top of what is on disk.
+    /// Returns false (and says why in `fileError`) when the file cannot be read or written.
+    @discardableResult
+    public func updateServer(_ change: (inout DictateConfig) -> Void) -> Bool {
+        if loadFailed {
+            if let disk = try? DictateConfig.load(path: path) {
+                external(disk)
+                loadFailed = false
+                fileError = nil
+            } else {
+                fileError = Self.fixFileFirst
+                return false
+            }
+        }
+        if let disk = try? DictateConfig.load(path: path), disk != saved, disk.exists || !saved.exists { external(disk) }
+        var next = saved
+        change(&next)
+        do { try next.validate(path: path) } catch {
+            fileError = error.description
+            return false
+        }
+        guard next != saved else { return true }
+        let connectionChanged = next.appURL != saved.appURL || next.password != saved.password || next.auth != saved.auth
+            || next.tlsPin != saved.tlsPin || next.allowPlainPassword != saved.allowPlainPassword
+        do { try next.save(path: path) } catch {
+            fileError = error.description
+            return false
+        }
+        fileError = nil
+        saved = next
+        apply(Fields(next))
+        saves += 1
+        onSaved?(next, connectionChanged)
+        return true
     }
 
     /// Check and write. `only` = the fields to take from the window (a switch, a picker, the field you pressed

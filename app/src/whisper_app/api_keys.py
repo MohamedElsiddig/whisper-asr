@@ -25,6 +25,7 @@ The "Require a key" switches (`api_require_key_v1`, `api_require_key_mcp`, setti
 """
 import asyncio
 import hashlib
+import json
 import hmac
 import logging
 import re
@@ -118,7 +119,8 @@ class ApiKeys:
         rows = self.db.all("SELECT id, name, prefix, key_hash, scopes, legacy FROM api_keys WHERE revoked_at IS NULL")
         by_prefix, legacy = {}, []
         for r in rows:
-            entry = {"id": r["id"], "name": r["name"], "hash": r["key_hash"], "legacy": bool(r["legacy"]),
+            entry = {"id": r["id"], "name": r["name"], "prefix": r["prefix"], "hash": r["key_hash"],
+                     "legacy": bool(r["legacy"]),
                      "scopes": frozenset(s for s in r["scopes"].split(",") if s)}
             (legacy.append(entry) if entry["legacy"] else by_prefix.__setitem__(r["prefix"], entry))
         require = {}
@@ -127,6 +129,18 @@ class ApiKeys:
             require[scope] = v if isinstance(v, bool) else None
         with self._lock:
             self._by_prefix, self._legacy, self._require = by_prefix, legacy, require
+
+    def info(self, key_id) -> dict | None:
+        """{id, name, prefix, legacy} of an *active* key from memory (no DB read; never the hash), else None.
+        The dictation state and the history's `device` use it."""
+        if not key_id:
+            return None
+        with self._lock:
+            entries = [*self._by_prefix.values(), *self._legacy]
+        for e in entries:
+            if e["id"] == key_id:
+                return {"id": e["id"], "name": e["name"], "prefix": e["prefix"], "legacy": e["legacy"]}
+        return None
 
     def has_active(self, scope: str) -> bool:
         with self._lock:
@@ -231,7 +245,8 @@ class ApiKeys:
             raise ApiKeyError(404, "not_found", "no such key")
         return row
 
-    def create(self, name, scopes) -> tuple[dict, str]:
+    def create(self, name, scopes, paired: dict | None = None) -> tuple[dict, str]:
+        """A new key. `paired` = {device, client} marks a key made by a dictation pairing code (item 6)."""
         name, scopes = check_name(name), check_scopes(scopes)
         with self.db.locked():
             if self.db.one("SELECT COUNT(*) AS n FROM api_keys")["n"] >= MAX_KEYS:
@@ -239,8 +254,10 @@ class ApiKeys:
                                   f"at most {MAX_KEYS} keys; delete revoked ones to make room")
             key, prefix = new_key()
             kid = ulid()
-            self.db.execute("INSERT INTO api_keys(id, name, prefix, key_hash, scopes, created_at, legacy)"
-                            " VALUES(?,?,?,?,?,?,0)", (kid, name, prefix, hash_key(key), ",".join(scopes), now_iso()))
+            self.db.execute("INSERT INTO api_keys(id, name, prefix, key_hash, scopes, created_at, legacy, paired)"
+                            " VALUES(?,?,?,?,?,?,0,?)",
+                            (kid, name, prefix, hash_key(key), ",".join(scopes), now_iso(),
+                             json.dumps(paired, ensure_ascii=False) if paired else None))
         self._reload()
         log.info("api keys: created id=%s name=%s scopes=%s", kid, name, ",".join(scopes))
         return self.get(kid), key
@@ -289,6 +306,13 @@ class ApiKeys:
             log.info("api keys: revoked id=%s name=%s", key_id, row["name"])
         return self.get(key_id)
 
+    def unpair(self, key_id) -> dict:
+        """Self-unpair (DELETE /v1/dictate/pair): revoke the key that made the call. A legacy key is not a device."""
+        info = self.info(key_id)
+        if info is None or info["legacy"]:
+            raise ApiKeyError(409, "not_a_key", "only a device key (wak_…) can unpair itself")
+        return self.revoke(key_id)
+
     def purge(self, key_id: str) -> None:
         row = self._get(key_id)
         if not row["revoked_at"]:
@@ -319,11 +343,22 @@ class ApiKeys:
                 out[kid] = (d1 + (n if day == d0 else 0), d7 + n)
         return out
 
+    @staticmethod
+    def _paired(raw) -> dict | None:
+        try:
+            data = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        return {"device": data.get("device"), "client": data.get("client")}
+
     def _public(self, r, usage: dict, last: dict) -> dict:
         d1, d7 = usage.get(r["id"], (0, 0))
         return {"id": r["id"], "name": r["name"], "prefix": r["prefix"], "scopes": [s for s in r["scopes"].split(",") if s],
                 "created_at": r["created_at"], "last_used_at": last.get(r["id"]) or r["last_used_at"],
-                "revoked_at": r["revoked_at"], "legacy": bool(r["legacy"]), "uses_24h": d1, "uses_7d": d7}
+                "revoked_at": r["revoked_at"], "legacy": bool(r["legacy"]), "uses_24h": d1, "uses_7d": d7,
+                "paired": self._paired(r["paired"])}
 
     def list(self) -> list[dict]:
         rows = self.db.all("SELECT * FROM api_keys ORDER BY created_at, id")

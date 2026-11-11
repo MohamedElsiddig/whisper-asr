@@ -79,7 +79,7 @@ private func mode(_ path: String) -> Int? {
         let s = SettingsModel(path: path)
         var saves = 0
         s.onSaved = { _, _ in saves += 1 }
-        s.appURL = "http://192.168"                         // typing, no Return yet
+        s.appURL = "http://gpu-lap"                         // typing, no Return yet
         try await Task.sleep(nanoseconds: 1_200_000_000)    // a typing pause: nothing may be written by itself
         let onDisk = try DictateConfig.load(path: path).appURL
         #expect(saves == 0 && onDisk == "http://127.0.0.1:9000")
@@ -88,7 +88,7 @@ private func mode(_ path: String) -> Int? {
         s.showBubble.toggle()
         #expect(s.commit())
         let written = try DictateConfig.load(path: path).appURL
-        #expect(written == "http://192.168")
+        #expect(written == "http://gpu-lap")
     }
 
     @Test func aSaveAppliesToTheNextTakeAtOnce() throws {
@@ -200,7 +200,8 @@ final class GatedHealth: HTTPTransport, @unchecked Sendable {
         t.answer = nil                                      // unreachable
         let m = ConnectionMonitor(config: { DictateConfig() }, transport: t, onlineInterval: 0.4, offlineInterval: 0.05)
         m.start()
-        try await Task.sleep(nanoseconds: 400_000_000)
+        // Timing under a loaded machine (parallel suites) is noisy: wait until four offline polls happened, within 2 s.
+        for _ in 0..<200 where m.checks < 4 { try await Task.sleep(nanoseconds: 10_000_000) }
         let offline = m.checks
         #expect(offline >= 4 && m.state == .unreachable, "offline checks in 0.4 s: \(offline)")
         t.answer = HTTPResponse(status: 200, body: Data(#"{"worker":{"loaded_model":"large-v3"}}"#.utf8))

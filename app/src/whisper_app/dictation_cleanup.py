@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt
 
 from .dictation_tones import EXPLICIT, load as load_tones, resolve
 from .dictations import app_from_headers, category_header
-from .text_models import TextModelError
+from .text_models import TextModelError, thinking_task
 from .translate import MAX_TEXT_CHARS, NAMES, _engine, _model, _reason, _terms, clean_reply, terms_line
 from .vocabulary import PREFIX as VOCAB_PREFIX
 
@@ -462,7 +462,8 @@ async def cleanup(request: Request, body: CleanupRequest, entry=None):
     async def work() -> str:
         async with svc.gpu_share.for_text(config, task="dictation-cleanup") as event:
             seen["gpu"] = event
-            return await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=timeout)
+            with thinking_task("cleanup"):
+                return await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=timeout)
 
     task = asyncio.create_task(work(), name="dictation-cleanup")
     done, _ = await asyncio.wait({task}, timeout=timeout)

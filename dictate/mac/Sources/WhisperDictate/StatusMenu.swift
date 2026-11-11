@@ -26,6 +26,8 @@ import DictateUI
         var restart: () -> Void = {}
         var openConsole: () -> Void = {}
         var openSettings: () -> Void = {}
+        /// #77-12: the remote block's button (Pair Again… / Review Certificate… / Open Settings…).
+        var alert: (MenuAlert.Action) -> Void = { _ in }
         /// #72-4: the Recent Dictations submenu (copy a row, Open Dictation History…, Turn On…, Try Again).
         var recent: (RecentDictationsAction) -> Void = { _ in }
     }
@@ -35,6 +37,8 @@ import DictateUI
     private(set) var content: MenuContent? = nil
 
     let header = NSMenuItem(title: "Whisper Dictate · Idle", action: nil, keyEquivalent: "")
+    /// #77-12: `🔒 gpu-laptop.local · 42 ms` under the header while connected to another machine.
+    let serverLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let offlineTitle = NSMenuItem(title: "Can't reach the app", action: nil, keyEquivalent: "")
     let offlineDetail = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let tryAgain = NSMenuItem(title: "Try Again", action: #selector(onTryAgain), keyEquivalent: "")
@@ -86,7 +90,8 @@ import DictateUI
         cancel.setAccessibilityLabel("Cancel, esc")
         for i in [tryAgain, dictate, cancel, pasteAsSpoken, translate, edit, assistant, copyEditOriginal, copyLast, lastAnswer, retryLast,
                   modeToggle, modeHold, restart, console, settings] { i.target = self }
-        for i in [header, offlineTitle, offlineDetail] { i.isEnabled = false }
+        for i in [header, serverLine, offlineTitle, offlineDetail] { i.isEnabled = false }
+        serverLine.isHidden = true
         recentMenu.autoenablesItems = false
         recent.submenu = recentMenu
         updateRecent(RecentDictationsMenu.make(.loading))
@@ -100,7 +105,7 @@ import DictateUI
         modeKey.isHidden = true
         modeKeySep.isHidden = true
         mode.submenu = sub
-        for i in [header, offlineTitle, offlineDetail, tryAgain, NSMenuItem.separator(), dictate, cancel, pasteAsSpoken, translate, edit,
+        for i in [header, serverLine, offlineTitle, offlineDetail, tryAgain, NSMenuItem.separator(), dictate, cancel, pasteAsSpoken, translate, edit,
                   assistant, lastSep, retryLast, copyLast, lastAnswer, copyEditOriginal, recent, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
                   console, settings, NSMenuItem.separator(), quit] {
             menu.addItem(i)
@@ -151,21 +156,32 @@ import DictateUI
 
     func update(_ c: MenuContent) {
         content = c
-        header.isHidden = c.header == nil
+        // #77-12: the remote block (offline, sign-in refused, certificate changed / to approve) replaces the header.
+        let block = Self.block(c)
+        header.isHidden = c.header == nil || block != nil
         header.title = c.header ?? ""
-        let off = c.offline != nil
+        serverLine.isHidden = c.serverLine == nil || block != nil
+        if let line = c.serverLine {
+            serverLine.attributedTitle = NSAttributedString(string: line, attributes: [
+                .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor])
+            serverLine.setAccessibilityLabel(line.replacingOccurrences(of: "🔒 ", with: "Encrypted, "))
+        }
+        let off = block != nil
         offlineTitle.isHidden = !off
         offlineDetail.isHidden = !off
         tryAgain.isHidden = !off
-        if let o = c.offline {
-            let t = NSMutableAttributedString(string: "● ", attributes: [.foregroundColor: NSColor.systemRed,
-                                                                         .font: NSFont.menuFont(ofSize: 0)])
-            t.append(NSAttributedString(string: o.title, attributes: [.font: NSFont.menuFont(ofSize: 0),
+        if let b = block {
+            let t = NSMutableAttributedString(string: b.glyph + " ", attributes: [
+                .foregroundColor: b.red ? NSColor.systemRed : NSColor.systemOrange, .font: NSFont.menuFont(ofSize: 0)])
+            t.append(NSAttributedString(string: b.title, attributes: [.font: NSFont.menuFont(ofSize: 0),
                                                                       .foregroundColor: NSColor.labelColor]))
             offlineTitle.attributedTitle = t
-            offlineDetail.attributedTitle = NSAttributedString(string: o.detail, attributes: [
+            offlineTitle.setAccessibilityLabel(b.title)
+            offlineDetail.attributedTitle = NSAttributedString(string: b.detail, attributes: [
                 .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor])
+            tryAgain.title = b.action
         }
+        console.title = c.consoleTitle
         Self.setTitle(dictate, c.dictate, key: c.dictateKeyText)
         Self.setTitle(translate, c.translate, key: c.translateKeyText)
         // #74-4: `Needs Accessibility` (or a single key) in the key column replaces the chord's key equivalent.
@@ -196,6 +212,24 @@ import DictateUI
         restart.isHidden = c.restart == nil
         restartSep.isHidden = c.restart == nil
         restart.isEnabled = c.restart?.enabled ?? false
+    }
+
+    /// The block drawn at the top: today's offline block, else a #77-12 remote alert. `glyph` is ● or ⊘ (never colour alone:
+    /// the title says the state).
+    struct Block: Equatable {
+        var glyph: String
+        var red: Bool
+        var title: String
+        var detail: String
+        var action: String
+        var alert: MenuAlert.Action?
+    }
+
+    static func block(_ c: MenuContent) -> Block? {
+        if let o = c.offline { return Block(glyph: "●", red: true, title: o.title, detail: o.detail, action: "Try Again", alert: nil) }
+        guard let a = c.alert else { return nil }
+        return Block(glyph: a.kind == .certificateChanged ? "⊘" : "●", red: a.tone == .error, title: a.title, detail: a.detail,
+                     action: a.actionTitle, alert: a.action)
     }
 
     /// The item's words; a single key as text in the key column (59f), else the plain title (+ its key equivalent).
@@ -300,7 +334,9 @@ import DictateUI
     @objc private func onAssistant() { handlers.assistant() }
     @objc private func onLastAnswer() { handlers.lastAnswer() }
     @objc private func onCancel() { handlers.cancel() }
-    @objc private func onTryAgain() { handlers.tryAgain() }
+    @objc private func onTryAgain() {
+        if let c = content, let b = Self.block(c), let a = b.alert, a != .tryAgain { handlers.alert(a) } else { handlers.tryAgain() }
+    }
     @objc private func onCopyLast() { handlers.copyLast() }
     @objc private func onRetryLast() { handlers.retryLast() }
     @objc private func onPasteAsSpoken() { handlers.pasteAsSpoken() }

@@ -51,10 +51,13 @@ class CleanupReport(_Strict):
 
 class EditReport(_Strict):
     status: Literal[*REPORT_EDIT] | None = None
-    via: Literal[*EDIT_VIA] | None = None
+    via: StrictStr | None = None          # an unknown value is ignored (never fails the report), see below
 
     @model_validator(mode="after")
     def _something(self):
+        if self.via is not None and self.via not in EDIT_VIA:
+            self.via = None                   # a newer client's way of reading the selection: dropped, not stored
+            return self
         if self.status is None and self.via is None:
             raise ValueError("edit needs a status or a via")
         return self

@@ -1,5 +1,5 @@
 // Whisper Dictate (macOS) — Settings, direction D1 (#55c, approved 29 Oct): a System-Settings-style sidebar
-// (General · Shortcuts · Language & Model · Clean up · Recording · Paste · Permissions) and the status header on
+// (General · Server · Shortcuts · Language & Model · Clean up · Recording · Paste · Permissions; Server #77-6 A) and the status header on
 // every page. Changes apply at once (no Save): every field writes ~/.config/whisper-asr/dictate.conf through
 // SettingsModel (0600, the Linux format); shortcuts and the mode write shortcuts.json. The Clean up page (#58a) is
 // wired since GS-5: three dictate.conf keys, the app's text model (read-only) and its GPU sharing policy.
@@ -63,6 +63,8 @@ struct SettingsRoot: View {
     @Bindable var app: DictateModel
     @Bindable var s: SettingsModel
     @Bindable var editor: ShortcutEditor
+    /// #77-7: what is being typed on the Server page (a code, a key, a password).
+    var fields = ServerFields()
 
     var body: some View {
         HStack(spacing: 0) {
@@ -71,7 +73,7 @@ struct SettingsRoot: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text(app.page.title).font(.system(size: 17, weight: .bold)).accessibilityAddTraits(.isHeader)
-                    StatusHeaderView(header: app.header, open: { app.page = $0 }, test: { app.actions.testConnection() })
+                    StatusHeaderView(header: app.header, open: { app.page = $0 }, test: { app.actions.testServer() })
                     if let e = s.fileError {
                         Label(e, systemImage: "exclamationmark.triangle.fill")
                             .font(.system(size: 12)).foregroundStyle(Theme.error.color)
@@ -96,7 +98,7 @@ struct SettingsRoot: View {
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(SettingsPage.allCases) { p in
-                Button(action: { editor.stop(); s.commit(); app.page = p }) {
+                Button(action: { editor.stop(); app.serverSettings?.commitPendingURL(); s.commit(); app.page = p }) {
                     HStack(spacing: 8) {
                         SymbolTile(symbol: Self.symbol(p), color: Theme.tile(p))
                         Text(p.title).font(.system(size: 13))
@@ -130,6 +132,7 @@ struct SettingsRoot: View {
     static func symbol(_ p: SettingsPage) -> String {
         switch p {
         case .general: return "gearshape.fill"
+        case .server: return "server.rack"
         case .shortcuts: return "keyboard"
         case .languageModel: return "globe"
         case .cleanup: return "sparkles"
@@ -142,6 +145,10 @@ struct SettingsRoot: View {
     @ViewBuilder var page: some View {
         switch app.page {
         case .general: GeneralPage(app: app, s: s)
+        case .server:
+            if let server = app.serverSettings, let test = app.serverTest {
+                ServerPage(app: app, server: server, test: test, fields: fields)
+            }
         case .shortcuts: ShortcutsPage(app: app, editor: editor)
         case .languageModel: LanguagePage(s: s)
         case .cleanup: CleanupPage(app: app, s: s)
@@ -158,26 +165,11 @@ struct GeneralPage: View {
     @Bindable var app: DictateModel
     @Bindable var s: SettingsModel
 
+    // #77-6 A: the Connection group moved to Settings → Server; General keeps the status header and Startup.
     var body: some View {
-        SettingsGroup(title: "Connection") {
-            Row(title: "App URL", hint: "Where Whisper ASR runs.", error: s.errors[.appURL]) {
-                TextField("http://127.0.0.1:9000", text: $s.appURL)
-                    .textFieldStyle(.roundedBorder).frame(width: 240)
-                    .onSubmit { s.commit([.appURL]) }
-                    .accessibilityLabel("App URL")
-            }
-            RowDivider()
-            Row(title: "Password", hint: "Only if the app has one. Stored 0600 in ~/.config/whisper-asr/dictate.conf.",
-                error: s.errors[.password]) {
-                SecureField("None", text: $s.password)
-                    .textFieldStyle(.roundedBorder).frame(width: 240)
-                    .onSubmit { s.commit([.password]) }
-                    .accessibilityLabel("Password")
-            }
-        }
         SettingsGroup(title: "Startup") {
-            Row(title: "Launch at login",
-                hint: "Starts with your Mac, in the menu bar. Takes effect when Whisper Dictate is installed from the console.") {
+            Row(title: "Launch at login", hint: LoginItemPlan.hint,
+                note: app.loginItemNeedsApproval && s.launchAtLogin ? LoginItemPlan.approvalHint : nil) {
                 SwiftUI.Toggle("", isOn: $s.launchAtLogin).toggleStyle(SettingsSwitch()).labelsHidden()
                     .onChange(of: s.launchAtLogin) { s.commit([.launchAtLogin]) }
                     .accessibilityLabel("Launch at login")
@@ -414,6 +406,20 @@ struct CleanupPage: View {
                 }
             }
         }
+        if !app.canChangeSettings {
+            // #77-13: a key can read the text model and GPU sharing but never change them.
+            CleanupReadOnlyGroup(app: app)
+        } else {
+            editableTextModel
+        }
+        Footnote(symbol: "book.closed", text: "Dictionary terms are kept, and a take that is only your dictionary list is never pasted.") {
+            EmptyView()
+        }
+        .onAppear { app.actions.cleanupPageVisible(true); app.actions.refreshCleanup() }   // visible first: #61a asks the list
+        .onDisappear { app.actions.cleanupPageVisible(false) }
+    }
+
+    var editableTextModel: some View {
         SettingsGroup(title: "Text model") {
             TextModelRow(app: app)
             RowDivider()
@@ -424,11 +430,6 @@ struct CleanupPage: View {
             }
             GpuHint(policy: app.gpuPolicy, known: app.gpuPolicy != nil)
         }
-        Footnote(symbol: "book.closed", text: "Dictionary terms are kept, and a take that is only your dictionary list is never pasted.") {
-            EmptyView()
-        }
-        .onAppear { app.actions.cleanupPageVisible(true); app.actions.refreshCleanup() }   // visible first: #61a asks the list
-        .onDisappear { app.actions.cleanupPageVisible(false) }
     }
 }
 
@@ -633,12 +634,15 @@ struct PermissionsPage: View {
 
     func windowWillClose(_ notification: Notification) {
         editor.stop()
+        app.serverSettings?.commitPendingURL()
         app.settings.commit()          // a field still being typed in is saved (or keeps its message)
         onVisible(false)
     }
 
     func windowDidResignKey(_ notification: Notification) {
         editor.stop()
+        // Not while the certificate window takes the focus from Settings (the address was already committed then).
+        if app.serverSettings?.certificatePrompt == nil { app.serverSettings?.commitPendingURL() }
         app.settings.commit()
     }
 }

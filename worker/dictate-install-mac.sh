@@ -348,6 +348,20 @@ function readObj(p) {
 }
 function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
 function word(v) { return typeof v === "string" ? v.replace(/[^A-Za-z0-9_ .-]/g, "").slice(0, 40) : ""; }
+/* P8.1 item 6 (console 77-3): APP_URL names another machine (ServerURL.isRemote: not 127.0.0.0/8, localhost, ::1). */
+function remoteURL(u) {
+  var m = /^https?:\/\/(\[[^\]]*\]|[^\/:?#]+)/i.exec(typeof u === "string" ? u.trim() : "");
+  if (!m) return false;
+  var h = m[1].toLowerCase().replace(/^\[|\]$/g, "");
+  return !(h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h));
+}
+/* the remote object of permissions.json, as dictate.json publishes it: only true/false/null and the three auth words pass. */
+function remoteJSON(r) {
+  if (!isObj(r)) return "";
+  var reach = r.reachable === true ? "true" : (r.reachable === false ? "false" : "null");
+  var auth = ["key", "password", "open"].indexOf(r.auth) >= 0 ? JSON.stringify(r.auth) : "null";
+  return "{\"reachable\": " + reach + ", \"auth\": " + auth + "}";
+}
 function plain(v) { return typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f"\\]/g, "").slice(0, 80) : ""; }
 /* ShellConf (dictate/mac/Sources/DictateCore/ShellConf.swift, Config.swift splitLines) */
 var WS = "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2028\u2029\u202f\u205f\u3000\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a";
@@ -524,12 +538,14 @@ function run(argv) {
       out.push("perm_pid=" + (typeof q.pid === "number" ? Math.floor(q.pid) : ""), "microphone=" + word(q.microphone),
                "accessibility=" + word(q.accessibility), "input_monitoring=" + word(q.input_monitoring),
                "restart_needed=" + (q.restart_needed === true ? 1 : 0));
+      var rj = remoteJSON(q.remote); if (rj) out.push("remote_json=" + rj);
     }
     var v = readConf(argv[3]); out.push("conf=" + (v === null ? (exists(argv[3]) ? "invalid" : "missing") : "ok"));
     if (v !== null) {
       out.push("app_url_json=" + (v.APP_URL ? JSON.stringify(v.APP_URL) : "null"), "translate_target=" + word(v.TRANSLATE_TARGET || ""),
                "launch_at_login=" + (parseBool(v.LAUNCH_AT_LOGIN, true) ? 1 : 0), "cleanup_json=" + JSON.stringify(cleanup(v)),
-               "preview=" + (parseBool(v.PREVIEW, true) ? 1 : 0));   /* P8.1 item 5: Show words while speaking */
+               "preview=" + (parseBool(v.PREVIEW, true) ? 1 : 0),    /* P8.1 item 5: Show words while speaking */
+               "app_remote=" + (remoteURL(v.APP_URL) ? 1 : 0));      /* P8.1 item 6: APP_URL is another machine */
     }
     return out.join("\n");
   }
@@ -561,7 +577,7 @@ jxa() { "$OSA" -l JavaScript -e "$JXA" "$@" 2>/dev/null; }
 read_state() {  # -> S_* (shortcuts.json as the app resolves it), P_* (permissions.json), C_* (dictate.conf); one call
   S_FILE=missing; S_MODE=""; S_DICTATE=""; S_TRANSLATE=""; S_DICTATE_JSON=null; S_TRANSLATE_JSON=null; S_EDIT_JSON=null; S_ASSISTANT_JSON=null
   P_FILE=missing; P_PID=""; P_MIC=""; P_AX=""; P_IM=""; P_RESTART=0
-  C_FILE=missing; C_URL_JSON=null; C_TT=""; C_LAL=1; C_CLEANUP_JSON=null; C_PREVIEW=1
+  C_FILE=missing; C_URL_JSON=null; C_TT=""; C_LAL=1; C_CLEANUP_JSON=null; C_PREVIEW=1; C_REMOTE=0; P_REMOTE_JSON=""
   _rs=$(jxa status "$SHORTCUTS" "$PERMS" "$CONF" "$DEFAULT_D" "$DEFAULT_T" "$DEFAULT_E" "$DEFAULT_A") \
     || { S_FILE=unreadable; P_FILE=unreadable; C_FILE=unreadable; return 0; }
   _nl='
@@ -576,9 +592,10 @@ read_state() {  # -> S_* (shortcuts.json as the app resolves it), P_* (permissio
       edit_json=*) S_EDIT_JSON=${_kv#*=} ;; assistant_json=*) S_ASSISTANT_JSON=${_kv#*=} ;;
       permissions=*) P_FILE=${_kv#*=} ;; perm_pid=*) P_PID=${_kv#*=} ;;
       microphone=*) P_MIC=${_kv#*=} ;; accessibility=*) P_AX=${_kv#*=} ;; input_monitoring=*) P_IM=${_kv#*=} ;;
-      restart_needed=*) P_RESTART=${_kv#*=} ;;
+      restart_needed=*) P_RESTART=${_kv#*=} ;; remote_json=*) P_REMOTE_JSON=${_kv#*=} ;;
       conf=*) C_FILE=${_kv#*=} ;; app_url_json=*) C_URL_JSON=${_kv#*=} ;; translate_target=*) C_TT=${_kv#*=} ;;
       launch_at_login=*) C_LAL=${_kv#*=} ;; cleanup_json=*) C_CLEANUP_JSON=${_kv#*=} ;; preview=*) C_PREVIEW=${_kv#*=} ;;
+      app_remote=*) C_REMOTE=${_kv#*=} ;;
     esac
   done
   set +f
@@ -587,6 +604,8 @@ read_state() {  # -> S_* (shortcuts.json as the app resolves it), P_* (permissio
   case "$P_RESTART" in 1) ;; *) P_RESTART=0 ;; esac
   case "$C_LAL" in 0) ;; *) C_LAL=1 ;; esac
   case "$C_PREVIEW" in 0) ;; *) C_PREVIEW=1 ;; esac
+  case "$C_REMOTE" in 1) ;; *) C_REMOTE=0 ;; esac
+  case "$P_REMOTE_JSON" in '{"reachable": '*', "auth": '*'}') ;; *) P_REMOTE_JSON="" ;; esac
   json_ok "$S_DICTATE_JSON" || S_DICTATE_JSON=null
   json_ok "$S_TRANSLATE_JSON" || S_TRANSLATE_JSON=null
   json_ok "$S_EDIT_JSON" || S_EDIT_JSON=null
@@ -956,10 +975,17 @@ status_json() {
   _preview='{"enabled": true}'
   [ "$C_FILE" = ok ] && _preview="{\"enabled\": $(jbool "${C_PREVIEW:-1}")}"
   [ "$C_FILE" = invalid ] && _preview=null
-  printf '{"installed": %s, "version": %s, "build": %s, "running": %s, "autostart": %s, "launch_at_login": %s, "shortcuts": {"dictate": %s, "translate": %s, "edit": %s, "assistant": %s}, "kde_ok": false, "kde_settings": false, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "shortcut_mode": "%s", "hold_available": true, "chords_owned": "%s", "listener": {"state": "off", "devices": 0, "reason": "the Mac app registers its own shortcuts"}, "permissions": %s, "toolchain": %s, "cleanup": %s, "preview": %s}\n' \
+  # P8.1 item 6 (console 77-3): only while APP_URL is another machine — the running app's own report
+  # ({reachable, auth} from permissions.json, trusted only for its pid), else unknown; this Mac's own server: null.
+  _remote=null
+  if [ "$C_FILE" = ok ] && [ "$C_REMOTE" = 1 ]; then
+    _remote='{"reachable": null, "auth": null}'
+    if [ "$_run" = 1 ] && [ "$P_FILE" = ok ] && [ "$P_PID" = "$_pid" ] && [ -n "$P_REMOTE_JSON" ]; then _remote=$P_REMOTE_JSON; fi
+  fi
+  printf '{"installed": %s, "version": %s, "build": %s, "running": %s, "autostart": %s, "launch_at_login": %s, "shortcuts": {"dictate": %s, "translate": %s, "edit": %s, "assistant": %s}, "kde_ok": false, "kde_settings": false, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "shortcut_mode": "%s", "hold_available": true, "chords_owned": "%s", "listener": {"state": "off", "devices": 0, "reason": "the Mac app registers its own shortcuts"}, "permissions": %s, "toolchain": %s, "cleanup": %s, "preview": %s, "remote": %s}\n' \
     "$(jbool $_inst)" "$(jstr "$_ver")" "$(jstr "$_build")" "$(jbool $_run)" "$(jbool $_auto)" "$(jbool "$C_LAL")" \
     "$_d" "$_t" "$_e" "$_a" "$C_URL_JSON" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_tt" "$_mode" "$_owned" \
-    "$_perm" "$(jbool $_tc)" "$_cleanup" "$_preview"
+    "$_perm" "$(jbool $_tc)" "$_cleanup" "$_preview" "$_remote"
 }
 
 if [ -n "$APP_URL" ] && ! valid_app_url "$APP_URL"; then

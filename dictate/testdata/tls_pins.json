@@ -1,0 +1,55 @@
+{
+  "_doc": [
+    "Shared vectors for every client's TLS pinning code (Swift DictateCore, Python server, Linux client).",
+    "Certificates are PUBLIC test certificates for names under .invalid; their private keys were discarded.",
+    "vectors[]: cert_der_b64 = the leaf certificate, DER, standard base64 (no PEM armour).",
+    "spki_sha256_b64 = base64 (standard, padded) of SHA-256 over the DER of the certificate's SubjectPublicKeyInfo element",
+    "(tbsCertificate -> skip the optional [0] version -> serial, signature, issuer, validity, subject -> subjectPublicKeyInfo).",
+    "short = the first 32 hex characters of that SHA-256, upper-case, as 8 groups of 4 separated by one space (display form).",
+    "TLS_PIN in dictate.conf is 'sha256/' + spki_sha256_b64.",
+    "malformed[]: inputs a parser must refuse (return no pin, never crash): cert_der_b64 may be empty."
+  ],
+  "vectors": [
+    {
+      "name": "rsa2048_v3",
+      "description": "RSA 2048, v3 with extensions",
+      "key_type": "rsa2048",
+      "x509_version": 3,
+      "cert_der_b64": "MIIDNDCCAhygAwIBAgIUSWFGA38swbQHapcS9yClm9S+Gv4wDQYJKoZIhvcNAQELBQAwGzEZMBcGA1UEAwwQcnNhLnRlc3QuaW52YWxpZDAeFw0yNjExMTEwNzU0NDVaFw0zNjExMDgwNzU0NDVaMBsxGTAXBgNVBAMMEHJzYS50ZXN0LmludmFsaWQwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCsjmjTtwOKpd2Q7FBEj08uwo+g/nvflsfCpTXc3SJnpnvjScNbqBv+PKFDzhFvpydZOukLlkVEMZK0cizI/AormRhuJD0C71rQzQAoF7HGfeTD2PlbNQlw8PMBmPHjsIJhFec2HjwzYb6Cd21oxYE5EwtGbkFjjUpAGCUCGlVO7LgvvFTLxnLv5SMPgHDsHUoVisx4PxIpT2UXhWV83YD3XQuPgzAI5DTihOJmHTw2sSAc6lBtDlXaseFmYNQd98ICjKA6C/Y4Cr8b/2HW2eLPW6mWScX/zg5fW/soWdFqOkuirJ1DiRqHLeYMiNm542N+pdTx2AxJdxPj+mU5KY7/AgMBAAGjcDBuMB0GA1UdDgQWBBTomn1fTGaoGDrLJ+6SOrujMHhsWTAfBgNVHSMEGDAWgBTomn1fTGaoGDrLJ+6SOrujMHhsWTAPBgNVHRMBAf8EBTADAQH/MBsGA1UdEQQUMBKCEHJzYS50ZXN0LmludmFsaWQwDQYJKoZIhvcNAQELBQADggEBAIhXQhoU3x6IVHY8RUDt+omZ2fQl2aBeXK43C9DS8/M33dT8/ZOPZaydycRGMz5ffiY8BBQPFWkcpGFHFwn2I5iMXvhdf1GrxFd3uEllJZTUeSKaYtQjWl6Lh2QwyCBYv/eJS7rktJk34oZPyN5shbMpuKFZfViEia0rCO6eKLXnQ14aE2vtoRNREFMqW+hpJ2ELWBYhOnlJ2xFkv/ddWsI/xowq+ScPqQ76XxfzbLIdM4rS7i0/lM5Q87MFupO3tkW0uD1fcIQXWqykR+0bFj7Ox9ExoWVCdesEWvuuN17gZNO6YiAV+stDC+wxoV9vdWbYbG3LIdD8Hu1OAOvHFmA=",
+      "spki_sha256_b64": "rBI+dRZ8/qU2ZvPG8ZOWH7LxUMwnW1gQSaUyDQhpQck=",
+      "short": "AC12 3E75 167C FEA5 3666 F3C6 F193 961F"
+    },
+    {
+      "name": "ec_p256_v3",
+      "description": "EC P-256, v3 with extensions",
+      "key_type": "ec-p256",
+      "x509_version": 3,
+      "cert_der_b64": "MIIBpTCCAUugAwIBAgIUao6KQ6clOK+P4KBArYwd+3u+dwMwCgYIKoZIzj0EAwIwGjEYMBYGA1UEAwwPZWMudGVzdC5pbnZhbGlkMB4XDTI2MTExMTA3NTQ0NVoXDTM2MTEwODA3NTQ0NVowGjEYMBYGA1UEAwwPZWMudGVzdC5pbnZhbGlkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEl9iCpiLlG5D25jX8fGUZKvE6wu+9wd2VtdAAQV6DXZs4rOdJtMGwVSDf7LQOyckLc+YbNS2cikHgyFLib1KIoqNvMG0wHQYDVR0OBBYEFLFoH0BtE9xtPHVjSk/ArXs9LY4bMB8GA1UdIwQYMBaAFLFoH0BtE9xtPHVjSk/ArXs9LY4bMA8GA1UdEwEB/wQFMAMBAf8wGgYDVR0RBBMwEYIPZWMudGVzdC5pbnZhbGlkMAoGCCqGSM49BAMCA0gAMEUCIHWZztY5HfLACWM8Lm/yh8bYlFCf+W9oSjaqlf7ubhOeAiEA6vBiVYj9UtyqcnUvLAtGqqSONSZyPxrq0Cy//xRXp/0=",
+      "spki_sha256_b64": "u7L2P4hwABg0T+gLYpMywMEz3++rXhAQq/2AQhvIxw8=",
+      "short": "BBB2 F63F 8870 0018 344F E80B 6293 32C0"
+    },
+    {
+      "name": "rsa2048_v1_no_version_field",
+      "description": "RSA 2048, X.509 v1: no [0] version element, no extensions",
+      "key_type": "rsa2048",
+      "x509_version": 1,
+      "cert_der_b64": "MIICuzCCAaMCFB/r9JOrzRlJSasTqyTkD6hYiJhsMA0GCSqGSIb3DQEBCwUAMBoxGDAWBgNVBAMMD3YxLnRlc3QuaW52YWxpZDAeFw0yNjExMTEwNzU0NDVaFw0zNjExMDgwNzU0NDVaMBoxGDAWBgNVBAMMD3YxLnRlc3QuaW52YWxpZDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAMEx6S8hinGGnnYz05L9j5hpTkpgK16r5ke/eTBqX36wI3ZE5HH9mBmfVKLCorl/EYazPMHdfoOl/MR/OKFjlavprrdlzvTpRg2ETcDsJ1wxcpkmh+HSlh+oAeCqwD7KqQzBn07rkKG5g34cW0abNPPoSzcNV93PqG3BnRnJtXazO+Fn3QdlDWJ0srstge0aBTX9THcNtO55Wa3gyMvSIOI1hrC9ReJrmw/PIvZjZEGaJwnKf8wxfE71ukU1rjB6NuJcJKFE8z02H3pqdGdqSAl8laAQhnpjxqlc5c9CEIrRtJ+N2RaV7yUtf+hM/nS7gSe2kq5kZJyvKxkFrbCMPZECAwEAATANBgkqhkiG9w0BAQsFAAOCAQEAun+WEJlbNDPK16A2zmXC8J7vPJd1ew41rpTqQB6pNrG6XOGI6r2X6VRozDsG8vZY8o1IO8kpPnR1ILzdBaMZsoFzGZKdNrKRv/uNJ0BIBTxvRL+YRKtywU4eRRLvre2I5w+LsRYwWVaBCkAZxD/vnjh0MycHhsRD2mymhYj1sSWJglLWBsZFM831/fJbrAQDTIAIgleuvV8LtthKhING5NvPpci6M3bHfJy7i+ZQWukI4WTCcWvrjFTHUbAoRMZss2nNl6AAY3RLuuMpU9h83sRY+KgM6/dlg2Qkhzcac8iAIY5r12Ru9UlwOsofM7+IGpkLM7DWCYdCmi7ObVY+mw==",
+      "spki_sha256_b64": "nGh+IZFxcQK1qCqOZC7GJt99cLD8FaDFPAs4YpmdZqU=",
+      "short": "9C68 7E21 9171 7102 B5A8 2A8E 642E C626"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "empty",
+      "cert_der_b64": ""
+    },
+    {
+      "name": "not_a_certificate",
+      "cert_der_b64": "aGVsbG8gd29ybGQ="
+    },
+    {
+      "name": "truncated",
+      "cert_der_b64": "MIIDNDCCAhygAwIBAgIUSWFGA38swbQHapcS9yClm9S+Gv4wDQYJKoZIhvcNAQELBQAwGzEZMBcGA1UEAwwQcnNhLnRlc3QuaW52YWxpZDAeFw0yNjExMTEwNzU0NDVaFw0zNjExMDgwNzU0NDVaMBsxGTAXBgNVBAMMEHJzYS50ZXN0LmludmFsaWQwggEiMA0GCSqG"
+    }
+  ]
+}

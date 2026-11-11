@@ -36,6 +36,16 @@ import Foundation
     private var cleanupPoller: CleanupPoller? = nil
     /// #72-4: the menu's Recent Dictations › (GET /v1/dictations?limit=5 when the menu opens).
     private var recent: RecentDictationsLoader? = nil
+    /// P8.1 item 6 (#77): Settings → Server's model + Test, the certificate window, the first-run Connect step and the
+    /// login item (Login Items when the helper's LaunchAgent is absent).
+    private var server: ServerSettings? = nil
+    private var serverTest: ServerTestRunner? = nil
+    private var certificateWindow: CertificateWindowController? = nil
+    private var connectWindow: ConnectWindowController? = nil
+    private var loginItem: LoginItemController? = nil
+    /// Review C2: the ONE store of remote secrets (login Keychain) — Settings, Test, the monitor, every take and every
+    /// other request read and write through it, so a pairing or an Unpair is seen everywhere at once.
+    private let secrets: any SecretStore = KeychainStore.login
 
     init(lock: InstanceLock, relaunchedFrom: pid_t?) {
         self.lock = lock
@@ -93,6 +103,10 @@ import Foundation
     private func startSession() {
         let info = Bundle.main.infoDictionary ?? [:]
         logger("launch pid=\(getpid()) bundle=\(Bundle.main.bundleIdentifier ?? "-") version=\(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?"))")
+        // #77-11: opened from Downloads (or a disk image / a translocated copy)? Offer the move before anything starts.
+        if MoveToApplicationsOffer.offerIfNeeded(log: { [logger] in logger($0) }, relaunch: { [weak self] url in self?.relaunch(from: url) }) {
+            return
+        }
         var configError: String? = nil
         let config: DictateConfig
         do {
@@ -111,6 +125,12 @@ import Foundation
         session.take.frontmostApp = { Self.frontmostApp() }
         session.take.siteHint = { app in Self.siteHint(app) }
         session.take.failedStore = FailedTakeStore()
+        session.take.secrets = secrets
+        // Review W2: a changed certificate or a blocked password records nothing (the pill says so, with Review / Open).
+        session.take.startGate = { [weak self] in
+            guard let self, let model = self.model, let session = self.session else { return nil }
+            return ServerStatusText.recordGate(model.connection, appURL: session.take.config.appURL)
+        }
         // P8.1 item 4: the answer card's Open (a server-built console path under APP_URL) and Read aloud (AVAudioPlayer).
         session.take.openURL = { url in NSWorkspace.shared.open(url) }
         session.take.answerPlayer = AVAnswerPlayer()
@@ -123,13 +143,24 @@ import Foundation
         model.devices = session.devices.inputs()
         model.permissions = session.permissions.snapshot
         self.model = model
-        cleanupLoader = CleanupInfoLoader(model: model, client: { [weak session] in
-            session.map { AppClient(config: $0.take.config, configPath: $0.paths.config) }
+        cleanupLoader = CleanupInfoLoader(model: model, client: { [weak session, secrets] in
+            session.map { AppClient(config: $0.take.config, configPath: $0.paths.config, secrets: secrets) }
         }, log: { [logger] in logger($0) })
         model.actions = makeActions()
         model.settings.onSaved = { [weak self] saved, connectionChanged in self?.settingsSaved(saved, connectionChanged) }
+        let version = info["CFBundleShortVersionString"] as? String ?? "dev"
+        let server = ServerSettings(settings: model.settings, secrets: secrets, clientVersion: version,
+                                    log: { [logger] in logger($0) })
+        let serverTest = ServerTestRunner(config: { [weak session] in session?.take.config ?? DictateConfig() }, secrets: secrets)
+        self.server = server
+        self.serverTest = serverTest
+        model.serverSettings = server
+        model.serverTest = serverTest
+        loginItem = LoginItemController(service: SystemLoginItem(),
+                                        helperPlistExists: { FileManager.default.fileExists(atPath: LoginItemPlan.helperAgentPath()) },
+                                        log: { [logger] in logger($0) })
 
-        let connection = ConnectionMonitor(config: { [weak session] in session?.take.config ?? DictateConfig() })
+        let connection = ConnectionMonitor(config: { [weak session] in session?.take.config ?? DictateConfig() }, secrets: secrets)
         connection.onChange = { [weak self] s in
             guard let self, let model = self.model else { return }
             let before = model.connection
@@ -137,9 +168,38 @@ import Foundation
             // GS-5: the text model's name for the pill, once the app comes back — and only when clean-up is in use.
             if CleanupInfoRefresh.onConnection(from: before, to: s, cleanup: model.config.cleanup) { self.refreshCleanup() }
             if case .connected = s { if case .connected = before {} else { self.refreshPreviewMaster(); self.refreshAssistant() } }
+            // #77-9: the Server page's Certificate row follows what the monitor met (the window opens from Review…).
+            if let issue = Self.certificateIssue(s) { self.server?.certificateSeen(issue, openWindow: false) }
+            self.publishRemote()
             self.refreshChrome()
         }
+        // P8.1 item 6: `/v1/dictate/state` — the read-only clean-up (#77-13) and the features line follow it.
+        connection.onServerState = { [weak self] st in
+            guard let self, let model = self.model else { return }
+            if model.serverState != st { model.serverState = st }
+            if let st, model.canChangeSettings != st.canChangeSettings { model.canChangeSettings = st.canChangeSettings }
+            self.publishRemote()
+        }
         self.connection = connection
+        // Test tells the monitor what it found (no second request), and a 401 stops the polling.
+        serverTest.onReport = { [weak connection] r in connection?.adopt(r) }
+        serverTest.onSignInRefused = { [weak connection] in connection?.noteSignInRefused() }
+        // The address, the credential or the pin changed in Settings → Server: ask again now.
+        server.onChanged = { [weak self] in
+            guard let self else { return }
+            self.refreshCredential()
+            self.connection?.configChanged()
+            self.recent?.invalidate()
+            self.pill?.configChanged()
+        }
+        let certificateWindow = CertificateWindowController(server: server)
+        certificateWindow.onAnswered = { [weak self] _ in
+            guard let self else { return }
+            if self.connectWindow?.isVisible == true { Task { await self.connectWindow?.connect.certificateAnswered() } }
+        }
+        self.certificateWindow = certificateWindow
+        refreshCredential()
+        model.loginItemNeedsApproval = loginItem?.needsApproval ?? false
 
         let pill = PillController(take: session.take, app: model)
         pill.revealDelay = { [weak session] in session?.hotkeys.pillDelay ?? 0 }     // 59a: 0.25 s for a single-key hold
@@ -205,10 +265,97 @@ import Foundation
         permissionsChanged(session.permissions.snapshot)
         connection.start()
         pill.takeChanged()                                 // the bubble at rest (SHOW_MIC_BUBBLE)
-        if PermissionsContent.shouldOpenAtLaunch(session.permissions.snapshot) {
+        if !config.exists && configError == nil {
+            // #77-11: no dictate.conf (a standalone install): Connect first, then the permissions as Step 2 of 2.
+            // A local install made by the console helper always has a conf and skips this step.
+            logger("first run: no dictate.conf — opening the Connect step")
+            let connect = ConnectWindowController(connect: FirstRunConnect(server: server, test: serverTest))
+            connect.onDone = { [weak self] connected in self?.firstRunConnected(connected) }
+            connectWindow = connect
+            connect.show()
+        } else if PermissionsContent.shouldOpenAtLaunch(session.permissions.snapshot) {
             logger("permissions: microphone not asked yet — opening the first-run window")
             perms.show()
         }
+    }
+
+    /// #77-11: Continue / Later on the Connect step → the permissions window as Step 2 of 2, then Launch at login.
+    private func firstRunConnected(_ connected: Bool) {
+        guard let model else { return }
+        logger("first run: Connect step \(connected ? "done" : "skipped (Later)") — Step 2: permissions")
+        model.firstRunStep = FirstRunConnect.step2
+        permissionsWindow?.show()
+        loginItem?.apply(want: model.settings.saved.launchAtLogin)
+        model.loginItemNeedsApproval = loginItem?.needsApproval ?? false
+    }
+
+    /// The moved copy starts and waits for this pid (like Restart); this one quits.
+    private func relaunch(from url: URL) {
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        cfg.arguments = [SingleInstance.relaunchFlag, String(ProcessInfo.processInfo.processIdentifier)]
+        lock.release()
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { [logger] _, error in
+            DispatchQueue.main.async {
+                if let error { logger("launch: could not open the moved copy: \(error.localizedDescription)") }
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    /// The certificate matter in a connection state, if any.
+    static func certificateIssue(_ s: ConnectionState) -> CertificateIssue? {
+        switch s {
+        case let .approveCertificate(a): return .untrusted(a)
+        case let .certificateChanged(c): return .changed(c)
+        default: return nil
+        }
+    }
+
+    /// The certificate matter of a failed take, if any.
+    static func certificateIssue(_ e: DictateError) -> CertificateIssue? {
+        switch e {
+        case let .untrustedCertificate(origin, spki, subject, notAfter):
+            return .untrusted(CertificateApproval(origin: origin, fingerprint: spki, subject: subject, notAfter: notAfter))
+        case let .certificateChanged(origin, pinned, now):
+            return .changed(CertificateChange(origin: origin, pinned: pinned, now: now))
+        default: return nil
+        }
+    }
+
+    /// What signs in now (key / password / none) for the menu, header and pill words, and the Keychain secret in use
+    /// for the log's redaction (the conf's PASSWORD is scrubbed already).
+    private func refreshCredential() {
+        guard let model, let session, let server else { return }
+        server.refresh()
+        let kind = server.context.credential
+        if model.credential != kind { model.credential = kind }
+        let c = session.take.config
+        logger.keychainSecret = c.auth == .keychain || ServerURL.isRemote(c.appURL) ? AppClient(config: c, secrets: secrets).password : ""
+        publishRemote()
+        refreshChrome()
+    }
+
+    /// Console 77-3: permissions.json (→ dictate.json) carries `remote: {reachable, auth}` while APP_URL is another machine.
+    private func publishRemote() {
+        guard let model, let session else { return }
+        session.permissions.remote = RemoteReport.make(appURL: session.take.config.appURL, connection: model.connection,
+                                                       credential: model.credential, server: model.serverState)
+    }
+
+    /// Review Certificate… (menu, pill, row, Test line): the window for the current server's matter.
+    private func reviewCertificate() {
+        guard let server, let model else { return }
+        server.reviewCertificate()
+        if server.certificatePrompt == nil, let issue = Self.certificateIssue(model.connection) { server.certificateSeen(issue) }
+        if server.certificatePrompt == nil { settingsWindow?.show(.server) }
+    }
+
+    /// The header's `Test…`: Settings → Server, then its Test.
+    private func testServer() {
+        settingsWindow?.show(.server)
+        guard let serverTest else { return }
+        Task { await serverTest.run() }
     }
 
     func applicationWillTerminate(_ note: Notification) {
@@ -241,9 +388,17 @@ import Foundation
             restart: { [weak self] in self?.restart() },
             openConsole: { [weak self] in self?.openConsole() },
             openSettings: { [weak self] in self?.settingsWindow?.show() },
+            alert: { [weak self] a in
+                switch a {
+                case .tryAgain: self?.testConnection()
+                case .openServerSettings: self?.settingsWindow?.show(.server)
+                case .reviewCertificate: self?.reviewCertificate()
+                }
+            },
             recent: { [weak self] a in self?.recentAction(a) })
         let recent = RecentDictationsLoader(client: { [weak self] in
-            self?.session.map { AppClient(config: $0.take.config, configPath: $0.paths.config) }
+            guard let self else { return nil }
+            return self.session.map { AppClient(config: $0.take.config, configPath: $0.paths.config, secrets: self.secrets) }
         })
         recent.onChange = { [weak self] m in self?.statusMenu.updateRecent(m) }
         self.recent = recent
@@ -276,6 +431,7 @@ import Foundation
         i.elapsed = take.elapsed()
         i.connection = model.connection
         i.appURL = take.config.appURL
+        i.credential = model.credential
         i.lastText = model.lastText
         i.shortcutMode = session.hotkeys.shortcuts.mode
         i.needsRestart = session.permissions.needsRestart
@@ -311,6 +467,11 @@ import Foundation
         default: break
         }
         if take.phase.isTerminal { recent?.invalidate() }       // #72-4: the new take shows on the next opening
+        // #77-9 B: a take met a certificate matter — the window opens on its own (Settings may be closed).
+        // Review C1: opened on its own — it never takes focus and Trust waits a moment (a stray Return can't pin a key).
+        if case let .failed(e) = take.phase, let issue = Self.certificateIssue(e) {
+            server?.certificateSeen(issue, openedBy: .automatic)
+        }
         connection?.observe(take.phase)
         pill?.takeChanged()
         refreshChrome()
@@ -355,10 +516,12 @@ import Foundation
             // A change made outside Settings (the console, an editor, the other app): `saved` follows the file and the
             // fields you are not editing take it, so Settings never writes an old value back (review W2).
             model.settings.external(c)
-            if c.appURL != before.appURL || c.password != before.password {
+            if c.appURL != before.appURL || c.password != before.password || c.auth != before.auth
+                || c.tlsPin != before.tlsPin || c.allowPlainPassword != before.allowPlainPassword {
                 connection?.configChanged()
                 recent?.invalidate()
             }
+            refreshCredential()
             pill?.configChanged()
         case let .failure(e):
             model.configError = e.description
@@ -370,7 +533,7 @@ import Foundation
     /// Recording; unknown (no answer, an older app) keeps the last value.
     private func refreshPreviewMaster() {
         guard let session else { return }
-        let client = AppClient(config: session.take.config, configPath: session.paths.config)
+        let client = AppClient(config: session.take.config, configPath: session.paths.config, secrets: secrets)
         Task { [weak self] in
             guard let m = await client.previewStatus() else { return }
             self?.model?.previewMaster = m.enabled
@@ -380,7 +543,7 @@ import Foundation
     /// P8.1 item 4: the console's Assistant switch (`GET /api/dictation/assistant`); unknown keeps the last value.
     private func refreshAssistant() {
         guard let session else { return }
-        let client = AppClient(config: session.take.config, configPath: session.paths.config)
+        let client = AppClient(config: session.take.config, configPath: session.paths.config, secrets: secrets)
         Task { [weak self] in
             guard let on = await client.assistantEnabled() else { return }
             self?.setAssistantEnabled(on)
@@ -399,6 +562,11 @@ import Foundation
     private func settingsSaved(_ saved: DictateConfig, _ connectionChanged: Bool) {
         guard let session else { return }
         logger("settings: dictate.conf saved")
+        // Plan §2.6: the Launch at login switch → Login Items when the helper's LaunchAgent is absent (never both).
+        if saved.launchAtLogin != session.take.config.launchAtLogin, let loginItem {
+            loginItem.apply(want: saved.launchAtLogin)
+            model?.loginItemNeedsApproval = loginItem.needsApproval
+        }
         // The reload reaches configReloaded, which re-checks the connection when APP_URL / PASSWORD changed.
         session.reload(session.paths.config)
         // Owner B2 (A): the fix for a failed take was probably this — offer to retry it with the new settings.
@@ -419,6 +587,8 @@ import Foundation
         a.startAssistant = { [weak self] in self?.session?.take.pressed(.menu(.assistant)) }
         a.cancel = { [weak self] in _ = self?.session?.take.cancel() }
         a.testConnection = { [weak self] in self?.testConnection() }
+        a.testServer = { [weak self] in self?.testServer() }
+        a.reviewCertificate = { [weak self] in self?.reviewCertificate() }
         a.openSettings = { [weak self] page in self?.settingsWindow?.show(page) }
         a.openConsole = { [weak self] in self?.openConsole() }
         a.showSettingsFile = { [weak self] in self?.showSettingsFile() }
@@ -463,6 +633,10 @@ import Foundation
             retry(take)
         case let .openSettings(page):
             settingsWindow?.show(page)
+        case .openServerSettings:
+            settingsWindow?.show(.server)
+        case .reviewCertificate:
+            reviewCertificate()
         case .openMicrophone:
             if session?.permissions.snapshot.microphone == .notDetermined { permissionsWindow?.show() }
             else { PermissionPrompts.openPrivacyPane("Privacy_Microphone") }

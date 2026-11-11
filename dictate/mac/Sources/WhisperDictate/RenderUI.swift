@@ -298,10 +298,13 @@ private struct MenuSheet: View {
     }
 }
 
-private struct MenuBox: View {
+struct MenuBox: View {
     enum R: Hashable {
         case header(String)
         case offline(String, String)
+        /// #77-12: the remote block (● red / amber or ⊘) and the line under the header.
+        case alert(String, Bool, String, String)
+        case serverLine(String)
         case item(String, String, Bool, Bool)     // title, key, enabled, checked
         case small(String)
         case sep
@@ -312,8 +315,12 @@ private struct MenuBox: View {
 
     static func rows(_ c: MenuContent, dictate: String, translate: String) -> [R] {
         var r: [R] = []
-        if let h = c.header { r.append(.header(h)) }
-        if let o = c.offline { r += [.offline(o.title, o.detail), .item("Try Again", "", true, false)] }
+        let block = StatusMenu.block(c)
+        if let h = c.header, block == nil {
+            r.append(.header(h))
+            if let l = c.serverLine { r.append(.serverLine(l)) }
+        }
+        if let b = block { r += [.alert(b.glyph, b.red, b.title, b.detail), .item(b.action, "", true, false)] }
         r.append(.sep)
         r.append(.item(c.dictate.title, dictate, c.dictate.enabled, false))
         if c.showCancel { r.append(.item("Cancel", "esc", true, false)) }
@@ -324,7 +331,7 @@ private struct MenuBox: View {
         r.append(.sub(RecentDictationsMenu.title))         // #72-4 (replaces the "Last transcript" quote)
         if c.showShortcutMode { r += [.sep, .sub("Shortcut Mode")] }
         if let rs = c.restart { r += [.sep, .item(rs.title, "", rs.enabled, false)] }
-        r += [.sep, .item("Open Whisper ASR", "", true, false), .item("Settings…", "⌘,", true, false), .sep,
+        r += [.sep, .item(c.consoleTitle, "", true, false), .item("Settings…", "⌘,", true, false), .sep,
               .item("Quit Whisper Dictate", "⌘Q", true, false)]
         return r
     }
@@ -334,6 +341,17 @@ private struct MenuBox: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 switch row {
                 case let .header(t): Text(t).font(.system(size: 13)).foregroundStyle(.secondary).padding(.horizontal, 14).frame(height: 24)
+                case let .alert(g, red, t, d):
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            if g == "⊘" { Text("⊘").font(.system(size: 12, weight: .bold)).foregroundStyle(Color.red) }
+                            else { Circle().fill(red ? Color.red : Color.orange).frame(width: 7, height: 7) }
+                            Text(t).font(.system(size: 13))
+                        }
+                        Text(d).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }.padding(.horizontal, 14).padding(.vertical, 3)
+                case let .serverLine(t):
+                    Text(t).font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.bottom, 3)
                 case let .offline(t, d):
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 5) { Circle().fill(Color.red).frame(width: 7, height: 7); Text(t).font(.system(size: 13)) }

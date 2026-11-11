@@ -28,7 +28,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .ids import now_iso, ulid
-from .text_models import TextModelError
+from .text_models import TextModelError, thinking_task
 
 log = logging.getLogger(__name__)
 
@@ -749,8 +749,9 @@ class CleanupService:
             for n, batch in enumerate(batches, 1):
                 user = user_message(batch, language)
                 try:
-                    reply = await self.text_models.generate(SYSTEM_PROMPT, user, max_tokens=max_tokens_for(user),
-                                                            timeout=self.timeout, **extra)
+                    with thinking_task("cleanup"):
+                        reply = await self.text_models.generate(SYSTEM_PROMPT, user, max_tokens=max_tokens_for(user),
+                                                                timeout=self.timeout, **extra)
                     answers = parse_reply(reply, len(batch))
                     if answers is None:
                         raise TextModelError(502, "the model did not return the numbered lines")

@@ -10,12 +10,32 @@ public enum AudioTask: String, Sendable {
 }
 
 public struct HealthReport: Equatable, Sendable {
-    public enum Reason: String, Sendable { case ok, password, http, unreachable }
+    /// `certificate`: the https certificate is not trusted yet or changed (`certificate` says which, nothing was sent).
+    /// `blocked`: the console password would have gone over plain http.
+    public enum Reason: String, Sendable { case ok, password, http, unreachable, certificate, blocked }
     public var reason: Reason
     public var model: String?
     public var milliseconds: Int
     public var message: String
     public var ok: Bool { reason == .ok }
+    /// P8.1 item 6: the whole `/v1/dictate/state` answer when the app has the route (nil = an older app, or not ok).
+    public var state: ServerState? = nil
+    public var certificate: CertificateIssue? = nil
+    public var retryAfter: Int? = nil
+    /// 429: the app's lockout (with or without `Retry-After`). The monitor backs off (review W4).
+    public var rateLimited = false
+
+    public init(reason: Reason, model: String? = nil, milliseconds: Int, message: String, state: ServerState? = nil,
+                certificate: CertificateIssue? = nil, retryAfter: Int? = nil, rateLimited: Bool = false) {
+        self.rateLimited = rateLimited
+        self.reason = reason
+        self.model = model
+        self.milliseconds = milliseconds
+        self.message = message
+        self.state = state
+        self.certificate = certificate
+        self.retryAfter = retryAfter
+    }
 }
 
 public struct AppClient: Sendable {
@@ -23,23 +43,63 @@ public struct AppClient: Sendable {
     public static let vocabularyTimeout: TimeInterval = 10
     public static let healthTimeout: TimeInterval = 5
     public static let textTranslatePath = "/v1/text/translate"
+    public static let statePath = "/v1/dictate/state"
     public static let defaultVocabularyBudget = 550
 
     public var appURL: String
+    /// The secret every request carries as `Authorization: Bearer`: the console password, or a `wak_` key. From
+    /// `dictate.conf` PASSWORD, or — `AUTH=keychain` — from the login Keychain (account = the APP_URL origin).
     public var password: String
     public var model: String
     public var language: String
     public var configPath: String
-    public let transport: any HTTPTransport
+    /// P8.1 item 6: `ALLOW_PLAIN_PASSWORD` (the origin the owner said `Send anyway` to).
+    public var allowPlainPassword: String
+    let rawTransport: any HTTPTransport
+    let stateReader = StateReader()
+
+    /// What a request goes through: when the console password would cross the network unencrypted (plain http, not this
+    /// Mac, no `Send anyway` for the origin) a request that carries it is stopped here, before anything is sent.
+    public var transport: any HTTPTransport {
+        SecretGate(inner: rawTransport, blocked: ServerURL.passwordBlocked(appURL: appURL, credential: credential,
+                                                                          allowPlainPassword: allowPlainPassword),
+                   origin: ServerURL.origin(of: appURL) ?? appURL)
+    }
+
+    /// What `password` is.
+    public var credential: CredentialKind { CredentialKind.of(secret: password) }
 
     public init(config: DictateConfig, transport: any HTTPTransport = URLSessionTransport.shared,
-                configPath: String = DictatePaths.config) {
+                configPath: String = DictatePaths.config, secrets: any SecretStore = KeychainStore.login) {
         appURL = config.appURL
         password = config.password
+        if config.auth == .keychain || ServerURL.isRemote(config.appURL) {
+            // The conf's PASSWORD belongs to this Mac's own server: a remote origin never gets it, whatever AUTH says
+            // (review W3; `AppDelegate.refreshCredential` and `ServerSettings` read the same way).
+            let stored = ServerURL.origin(of: config.appURL).flatMap { try? secrets.secret(for: $0) }
+            password = stored?.value ?? ""
+        }
         model = config.model
         language = config.language
+        allowPlainPassword = config.allowPlainPassword
         self.configPath = configPath
-        self.transport = transport
+        rawTransport = transport
+    }
+
+    /// The same client without its secret (Test's reach request while the password is blocked; pairing).
+    public func withoutSecret() -> AppClient {
+        var c = self
+        c.password = ""
+        return c
+    }
+
+    /// A transport failure as the take's error: a stop on purpose keeps its own words, anything else is `unreachable`.
+    func failure(_ e: TransportError) -> DictateError {
+        switch e.stop {
+        case let .certificate(issue): return issue.error
+        case let .plainPassword(origin): return .plainPasswordBlocked(origin: origin)
+        case nil: return .unreachable(appURL: appURL, detail: e.description)
+        }
     }
 
     // MARK: requests
@@ -94,7 +154,7 @@ public struct AppClient: Sendable {
         }
         let resp: HTTPResponse
         do { resp = try await transport.send(req) } catch {
-            return AudioAnswer(text: .failure(.unreachable(appURL: appURL, detail: error.description)), dictationID: nil)
+            return AudioAnswer(text: .failure(failure(error)), dictationID: nil)
         }
         let id = DictationID.from(resp)
         do { return AudioAnswer(text: .success(try Self.classifyAudio(resp, task: task, configPath: configPath)), dictationID: id) } catch {
@@ -196,8 +256,17 @@ public struct AppClient: Sendable {
         return reply
     }
 
-    /// GET /api/vocabulary → the `Names and terms: …` prompt; nil when it could not be read (never fails a take).
+    /// The vocabulary prompt: from `GET /v1/dictate/state` (P8.1 item 6; a key can read it), else — an older app —
+    /// `GET /api/vocabulary`. nil when it could not be read (never fails a take).
     public func vocabularyPrompt() async -> String? {
+        let a = await dictateState()
+        if let s = a.state { return s.vocabularyPrompt }
+        guard a.fallsBack else { return nil }
+        return await legacyVocabularyPrompt()
+    }
+
+    /// GET /api/vocabulary → the `Names and terms: …` prompt.
+    func legacyVocabularyPrompt() async -> String? {
         guard let u = try? url("/api/vocabulary") else { return nil }
         let req = HTTPRequest(method: "GET", url: u, headers: authorised(["Accept": "application/json"]),
                               timeout: Self.vocabularyTimeout)
@@ -240,16 +309,88 @@ public struct AppClient: Sendable {
         return n.stringValue
     }
 
-    /// GET /api/health — Settings' Test (`Connected · model · 96 ms`, wrong password, unreachable).
-    public func health(clock: any TakeClock = SystemClock()) async -> HealthReport {
+    /// P8.1 item 6: `GET /v1/dictate/state`, read once for the calls of this client that ask together.
+    /// An app that answered 404/405 is not asked again for 5 minutes (`forget: true` — Test — asks anyway).
+    public func dictateState(clock: any TakeClock = SystemClock(), forget: Bool = false) async -> StateAnswer {
+        let me = self
+        let key = StateSupport.key(origin: ServerURL.origin(of: appURL) ?? appURL, transport: rawTransport)
+        let now = SystemClock().now()
+        if !forget, StateSupport.shared.isUnsupported(key, now: now) { return .notSupported(milliseconds: 0) }
+        let answer = await stateReader.read(now: clock.now()) { await me.fetchState(clock: clock) }
+        switch answer {
+        case .notSupported, .invalid: StateSupport.shared.mark(key, unsupported: true, now: now)
+        case .state: StateSupport.shared.mark(key, unsupported: false, now: now)
+        default: break
+        }
+        return answer
+    }
+
+    func fetchState(clock: any TakeClock) async -> StateAnswer {
+        guard let u = try? url(Self.statePath) else {
+            return .failed(TransportError("APP_URL is not a valid address"), milliseconds: 0)
+        }
+        let req = HTTPRequest(method: "GET", url: u, headers: authorised(["Accept": "application/json"]),
+                              timeout: Self.healthTimeout)
+        let t0 = clock.now()
+        let resp: HTTPResponse
+        do { resp = try await transport.send(req) } catch {
+            return .failed(error, milliseconds: Int(((clock.now() - t0) * 1000).rounded()))
+        }
+        let ms = Int(((clock.now() - t0) * 1000).rounded())
+        switch resp.status {
+        case 200:
+            guard let s = ServerState.parse(resp.body) else { return .invalid(milliseconds: ms) }
+            return .state(s, milliseconds: ms)
+        case 401: return .unauthorised(milliseconds: ms)
+        case 404, 405: return .notSupported(milliseconds: ms)
+        case 429: return .rateLimited(retryAfter: resp.header("Retry-After").flatMap { Int($0) }, milliseconds: ms)
+        default: return .http(resp.status, milliseconds: ms)
+        }
+    }
+
+    /// The connection check (Settings' Test, the menu's header): `GET /v1/dictate/state`, and — an older app — `GET
+    /// /api/health` (`Connected · model · 96 ms`, wrong password, unreachable).
+    public func health(clock: any TakeClock = SystemClock(), forget: Bool = false) async -> HealthReport {
+        let a = await dictateState(clock: clock, forget: forget)
+        switch a {
+        case let .state(s, ms):
+            return HealthReport(reason: .ok, model: s.shownModel ?? model, milliseconds: ms, message: "", state: s)
+        case .notSupported, .invalid:
+            return await legacyHealth(clock: clock)
+        case let .unauthorised(ms):
+            return HealthReport(reason: .password, milliseconds: ms, message: "Wrong password — the app answered 401.")
+        case let .rateLimited(after, ms):
+            return HealthReport(reason: .http, milliseconds: ms, message: "The app answered HTTP 429.", retryAfter: after,
+                                rateLimited: true)
+        case let .http(code, ms):
+            return HealthReport(reason: .http, milliseconds: ms, message: "The app answered HTTP \(code).")
+        case let .failed(e, ms):
+            return Self.report(failure: e, appURL: appURL, milliseconds: ms)
+        }
+    }
+
+    static func report(failure e: TransportError, appURL: String, milliseconds ms: Int) -> HealthReport {
+        switch e.stop {
+        case let .certificate(issue):
+            return HealthReport(reason: .certificate, milliseconds: ms, message: issue.error.message, certificate: issue)
+        case .plainPassword:
+            return HealthReport(reason: .blocked, milliseconds: ms, message: "This sends the console password unencrypted.")
+        case nil:
+            return HealthReport(reason: .unreachable, milliseconds: 0, message: "Can't reach \(appURL)")
+        }
+    }
+
+    /// GET /api/health — an app without `/v1/dictate/state`.
+    func legacyHealth(clock: any TakeClock) async -> HealthReport {
         guard let u = try? url("/api/health") else {
             return HealthReport(reason: .unreachable, milliseconds: 0, message: "Can't reach \(appURL)")
         }
         let req = HTTPRequest(method: "GET", url: u, headers: authorised(["Accept": "application/json"]),
                               timeout: Self.healthTimeout)
         let t0 = clock.now()
-        guard let resp = try? await transport.send(req) else {
-            return HealthReport(reason: .unreachable, milliseconds: 0, message: "Can't reach \(appURL)")
+        let resp: HTTPResponse
+        do { resp = try await transport.send(req) } catch {
+            return Self.report(failure: error, appURL: appURL, milliseconds: 0)
         }
         let ms = Int(((clock.now() - t0) * 1000).rounded())
         if resp.status == 401 {
@@ -332,4 +473,18 @@ public actor VocabularyCache {
 
     /// Force the next take to fetch again (e.g. after Settings changes the vocabulary or the app).
     public func invalidate() { fetchedAt = nil }
+}
+
+/// Stops a request that carries the console password when it would cross the network unencrypted (P8.1 item 6).
+struct SecretGate: HTTPTransport {
+    let inner: any HTTPTransport
+    let blocked: Bool
+    let origin: String
+
+    func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse {
+        if blocked, request.headers.keys.contains(where: { $0.caseInsensitiveCompare("Authorization") == .orderedSame }) {
+            throw TransportError("the console password is not sent over plain http", stop: .plainPassword(origin: origin))
+        }
+        return try await inner.send(request)
+    }
 }

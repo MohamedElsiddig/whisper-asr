@@ -18,10 +18,12 @@
 #                       failed step's ERROR_CODE line, e.g. rolled_back, else null)
 #   logs/<id>.log       the action's output (the app shows its tail)
 #   host.json           the detect result (at start and after every action);  alive: heartbeat, epoch seconds
+#   gpu.state           A76 (Linux): the CUDA worker container, running / exited / absent (docker inspect, every 5 s)
+#   tls.state           A76: on / off, the HTTPS proxy (compose service app-tls) is running (every 5 s)
 #   dictate.json        change 42i: the installed/running/chords/autostart state of Whisper Dictate (at start,
 #                       after every action and on every poll) — worker/dictate-install.sh derives it
 #                       (worker/dictate-install-mac.sh on macOS: P8 G2-S1, its own step lists and labels below)
-# Only the allowlisted actions run: detect setup start stop uninstall cancel start_gpu and the seven dictation
+# Only the allowlisted actions run: detect setup start stop restart uninstall cancel start_gpu stop_gpu restart_gpu and the seven dictation
 # actions dictate_enable dictate_turn_off dictate_uninstall dictate_shortcuts dictate_autostart dictate_open
 # dictate_open_settings (the card's Open Keyboard Settings fallback), and the P10 MW3 network switch
 # wyoming_network (save restart check) and its dry run wyoming_network_check (preflight), both done by
@@ -82,6 +84,8 @@ valid_id() {
 
 allowed() {
   case "$1" in
+    stop_gpu|restart_gpu) [ "$HOST_OS" = Linux ] ;;       # A76: the CUDA container is a Linux thing
+    restart) [ "$HOST_OS" = Darwin ] ;;                    # ... and the native worker restart is the Mac's
     detect|setup|start|stop|uninstall|cancel|start_gpu) return 0 ;;
     dictate_enable|dictate_turn_off|dictate_uninstall|dictate_shortcuts|dictate_autostart|dictate_open) return 0 ;;
     dictate_open_settings) return 0 ;;
@@ -125,6 +129,28 @@ heartbeat() {  # alive = epoch seconds; worker.state = whether run/worker.pid is
   put "$H/alive" "$(date +%s)"
   _wp=$(cat "$RUN/worker.pid" 2>/dev/null)
   if [ -n "$_wp" ] && kill -0 "$_wp" 2>/dev/null; then put "$H/worker.state" running; else put "$H/worker.state" stopped; fi
+  gpu_state
+}
+
+gpu_state() {  # A76, at most every 5 s (one throttle, two cheap docker reads):
+               #   gpu.state (Linux) = running | exited | absent, the CUDA worker's container (docker inspect)
+               #   tls.state (both)  = on | off, whether the HTTPS proxy (compose service app-tls) is running: it is
+               #                       published on every interface, so the app counts it as "open on the network"
+  _now=$(date +%s)
+  [ $((_now - ${_GPU_SEC:-0})) -lt 5 ] && return 0
+  _GPU_SEC=$_now
+  _gs=absent; _ts=off
+  if command -v docker >/dev/null 2>&1; then
+    _to=""; command -v timeout >/dev/null 2>&1 && _to="timeout 4"     # a stuck daemon must not freeze the poll loop
+    if [ "$HOST_OS" = Linux ]; then
+      _gr=$($_to docker inspect -f '{{.State.Status}}' "${WORKER_NAME:-whisper-asr-api}" 2>/dev/null) || _gr=""
+      case "$_gr" in running) _gs=running ;; "") _gs=absent ;; *) _gs=exited ;; esac
+    fi
+    _tr=$($_to docker ps -q --filter label=com.docker.compose.service=app-tls --filter status=running 2>/dev/null) || _tr=""
+    [ -n "$_tr" ] && _ts=on
+  fi
+  [ "$HOST_OS" = Linux ] && put "$H/gpu.state" "$_gs"
+  put "$H/tls.state" "$_ts"
 }
 
 publish_dictate() {  # change 42i: run/helper/dictate.json — the only channel the app has for the app's own state
@@ -276,6 +302,7 @@ label() {
     install) echo "Installing mlx-whisper" ;; start_worker) echo "Starting worker" ;;
     stop_worker) echo "Stopping worker" ;; remove_env) echo "Removing environment" ;;
     detect) echo "Detecting this machine" ;; start_gpu) echo "Starting GPU worker" ;;
+    stop_gpu) echo "Stopping GPU worker" ;;
     # change 42i (dictation setup card): these labels are what the card renders, verbatim
     packages) echo "System packages" ;;
     permission) echo "Keyboard access" ;;
@@ -301,8 +328,9 @@ steps_for() {
   fi
   case "$1" in
     setup) echo "check_python create_env install start_worker" ;;
-    start) echo "start_worker" ;; stop) echo "stop_worker" ;; uninstall) echo "stop_worker remove_env" ;;
+    start) echo "start_worker" ;; stop) echo "stop_worker" ;; restart) echo "stop_worker start_worker" ;; uninstall) echo "stop_worker remove_env" ;;
     detect) echo "detect" ;; start_gpu) echo "start_gpu" ;;
+    stop_gpu) echo "stop_gpu" ;; restart_gpu) echo "stop_gpu start_gpu" ;;
     dictate_enable) echo "packages permission app menu_entry shortcuts autostart start" ;;
     dictate_turn_off) echo "stop shortcuts autostart" ;;
     dictate_uninstall) echo "stop app menu_entry shortcuts autostart settings" ;;
@@ -359,7 +387,8 @@ step_cmd() {  # step reuse
     stop_worker) sh "$SETUP" worker-stop ;;
     remove_env) sh "$SETUP" uninstall && sh "$SETUP" mode-set app-only ;;
     detect) detect && echo "detected" ;;
-    start_gpu) sh "$SETUP" gpu-start ;;
+    start_gpu) if [ "$A_ACTION" = restart_gpu ]; then GPU_RECREATE=1 sh "$SETUP" gpu-start; else sh "$SETUP" gpu-start; fi ;;
+    stop_gpu) sh "$SETUP" gpu-stop ;;
     *) return 1 ;;
   esac
 }

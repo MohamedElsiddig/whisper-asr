@@ -8,6 +8,10 @@
  * Data: `/api/keys` (docs/API-CONTRACT.md "API keys per client"). #69: refetches on the `api_keys` topic; its own
  * writes apply the answer and skip their echo. The edit form keeps its draft when the same key changes elsewhere (#69a).
  * The shown-once key lives only in this component's state and is dropped when the Storage & access tab is left.
+ *
+ * P8.1 item 6 (#77-1 A / #77-2, owner-approved 11 Nov): `Pair Whisper Dictate` before Create key opens the pairing
+ * code card (PairPanel; one panel at a time with the create form and the shown-once key); a key made by pairing
+ * (`paired`) shows the device glyph, a `Paired` chip, the app version on its usage line and no Rotate.
  */
 import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
@@ -18,6 +22,9 @@ import { keyErrorText, legacyChip, maskedPrefix, nameError, normaliseKeys, NOT_A
 import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
 import { ChangedElsewhere } from "./ChangedElsewhere";
 import { CopyButton } from "./ExportBar";
+import { Icon } from "./Icons";
+import { PairPanel } from "./PairPanel";
+import { pairedAppWord } from "../lib/remoteServer";
 import { SkeletonRows, SysEmpty, SysError } from "./SysStates";
 import { useTileReport } from "./SystemLayout";
 
@@ -38,6 +45,8 @@ export function ApiKeysCard() {
   const inflight = useRef(0);
   const alive = useRef(true);
   const [creating, setCreating] = useState(false);
+  /** #77-1: the pairing code card is open (its code lives only inside PairPanel). */
+  const [pairing, setPairing] = useState(false);
   const [shown, setShown] = useState<Shown | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
@@ -79,7 +88,11 @@ export function ApiKeysCard() {
 
   // Leaving the tab masks the shown-once key (as the LM Studio proxy card does).
   useEffect(() => {
-    if (!panel) setShown(null);
+    if (!panel) {
+      setShown(null);
+      // #77-1: leaving the tab closes the code card; its unmount cancels the code (DELETE).
+      setPairing(false);
+    }
   }, [panel]);
 
   /** One write at a time; the answer is applied by `apply`; the error goes to `onErr` in plain words. */
@@ -184,16 +197,50 @@ export function ApiKeysCard() {
   );
   const openCreate = () => {
     setCreating(true);
+    setPairing(false);
     setShown(null);
     later(() => document.getElementById(`${uid}-name`)?.focus());
+  };
+
+  const openPair = () => {
+    if (pairing) {
+      document.getElementById(`${uid}-pairp`)?.querySelector<HTMLElement>("[tabindex='-1']")?.focus();
+      return;
+    }
+    setPairing(true);
+    setCreating(false);
+    setShown(null);
+  };
+  const closePair = () => {
+    setPairing(false);
+    // S3: after a pair the list may be full (both buttons disabled): fall back to Create key, then the heading.
+    later(() => {
+      const next = [`${uid}-pair`, `${uid}-create`]
+        .map((id) => document.getElementById(id) as HTMLButtonElement | null)
+        .find((b) => b && !b.disabled);
+      (next ?? document.getElementById(`${uid}-h`))?.focus();
+    });
   };
 
   return (
     <section className="card ak" id="api-keys" aria-labelledby={`${uid}-h`}>
       <div className="ch">
-        <h2 id={`${uid}-h`}>API keys</h2>
+        <h2 id={`${uid}-h`} tabIndex={-1}>API keys</h2>
         {st && <span className="note left">{active.length} active</span>}
         <span className="end">
+          {/* #77-1 A: the one code works for the Mac and the Linux Whisper Dictate; other apps keep using Create key. */}
+          <button
+            id={`${uid}-pair`}
+            type="button"
+            className="btn sm"
+            aria-expanded={pairing}
+            aria-controls={pairing ? `${uid}-pairp` : undefined}
+            disabled={!st || full}
+            title={full ? "Delete revoked keys to make room" : undefined}
+            onClick={openPair}
+          >
+            <Icon name="device" />Pair Whisper Dictate
+          </button>
           <button
             id={`${uid}-create`}
             type="button"
@@ -216,6 +263,17 @@ export function ApiKeysCard() {
         <>
           <p className="ak-lead">Give each app its own key, so you can revoke one without touching the others. The console itself never needs a key.</p>
           {full && <p className="ak-warn" role="status">You have {st.limits.max_keys} keys, the most allowed. Delete revoked keys to make room.</p>}
+
+          {pairing && (
+            <div id={`${uid}-pairp`}>
+              <PairPanel
+                maxKeys={st.limits.max_keys}
+                keyName={(id) => st.keys.find((k) => k.id === id)?.name ?? null}
+                onPaired={() => void load()}
+                onClose={closePair}
+              />
+            </div>
+          )}
 
           {shown && (
             <div className="ak-new" ref={newBox} tabIndex={-1} role="group" aria-labelledby={`${uid}-newh`}>
@@ -491,8 +549,12 @@ function KeyRow({
   const revoked = !!k.revoked_at;
   const cid = btnId("confirm", k.id);
   const working = busy === `${confirm}:${k.id}`;
+  const paired = k.paired ?? null;
   const text =
-    confirm === "revoke" ? `Revoke '${k.name}'? Apps using it get 401 at once.`
+    confirm === "revoke"
+      ? paired
+        ? `Revoke '${k.name}'? That device stops dictating to this machine at once; pair it again to undo.`
+        : `Revoke '${k.name}'? Apps using it get 401 at once.`
       : confirm === "rotate" ? `Rotate '${k.name}'? The old key stops working at once; you'll see the new one once.`
         : `Delete '${k.name}' for good? Its usage counts go too.`;
   const yes = confirm === "revoke" ? (working ? "Revoking…" : "Revoke") : confirm === "rotate" ? (working ? "Rotating…" : "Rotate") : working ? "Deleting…" : "Delete";
@@ -501,20 +563,26 @@ function KeyRow({
       <div className="ak-top">
         <div className="ak-main">
           <div className="ak-l1">
+            {paired && <span className="ak-dev"><Icon name="device" /></span>}
             <b className="ak-name">{k.name}</b>
             {chip && <span className="ak-legacy">{chip}</span>}
             {!k.legacy && <code className="ak-prefix">{maskedPrefix(k.prefix)}</code>}
           </div>
-          <div className="ak-l2" aria-label="Opens">
-            {k.scopes.map((s) => <span className="ak-scope" key={s}>{SCOPE_LABEL[s] ?? s}</span>)}
+          {/* #77-2: the Paired chip sits after the scope chips, outside the "Opens" group (it is not a scope). */}
+          <div className="ak-l2w">
+            <div className="ak-l2" aria-label="Opens">
+              {k.scopes.map((s) => <span className="ak-scope" key={s}>{SCOPE_LABEL[s] ?? s}</span>)}
+            </div>
+            {paired && <span className="ak-paired" title="Made by pairing: the device received the key, nobody saw it">Paired</span>}
           </div>
-          <div className="ak-l3">{revoked ? revokedLine(k.revoked_at!) : usageLine(k)}</div>
+          <div className="ak-l3">{revoked ? revokedLine(k.revoked_at!) : paired ? `${usageLine(k)} · ${pairedAppWord(paired)}` : usageLine(k)}</div>
         </div>
         <div className="ak-acts">
           {!revoked && (
             <>
               <button id={btnId("edit", k.id)} type="button" className="btn sm ghost" aria-label={`Edit ${k.name}`} aria-expanded={editing} disabled={!!busy} onClick={onEdit}>Edit</button>
-              {!k.legacy && (
+              {/* #77-2: a paired device can't receive a rotated key — pair it again instead (no Rotate). */}
+              {!k.legacy && !paired && (
                 <button id={btnId("rotate", k.id)} type="button" className="btn sm" aria-label={`Rotate ${k.name}`} aria-expanded={confirm === "rotate"} disabled={!!busy} onClick={() => onAsk("rotate")}>Rotate</button>
               )}
               <button id={btnId("revoke", k.id)} type="button" className="btn sm ghost danger" aria-label={`Revoke ${k.name}`} aria-expanded={confirm === "revoke"} disabled={!!busy} onClick={() => onAsk("revoke")}>Revoke</button>

@@ -266,6 +266,20 @@ extension AppClient {
 
     /// GET /api/textmodel, whole (never calls a model).
     public func textModelInfo() async -> TextModelRead {
+        switch await dictateState() {
+        case let .state(s, _):
+            // An app with the route but no text model section: the status is simply not known.
+            return s.textModel.map { .info($0) } ?? .unknown("the app didn't say")
+        case .notSupported, .invalid:
+            return await legacyTextModelInfo()
+        case .unauthorised: return .unknown("wrong password")
+        case .rateLimited: return .unknown("the app answered HTTP 429")
+        case let .http(code, _): return .unknown("the app answered HTTP \(code)")
+        case .failed: return .unknown("the app didn't answer")
+        }
+    }
+
+    func legacyTextModelInfo() async -> TextModelRead {
         guard let u = try? url(Self.textModelPath) else { return .unknown("APP_URL is not a valid address") }
         let req = HTTPRequest(method: "GET", url: u, headers: authorised(["Accept": "application/json"]),
                               timeout: Self.healthTimeout)

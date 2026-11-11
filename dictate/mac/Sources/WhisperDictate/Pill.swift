@@ -495,6 +495,8 @@ final class PillPanel: NSPanel {
         i.stopReason = take.stopReason
         i.text = take.last?.text ?? ""
         i.appURL = take.takeSettings.appURL
+        i.credential = app.credential                        // P8.1 item 6: a refused key says "pair again"
+        i.notRecorded = take.notRecorded                     // review W2: refused before the microphone started
         // GS-5
         i.cleanupStyle = take.cleanupApplies ? take.takeSettings.cleanupStyle : nil
         i.cleanupTimeout = Double(take.takeSettings.cleanupTimeoutSec)

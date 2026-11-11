@@ -183,14 +183,51 @@ describe("#56n4 review fixes", () => {
     await screen.findByText("Running");
     expect(field()).toHaveAttribute("autocomplete", "new-password");
     expect(field()).toHaveAccessibleDescription(`A token is saved. ${HINT}`);
+    // A65: a token with a space is stopped on the page (Save off, the red line says why) before the server is asked
     fireEvent.change(field(), { target: { value: "two words" } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByText("A key has no spaces or line breaks.")).toBeInTheDocument();
+    fireEvent.change(field(), { target: { value: "serverrefuses" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const err = await screen.findByRole("alert");
     expect(err).toHaveTextContent("Couldn't save the text model. The LM Studio token must be one word");
     expect(field()).toHaveAttribute("aria-invalid", "true");
-    expect(field()).toHaveValue("two words");
+    expect(field()).toHaveValue("serverrefuses");
     // typing again clears the error
     fireEvent.change(field(), { target: { value: "oneword" } });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("A65: the token is checked as you type", () => {
+  it("one free local check 800 ms after typing, the answer on the line, Save untouched", async () => {
+    const f = stub({
+      "GET /api/textmodel": () => json(state()),
+      "POST /api/textmodel/lmstudio-token/check": () => json({ ok: true, code: "accepted", message: "LM Studio accepted this token." }),
+      "GET /api/textmodel/models?source=lmstudio": () => json(probe("lmstudio")),
+      "GET /api/textmodel/models?source=ollama": () => json(probe("ollama", { running: false })),
+    });
+    render(<TextModelCard />);
+    await screen.findByText("Running");
+    fireEvent.change(field(), { target: { value: TOKEN } });
+    expect(calls(f, "POST", "/api/textmodel/lmstudio-token/check")).toHaveLength(0);
+    expect(await screen.findByText("LM Studio accepted this token", {}, { timeout: 3000 })).toBeInTheDocument();
+    const posts = calls(f, "POST", "/api/textmodel/lmstudio-token/check");
+    expect(posts).toHaveLength(1);
+    expect(body(posts[0][1])).toEqual({ token: TOKEN });
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("a refused token reads red", async () => {
+    stub({
+      "GET /api/textmodel": () => json(state()),
+      "POST /api/textmodel/lmstudio-token/check": () => json({ ok: false, code: "refused", message: "LM Studio refused this token." }),
+      "GET /api/textmodel/models?source=lmstudio": () => json(probe("lmstudio")),
+      "GET /api/textmodel/models?source=ollama": () => json(probe("ollama", { running: false })),
+    });
+    render(<TextModelCard />);
+    await screen.findByText("Running");
+    fireEvent.change(field(), { target: { value: TOKEN } });
+    expect(await screen.findByText("LM Studio refused this token", {}, { timeout: 3000 })).toBeInTheDocument();
   });
 });

@@ -140,6 +140,7 @@ final class GatedTransport: HTTPTransport, @unchecked Sendable {
     func release() { lock.withLock { let g = gate; gate = nil; return g }?.resume() }
 
     func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse {
+        if request.url.path == "/v1/dictate/state" { return HTTPResponse(status: 404) }        // an older app: health instead
         let hold = lock.withLock { () -> Bool in
             hosts.append(request.url.host ?? "")
             defer { holdNext = false }

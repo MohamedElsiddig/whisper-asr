@@ -91,7 +91,7 @@ func pill(_ p: TakePhase, _ f: (inout PillInput) -> Void = { _ in }) -> PillCont
         let u = pill(.failed(.unreachable(appURL: "x", detail: "refused"))) { $0.appURL = "http://127.0.0.1:9000" }
         #expect(u.title == "Can't reach the app" && u.subtitle == "127.0.0.1:9000" && u.action == .retry && u.tone == .error && u.dwell == 8)
         let w = pill(.failed(.wrongPassword(configPath: "/c")))
-        #expect(w.title == "Wrong password" && w.subtitle == "Check Settings → General" && w.action == .openSettings(.general))
+        #expect(w.title == "Wrong password" && w.subtitle == "Check Settings → Server" && w.action == .openSettings(.server))
         let m = pill(.failed(.microphoneDenied))
         #expect(m.title == "Microphone is off" && m.subtitle == "Allow it in System Settings" && m.action == .openMicrophone)
         #expect(m.action?.label == "Open")
@@ -102,7 +102,7 @@ func pill(_ p: TakePhase, _ f: (inout PillInput) -> Void = { _ in }) -> PillCont
         #expect(pill(.failed(.translateFailed(detail: ""))).subtitle == "the app didn't answer")
         #expect(pill(.failed(.recorderFailed(detail: ""))).title == "Couldn't record")
         #expect(pill(.failed(.tooLarge(detail: ""))).action == nil, "nothing kept, nothing to retry")
-        #expect(pill(.failed(.rateLimited(retryAfter: 42))).subtitle == "Locked for 42 s — check Settings → General")
+        #expect(pill(.failed(.rateLimited(retryAfter: 42))).subtitle == "Locked for 42 s — check Settings → Server")
         #expect(pill(.failed(.http(code: 500, detail: "boom"))).subtitle == "HTTP 500 · boom")
         #expect(pill(.failed(.pasteFailed(detail: ""))).title == "Couldn't type")
     }
@@ -203,7 +203,7 @@ func pill(_ p: TakePhase, _ f: (inout PillInput) -> Void = { _ in }) -> PillCont
         var i = StatusHeader.Input()
         i.connection = .unreachable
         #expect(StatusHeader.make(i).state == "Can't reach the app" && StatusHeader.make(i).rows[0][0].text == "Can't reach 127.0.0.1:9000")
-        i.connection = .wrongPassword
+        i.connection = .signInRefused
         #expect(StatusHeader.make(i).state == "Wrong password")
         i.permissions.microphone = .denied
         #expect(StatusHeader.make(i).state == "Needs the microphone")
@@ -377,6 +377,8 @@ final class HealthTransport: HTTPTransport, @unchecked Sendable {
         set { lock.withLock { _answer = newValue } }
     }
     func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse {
+        // An older app: no /v1/dictate/state (not counted); a stopped app refuses it like every other route.
+        if request.url.path == "/v1/dictate/state", answer != nil { return HTTPResponse(status: 404) }
         lock.withLock { count += 1 }
         guard let a = answer else { throw TransportError("refused") }
         return a
@@ -396,7 +398,7 @@ final class HealthTransport: HTTPTransport, @unchecked Sendable {
         #expect(m.state == .unreachable)
         t.answer = HTTPResponse(status: 401)
         await m.check()
-        #expect(m.state == .wrongPassword)
+        #expect(m.state == .signInRefused)
         #expect(seen.first == .checking && seen.count == 4)
     }
 
@@ -409,7 +411,7 @@ final class HealthTransport: HTTPTransport, @unchecked Sendable {
         for _ in 0..<100 where !m.state.isConnected { try? await Task.sleep(nanoseconds: 5_000_000) }
         #expect(m.state.isConnected)
         m.observe(.failed(.wrongPassword(configPath: "")))
-        #expect(m.state == .wrongPassword)
+        #expect(m.state == .signInRefused)
     }
 }
 
@@ -428,6 +430,6 @@ final class HealthTransport: HTTPTransport, @unchecked Sendable {
         #expect(m.connectionFooter == ("App: 127.0.0.1:9000 · connected", true))
         m.permissions = PermissionSnapshot(microphone: .notDetermined, accessibility: false, postEvent: false)
         #expect(m.permissionsNeedAttention && m.permissionsContent.rows[0].status == .notAsked)
-        #expect(SettingsPage.allCases.map(\.title) == ["General", "Shortcuts", "Language & Model", "Clean up", "Recording", "Paste", "Permissions"])
+        #expect(SettingsPage.allCases.map(\.title) == ["General", "Server", "Shortcuts", "Language & Model", "Clean up", "Recording", "Paste", "Permissions"])
     }
 }

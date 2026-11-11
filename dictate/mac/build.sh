@@ -38,7 +38,7 @@ done
 NAME="Whisper Dictate"
 EXE_NAME="WhisperDictate"
 BUNDLE_ID="local.whisper-asr.dictate"        # = the spike's: TCC keys the grants on it (+ the certificate)
-VERSION="0.1.0"
+VERSION="0.2.0"                              # paired clients report mac/<this> (read from the bundle at run time)
 MIN_OS="27.0"                                # macOS 27 APIs (AVAudioInputNode.withAudioUnit, throwing installTap)
 SWIFTC="${DICTATE_SWIFTC:-swiftc}"
 MODULES=(DictateCore DictateDevices DictateUI DictateTestSupport WhisperDictate)
@@ -144,6 +144,7 @@ plutil -insert LSMinimumSystemVersion -string "$MIN_OS" "$PL"
 plutil -insert LSUIElement -bool true "$PL"
 plutil -insert NSHighResolutionCapable -bool true "$PL"
 plutil -insert NSMicrophoneUsageDescription -string "Whisper Dictate records your voice while you hold or toggle the dictation shortcut, and sends it to your own Whisper ASR app to type the text." "$PL"
+plutil -insert NSLocalNetworkUsageDescription -string "Whisper Dictate sends your dictation to the Whisper ASR server on your local network." "$PL"
 # APP_URL may be plain http on the LAN (http://192.168.1.50:8010, http://gpu-laptop:8010); ATS stays on elsewhere.
 plutil -insert NSAppTransportSecurity -dictionary "$PL"
 plutil -insert NSAppTransportSecurity.NSAllowsLocalNetworking -bool true "$PL"

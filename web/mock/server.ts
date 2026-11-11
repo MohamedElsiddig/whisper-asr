@@ -5,6 +5,8 @@
  * Review hooks:
  *   GET /__mock/reset?scenario=running|done|empty&providers=all|none&loaded=1|0&freeze=1
  *   #72: &dict=empty|off|offkept|error|slow (the Dictation page's states)
+ *   #77: &dictate=remote|unreachable|local (the Dictation card's app_url) · &tls=off · &pair=http|loopback|full|slow
+ *        (POST /api/dictate/pairings; a waiting code is traded by the [sample] "Studio Mac" after 12 s, slow = never)
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
@@ -757,6 +759,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     S.settings = defaultSettings();
     // #72: dict=empty | off (history off, nothing kept) | offkept (off, takes kept) | error (500) | slow (2 s)
     const dict = url.searchParams.get("dict");
+    // #77: the remote-server parts (Dictation card, HTTPS row, pairing refusals)
+    const dm = url.searchParams.get("dictate");
+    R77.dictate = dm === "remote" || dm === "unreachable" ? dm : "local";
+    R77.tls = url.searchParams.get("tls") !== "off";
+    const pm = url.searchParams.get("pair");
+    R77.pair = pm === "http" || pm === "loopback" || pm === "full" || pm === "slow" ? pm : "ok";
+    R77.keys = seedKeys();
+    R77.pairings.clear();
     S.dictations = dict === "empty" || dict === "off" ? [] : seedDictations();
     S.dictMode = dict === "error" ? "error" : dict === "slow" ? "slow" : "ok";
     // #73: tones=fresh (no rules) | error (502) | slow (2 s) | norecent (no apps in the last 90 days)
@@ -1340,6 +1350,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       next_cursor: one ? null : off + limit < matches.length ? String(off + limit) : null,
     }), true;
   }
+  // #77 (P8.1 item 6): API keys, the Dictation card's state, pairing codes and this machine's certificate.
+  if (path === "/api/keys" || path.startsWith("/api/keys/")) return keyRoutes(req, res, url, M);
+  if (path === "/api/dictate" && M === "GET") return send(res, 200, dictateInfo77()), true;
+  if (path === "/api/dictate/pairings" || path.startsWith("/api/dictate/pairings/")) return pairingRoutes(req, res, path, M);
+  if (path === "/api/tls" && M === "GET") return send(res, 200, { tls: R77.tls ? TLS77 : null }), true;
   // #72 (P8.1): dictation history — docs/API-CONTRACT.md "P8.1 — Dictation history".
   if (path === "/api/dictations" || path.startsWith("/api/dictations/")) return dictationRoutes(req, res, url, M);
   // #73 (P8.1 item 2): tone per app — docs/API-CONTRACT.md "P8.1 — Tone per app".
@@ -1517,6 +1532,8 @@ type Dict = {
   steps: Record<string, any>; attempts: number;
   /** #75: the answer's sources / open target. */
   links?: { path: string; label: string }[];
+  /** #77-4: the API key's name when the take came with a key ([sample] "Whisper Dictate — Studio Mac"). */
+  device?: string | null;
 };
 let dictVer = 0;
 function bumpDictations() {
@@ -1550,7 +1567,7 @@ function dictOut(d: Dict): Dict {
 /** Eight [sample] takes, the review set of design/whisper-ui/tools/p72-sample.cjs in the contract's shape. */
 function seedDictations(now = Date.now()): Dict[] {
   const at = (m: number) => iso(now - m * 60_000);
-  const D = (o: Partial<Dict> & { id: string; mins: number; spoken?: string | null; translated?: string | null; cleaned?: string | null; delivered?: Dict["text"]["delivered"]; original?: string | null; edited?: string | null }): Dict => {
+  const D = (o: Partial<Dict> & { id: string; mins: number; device?: string | null; spoken?: string | null; translated?: string | null; cleaned?: string | null; delivered?: Dict["text"]["delivered"]; original?: string | null; edited?: string | null }): Dict => {
     const created = at(o.mins);
     const t = (k: string, extra: object) => ({ at: created, ...extra });
     const steps: Record<string, any> = {};
@@ -1562,14 +1579,14 @@ function seedDictations(now = Date.now()): Dict[] {
       audio_available: o.audio_available ?? true, model: o.model === undefined ? "large-v3-turbo" : o.model, worker_label: "This Mac",
       text: { spoken: o.spoken ?? null, translated: o.translated ?? null, cleaned: o.cleaned ?? null, copy: null, delivered: o.delivered ?? "spoken", truncated: false,
         ...(o.mode === "edit" ? { original: o.original ?? null, edited: o.edited ?? null } : {}) },
-      steps, attempts: 1,
+      steps, attempts: 1, device: o.device ?? null,
     };
   };
   return [
-    D({ id: "smp-d1", mins: 4, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 6.2,
+    D({ id: "smp-d1", mins: 4, device: STUDIO_KEY, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 6.2,
       spoken: "um hi Sara thanks for the notes I'll send the revised budget by Thursday", cleaned: "Hi Sara, thanks for the notes. I'll send the revised budget by Thursday.", delivered: "cleaned",
       steps: { preview: { status: "shown", model: "large-v3-turbo", language: "en", first_text_sec: 1.3, runs: 14, busy_skips: 0, sec: 6.2 }, transcribe: { status: "ok", sec: 1.1, model: "turbo" }, cleanup: { status: "ok", style: "light", sec: 2.4 }, paste: { status: "pasted", via: "cmd-v" } } }),
-    D({ id: "smp-d2", mins: 11, app: { id: "com.tinyspeck.slackmacgap", name: "Slack" }, audio_sec: 4.8,
+    D({ id: "smp-d2", mins: 11, device: STUDIO_KEY, app: { id: "com.tinyspeck.slackmacgap", name: "Slack" }, audio_sec: 4.8,
       spoken: "can we move the stand-up to ten thirty tomorrow, the client call runs over",
       steps: { preview: { status: "paused", model: "large-v3-turbo", language: "en", first_text_sec: 1.1, runs: 4, busy_skips: 3, sec: 4.8 }, transcribe: { status: "ok", sec: 0.9, model: "turbo" }, cleanup: { status: "client-timeout", style: "light", sec: 15 }, paste: { status: "pasted", via: "cmd-v" } } }),
     D({ id: "smp-d3", mins: 26, mode: "translate", target: "en", app: { id: "com.apple.Notes", name: "Notes" }, language: "ar", audio_sec: 5.5, model: "large-v3",
@@ -1589,7 +1606,7 @@ function seedDictations(now = Date.now()): Dict[] {
       spoken: "groceries oat milk eggs coffee beans and the good bread", cleaned: "Groceries: oat milk, eggs, coffee beans and the good bread.", delivered: "cleaned",
       steps: { transcribe: { status: "ok", sec: 1.2, model: "turbo" }, cleanup: { status: "ok", style: "light", sec: 2.1 }, paste: { status: "pasted", via: "cmd-v" } } }),
     // #73: takes cleaned with Per app — the tone the server resolved is on the clean-up / translate step
-    D({ id: "smp-t1", mins: 2, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 5.1,
+    D({ id: "smp-t1", mins: 2, device: STUDIO_KEY, app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 5.1,
       spoken: "please find the updated contract attached let me know if anything needs changing", cleaned: "Please find the updated contract attached. Let me know if anything needs changing.", delivered: "cleaned",
       steps: { transcribe: { status: "ok", sec: 1.0, model: "turbo" }, cleanup: { status: "ok", style: "formal", sec: 2.4, model: "sample-7b-instruct", auto: true, tone: { source: "category", match: "email" } }, paste: { status: "pasted", via: "cmd-v" } } }),
     D({ id: "smp-t2", mins: 7, app: { id: "com.google.Chrome", name: "Google Chrome", site: "slack" } as Dict["app"], audio_sec: 2.9,
@@ -1605,7 +1622,7 @@ function seedDictations(now = Date.now()): Dict[] {
       spoken: "studio wifi notes",  delivered: "spoken",
       steps: { transcribe: { status: "ok", sec: 0.4, model: "turbo" }, cleanup: { status: "skipped", style: "off", reason: "tone:off", auto: true, tone: { source: "rule", match: "com.1password.1password" } }, paste: { status: "pasted", via: "cmd-v" } } }),
     // #74: edit-by-voice takes ([sample]) — replaced, copied (terminal), guard, not an edit, no text model, Arabic
-    D({ id: "smp-e1", mins: 1, mode: "edit", app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 1.6, delivered: "edited",
+    D({ id: "smp-e1", mins: 1, device: STUDIO_KEY, mode: "edit", app: { id: "com.apple.mail", name: "Mail" }, audio_sec: 1.6, delivered: "edited",
       spoken: "make it formal", original: "hey can u send me the file by tmrw thx", edited: "Could you please send me the file by tomorrow? Thank you.",
       steps: { transcribe: { status: "ok", sec: 0.6, model: "turbo" }, edit: { status: "ok", op: "formal", model: "sample-7b-instruct", engine: "local", sec: 2.1 }, paste: { status: "pasted", via: "cmd-v" } } }),
     D({ id: "smp-e2", mins: 9, mode: "edit", app: { id: "com.apple.Terminal", name: "Terminal" }, audio_sec: 1.2, delivered: "edited",
@@ -2036,4 +2053,136 @@ async function assistantSettingsRoutes(req: IncomingMessage, res: ServerResponse
     return send(res, 200, assistantView()), true;
   }
   return dictErr(res, 405, "bad_request", "GET or PUT");
+}
+
+// ------------------------------------------------------------------ #77 remote server ([sample] keys, device, certificate)
+// Every name, prefix, address and the fingerprint here is a placeholder (gpu-laptop.local, 192.168.1.50, "Studio Mac").
+const STUDIO_KEY = "Whisper Dictate — Studio Mac";
+const REMOTE77 = "https://gpu-laptop.local:8443";
+const TLS77 = { url: REMOTE77, spki_sha256: "sha256/c2FtcGxlLXNwa2ktcGluLW5vdC1yZWFsLXNhbXBsZQ==", short: "AB12 CD34 EF56 7890 1A2B 3C4D 5E6F 7A8B", names: ["gpu-laptop.local", "192.168.1.50"], not_after: "2028-11-10T00:00:00Z" };
+interface Key77 {
+  id: string; name: string; prefix: string; scopes: string[]; created_at: string; last_used_at: string | null; revoked_at: string | null; legacy: boolean;
+  uses_24h: number; uses_7d: number; paired?: { device: string; client: string } | null;
+}
+interface Pair77 { id: string; code: string; at: number; status: "waiting" | "paired" | "expired" | "cancelled"; device: { name: string; key_id: string } | null }
+function seedKeys(now = Date.now()): Key77[] {
+  const at = (m: number) => iso(now - m * 60_000);
+  const K = (o: Partial<Key77> & { id: string; name: string; prefix: string }): Key77 => ({ scopes: ["v1"], created_at: at(60 * 24 * 6), last_used_at: null, revoked_at: null, legacy: false, uses_24h: 0, uses_7d: 0, paired: null, ...o });
+  return [
+    K({ id: "k1", name: "Home Assistant", prefix: "wak_h7q2m4xp", last_used_at: at(3), uses_24h: 41, uses_7d: 312 }),
+    K({ id: "k3", name: STUDIO_KEY, prefix: "wak_k3x9p2ra", created_at: at(60 * 26), last_used_at: at(2), uses_24h: 18, uses_7d: 18, paired: { device: "Studio Mac", client: "mac/0.2.0" } }),
+    K({ id: "k2", name: "Hermes", prefix: "wak_r8t1v6cn", scopes: ["v1", "mcp"], last_used_at: at(55), uses_24h: 6, uses_7d: 48 }),
+    K({ id: "k5", name: "Whisper Dictate — Office Linux", prefix: "wak_p4d8z1qs", created_at: at(60 * 24 * 4), last_used_at: at(60 * 24 + 40), uses_7d: 37, paired: { device: "Office Linux", client: "linux/0.2.0" } }),
+    K({ id: "k4", name: "laptop script", prefix: "wak_b2n5w9de", revoked_at: at(60 * 24 * 2), last_used_at: at(60 * 24 * 3), uses_7d: 4 }),
+  ];
+}
+const R77 = {
+  dictate: "local" as "local" | "remote" | "unreachable",
+  tls: true,
+  pair: "ok" as "ok" | "http" | "loopback" | "full" | "slow",
+  keys: seedKeys(),
+  require: { v1: { on: true, source: "setting" }, mcp: { on: true, source: "setting" } } as Record<"v1" | "mcp", { on: boolean; source: string }>,
+  pairings: new Map<string, Pair77>(),
+};
+let keysVer = 0;
+const bumpKeys = () => emit("change", { topic: "api_keys", v: ++keysVer });
+const keysOut = () => ({ keys: R77.keys, require: R77.require, scopes: ["v1", "mcp", "lm_proxy"], limits: { max_keys: 20, max_name: 64 } });
+const secret77 = (id: string) => `wak_${id.padEnd(8, "0").slice(0, 8)}_sampleSAMPLEsampleSAMPLEsampleSAMPLE00`;
+
+/** GET /api/dictate — the Mac app installed and running ([sample]); `app_url` per `?dictate=`. */
+function dictateInfo77() {
+  const remote = R77.dictate !== "local";
+  return {
+    platform: "darwin", helper: { online: true }, installed: true, version: "0.2.0", running: true, autostart: true,
+    shortcuts: { dictate: "RightAlt", translate: "Ctrl+Alt+T", edit: "Ctrl+Alt+E" }, chords: { dictate: "RightAlt", translate: "Ctrl+Alt+T", edit: "Ctrl+Alt+E" },
+    kde_ok: false, kde_settings: false, app_url: remote ? REMOTE77 : "http://localhost:9000", translate_target: "en", shortcut_mode: "hold", hold_available: true,
+    chords_owned: "app", permissions: { microphone: "granted", accessibility: "granted", input_monitoring: "granted", restart_needed: false },
+    cleanup: { mode: "on", style: "light", timeout_sec: 15 }, action: null,
+    ...(remote ? { remote: { reachable: R77.dictate === "remote", auth: "key" } } : {}),
+  };
+}
+
+async function keyRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M: string): Promise<boolean> {
+  const path = url.pathname;
+  if (path === "/api/keys" && M === "GET") return send(res, 200, keysOut()), true;
+  if (path === "/api/keys/require" && M === "PUT") {
+    const b = await readJson(req);
+    for (const k of ["v1", "mcp"] as const) if (typeof b[k] === "boolean") R77.require[k] = { on: b[k], source: "setting" };
+    bumpKeys();
+    return send(res, 200, keysOut()), true;
+  }
+  if (path === "/api/keys" && M === "POST") {
+    const b = await readJson(req);
+    if (R77.keys.length >= 20) return send(res, 409, { error: "too many keys", detail: "too many keys", code: "too_many_keys" }), true;
+    const name = String(b.name ?? "").trim();
+    if (!name || name.length > 64) return send(res, 422, { error: "bad name", detail: "bad name", code: "bad_name" }), true;
+    const id = `k${Date.now().toString(36)}`;
+    const item: Key77 = { id, name, prefix: `wak_${id.slice(-8)}`, scopes: Array.isArray(b.scopes) && b.scopes.length ? b.scopes : ["v1"], created_at: iso(Date.now()), last_used_at: null, revoked_at: null, legacy: false, uses_24h: 0, uses_7d: 0, paired: null };
+    R77.keys.push(item);
+    bumpKeys();
+    return send(res, 201, { key: secret77(id), item }), true;
+  }
+  const m = path.match(/^\/api\/keys\/([^/]+)(\/rotate)?$/);
+  const k = m ? R77.keys.find((x) => x.id === m[1]) : undefined;
+  if (!m || !k) return send(res, 404, { error: "not found", detail: "not found", code: "not_found" }), true;
+  if (m[2] && M === "POST") return send(res, 200, { key: secret77(k.id + "r"), item: k }), true;
+  if (M === "PATCH") {
+    const b = await readJson(req);
+    if (typeof b.name === "string" && b.name.trim()) k.name = b.name.trim();
+    if (Array.isArray(b.scopes) && b.scopes.length) k.scopes = b.scopes;
+    bumpKeys();
+    return send(res, 200, k), true;
+  }
+  if (M === "DELETE") {
+    if (url.searchParams.get("purge") === "1") {
+      R77.keys = R77.keys.filter((x) => x !== k);
+      bumpKeys();
+      return send(res, 200, { id: k.id, deleted: true }), true;
+    }
+    k.revoked_at = iso(Date.now());
+    bumpKeys();
+    return send(res, 200, k), true;
+  }
+  return send(res, 405, { error: "method not allowed" }), true;
+}
+
+let pairSeq = 0;
+const PAIR_ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const pairCode = () => Array.from({ length: 8 }, (_, i) => (i === 4 ? "-" : "") + PAIR_ABC[Math.floor(Math.random() * PAIR_ABC.length)]).join("");
+function pairState(p: Pair77): Pair77["status"] {
+  if (p.status === "waiting" && Date.now() - p.at > 600_000) p.status = "expired";
+  if (p.status === "waiting" && R77.pair !== "slow" && Date.now() - p.at > 12_000) {
+    // [sample] the other computer trades the code: a key named after it appears in the list.
+    const id = `kp${Date.now().toString(36)}`;
+    R77.keys.unshift({ id, name: STUDIO_KEY + " 2", prefix: `wak_${id.slice(-8)}`, scopes: ["v1"], created_at: iso(Date.now()), last_used_at: null, revoked_at: null, legacy: false, uses_24h: 0, uses_7d: 0, paired: { device: "Studio Mac 2", client: "mac/0.2.0" } });
+    p.status = "paired";
+    p.device = { name: "Studio Mac 2", key_id: id };
+    bumpKeys();
+  }
+  return p.status;
+}
+function pairingRoutes(_req: IncomingMessage, res: ServerResponse, path: string, M: string): boolean {
+  if (path === "/api/dictate/pairings" && M === "POST") {
+    if (R77.pair === "loopback") return send(res, 409, { error: "open this page by its network address", detail: "open this page by its network address", code: "loopback", urls: ["http://192.168.1.50:9000", REMOTE77] }), true;
+    if (R77.pair === "full" || R77.keys.length >= 20) return send(res, 409, { error: "too many keys", detail: "too many keys", code: "too_many_keys" }), true;
+    const id = `pr_${Date.now().toString(36)}${(++pairSeq).toString(36)}`;
+    const p: Pair77 = { id, code: pairCode(), at: Date.now(), status: "waiting", device: null };
+    R77.pairings.set(id, p);
+    const http = R77.pair === "http";
+    res.setHeader("Cache-Control", "no-store");
+    return send(res, 201, {
+      id, code: p.code, expires_at: iso(p.at + 600_000), expires_in_s: 600, app_url: http ? "http://192.168.1.50:9000" : REMOTE77, plain_http: http,
+      tls: http ? null : { spki_sha256: TLS77.spki_sha256, short: TLS77.short }, note: "[sample]",
+    }), true;
+  }
+  const m = path.match(/^\/api\/dictate\/pairings\/([^/]+)$/);
+  const p = m ? R77.pairings.get(m[1]) : undefined;
+  if (!m) return send(res, 404, { error: "not found" }), true;
+  if (M === "DELETE") {
+    if (p && p.status === "waiting") p.status = "cancelled";
+    return send(res, 204), true;
+  }
+  if (!p) return send(res, 404, { error: "not found", detail: "not found", code: "not_found" }), true;
+  const status = pairState(p);
+  return send(res, 200, { id: p.id, status, expires_at: iso(p.at + 600_000), device: p.device }), true;
 }

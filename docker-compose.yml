@@ -23,6 +23,9 @@ x-app: &app
     HOST_OUTPUT_DIR: ${HOME}/Downloads/whisper-asr
     DATA_DIR: /data
     OUTPUT_DIR: /output
+    # Item 6: the HTTPS port the console shows in pairing codes and the API keys card (the proxy's own port mapping
+    # is further down); a value set only in the shell reaches the app this way too.
+    APP_TLS_PORT: ${APP_TLS_PORT:-8443}
   volumes:
     - whisper-data:/data
     # Read-only at the same absolute paths, so Mac paths work unchanged for MCP transcribe(path).
@@ -33,6 +36,16 @@ x-app: &app
     - ${HOME}/Downloads/whisper-asr:/output
     # Worker setup status (run/worker-setup.json) and the host helper's output (run/helper/), read-only.
     - ./run:/host-run:ro
+    # Item 6: run/tls/server.key sits under that ./run mount, so mask the whole directory with an empty
+    # read-only tmpfs: the app container must never be able to read the private key (it gets /tls-public below).
+    - type: tmpfs
+      target: /host-run/tls
+      read_only: true
+      tmpfs: {size: 4096}
+    # Item 6: the HTTPS certificate's public part only (server.crt, spki_sha256), for the pairing card. Mount the
+    # DIRECTORY, never a single file (Docker would create a directory at a missing path) and never server.key.
+    # `make init` / scripts/tls.sh / redeploy-app create it, so Docker never makes it root-owned.
+    - ./run/tls/public:/tls-public:ro
     # The only writable part of run/: requests to the host helper (decision 29).
     - ./run/helper/requests:/host-helper/requests
     # Stage MT: voice models (the app downloads + checks them; tts-paradee reads them read-only).
@@ -102,6 +115,11 @@ services:
       - ${HOME}/Documents:${HOME}/Documents:ro
       - ${HOME}/Downloads/whisper-asr:/output
       - ./run:/host-run:ro
+      # Item 6: same mask as `app` (run/tls/server.key must not be readable from the container).
+      - type: tmpfs
+        target: /host-run/tls
+        read_only: true
+        tmpfs: {size: 4096}
       - ./run/helper/requests:/host-helper/requests
       - ./app/src:/app/src
       - ./app/tests:/app/tests

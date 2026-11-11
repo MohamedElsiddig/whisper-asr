@@ -151,6 +151,9 @@ def build_router() -> APIRouter:
         ov = svc(request).wyoming.overview()
         ov["listeners"] = await svc(request).wyoming.with_engine_states(ov["listeners"])
         ov["engines"] = {"tts": await svc(request).voice_models.engines_state()}
+        # clean-up batch: the far-field boost switch (#70), the value the listeners use now (saved wins over the env default)
+        ov["farfield"] = {"enhance": bool(svc(request).farfield_options()["enhance"]),
+                          "from": "saved" if svc(request).db.has_setting("wyoming_enhance") else "default"}
         return ov
 
     @r.post("/ar-switch/seen")

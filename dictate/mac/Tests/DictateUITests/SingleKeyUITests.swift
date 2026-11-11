@@ -246,7 +246,7 @@ import Testing
         let a = s.beginWrite()
         #expect(s.finishWrite(a, .failed) == .failed("Couldn't change it — Whisper ASR didn't accept the change.", reread: true))
         let b = s.beginWrite()
-        #expect(s.finishWrite(b, .wrongPassword) == .failed("Couldn't change it — wrong password (Settings → General).", reread: true))
+        #expect(s.finishWrite(b, .wrongPassword) == .failed("Couldn't change it — wrong password (Settings → Server).", reread: true))
     }
 
     @Test func aFailedOlderWriteIsDropped() {
@@ -384,7 +384,7 @@ import Testing
         m.gpuPolicy = .smart                     // stale: the console already set "off"
         let l = loader(m, url)                   // no password → 401
         await l.setGpuPolicy(.always)?.value
-        #expect(m.gpuPolicyError == "Couldn't change it — wrong password (Settings → General).")
+        #expect(m.gpuPolicyError == "Couldn't change it — wrong password (Settings → Server).")
         #expect(m.gpuPolicy != .smart, "never put back to the stale value")
     }
 }

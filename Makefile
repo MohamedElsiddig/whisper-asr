@@ -24,7 +24,7 @@ endif
 
 .NOTPARALLEL:
 .DEFAULT_GOAL := help
-.PHONY: help fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test verify-live redeploy-app ha-test
+.PHONY: help fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install dictate-zip web-test helper-test agent-test test-all gpu-start dictate-linux-test verify-live redeploy-app ha-test
 
 help:  ## this list (also: plain `make`)
 	@awk 'BEGIN { FS = ":.*## " ; \
@@ -32,7 +32,7 @@ help:  ## this list (also: plain `make`)
 	  g["redeploy-app"]="Deploy & check"; g["verify-live"]="Deploy & check"; g["ha-test"]="Deploy & check"; \
 	  g["worker-start"]="Worker"; g["worker-stop"]="Worker"; g["worker"]="Worker"; g["gpu-start"]="Worker"; g["setup-worker"]="Worker"; g["uninstall-worker"]="Worker"; g["setup-parakeet"]="Worker"; g["uninstall-parakeet"]="Worker"; \
 	  g["helper-start"]="Host helper"; g["helper-stop"]="Host helper"; \
-	  g["dictate"]="Dictation app (Mac)"; g["dictate-install"]="Dictation app (Mac)"; \
+	  g["dictate"]="Dictation app (Mac)"; g["dictate-install"]="Dictation app (Mac)"; g["dictate-zip"]="Dictation app (Mac)"; \
 	  g["test"]="Tests (all in Docker, except the Swift ones)"; g["web-test"]=g["test"]; g["helper-test"]=g["test"]; g["agent-test"]=g["test"]; g["dictate-linux-test"]=g["test"]; g["dictate-test"]=g["test"]; g["test-all"]=g["test"]; \
 	  g["init"]="Setup & recovery"; g["fix-output-owner"]="Setup & recovery"; g["reset-password"]="Setup & recovery"; g["help"]="Setup & recovery"; \
 	  g["clean"]="Danger"; \
@@ -56,7 +56,7 @@ help:  ## this list (also: plain `make`)
 	@printf '        ~/Downloads/whisper-asr owned by root?  make fix-output-owner\n'
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
-	@mkdir -p run/helper/requests
+	@mkdir -p run/helper/requests run/tls/public
 	@[ -f .env ] || { cp .env.example .env; chmod 600 .env; echo "created .env"; }
 	@sh scripts/output-owner.sh init
 	@if ! grep -qE '^WORKER_TOKEN=.{16,}' .env; then \
@@ -96,7 +96,7 @@ fix-output-owner:  ## Linux, one time: chown ~/Downloads/whisper-asr (or DIR=...
 
 # HTTPS is optional and does not touch the HTTP service: same app container, one nginx in front.
 # Needed for the microphone from a phone or another machine (getUserMedia needs a secure context).
-tls: init  ## generate a self-signed HTTPS cert (run/tls/) and start the HTTPS proxy; FORCE=1 to regenerate
+tls: init  ## self-signed HTTPS cert (run/tls/) + the HTTPS proxy; FORCE=1 re-issues it (same key), ROTATE_KEY=1 = a new key
 	@sh scripts/tls.sh
 	# --force-recreate: nginx reads the certificate at startup, so a regenerated one only takes
 	# effect in a new container (a plain `up -d` would leave the running one on the old cert).
@@ -242,11 +242,14 @@ test-all: test web-test helper-test agent-test dictate-linux-test  ## all suites
 # no TCC prompt, no real hot key/mic/pasteboard,
 # no live app), then the Linux half of the shared dictate.conf/shortcut vectors in a throwaway Python container
 # (no network). Docker down is a failure — the two halves only prove parity together; SKIP_LINUX=1 skips it.
-dictate-test:  ## Swift DictateCore + DictateDevices + DictateUI tests, the --self-test, install/build script tests (CLT swiftc) + the Linux shared-vector test in Docker (SKIP_LINUX=1 to skip)
+# test_tls.sh (P8.1 item 6): the real client against throwaway qa77b-* nginx/upstream containers (never the live app);
+# Docker down is a failure too; SKIP_TLS_E2E=1 skips it.
+dictate-test:  ## Swift DictateCore + DictateDevices + DictateUI tests, the --self-test, install/build script tests (CLT swiftc), the TLS end-to-end test (throwaway containers; SKIP_TLS_E2E=1 to skip) + the Linux shared-vector test in Docker (SKIP_LINUX=1 to skip)
 	@bash dictate/mac/test.sh
 	@bash dictate/mac/test_install.sh
 	@bash dictate/mac/test_install_review.sh
 	@bash dictate/mac/test_build.sh
+	@bash dictate/mac/test_tls.sh
 	@if [ "$(SKIP_LINUX)" = 1 ]; then echo "dictate-test: SKIP_LINUX=1 — the Linux shared-vector test did not run"; \
 	elif ! docker info >/dev/null 2>&1; then \
 	  echo "dictate-test: Docker is not running — start it, or SKIP_LINUX=1 to skip the Linux shared-vector test" >&2; exit 1; \
@@ -257,6 +260,9 @@ dictate-test:  ## Swift DictateCore + DictateDevices + DictateUI tests, the --se
 # the sources are unchanged. Neither target launches the app: open it with `open ~/Applications/"Whisper Dictate.app"` (or `make up`).
 dictate:  ## build + sign "Whisper Dictate.app" (Mac menu-bar dictation) into dictate/mac/build.noindex/app/
 	@bash dictate/mac/build.sh
+
+dictate-zip:  ## signed zip of the Mac app for another Mac (dist/Whisper-Dictate-<version>-<build>.zip + .sha256); refuses an ad-hoc signature (DICTATE_ALLOW_ADHOC=1)
+	@bash dictate/mac/zip.sh
 
 dictate-install: dictate  ## copy it to ~/Applications atomically (verified before the swap; the old one kept until then)
 	@bash dictate/mac/install.sh

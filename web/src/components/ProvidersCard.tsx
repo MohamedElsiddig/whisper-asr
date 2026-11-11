@@ -9,6 +9,9 @@ import { AddButton, SaveButton } from "./Buttons";
 import { ChangedElsewhere } from "./ChangedElsewhere";
 import { SkeletonRows, SysError } from "./SysStates";
 import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
+import { keyFormat, useKeyCheck } from "../lib/keys";
+import { OPENCODE_NO_CHECK, providerRunner } from "../lib/keyCheck";
+import { KeyStatus } from "./KeyStatus";
 
 /** #69a: the provider editor's fields, named in the "Changed elsewhere" note. */
 const P_FIELDS = { label: "Label", base_url: "Base URL", key_hint: "API key" } as const;
@@ -35,16 +38,35 @@ function virtualProvider(kind: ProviderKind): Provider {
   };
 }
 
-function KeyField({ id, label, value, onChange, autoFocus }: { id: string; label: string; value: string; onChange: (v: string) => void; autoFocus?: boolean }) {
+const URL_OK = /^https?:\/\/\S+$/;
+
+/**
+ * The key field plus its status line (A65): the format is judged at once, and a free live check runs once the value
+ * rests for 800 ms. `baseUrl` is the custom endpoint (the check waits for a valid one).
+ */
+function KeyField({ id, label, value, onChange, autoFocus, kind, baseUrl, providerId }: { id: string; label: string; value: string; onChange: (v: string) => void; autoFocus?: boolean; kind: ProviderKind; baseUrl?: string; providerId?: string }) {
   const [show, setShow] = useState(false);
+  const url = baseUrl?.trim();
+  const custom = kind === "openai_compatible";
+  const { fmt, live } = useKeyCheck({
+    kind,
+    value,
+    extra: `${providerId ?? ""}|${url ?? ""}`,
+    enabled: !custom || (!!url && URL_OK.test(url)),
+    noCheck: OPENCODE_NO_CHECK,
+    run: providerRunner(kind, value, custom ? { baseUrl: url, providerId } : undefined),
+  });
   return (
-    <label className="field" htmlFor={id}>
-      <span className="sr">{label}</span>
-      <input id={id} type={show ? "text" : "password"} value={value} onChange={(e) => onChange(e.target.value)} autoComplete="off" spellCheck={false} autoFocus={autoFocus} placeholder="paste API key" />
-      <button type="button" className="show" aria-controls={id} aria-pressed={show} onClick={() => setShow((s) => !s)}>
-        {show ? "Hide" : "Show"}
-      </button>
-    </label>
+    <>
+      <label className="field" htmlFor={id}>
+        <span className="sr">{label}</span>
+        <input id={id} type={show ? "text" : "password"} value={value} onChange={(e) => onChange(e.target.value)} autoComplete="off" spellCheck={false} autoFocus={autoFocus} placeholder="paste API key" aria-invalid={fmt.state === "bad"} aria-describedby={`${id}-st`} />
+        <button type="button" className="show" aria-controls={id} aria-pressed={show} onClick={() => setShow((s) => !s)}>
+          {show ? "Hide" : "Show"}
+        </button>
+      </label>
+      <KeyStatus id={`${id}-st`} fmt={fmt} live={live} onStrip={onChange} />
+    </>
   );
 }
 
@@ -267,13 +289,14 @@ function ProviderRow({ row }: { row: Row }) {
             </>
           )}
           <span className="lab">{p.has_key ? "New key" : "API key"}</span>
-          <KeyField id={`${uid}-key`} label={`${p.label} API key`} value={key} onChange={(v) => { setKey(v); setNote(null); }} autoFocus />
+          <KeyField id={`${uid}-key`} label={`${p.label} API key`} value={key} onChange={(v) => { setKey(v); setNote(null); }} autoFocus kind={p.kind} baseUrl={custom ? baseUrl : undefined} providerId={custom && !virtual && baseUrl.trim() === (p.base_url ?? "") ? p.id : undefined} />
           {rd.removed && editing ? (
             <button type="button" className="btn sm" disabled>Save</button>
           ) : (
             <SaveButton
               dirty={!!key.trim() || (custom && !virtual && (label.trim() !== (rd.base ?? p).label || baseUrl.trim() !== ((rd.base ?? p).base_url ?? "")))}
               busy={busy === "save"}
+              invalid={keyFormat(p.kind, key).state === "bad"}
               cleanLabel={p.has_key ? "✓ Saved" : "Save"}
               onClick={saveKey}
             />
@@ -318,9 +341,9 @@ function AddCustom({ onDone }: { onDone: () => void }) {
         <label className="pf"><span>Label</span><span className="field"><input ref={first} value={f.label} onChange={upd("label")} placeholder="e.g. LM Studio" /></span></label>
         <label className="pf"><span>Base URL</span><span className="field"><input value={f.base_url} onChange={upd("base_url")} placeholder="http://host.docker.internal:1234/v1" spellCheck={false} /></span></label>
         <label className="pf"><span>Model</span><span className="field"><input value={f.model} onChange={upd("model")} placeholder="model id" spellCheck={false} /></span></label>
-        <div className="pf"><label htmlFor={`${uid}-ck`}>API key</label><KeyField id={`${uid}-ck`} label="Custom provider API key" value={f.key} onChange={(v) => setF((x) => ({ ...x, key: v }))} /></div>
+        <div className="pf"><label htmlFor={`${uid}-ck`}>API key</label><KeyField id={`${uid}-ck`} label="Custom provider API key" value={f.key} onChange={(v) => setF((x) => ({ ...x, key: v }))} kind="openai_compatible" baseUrl={f.base_url} /></div>
         <div className="pbtns">
-          <SaveButton type="submit" dirty={!!(f.label.trim() || f.base_url.trim() || f.model.trim() || f.key.trim())} busy={busy} cleanLabel="Save" />
+          <SaveButton type="submit" dirty={!!(f.label.trim() || f.base_url.trim() || f.model.trim() || f.key.trim())} busy={busy} invalid={keyFormat("openai_compatible", f.key).state === "bad"} cleanLabel="Save" />
           <button type="button" className="btn sm" onClick={onDone}>Cancel</button>
         </div>
         {err && <div className="perr" role="alert" style={{ gridColumn: "1 / -1", padding: 0 }}>{err}</div>}

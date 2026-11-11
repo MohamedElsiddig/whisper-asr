@@ -39,6 +39,44 @@ Swift Testing works with plain `swiftc` from the CLT: `-F <CLT>/Library/Develope
 dir and to `<CLT>/Library/Developer/usr/lib` (`lib_TestingInterop.dylib`), and a `main.swift` that calls
 `Testing.__swiftPMEntryPoint()`. `#expect` cannot call a mutating method — bind the result first.
 
+## Another server (P8.1 item 6, S5a core logic; views come with the UI stage)
+
+`APP_URL` may be another machine. The logic is headless and tested: `DictateCore` has `ServerURL` (origin + the plain-http
+rules, vectors `../testdata/server_url_policy.json`), `TLS` (DER → SPKI SHA-256 walker, vectors `../testdata/tls_pins.json`, and
+`TrustStore`: trust on first use, pin per origin, a changed key is a hard stop), `Credentials` (`SecretStore`, the login
+`KeychainStore`, service `local.whisper-asr.dictate.server`, account = origin), `ServerState` (`GET /v1/dictate/state`, the
+`/api` fallback on 404/405), `Pairing` (`POST/DELETE /v1/dictate/pair`); `DictateUI` has `ServerSettings` (address, sign-in
+states, certificate row and windows' content), `ServerTestRunner` (Test's five ordered checks), `ServerStatus` (menu / chip /
+pill words) and the 401 stop-polling in `ConnectionMonitor`. `dictate.conf` gains `AUTH`, `TLS_PIN` and `ALLOW_PLAIN_PASSWORD`
+(written only when set). The Keychain tests use a throwaway keychain file (`DictateTestSupport/TempKeychain.swift`), never the
+login keychain.
+
+## Use with another server
+
+First run on a Mac with no `dictate.conf`: Server URL → Pair code (console → API keys → **Pair Whisper Dictate**) →
+compare the certificate fingerprint → Test. The server address, the API key (login Keychain) and the certificate pin
+are per Mac; the same app works against the local Docker app or a GPU laptop (`http://gpu-laptop.local:8010`).
+Paired clients report `mac/<CFBundleShortVersionString>` (read from the bundle; `build.sh` `VERSION`, now 0.2.0).
+`Info.plist` carries `NSLocalNetworkUsageDescription`, so macOS asks once for Local Network access.
+
+## Install on another Mac (zip)
+
+```sh
+make dictate-zip        # dictate/mac/zip.sh → dist/Whisper-Dictate-<version>-<build>.zip + .sha256 (dist/ is git-ignored)
+```
+
+Runs `build.sh`, **refuses an ad-hoc signature** (macOS would forget Microphone, Accessibility and Input Monitoring at
+every update; `DICTATE_ALLOW_ADHOC=1` for a throwaway test zip), checks `codesign --verify --strict`, then
+`ditto -c -k --keepParent --sequesterRsrc`. The zip holds `Whisper Dictate.app` (signed "Whisper Dictate Local",
+hardened runtime) and `Read me first.txt` (`Read-me-first.txt` here); no config, key or URL. Requires Apple silicon and
+macOS 27.
+
+- **Gatekeeper, honestly:** not notarized (no Apple Developer ID). A downloaded copy (browser, AirDrop, Mail) is
+  quarantined: open once, then System Settings → Privacy & Security → **Open Anyway** + an admin password; repeats for
+  each downloaded update. Copied by USB or `scp` it usually has no quarantine flag.
+- **Updates:** quit, replace the app; settings, key and pin stay. Permissions stay only while every build is signed with
+  the same certificate: keep an offline `.p12` backup of its key (never in the repo).
+
 ## Config (`~/.config/whisper-asr/dictate.conf`, mode 0600)
 
 One format on both platforms. Shared keys keep the Linux meaning and spelling (`MODEL LANGUAGE TRANSLATE_TARGET

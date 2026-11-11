@@ -12,6 +12,8 @@ Wire contract (S1; the web card is S2):
     POST /api/workers/setup/{id}/cancel     -> stop waiting; the code dies, the machine keeps what it installed
     POST /api/worker/pair                   -> the agent's callback (code first time, then its issued token)
     GET  /api/worker/install.sh             -> the agent script itself (text/x-shellscript, no caching)
+    GET  /api/worker/bundle.tar.gz          -> (#50 S3) the worker files a Mac without a worker installs; only with
+                                               the token a live Mac setup was issued; byte-stable per image
 
 Pairing: the first callback consumes the code and gets a **freshly generated worker token** (never the app's own
 `WORKER_TOKEN`, never the code again). Every later callback authenticates with that token
@@ -23,10 +25,14 @@ only cancel a setup that is already in flight — the agent then exits with "tha
 nothing is left half-registered (a worker row is created only when the app has reached the worker itself).
 """
 import asyncio
+import gzip
+import hashlib
 import hmac
+import io
 import logging
 import os
 import secrets
+import tarfile
 import threading
 import time
 from collections import deque
@@ -35,10 +41,11 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from .auth import is_loopback
+from .client_ip import request_client_ip
 from .ids import ulid
 from .worker_client import OpenAICompatWorker, WorkerAuthError, WorkerClient, WorkerError, WorkerOffline
 from .worker_dashboard import safe_host
@@ -559,6 +566,61 @@ class PairBody(BaseModel):
     pct: int | None = None
 
 
+# #50 S3: the exact members of the Mac worker bundle (name, mode). An allow-list, not a directory walk: nothing
+# else in the folder can ever leave through this route, and a missing file is a broken build (503), not a short one.
+BUNDLE_FILES = (
+    ("worker/worker.py", 0o644),
+    ("worker/cuda/idletimers.py", 0o644),
+    ("worker/paired_tokens.py", 0o644),
+    ("worker/supervisor.sh", 0o755),
+    ("worker/setup.sh", 0o755),
+    ("worker/run-worker.sh", 0o755),
+    ("worker/parakeet-requirements.txt", 0o644),
+)
+
+
+_BUNDLE_CACHE: dict = {}
+
+
+def build_bundle(root: str) -> tuple[bytes, str, str]:
+    """-> (tar.gz bytes, BUNDLE_VERSION, sha256 of the bytes). Deterministic: sorted members, mtime 0, owner 0,
+    ustar headers, a gzip header without a name or a time, so the same files give the same bytes every time.
+    Cached until a member's size or mtime changes. Raises OSError when a file is missing."""
+    stamp = tuple((name, st.st_size, st.st_mtime_ns)
+                  for name, _mode in sorted(BUNDLE_FILES)
+                  for st in (os.stat(os.path.join(root, name)),))
+    hit = _BUNDLE_CACHE.get(root)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    result = _build_bundle(root)
+    _BUNDLE_CACHE.clear()
+    _BUNDLE_CACHE[root] = (stamp, result)
+    return result
+
+
+def _build_bundle(root: str) -> tuple[bytes, str, str]:
+    files = []
+    for name, mode in sorted(BUNDLE_FILES):
+        with open(os.path.join(root, name), "rb") as fh:
+            files.append((name, mode, fh.read()))
+    digest = hashlib.sha256()
+    for name, _mode, data in files:
+        digest.update(name.encode() + b"\0" + data)
+    version = digest.hexdigest()
+    members = [("BUNDLE_VERSION", 0o644, (version + "\n").encode())] + files
+    raw = io.BytesIO()
+    with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, compresslevel=9) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+            for name, mode, data in members:
+                info = tarfile.TarInfo(name)
+                info.size, info.mode, info.mtime = len(data), mode, 0
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                tar.addfile(info, io.BytesIO(data))
+    blob = raw.getvalue()
+    return blob, version, hashlib.sha256(blob).hexdigest()
+
+
 def _presented_token(request: Request) -> str:
     header = (request.headers.get("x-worker-token") or "").strip()
     if header:
@@ -610,7 +672,7 @@ def build_router() -> APIRouter:
     async def pair(request: Request, body: PairBody):
         """The agent's callback. The code pairs once; every later report carries the issued token."""
         st = store(request)
-        ip = (request.client.host if request.client else "") or "unknown"
+        ip = request_client_ip(request)        # Q12: the real client behind the HTTPS proxy
         token = _presented_token(request)
         # A bad `phase` is answered before anything is consumed: a typo must not burn a valid code.
         phase = (body.phase or "").strip().lower()
@@ -641,6 +703,30 @@ def build_router() -> APIRouter:
         if s.worker_url:
             out["worker_url_hint"] = s.worker_url
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+    @r.get("/api/worker/bundle.tar.gz")
+    async def worker_bundle(request: Request):
+        """The worker files for a Mac that has none (#50 S3). Not public: only the token of a Mac setup that is
+        still running opens it (not cancelled, done, failed or expired). Same constant-time check, and the same
+        rate limit for wrong tokens, as the pairing callback."""
+        st = store(request)
+        ip = request_client_ip(request)        # Q12: the real client behind the HTTPS proxy
+        s, status, message = st.by_token(_presented_token(request))
+        if s is None:
+            if not st.note_hit(ip):
+                return _err(429, "too many pairing attempts from this address; try again in a minute")
+            return _err(status, message)
+        if s.target != "mac":
+            return _err(403, "the worker bundle is only for a Mac setup")
+        if s.phase in TERMINAL_PHASES or time.time() >= s.expires_at:
+            return _err(409, "this setup is finished or expired — print a new command in the app")
+        root = request.app.state.services.settings.worker_agent_bundle
+        try:
+            blob, version, sha = build_bundle(root or "/nonexistent")
+        except OSError:
+            return _err(503, "the worker bundle is not in this build (worker/worker.py and its helpers)")
+        return Response(blob, media_type="application/gzip",
+                        headers={"X-Bundle-Sha256": sha, "X-Bundle-Version": version, "Cache-Control": "no-store"})
 
     @r.get("/api/worker/install.sh")
     async def install_script(request: Request):

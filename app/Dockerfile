@@ -54,11 +54,20 @@ COPY app/src ./src
 COPY app/tests ./tests
 # #50 S1: the agent script the wizard's one-liner fetches (GET /api/worker/install.sh).
 COPY worker/agent ./agent
+# #50 S3: what a Mac without a worker installs (GET /api/worker/bundle.tar.gz) — the same files, one source each.
+COPY worker/worker.py worker/paired_tokens.py worker/supervisor.sh worker/setup.sh worker/run-worker.sh \
+     worker/parakeet-requirements.txt ./worker-bundle/worker/
+COPY worker/cuda/idletimers.py ./worker-bundle/worker/cuda/
 # P10 MW2: the Wyoming publish override, so the test suite can check it (not read at runtime).
 COPY deploy/compose.wyoming.yml ./deploy/compose.wyoming.yml
+# Item 6: the shared client vectors and the TLS script, so the test suite can check them (not read at runtime).
+COPY dictate/testdata/tls_pins.json dictate/testdata/server_url_policy.json ./dictate/testdata/
+COPY scripts/tls.sh ./scripts/tls.sh
 COPY --from=web /web/dist ./static
 # Stage MT: /tts-models = the voice-model volume (owned by the app user, so a fresh named volume is writable)
 RUN mkdir -p /data /output /tts-models && chown "$APP_UID:$APP_GID" /data /output /tts-models
+# Item 6: last, so a compose edit invalidates nothing above (the test suite reads it; not used at runtime).
+COPY docker-compose.yml ./docker-compose.yml
 USER app
 # 9000 the app; 10310-10319 the default Wyoming range (published only by deploy/compose.wyoming.yml)
 EXPOSE 9000 10310-10319

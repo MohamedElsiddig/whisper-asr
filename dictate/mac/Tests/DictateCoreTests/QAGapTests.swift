@@ -321,7 +321,7 @@ struct QATakeTests {
                 default: break
                 }
             }
-            return healthyRoutes()[req.url.path]!
+            return healthyRoutes()[req.url.path] ?? json(404, #"{\"detail\":\"Not Found\"}"#)
         }
         let rig = Rig(transport: t)
         func lastPrompt() -> String? {

@@ -67,3 +67,16 @@ EDIT_COPY_FALLBACK=on
 # take is transcribed again, cleaned up and pasted exactly as before). The console's System → Dictation → Live preview
 # can turn it off for every device. on/off.
 PREVIEW=on
+
+# --- Another server (P8.1 item 6): written by Settings → Server only when set; leave them out for this Mac's own app ---
+
+# Where the secret is kept. conf = PASSWORD above (this Mac's own app, the default); keychain = the login Keychain,
+# one item per server address (a paired key). A remote server never gets PASSWORD from this file.
+#AUTH=keychain
+
+# The pinned certificate key of APP_URL (https, self-signed): sha256/<base64 of the SHA-256 of the SubjectPublicKeyInfo>.
+# Set by "Trust This Server"; a different key later is a hard stop (nothing is sent) until you approve it.
+#TLS_PIN=sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+
+# The server address you said "Send Anyway" to for the console password over plain http (never a wak_ key).
+#ALLOW_PLAIN_PASSWORD=http://192.168.1.50:9000

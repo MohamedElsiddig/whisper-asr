@@ -24,6 +24,9 @@
 //                           with the fourth row, and the menu's Ask Assistant / Last Answer… items (light + dark, 2×)
 //   --render-p76 <dir>      P8.1 item 5 (#76): the pill's streaming preview states 1–12 and Settings → Recording's
 //                           "Show words while speaking" (on / off in the console), light and dark, 2×.
+//   --render-p77 <dir>      P8.1 item 6 (#77): Settings → Server, the seven sign-in states, the certificate window and
+//                           rows, plain http, the first-run Connect step + Step 2 of 2, the menu states and pills, Clean
+//                           up read-only with a key (light + dark, 2×; [sample] data, no network, no Keychain)
 //   --render-p61 <dir>      #61a: Settings → Clean up with the Text model pop-up in every state (840 × 620 and
 //                           840 × 480, scrolled to the end) and the menu facsimile, light + dark, 2×
 //   --render-app-icon <dir> <dir>/AppIcon.iconset (16…1024 px) for iconutil; prints its path (build.sh)
@@ -34,10 +37,14 @@ import DictateDevices
 import Foundation
 
 @main struct WhisperDictateMain {
-    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --record-test <seconds> | --version | --render-icons <dir> | --render-ui <dir> | --render-p58 <dir> | --render-p59 <dir> | --render-p61 <dir> | --render-p75 <dir> | --render-p76 <dir> | --render-app-icon <dir>]"
+    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --record-test <seconds> | --version | --render-icons <dir> | --render-ui <dir> | --render-p58 <dir> | --render-p59 <dir> | --render-p61 <dir> | --render-p75 <dir> | --render-p76 <dir> | --render-p77 <dir> | --render-app-icon <dir>]"
 
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
+        if args.contains("--self-test") || args.contains(where: { $0.hasPrefix("--render-") }) {
+            // Review C2: fakes only — the login keychain is never read or written by the self-test or a render.
+            setenv(KeychainStore.noLoginKeychainEnv, "1", 1)
+        }
         if args.contains("--self-test") {
             Task { @MainActor in exit(await SelfTest().run()) }
             RunLoop.main.run()                                   // services the main queue and main-actor jobs
@@ -95,6 +102,10 @@ import Foundation
         } else if args.contains("--render-p76") {
             guard let dir = value(args, "--render-p76") else { fail("--render-p76 needs a directory") }
             do { for p in try RenderUI.runP76(dir: dir) { print(p) } } catch { fail("cannot render the UI: \(error)") }
+            exit(0)
+        } else if args.contains("--render-p77") {
+            guard let dir = value(args, "--render-p77") else { fail("--render-p77 needs a directory") }
+            do { for p in try RenderUI.runP77(dir: dir) { print(p) } } catch { fail("cannot render the UI: \(error)") }
             exit(0)
         } else if args.contains("--render-app-icon") {
             guard let dir = value(args, "--render-app-icon") else { fail("--render-app-icon needs a directory") }

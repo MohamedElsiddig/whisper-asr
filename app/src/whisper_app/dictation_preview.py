@@ -415,6 +415,10 @@ class PreviewManager:
             except Exception:                                  # noqa: BLE001
                 log.exception("preview sweep failed")
 
+    def active_on(self, worker_id: str | None) -> int:
+        """Previews running on this worker (the Restart / Stop guard counts them)."""
+        return sum(1 for p in self.sessions.values() if p.live.worker_id == worker_id)
+
     async def close_all(self) -> None:
         runs = [p.task for p in self.sessions.values() if p.task is not None and not p.task.done()]
         for p in list(self.sessions.values()):

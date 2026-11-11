@@ -386,7 +386,10 @@ export function stepsOf(d: Dictation, long = false): StepView[] {
   const list = d.mode === "edit" ? editStepsOf(d, long) : d.mode === "assistant" ? assistantStepsOf(d, long) : takeStepsOf(d, long);
   // #76 (owner, 10 Nov): the live preview shows in the opened entry's Steps only — never on the row's strip
   const pv = long ? previewStepOf(d.steps?.preview) : null;
-  return pv ? [pv, ...list] : list;
+  // #77-4: the opened entry says which key sent it (`Sent by Whisper Dictate — Studio Mac (paired key)`)
+  const dev = long ? deviceOf(d.device) : null;
+  const out = pv ? [pv, ...list] : list;
+  return dev ? [...out, { key: "device", tone: "ok", word: "Sent by", detail: `${dev.full} (${dev.paired ? "paired key" : "API key"})` }] : out;
 }
 
 /** #76: why a take had no preview, in words (contract `reason`); an unknown reason is shown as itself. */
@@ -653,6 +656,18 @@ export function toneMetaOf(d: Dictation): string {
   const tr = d.steps?.translate;
   if (tr?.status === "ok") return toneWords(tr, d)?.tone ?? "";
   return "";
+}
+
+/** #77: the prefix the server gives a paired key's name (`Whisper Dictate — Studio Mac`). */
+export const PAIRED_PREFIX = "Whisper Dictate — ";
+
+/** #77-4: the device word on an entry (`Studio Mac` from `Whisper Dictate — Studio Mac`); null keeps Mac / Linux. */
+export function deviceOf(device: string | null | undefined): { short: string; full: string; paired: boolean } | null {
+  const full = (device ?? "").trim();
+  if (!full) return null;
+  const paired = full.startsWith(PAIRED_PREFIX);
+  const short = paired ? full.slice(PAIRED_PREFIX.length).trim() || full : full;
+  return { short, full, paired };
 }
 
 /** The `Take` line: `Slack · Whisper Dictate 0.1.0 on Mac · 4.8 s audio` (+ audio deleted, + tries). */

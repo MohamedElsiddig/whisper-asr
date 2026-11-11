@@ -229,7 +229,15 @@ describe("#50 S2 · 50a the chooser", () => {
     expect(screen.getByText("KITE-7M42")).toBeInTheDocument();
   });
 
-  it("Set up this machine is a short body with one Start; the Mac CPU caveat is honest", async () => {
+  it("Intel Macs are told the MLX worker can't run there; an unknown chip says nothing", async () => {
+    act(() => setStateForTests({ host: { platform: "darwin", os: "macOS", chip: "Intel(R) Core(TM) i7", memory_bytes: 16e9 } as unknown as HostInfo, hostStatus: "ok" }));
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: /Set up this machine/ }));
+    expect(screen.getByText("Intel Macs can't run the MLX worker — use an Apple Silicon Mac or a PC with an NVIDIA GPU.")).toBeInTheDocument();
+    expect(screen.queryByText(/runs the worker on its GPU/)).toBeNull();
+  });
+
+  it("Set up this machine is a short body with one Start; Apple Silicon says it runs on the GPU", async () => {
     act(() =>
       setStateForTests({
         host: { platform: "darwin", os: "macOS", chip: "Apple M4", memory_bytes: 16e9 } as unknown as HostInfo,
@@ -241,8 +249,8 @@ describe("#50 S2 · 50a the chooser", () => {
     fireEvent.click(screen.getByRole("button", { name: /Set up this machine/ }));
     expect(screen.getByRole("heading", { name: "Set up this machine" })).toBeInTheDocument();
     expect(screen.getByText(/The worker runs here, in this app's folder, and this app talks to it on 127.0.0.1. Nothing to copy./)).toBeInTheDocument();
-    expect(screen.getByText(/This Mac has no NVIDIA GPU/)).toBeInTheDocument();
-    expect(screen.getByText(/about 1× realtime/)).toBeInTheDocument();
+    expect(screen.getByText("This Mac runs the worker on its GPU (Apple Silicon, MLX).")).toBeInTheDocument();
+    expect(screen.queryByText(/1× realtime/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     await flush();
     expect(hostAction).toHaveBeenCalledWith("setup");

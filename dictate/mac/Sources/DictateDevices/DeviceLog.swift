@@ -18,14 +18,30 @@ public final class DeviceLogger: @unchecked Sendable {
         self.sink = sink
     }
 
+    private var _keychainSecret = ""
+
     /// The password to scrub; set it whenever dictate.conf is (re)loaded.
     public var secret: String {
         get { lock.withLock { _secret } }
         set { lock.withLock { _secret = newValue } }
     }
 
+    /// P8.1 item 6: the secret in use from the login Keychain (a `wak_` key or the console password of a remote
+    /// server). Scrubbed like the conf's PASSWORD; set whenever the credential or the address changes.
+    public var keychainSecret: String {
+        get { lock.withLock { _keychainSecret } }
+        set { lock.withLock { _keychainSecret = newValue } }
+    }
+
+    /// Every secret in a line becomes `***` (the longer first, so one that contains the other is not half-scrubbed).
+    public func scrub(_ message: String) -> String {
+        let (a, b) = lock.withLock { (_secret, _keychainSecret) }
+        let ordered = a.count >= b.count ? [a, b] : [b, a]
+        return ordered.reduce(message) { DictateLog.scrub($0, secret: $1) }
+    }
+
     public func callAsFunction(_ message: String) {
-        let line = DictateLog.singleLine(DictateLog.scrub(message, secret: secret))
+        let line = DictateLog.singleLine(scrub(message))
         if let path { DictateLog.append(line, path: path) }
         sink?(line)
         if echo { FileHandle.standardError.write(Data("whisper-dictate: \(line)\n".utf8)) }

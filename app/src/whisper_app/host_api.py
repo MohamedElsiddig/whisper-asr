@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
-from .host import ACTIONS, HostError
+from .host import ACTIONS, STOPPING_ACTIONS, HostError
 from .services import Services
 
 # make dev: the Vite dev server proxies /api with changeOrigin, so its pages send this Origin with Host = the app
@@ -16,6 +16,7 @@ class ActionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: str
     reuse_env: bool | None = None
+    force: bool | None = None          # A76: "Stop anyway" for stop/restart while a job runs
 
 
 def _svc(request: Request) -> Services:
@@ -58,8 +59,10 @@ def build_router() -> APIRouter:
             return _err(422, f"action must be one of {', '.join(ACTIONS)}")
         if body.reuse_env is not None and body.action != "setup":
             return _err(422, "reuse_env is only for setup")
+        if body.force is not None and body.action not in STOPPING_ACTIONS:
+            return _err(422, "force is only for stop and restart")
         try:
-            aid = _svc(request).host.start(body.action, bool(body.reuse_env))
+            aid = _svc(request).host.start(body.action, bool(body.reuse_env), bool(body.force))
         except HostError as e:
             return _err(e.status, str(e), e.code)
         return JSONResponse({"id": aid}, status_code=202)

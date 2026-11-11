@@ -558,3 +558,163 @@ async def test_neither_the_code_nor_the_token_is_logged_or_served(h, lan, caplog
     assert token not in progress.text
     assert "code" not in progress.json() and "token" not in progress.json()
     assert "code" not in r.json()
+
+
+# --- #50 S3: the worker bundle a Mac without a worker installs ----------------------------------------------------
+import hashlib  # noqa: E402
+import io  # noqa: E402
+import tarfile  # noqa: E402
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+BUNDLE_NAMES = sorted(name for name, _mode in worker_setup.BUNDLE_FILES)
+
+
+@pytest.fixture
+def bundle_dir(h, tmp_path):
+    """A hermetic bundle folder with one distinct body per member (never the real worker.py)."""
+    root = tmp_path / "bundle"
+    for name in BUNDLE_NAMES:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"# {name}\n")
+    h.svc.settings.worker_agent_bundle = str(root)
+    return root
+
+
+async def mac_token(h):
+    setup = await start_setup(h, target="mac")
+    return setup, (await paired(h, setup, phase="checking")).json()["token"]
+
+
+async def get_bundle(h, token=None):
+    headers = {"X-Worker-Token": token} if token else {}
+    return await h.client.get(f"{LAN}/api/worker/bundle.tar.gz", headers=headers)
+
+
+def members(blob: bytes) -> dict:
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+        return {m.name: (m, tar.extractfile(m).read()) for m in tar.getmembers()}
+
+
+async def test_the_bundle_needs_the_token_a_live_mac_setup_was_issued(h, lan, bundle_dir):
+    assert (await get_bundle(h)).status_code == 401
+    assert (await get_bundle(h, "not-the-token")).status_code == 401
+    setup = await start_setup(h, target="mac")
+    assert (await get_bundle(h, setup["code"])).status_code == 401           # the code is not the token
+    setup, token = await mac_token(h)
+    r = await get_bundle(h, token)
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/gzip"
+    assert r.headers["cache-control"] == "no-store"
+    # the Authorization header works as it does for the pairing callback
+    r2 = await h.client.get(f"{LAN}/api/worker/bundle.tar.gz", headers={"Authorization": f"Bearer {token}"})
+    assert r2.status_code == 200
+
+
+async def test_a_wrong_bundle_token_counts_against_the_pairing_rate_limit(h, lan, bundle_dir):
+    for _ in range(worker_setup.PAIR_LIMIT):
+        assert (await get_bundle(h, "not-the-token")).status_code == 401
+    assert (await get_bundle(h, "not-the-token")).status_code == 429
+    assert (await pair(h, {"code": "NOPE-0000"})).status_code == 429          # the same budget as /api/worker/pair
+
+
+async def test_a_valid_bundle_token_is_not_counted(h, lan, bundle_dir):
+    _setup, token = await mac_token(h)
+    for _ in range(worker_setup.PAIR_LIMIT * 2):
+        assert (await get_bundle(h, token)).status_code == 200
+
+
+async def test_only_a_mac_setup_gets_the_bundle_and_a_cancelled_one_does_not(h, lan, bundle_dir):
+    setup = await start_setup(h, target="nvidia")
+    nvidia_token = (await paired(h, setup, phase="checking")).json()["token"]
+    assert (await get_bundle(h, nvidia_token)).status_code == 403
+    mac, token = await mac_token(h)
+    await h.client.post(f"{LAN}/api/workers/setup/{mac['id']}/cancel")
+    assert (await get_bundle(h, token)).status_code == 409
+
+
+async def test_a_finished_or_expired_setup_no_longer_gets_the_bundle(h, lan, bundle_dir):
+    setup, token = await mac_token(h)
+    assert (await get_bundle(h, token)).status_code == 200
+    await paired(h, setup, phase="failed", token=token, error="no space left")
+    assert (await get_bundle(h, token)).status_code == 409                      # failed
+    setup2, token2 = await mac_token(h)
+    h.app.state.worker_setup.get(setup2["id"]).expires_at = time.time() - 1
+    assert (await get_bundle(h, token2)).status_code == 409                     # expired
+
+
+async def test_the_built_bundle_is_cached_until_a_file_changes(h, lan, bundle_dir):
+    first = worker_setup.build_bundle(str(bundle_dir))
+    assert worker_setup.build_bundle(str(bundle_dir)) is first
+    (bundle_dir / "worker" / "worker.py").write_text("# changed again, longer\n")
+    assert worker_setup.build_bundle(str(bundle_dir)) is not first
+
+
+async def test_the_bundle_holds_exactly_the_listed_files_with_the_right_modes(h, lan, bundle_dir):
+    (bundle_dir / "worker" / "stray-secret.env").write_text("TOKEN=nope\n")      # never walked into the tar
+    _setup, token = await mac_token(h)
+    r = await get_bundle(h, token)
+    found = members(r.content)
+    assert sorted(found) == sorted(["BUNDLE_VERSION", *BUNDLE_NAMES])
+    for name, mode in worker_setup.BUNDLE_FILES:
+        info, data = found[name]
+        assert info.mode == mode and info.mtime == 0 and info.uid == 0 and info.gid == 0 and info.isfile()
+        assert data == f"# {name}\n".encode()
+    assert not any(n.startswith("/") or ".." in n.split("/") for n in found)     # nothing the agent must refuse
+    assert found["worker/run-worker.sh"][0].mode == 0o755
+    version = found["BUNDLE_VERSION"][1].decode().strip()
+    assert r.headers["x-bundle-version"] == version and len(version) == 64
+
+
+async def test_the_bundle_is_byte_stable_and_its_hash_header_matches(h, lan, bundle_dir):
+    _setup, token = await mac_token(h)
+    a = await get_bundle(h, token)
+    b = await get_bundle(h, token)
+    assert a.content == b.content
+    assert a.headers["x-bundle-sha256"] == hashlib.sha256(a.content).hexdigest()
+    assert a.headers["x-bundle-version"] == b.headers["x-bundle-version"]
+    (bundle_dir / "worker" / "worker.py").write_text("# changed\n")
+    c = await get_bundle(h, token)
+    assert c.headers["x-bundle-version"] != a.headers["x-bundle-version"]      # a new image = a new version
+
+
+async def test_a_build_without_the_bundle_says_so(h, lan, bundle_dir):
+    _setup, token = await mac_token(h)
+    (bundle_dir / "worker" / "paired_tokens.py").unlink()
+    r = await get_bundle(h, token)
+    assert r.status_code == 503 and "bundle" in r.json()["error"]
+    h.svc.settings.worker_agent_bundle = "/nonexistent"
+    assert (await get_bundle(h, token)).status_code == 503
+
+
+async def test_the_access_password_never_blocks_the_bundle_but_the_token_still_does(h, lan, bundle_dir):
+    _setup, token = await mac_token(h)
+    h.svc.auth.set_password("hunter22")
+    try:
+        transport = httpx.ASGITransport(app=h.app, client=("192.168.1.60", 5555))
+        async with httpx.AsyncClient(transport=transport, base_url=LAN) as remote:
+            assert (await remote.get("/api/worker/bundle.tar.gz")).json()["error"] == "a pairing token is required"
+            ok = await remote.get("/api/worker/bundle.tar.gz", headers={"X-Worker-Token": token})
+            assert ok.status_code == 200
+    finally:
+        h.svc.auth.clear_password()
+
+
+def test_the_bundle_exemption_is_one_exact_get_path():
+    assert AccessAuthMiddleware._exempt("GET", "/api/worker/bundle.tar.gz")
+    assert not AccessAuthMiddleware._exempt("POST", "/api/worker/bundle.tar.gz")
+    assert not AccessAuthMiddleware._exempt("GET", "/api/worker/bundle.tar.gz/x")
+    assert not AccessAuthMiddleware._exempt("GET", "/api/worker/bundle")
+
+
+def test_every_bundle_member_exists_in_the_repo_and_is_copied_by_the_dockerfile():
+    worker_dir = REPO_ROOT / "worker"
+    dockerfile = REPO_ROOT / "app" / "Dockerfile"
+    if not (worker_dir / "worker.py").is_file() or not dockerfile.is_file():
+        pytest.skip("the repository tree is not mounted here")
+    text = dockerfile.read_text()
+    for name in BUNDLE_NAMES:
+        assert (REPO_ROOT / name).is_file(), name
+        assert pathlib.PurePosixPath(name).name in text, f"{name} is not COPYed into the image"
+    bundle = worker_setup.build_bundle(str(REPO_ROOT))[0]                      # the real files build a real tarball
+    assert "worker/paired_tokens.py" in members(bundle)

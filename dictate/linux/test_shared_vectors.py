@@ -336,7 +336,7 @@ class CleanupFlows(unittest.TestCase):
             status, payload = _ANSWERS[vec["answer"]]
             return core.classify_cleanup(status, json.dumps(payload).encode("utf-8"))
 
-        def translate_text(config, text, target, source=None, timeout=0, style=None):
+        def translate_text(config, text, target, source=None, timeout=0, style=None, headers=None):
             translate_styles.append(style)
             return core.TranslateResult(True, text="texte traduit", code=200)
 

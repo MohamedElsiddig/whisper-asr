@@ -78,6 +78,7 @@ import threading                                                      # noqa: E4
 import time                                                           # noqa: E402
 import urllib.error                                                   # noqa: E402
 import urllib.request                                                 # noqa: E402
+import uuid                                                           # noqa: E402
 
 # The pill's keep-above / move() only work on the X11 backend, and this session is Wayland with
 # XWayland. Set before Gtk is imported, as design #42 §6 requires.
@@ -138,6 +139,9 @@ REPAIR_BACKOFF = 2.0              # a repair that keeps failing retries this slo
 SHORTCUT_WATCH_MS = 2000          # how often shortcuts.json is re-read (mode + chords + retry)
 APP_WATCH_MS = 30000              # 62a: the background connection probe (30 s while it answers)
 MIC_WATCH_MS = 60000              # 62d: how often the PipeWire source list is refreshed
+RECENT_MAX_AGE = 60.0             # P8.1 item 1: the tray's Recent Dictations list is re-read after this long
+RECENT_AFTER_TAKE_MS = 2500       # … and this long after a take ends (its report has landed by then)
+RECENT_COPIED_HIDE = 2.0          # the `Copied · Mail 13:21` pill after a Recent Dictations click
 MIC_NOTICE_SEC = 4.0              # 62d: `Using Built-in Audio` shows for the first seconds of a take
 MIC_RETRY_MIN_SECONDS = 1.0       # W3: a shorter `nothing-heard` take was a tap, not a mic that vanished
 LISTENER_RETRY_SEC = 30.0         # a listener that failed to start is retried this slowly, not every 2 s
@@ -173,7 +177,21 @@ SETTINGS_CHROME = 24              # the window's own margins (12 a side) around 
 SETTINGS_SCREEN_MARGIN = 120      # 45h: 500 × min(768, screen − 120)
 PASTED_TOOLTIP = "Pasted with Ctrl+V — if nothing appeared, press Copy."
 PASTE_WAITING_SLOW_SEC = 12.0     # the KDE dialog may open behind the window: say so after this long
-LIVE_STATES = ("listening", "transcribing", "limit-reached", "cleaning-up")
+# `thinking` (the assistant) is NOT live on purpose: a new key press replaces the question (#75-4), like the Mac.
+LIVE_STATES = ("listening", "transcribing", "limit-reached", "cleaning-up", "editing")
+ASSISTANT_LINE = "Ask about your recordings"      # P8.1 item 4 (#75-4 state 1)
+NO_VOICE_HELP = "No voice installed — download one in System → Voices"
+COMPANION_OFFLINE_HELP = "The voice companion is offline — start it in System → Voices"
+ASSISTANT_DWELL = core.ASSISTANT_ANSWER_DWELL
+ASSISTANT_NOTICE = core.ASSISTANT_NOTICE_DWELL
+CARD_WIDTH = 360                  # #75-4 A: the answer card
+KWIN_COOLDOWN = 60.0              # P8.1 item 2: after 3 failed KWin lookups, the next try waits this long
+CARD_ANSWER_HEIGHT = 168          # the answer shows ~8 lines, then scrolls
+PREVIEW_EXTRA = 40                # P8.1 item 5 (#76-1 A): the pill grows upward by two short lines of words
+PREVIEW_DIM = "55%"               # still-changing words (and every word once paused or after release)
+PREVIEW_HINT = "Words appear in the pill as you talk; the pasted text is still checked first."
+PREVIEW_MASTER_OFF = "Turned off in the console — System → Dictation → Live preview."
+EDIT_NOTICE_HIDE = 4.0            # P8.1 item 3: a refusal before anything was sent (no selection, a password field)
 # GS-6 (58d): the clean-up result states — `-raw` = pasted AS SPOKEN after a failed clean-up (Retry copies).
 RAW_STATES = core.RAW_OUTCOMES
 WORDING_PATH = "/#/system?tab=text"     # the console's System → Wording (the 58d `Set Up` action)
@@ -245,6 +263,19 @@ button.pill-cancel:hover { background-color: alpha(@theme_fg_color, 0.10); }
 .banner-info { background-color: alpha(#2563eb, 0.12); }
 .banner-ok { background-color: alpha(#1a7f37, 0.14); }
 .banner-error { background-color: alpha(#c01c28, 0.12); }
+/* P8.1 item 4 (#75-4 A): the answer card — the pill's surface and rim, a 14 px radius, teal for the assistant. */
+window.answer-card-window { background-color: transparent; }
+.answer-card {
+  border-radius: 14px;
+  background-color: @theme_bg_color;
+  border: 1px solid alpha(@theme_fg_color, 0.28);
+}
+.answer-title { font-size: 13.5px; font-weight: 600; }
+.answer-meta { font-size: 11px; color: alpha(@theme_fg_color, 0.62); }
+.answer-body { font-size: 13px; }
+.answer-note { font-size: 11px; color: alpha(@theme_fg_color, 0.70); }
+.answer-default { background-color: #0f766e; color: #ffffff; }
+.answer-default label { color: #ffffff; }
 """
 
 # #55c-gtk "L1 revised" (owner-approved 2026-10-29): the Settings window's rounded grouped boxes.
@@ -409,7 +440,7 @@ def style_css(dark: bool = False) -> str:
 STYLE_CSS = style_css(False)          # the light pair: what a caller without GtkSettings gets
 
 # --------------------------------------------------------------------------- pure helpers
-USAGE = """usage: whisper-dictate [--toggle|--translate|--cancel|--settings|--quit]
+USAGE = """usage: whisper-dictate [--toggle|--translate|--edit|--assistant|--cancel|--settings|--quit]
                        [--no-pill] [--self-test] [--listener-probe [--seconds N]]
                        [--portal-test [--restore] [--no-paste]]
                        [--version]
@@ -417,6 +448,11 @@ USAGE = """usage: whisper-dictate [--toggle|--translate|--cancel|--settings|--qu
   (no option)   start the app: tray icon + the mic bubble while idle
   --toggle      start recording; run it again to stop, transcribe and type at the cursor
   --translate   the same, but into the target chosen in Settings (English uses Whisper's translate)
+  --edit        edit the selected text by voice: select, run it, say how to change it, run it again
+  --assistant   ask about your recordings: run it, ask, run it again; the answer is shown, never pasted
+  --register-keys
+                KDE Press mode: add the hidden entries that bind Meta+Alt+E (and the other new keys) to
+                this app; --unregister-keys removes them (the installer writes Dictate and Translate)
   --cancel      discard the current recording without sending it
   --settings    open the settings window
   --quit        stop the running app
@@ -443,12 +479,13 @@ class Args:
     restore: bool = False
     no_paste: bool = False
     listener_probe: bool = False
+    register_keys: str = ""                # P8.1: "register" | "unregister" (KDE Press mode entries)
     seconds: float = 0.0
     unknown: list[str] = dataclasses.field(default_factory=list)
 
 
 _VERB_FLAGS = {"--toggle": "toggle", "--translate": "translate", "--cancel": "cancel",
-               "--settings": "settings", "--quit": "quit"}
+               "--settings": "settings", "--quit": "quit", "--edit": "edit", "--assistant": "assistant"}
 
 
 def parse_args(argv) -> Args:
@@ -472,6 +509,8 @@ def parse_args(argv) -> Args:
             args.restore = True
         elif token == "--listener-probe":
             args.listener_probe = True
+        elif token in ("--register-keys", "--unregister-keys"):
+            args.register_keys = token[2:].split("-", 1)[0]
         elif token == "--seconds" or token.startswith("--seconds="):
             value = token.split("=", 1)[1] if "=" in token else (
                 tokens[index] if index < len(tokens) else "")
@@ -502,6 +541,8 @@ class PillModel:
     tooltip: str | None = None             # line 1's tooltip, when the state has to explain itself
     cancel: bool = False                   # 62b: hovering swaps the level bars for a × that cancels the take
     offer: bool = False                    # 62b B2: "Settings changed — Retry the last take?" (own ×, no Stop)
+    action2: str | None = None             # P8.1 item 3 (#74-3): `Replaced · [Original] [Result]`
+    preview: tuple | None = None           # P8.1 item 5: (Pango markup, rtl) of the words so far, or None
 
 
 def quote_preview(text: str, limit: int = QUOTE_CHARS) -> str:
@@ -686,6 +727,255 @@ def cleanup_pill(state: str, *, text: str = "", fallback: str = "", fallback_rea
     return None
 
 
+def edit_copied_line(reason: str) -> str:
+    """Why the edited text was copied instead of pasted (#74-3, Linux words)."""
+    return {"terminal": "Terminal · press Ctrl+Shift+V", "moved": "Selection changed · press Ctrl+V",
+            "read-only": "Read-only text · press Ctrl+V"}.get(reason, "Couldn't paste · press Ctrl+V")
+
+
+def edit_pill(state: str, *, text: str = "", reason: str = "", copy_reason: str = "", rejected: bool = False,
+              op: str | None = None, code: str = "", message: str = "", timeout: int = core.EDIT_TIMEOUT_DEFAULT,
+              edit_key: str = "Meta+Alt+E", phase_seconds: float = 0.0, instruction: str = "") -> PillModel | None:
+    """P8.1 item 3 (#74-3, the Mac's states in the GTK pill). None when `state` is not an edit state."""
+    if state == "editing":
+        said = quote_preview(instruction, 18) if instruction else "your instruction"
+        return PillModel("Editing…", f"{core.mmss(phase_seconds)} · {said}", None, spinner=True,
+                         tooltip="The text model is rewriting the selection — × stops it; nothing is pasted then.",
+                         cancel=True)
+    if state == "done-edited":
+        return PillModel("Replaced · Ctrl+Z to undo", quote_preview(text, 24), "Original", action2="Result",
+                         drain=PASTE_HIDE,
+                         tooltip="The edited text replaced the selection — Ctrl+Z in the app brings the original "
+                                 "back. Original and Result copy, they never paste.")
+    if state == "done-edit-copied":
+        return PillModel("Edited text copied", edit_copied_line(copy_reason), "Copy", tone="muted",
+                         drain=PASTE_HIDE,
+                         tooltip={"terminal": "Terminals are copy-only (a pasted line break could run a command).",
+                                  "moved": "Another app came to the front or the selection changed, so nothing was "
+                                           "pasted."}.get(copy_reason, "Nothing could paste here.")
+                         + " The edited text is on the clipboard.")
+    if state == "edit-unchanged":
+        return PillModel("Not changed", core.edit_reason_words(reason, op), "Result" if rejected else None,
+                         tone="muted", drain=ERROR_HIDE,
+                         tooltip="The text model's rewrite was refused — the text is unchanged."
+                                 + (" Result copies the refused rewrite." if rejected else ""))
+    if state == "edit-not-an-edit":
+        return PillModel("That isn't an edit", "Try “make it shorter”", None, tone="muted", drain=ERROR_HIDE,
+                         tooltip="Say how to change the selected text — a question or a command is refused.")
+    if state == "edit-timeout":
+        return PillModel("Edit took too long", f"Text unchanged · {timeout} s", "Retry", tone="error",
+                         drain=ERROR_HIDE)
+    if state == "edit-failed":
+        if code == "no_text_model":
+            return PillModel("No text model", "Set one in Wording · text unchanged", "Set Up", tone="error",
+                             drain=ERROR_HIDE)
+        detail = " ".join(str(message or "").split())
+        return PillModel("Couldn't edit", detail or "text unchanged", "Retry", tone="error", drain=ERROR_HIDE)
+    if state == "edit-no-selection":
+        return PillModel("Select some text first", f"Then press {edit_key} and say the change", None, tone="muted",
+                         drain=EDIT_NOTICE_HIDE)
+    if state == "edit-secure":
+        return PillModel("Can't edit a password field", "Nothing was read", None, tone="muted",
+                         drain=EDIT_NOTICE_HIDE)
+    if state == "edit-too-long":
+        return PillModel("Selection too long to edit", "Max 20 000 characters", None, tone="muted",
+                         drain=EDIT_NOTICE_HIDE)
+    if state == "edit-no-tool":
+        return PillModel("Can't read the selection", "Install wl-clipboard (or xclip on X11)", None, tone="muted",
+                         drain=ERROR_HIDE)
+    return None
+
+
+def preview_markup(snapshot: dict | None, *, dim_all: bool = False,
+                   limit: int = core.PREVIEW_PILL_CHARS) -> tuple[str, bool] | None:
+    """#76-1 A: the words so far as Pango markup — settled words normal, still-changing words dimmed (all of them
+    while paused or after release), the tail kept with `…`, and whether the paragraph reads right to left. None
+    while there are no words (today's pill)."""
+    if not snapshot or snapshot.get("state") not in ("live", "paused"):
+        return None
+    stable, tentative = core.preview_split(snapshot.get("stable", ""), snapshot.get("tentative", ""), limit)
+    if not (stable or tentative):
+        return None
+    rtl = core.preview_direction(" ".join(p for p in (stable, tentative) if p)) == "rtl"
+    dim = dim_all or snapshot.get("state") == "paused"
+    parts = []
+    if stable:
+        text = GLib.markup_escape_text(stable)
+        parts.append(f'<span alpha="{PREVIEW_DIM}">{text}</span>' if dim else text)
+    if tentative:
+        parts.append(f'<span alpha="{PREVIEW_DIM}">{GLib.markup_escape_text(tentative)}</span>')
+    return " ".join(parts), rtl
+
+
+def preview_note(snapshot: dict | None) -> str:
+    """Line 2's note: `no preview` (refused, or stopped by an error), `preview paused` (the worker busy > 5 s)."""
+    state = (snapshot or {}).get("state")
+    if state == "failed":
+        return "no preview"
+    if state == "paused":
+        return "preview paused"
+    return ""
+
+
+def assistant_step_title(step: str) -> str:
+    """`summarising part 2 of 4` → `Summarising… part 2 of 4`; any other step capitalised with `…`."""
+    words = " ".join(str(step or "").split()).split(" ", 1)
+    if not words[0]:
+        return "Working…"
+    head = words[0][:1].upper() + words[0][1:]
+    return f"{head}… {words[1]}" if len(words) > 1 and words[1] else f"{head}…"
+
+
+def assistant_pill(state: str, *, reply=None, failure: dict | None = None, command: str = "", app_url: str = "",
+                   can_retry: bool = False, speaking: dict | None = None) -> PillModel | None:
+    """P8.1 item 4 (#75-4): the assistant's pill states. None when `state` is not one (the card draws the rest)."""
+    if state == "assistant-speaking":
+        voice = str((speaking or {}).get("voice") or "Voice")
+        return PillModel("Reading aloud…", voice[:1].upper() + voice[1:], "Stop", drain=ASSISTANT_DWELL,
+                         tooltip="Reading the answer aloud — Stop or Escape ends it.")
+    if state == "thinking":
+        said = quote_preview(command, 26) if command else "your question"
+        if reply is not None and reply.status == "running" and reply.progress and reply.progress.get("step"):
+            line = " · ".join(p for p in (reply.understood or said, short_model(reply.model) if reply.model else "")
+                              if p)
+            return PillModel(assistant_step_title(reply.progress["step"]), line, None, spinner=True, cancel=True,
+                             tooltip="The assistant is working on it. × cancels.")
+        return PillModel("Thinking…", (reply.understood if reply is not None and reply.understood else said), None,
+                         spinner=True, cancel=True,
+                         tooltip="The assistant is working on it. × cancels; nothing is pasted.")
+    if state != "assistant-notice":
+        return None
+    retry = "Retry" if can_retry else None
+    if failure is not None:
+        code, detail = failure.get("code", ""), " ".join(str(failure.get("detail") or "").split())
+        notices = {
+            "no_text_model": ("Needs a text model", "Set one in the console", "Set Up", "error"),
+            "assistant_off": ("The assistant is off", "Turn it on in the console", "Open", "muted"),
+            "busy": ("The assistant is busy", "Try again in a moment", retry, "muted"),
+            "expired": ("That question expired", "Ask again", None, "muted"),
+            "used": ("That question expired", "Ask again", None, "muted"),
+            "unknown_token": ("That question expired", "Ask again", None, "muted"),
+            "not_found": ("That question expired", "The app restarted — ask again", None, "muted"),
+            "unauthorized": ("Wrong password", "Check Settings → Password", "Open", "error"),
+            "unreachable": ("Can't reach the app", host_port(app_url), retry, "error"),
+            "timeout": ("The answer took too long", "Nothing changed", retry, "error"),
+            "client_timeout": ("The answer took too long", "Nothing changed · 2:05", retry, "error"),
+            "no_assistant_endpoint": ("No assistant in this app", "Update Whisper ASR to ask questions", None,
+                                      "muted"),
+            "text_too_long": ("I can't do that", "Try a shorter question", None, "muted"),
+            "text_required": ("Nothing heard", "Press the key, ask, press it again", None, "muted"),
+            "bad_request": ("I can't do that", "Try a shorter question", None, "muted"),
+        }
+        title, line, action, tone = notices.get(code, ("The assistant failed", detail or "Nothing changed", retry,
+                                                       "error"))
+        return PillModel(title, line, action, tone=tone, drain=ASSISTANT_NOTICE, tooltip=detail or None)
+    if reply is None:
+        return PillModel("The assistant failed", "Nothing changed", retry, tone="error", drain=ASSISTANT_NOTICE)
+    said = " ".join(str(reply.answer or "").split()) or None
+    if reply.status == "cancelled":
+        return PillModel("Cancelled", said or "Nothing was done", None, tone="muted", drain=ASSISTANT_NOTICE)
+    if reply.status == "refused":
+        if reply.error_code == "no_match":
+            return PillModel("Couldn't find it", said or "No recording has that name", None, tone="muted",
+                             drain=ASSISTANT_NOTICE, tooltip=said)
+        if reply.error_code == "no_provider":
+            return PillModel("No document provider", "Add one in the console",
+                             "Open" if reply.open_action else None, tone="muted", drain=ASSISTANT_NOTICE)
+        return PillModel("I can't do that", "Try “summarise my last recording”", None, tone="muted",
+                         drain=ASSISTANT_NOTICE, tooltip=said)
+    detail = said or " ".join(str(reply.error_detail or "").split()) or None
+    words = {"timeout": ("The answer took too long", "Nothing changed"),
+             "model_failed": ("The text model failed", detail or "Nothing changed"),
+             "bad_summary": ("Couldn't write a summary", "Nothing changed — try again"),
+             "expired": ("That question expired", "Ask again")}
+    title, line = words.get(reply.error_code or "", ("The assistant failed", detail or "Nothing changed"))
+    return PillModel(title, line, None if reply.error_code == "expired" else retry, tone="error",
+                     drain=ASSISTANT_NOTICE, tooltip=detail)
+
+
+def _clock(seconds: float) -> str:
+    seconds = max(0, int(-(-float(seconds) // 1)))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def answer_card(reply, *, can_speak: bool = False, shown_for: float = 0.0) -> dict | None:
+    """#75-4 A: the answer / confirm / choose card as words and buttons (the AnswerCard window draws it).
+
+    buttons: `(action, label, enabled, default, tooltip)`; action ∈ speak · open · copy · cancel · go. A documents
+    or cloud Go is never the plain Return (Ctrl+Return or a click)."""
+    if reply is None:
+        return None
+    if reply.status == "done":
+        meta = " · ".join(p for p in (reply.model, reply.provider if reply.cloud else None,
+                                      f"{reply.sec:.1f} s" if reply.sec is not None else None) if p)
+        buttons = []
+        reason = (reply.speech or {}).get("reason")
+        if reply.has_speak or (reply.speech or {}).get("available") or reason in ("no_voice", "companion_offline"):
+            help_text = ("Read the answer aloud" if can_speak else
+                         COMPANION_OFFLINE_HELP if reason == "companion_offline" else NO_VOICE_HELP)
+            buttons.append(("speak", "Read aloud", bool(can_speak), False, help_text))
+        if reply.open_action:
+            label = reply.open_action["label"]
+            buttons.append(("open", label, True, False, f"{label} in the browser"))
+        if reply.copy_text:
+            buttons.append(("copy", "Copy", True, True, "Copy the answer — nothing is pasted (Return)"))
+        numbered = len(reply.sources) > 1
+        sources = []
+        for index, source in enumerate(reply.sources[:5]):
+            at = f" {core.mmss(source['t'])}" if source.get("t") is not None else ""
+            sources.append(((f"[{index + 1}] " if numbered else "") + source["title"] + at, source["path"]))
+        rtl = reply.rtl
+        cloud = (f"Answered by {reply.provider or 'a cloud model'} (cloud): the matching transcript lines left this "
+                 "machine. Audio stayed here.") if reply.cloud else None
+        return {"kind": "answer", "title": reply.understood or "Answer", "meta": meta, "body": reply.answer or "",
+                "rtl": rtl, "sources_label": "المصدر" if rtl else ("Sources" if len(sources) > 1 else "Source"),
+                "sources": sources, "cloud": cloud, "buttons": buttons, "choices": [], "footer": None,
+                "dwell": ASSISTANT_DWELL}
+    if reply.status == "confirm":
+        prompt = (reply.confirm or {}).get("prompt") or reply.answer or ""
+        left = max(0.0, float((reply.confirm or {}).get("expires_sec") or core.ASSISTANT_TOKEN_SEC) - shown_for)
+        question, go = {"documents": ("Generate documents?", "Generate"),
+                        "summarise": ("Summarise this recording?", "Summarise"),
+                        "record": ("Open the Record page?", "Open"),
+                        "translate_transcript": ("Translate this transcript?", "Translate"),
+                        "ask": ("Answer this question?", "Go")}.get(reply.intent or "", ("Go ahead?", "Go"))
+        rtl = reply.rtl or core.text_direction(prompt) == "rtl"
+        guarded = reply.intent == "documents" or reply.cloud or "(cloud" in prompt or "سحابي" in prompt
+        meta = " · ".join(p for p in (reply.understood, f"expires in {_clock(left)}") if p)
+        buttons = [("cancel", "Cancel", True, False, "Cancel — nothing is done (Escape)"),
+                   ("go", go, True, not guarded,
+                    f"{go} — click or press Ctrl+Return (it leaves this machine or costs money)" if guarded
+                    else f"{go} (Return)")]
+        return {"kind": "confirm", "title": prompt if rtl else question, "meta": meta, "body": "" if rtl else prompt,
+                "rtl": rtl, "sources_label": "", "sources": [], "cloud": None, "buttons": buttons, "choices": [],
+                "footer": None, "guarded": guarded, "dwell": max(1.0, left), "token": (reply.confirm or {}).get("token")}
+    if reply.status == "choose":
+        left = max(0.0, core.ASSISTANT_TOKEN_SEC - shown_for)
+        choices = []
+        for index, choice in enumerate(reply.choices[:3]):
+            parts = choice["label"].split(" · ")
+            choices.append((index + 1, parts[0], " · ".join(parts[1:]), choice["token"]))
+        title = " ".join(str(reply.answer or "").split()) or "Which one?"
+        return {"kind": "choose", "title": title, "meta": f"{len(choices)} recordings match · expires in {_clock(left)}",
+                "body": "", "rtl": reply.rtl, "sources_label": "", "sources": [], "cloud": None,
+                "buttons": [("cancel", "Cancel", True, False, "Cancel — nothing is done (Escape)")],
+                "choices": choices, "footer": f"Press 1–{len(choices)}" if len(choices) > 1 else "Press 1",
+                "dwell": max(1.0, left)}
+    return None
+
+
+def card_return_action(card: dict | None, shown_for: float, control: bool = False) -> str | None:
+    """What Return (Ctrl+Return) does `shown_for` seconds after the card showed: nothing in the first 0.6 s."""
+    if card is None or shown_for < core.ASSISTANT_RETURN_GUARD:
+        return None
+    if control and card.get("guarded"):
+        return "go"
+    for action, _label, enabled, default, _tip in card.get("buttons") or []:
+        if default and enabled:
+            return action
+    return None
+
+
 def retry_offer_pill() -> PillModel:
     """62b B2: after Apply changed App URL/Password while a failed take kept its audio (the Mac's own offer).
 
@@ -701,17 +991,26 @@ def retry_offer_pill() -> PillModel:
 # and the visibility rules the GTK widgets only render.
 CLEANUP_MODE_ITEMS = (("off", "Off"), ("on", "On"),
                       ("translate-only", "Only the translate key"))
-CLEANUP_STYLE_ITEMS = (("light", "Light"), ("standard", "Standard"), ("formal", "Formal"))
+# P8.1 item 2 (#73-5, GTK parity): six styles in the Mac's pop-up order — a menu picker, not the 58c segments.
+CLEANUP_STYLE_ITEMS = (("auto", "Per app"), ("light", "Light"), ("standard", "Standard"), ("formal", "Formal"),
+                       ("casual", "Casual"), ("plain", "Plain"))
 # Design 58c/58a: one hint line and one example per style (the example is what the page shows under the hint).
 CLEANUP_STYLE_HINTS = {
     "light": "Punctuation and capitals; removes um, uh and stutters. No rewording.",
     "standard": "Light, plus false starts, repeats and “no, I mean…” fixes.",
     "formal": "Standard, plus a polished formal tone. Same meaning.",
+    "auto": "Per app — email Formal · chat Casual · code and terminals Plain · others Light. Rules live in the "
+            "console.",
+    "casual": "Relaxed and friendly, like a chat message. Same meaning.",
+    "plain": "Removes um, uh and repeated words only — no text model needed.",
 }
 CLEANUP_STYLE_EXAMPLES = {
     "light": "“um so we uh we meet tuesday” → “So we meet Tuesday.”",
     "standard": "“we meet tuesday no I mean wednesday” → “We meet Wednesday.”",
     "formal": "“can you send it” → “Could you please send it?”",
+    "auto": "Mail → Formal · Slack → Casual · Konsole → Plain · others → Light",
+    "casual": "“could you possibly send it over” → “Can you send it over?”",
+    "plain": "“um git push uh origin main” → “git push origin main”",
 }
 CLEANUP_NOTE = "Dictionary terms are kept, and a take that is only your dictionary list is never pasted."
 CLEANUP_CLOUD_LINE = "Cloud isn't used for dictation — pick a local model."
@@ -1139,7 +1438,7 @@ def tray_menu_items(state: str, *, app_url: str = "", reachable: bool | None = T
                     can_retry: bool = False, has_last_text: bool = False,
                     mode: str = "toggle", chords=None, mode_busy: bool = False,
                     cleanup_retry: bool = False,
-                    target: str = core.DEFAULT_TRANSLATE_TARGET) -> dict:
+                    target: str = core.DEFAULT_TRANSLATE_TARGET, has_last_answer: bool = False) -> dict:
     """Every tray item's words and visibility for one state (design 62a, the Mac's own order).
 
     The dict is keyed by item id; `header`/`subheader` are the insensitive title lines. `offline` means the app
@@ -1177,6 +1476,13 @@ def tray_menu_items(state: str, *, app_url: str = "", reachable: bool | None = T
         "paste_spoken_visible": bool(cleaning and not cleanup_retry),
         "translate": translate_item_label(target),
         "translate_enabled": not offline and not listening and not busy,
+        # P8.1 item 3 (#74-4): an action like Translate (select text first, then this, then say the change).
+        "edit": "Edit Selection by Voice",
+        "edit_enabled": not offline and not listening and not busy,
+        # P8.1 item 4 (#75-5): Ask Assistant after Edit Selection by Voice; Show Last Answer after an answer.
+        "assistant": "Ask Assistant",
+        "assistant_enabled": not offline and not listening and not busy,
+        "last_answer_visible": bool(has_last_answer),
         "last_visible": has_last_text,
         "retry_visible": bool(can_retry) and not listening and not busy,
         "copy_enabled": has_last_text,
@@ -1186,6 +1492,8 @@ def tray_menu_items(state: str, *, app_url: str = "", reachable: bool | None = T
         "mode_toggle": mode != "hold",
         "mode_key": "Dictation key: " + core.shortcut_display(
             chords.get("dictate") or core.DEFAULT_SHORTCUTS["dictate"]),
+        # P8.1 item 1 (#72-4): Recent Dictations ›, after Copy Last Transcript. Rows carry no words (W5).
+        "recent_visible": True,
     }
     return items
 
@@ -1261,8 +1569,56 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                translate_target: str = core.DEFAULT_TRANSLATE_TARGET, cleaned: bool = False,
                fallback: str = "", fallback_reason: str = "", text_model: str = "",
                cleanup_retry: bool = False, phase_seconds: float = 0.0,
-               mic_notice: str = "") -> PillModel:
-    """The drawn states plus the failure states, with the §7 copy (and 58d's clean-up states)."""
+               mic_notice: str = "", edit: dict | None = None, assistant: dict | None = None,
+               preview: dict | None = None) -> PillModel:
+    """The drawn states plus the failure states, with the §7 copy (and 58d's clean-up states).
+
+    `edit` (P8.1 item 3): the edit take's facts — preview, selection state, copy reason, refused rewrite, op, code,
+    timeout, key, instruction."""
+    model = _pill_model(state, elapsed=elapsed, mode=mode, model=model, language=language, text=text,
+                        duration=duration, message=message, app_url=app_url, waiting=waiting,
+                        auto_stopped=auto_stopped, quiet=quiet, paste_slow=paste_slow,
+                        translate_target=translate_target, cleaned=cleaned, fallback=fallback,
+                        fallback_reason=fallback_reason, text_model=text_model, cleanup_retry=cleanup_retry,
+                        phase_seconds=phase_seconds, mic_notice=mic_notice, edit=edit, assistant=assistant)
+    # P8.1 item 5 (#76-1 A): the words while listening; dimmed under Transcribing… until the final text is in.
+    if preview and state in ("listening", "transcribing", "limit-reached"):
+        model.preview = preview_markup(preview, dim_all=state != "listening")
+        note = preview_note(preview)
+        if state == "listening" and note and quiet is None:
+            model.line2 = f"{model.line2} · {note}"
+    return model
+
+
+def _pill_model(state: str, *, elapsed: float, mode: str, model: str, language: str, text: str, duration: float,
+                message: str, app_url: str, waiting: bool, auto_stopped: bool, quiet: float | None,
+                paste_slow: bool, translate_target: str, cleaned: bool, fallback: str, fallback_reason: str,
+                text_model: str, cleanup_retry: bool, phase_seconds: float, mic_notice: str, edit: dict | None,
+                assistant: dict | None) -> PillModel:
+    assistant = dict(assistant or {})
+    asked = assistant_pill(state, reply=assistant.get("reply"), failure=assistant.get("failure"),
+                           command=assistant.get("command", ""), app_url=app_url,
+                           can_retry=bool(assistant.get("can_retry")), speaking=assistant.get("speaking"))
+    if asked is not None:
+        return asked
+    if state == "listening" and mode == "assistant":
+        return PillModel(core.mmss(elapsed), ASSISTANT_LINE if quiet is None else f"Ask · quiet {quiet:.1f} s",
+                         "Stop", bars=True, cancel=True, tooltip="Ask about your recordings, then stop.")
+    edit = dict(edit or {})
+    edited = edit_pill(state, text=text, reason=edit.get("reason", ""), copy_reason=edit.get("copy_reason", ""),
+                       rejected=bool(edit.get("rejected")), op=edit.get("op"), code=edit.get("code", ""),
+                       message=message, timeout=edit.get("timeout", core.EDIT_TIMEOUT_DEFAULT),
+                       edit_key=edit.get("key", "Meta+Alt+E"), phase_seconds=phase_seconds,
+                       instruction=edit.get("instruction", ""))
+    if edited is not None:
+        return edited
+    if state == "listening" and mode == "edit":
+        preview = edit.get("preview") or ""
+        second = f"Edit · {preview}" if preview else "Edit · reading the selection…"
+        if quiet is not None:
+            second = f"Edit · quiet {quiet:.1f} s"
+        return PillModel(core.mmss(elapsed), second, "Stop", bars=True, cancel=True,
+                         tooltip="Say how to change the selected text, then stop.")
     cleanup = cleanup_pill(state, text=text, fallback=fallback, fallback_reason=fallback_reason,
                            text_model=text_model, cleanup_retry=cleanup_retry,
                            phase_seconds=phase_seconds, cleaned=cleaned)
@@ -1340,6 +1696,10 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                          tone="error", drain=ERROR_HIDE)
     if state == "first-run":
         return PillModel("Set up Whisper Dictate", "No config yet — two fields", "Open")
+    if state == "recent-copied":
+        # P8.1 item 1 (#72-4): a Recent Dictations row was clicked — copied, never pasted.
+        return PillModel(message or "Copied", "Press Ctrl+V to paste", None, tone="muted",
+                         drain=RECENT_COPIED_HIDE, tooltip="Copied to the clipboard — press Ctrl+V to paste")
     if state == "idle":
         return PillModel("", "", None)
     # A failure's reason is one line and the label ellipsises it at the line's width (234 px, ~36
@@ -1446,6 +1806,40 @@ def find_headless_script(app_file: str = APP_FILE) -> str | None:
     if os.access(alongside, os.X_OK):
         return alongside
     return shutil.which("dictate.sh")
+
+
+def register_extra_keys(remove: bool = False, binary: str | None = None, run=None) -> int:
+    """P8.1 (Press mode on KDE): write or remove the hidden entries that bind the new actions' chords
+    (`whisper-dictate-edit.desktop` → `--edit`, …), then refresh KDE's menu cache. The installer keeps writing
+    Dictate and Translate; these two are this app's own, and `--unregister-keys` takes them back.
+    LAPTOP-B: KDE applies X-KDE-Shortcuts at the next sign-in (System Settings → Shortcuts shows them)."""
+    binary = binary or shutil.which("whisper-dictate") or APP_FILE
+    state = core.read_shortcuts_state()
+    chords = core.action_chords(state)
+    for action in core.ACTION_DEFAULTS:
+        path = core.extra_entry_path(action)
+        if remove:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+            print(f"removed {path}")
+            continue
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(core.extra_entry_text(action, binary, chords.get(action)))
+        print(f"wrote {path} ({core.shortcut_display(chords.get(action) or '') or 'no chord'})")
+    if state.get("mode") == "hold" and not remove:
+        print("note: Hold mode — the app's own key listener leaves these keys to KDE while the entries exist; "
+              "run --unregister-keys to hold them instead", file=sys.stderr)
+    tool = shutil.which("kbuildsycoca6") or shutil.which("kbuildsycoca5")
+    if tool:
+        try:
+            (run or subprocess.run)([tool], capture_output=True, timeout=60, check=False)
+            print(f"{os.path.basename(tool)}: the menu cache was refreshed — KDE binds the keys at the next sign-in")
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"{os.path.basename(tool)} failed ({exc.__class__.__name__})", file=sys.stderr)
+    else:
+        print("no kbuildsycoca6: KDE reads the entries when it next refreshes its menu")
+    return core.EXIT_OK
 
 
 def headless_argv(verbs) -> list[str]:
@@ -1562,6 +1956,274 @@ def window_withdrawn(window) -> bool:
     except (AttributeError, TypeError):
         return False
     return bool(int(state) & int(Gdk.WindowState.WITHDRAWN))
+
+
+class AnswerCard(Gtk.Window):
+    """P8.1 item 4 (#75-4 A): the 360 px answer / confirm / choose card where the pill was.
+
+    It takes the keyboard (Escape, Return, 1–3) — unlike the pill — and every button only copies, opens a console
+    page the server built, reads aloud, or answers the card: nothing is ever typed or pasted. Words come from
+    `answer_card()` (pure, tested); this class only lays them out. LAPTOP-B: check focus and placement on KDE.
+    """
+
+    def __init__(self, app):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.app = app
+        self.set_decorated(False)
+        self.set_resizable(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_keep_above(True)
+        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+        self.set_title("Whisper Dictate — Answer")
+        self.set_app_paintable(True)
+        self.get_style_context().add_class("answer-card-window")
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual() if screen is not None else None
+        if visual is not None:
+            self.set_visual(visual)
+        self.set_size_request(CARD_WIDTH, -1)
+        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        frame.get_style_context().add_class("answer-card")
+        for edge in ("top", "bottom", "start", "end"):
+            getattr(frame, f"set_margin_{edge}")(4)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        for edge in ("top", "bottom", "start", "end"):
+            getattr(inner, f"set_margin_{edge}")(12)
+        frame.pack_start(inner, True, True, 0)
+        self.title_label = self._label("answer-title")
+        self.meta_label = self._label("answer-meta")
+        self.body_label = self._label("answer-body")
+        self.body_scroll = Gtk.ScrolledWindow()
+        self.body_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.body_scroll.set_propagate_natural_height(True)
+        self.body_scroll.set_max_content_height(CARD_ANSWER_HEIGHT)
+        self.body_scroll.add(self.body_label)
+        self.sources_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.choices_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.cloud_label = self._label("answer-note")
+        self.footer_label = self._label("answer-meta")
+        self.buttons_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.buttons_box.set_halign(Gtk.Align.END)
+        for widget in (self.title_label, self.meta_label, self.body_scroll, self.sources_box, self.choices_box,
+                       self.cloud_label, self.footer_label, self.buttons_box):
+            inner.pack_start(widget, False, False, 0)
+        self.add(frame)
+        self.buttons = {}
+        self.connect("key-press-event", self._on_key)
+        self.connect("enter-notify-event", lambda *_: self.app.card_hovered() or False)
+        self.connect("delete-event", lambda *_: (self.app.card_action("dismiss"), True)[1])
+        self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK)
+
+    @staticmethod
+    def _label(css: str) -> Gtk.Label:
+        label = Gtk.Label(xalign=0.0)
+        label.set_line_wrap(True)
+        label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        label.set_max_width_chars(44)
+        label.get_style_context().add_class(css)
+        return label
+
+    def render(self, model: dict) -> None:
+        rtl = bool(model.get("rtl"))
+        direction = Gtk.TextDirection.RTL if rtl else Gtk.TextDirection.LTR
+        for label, text in ((self.title_label, model.get("title") or ""), (self.meta_label, model.get("meta") or ""),
+                            (self.body_label, model.get("body") or ""), (self.cloud_label, model.get("cloud") or ""),
+                            (self.footer_label, model.get("footer") or "")):
+            label.set_text(text)
+            label.set_visible(bool(text))
+            label.set_no_show_all(not text)
+            label.set_direction(direction)
+            label.set_xalign(1.0 if rtl else 0.0)
+        self.body_scroll.set_visible(bool(model.get("body")))
+        self.body_scroll.set_no_show_all(not model.get("body"))
+        for box in (self.sources_box, self.choices_box, self.buttons_box):
+            for child in list(box.get_children()):
+                box.remove(child)
+        if model.get("sources"):
+            head = self._label("answer-meta")
+            head.set_text(model.get("sources_label") or "Sources")
+            self.sources_box.pack_start(head, False, False, 0)
+            for text, path in model["sources"]:
+                link = Gtk.Button(label=text)
+                link.set_relief(Gtk.ReliefStyle.NONE)
+                link.set_halign(Gtk.Align.END if rtl else Gtk.Align.START)
+                link.set_tooltip_text("Open this recording in the browser")
+                link.connect("clicked", lambda *_a, p=path: self.app.card_action("link", p))
+                self.sources_box.pack_start(link, False, False, 0)
+        for key, title, meta, token in model.get("choices") or []:
+            button = Gtk.Button(label=f"{key}  {title}" + (f" · {meta}" if meta else ""))
+            button.set_halign(Gtk.Align.FILL)
+            button.connect("clicked", lambda *_a, t=token: self.app.card_action("choice", t))
+            self.choices_box.pack_start(button, False, False, 0)
+        self.buttons = {}
+        for action, label, enabled, default, tooltip in model.get("buttons") or []:
+            button = Gtk.Button(label=label + (" ↩" if default else ""))
+            button.set_sensitive(bool(enabled))
+            button.set_tooltip_text(tooltip)
+            if default:
+                button.get_style_context().add_class("answer-default")
+            button.connect("clicked", lambda *_a, a=action: self.app.card_action(a))
+            self.buttons_box.pack_start(button, False, False, 0)
+            self.buttons[action] = button
+        self.show_all()
+
+    def set_speaking(self, speaking: bool) -> None:
+        button = self.buttons.get("speak")
+        if button is not None:
+            button.set_label("Stop" if speaking else "Read aloud")
+
+    def place_and_show(self) -> None:
+        display = Gdk.Display.get_default()
+        if display is not None:
+            seat = display.get_default_seat()
+            pointer = seat.get_pointer() if seat is not None else None
+            x = y = 0
+            if pointer is not None:
+                _screen, x, y = pointer.get_position()
+            monitor = display.get_monitor_at_point(x, y) or display.get_primary_monitor() or display.get_monitor(0)
+            if monitor is not None:
+                work = monitor.get_workarea()
+                _minimum, natural = self.get_preferred_height()
+                self.move(*core.pill_position((work.x, work.y, work.width, work.height), CARD_WIDTH + 8,
+                                              max(80, natural), PILL_GAP))
+        self.present()
+
+    def _on_key(self, _widget, event) -> bool:
+        control = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        return self.app.card_key(event.keyval, control)
+
+
+class ActiveWindow:
+    """P8.1 item 2 — which app a take goes into, per desktop (LAPTOP-B checks this on KDE Plasma 6 Wayland).
+
+    KDE Wayland: a one-shot KWin script (`core.kwin_active_window_script`) is loaded over D-Bus
+    (`org.kde.KWin /Scripting loadScript` → `run` → `unloadScript`) and calls `Report` on this app's own D-Bus object
+    with the window's class, desktop-file name and — for a known browser only — its caption. X11: `xprop`. GNOME
+    Wayland and anything else: no app (the server's default tone). `lookup()` blocks for at most
+    `core.ACTIVE_WINDOW_TIMEOUT` and must run on a WORKER thread: the script's answer is a D-Bus call the GTK main
+    loop dispatches. The caption is used for the site key only and is never logged.
+    """
+
+    def __init__(self, logger, environ=None):
+        self.log = logger
+        self.backend = core.active_window_backend(environ)
+        self.connection = None
+        self._registration = 0
+        self._pending = {}
+        self._lock = threading.Lock()
+        self._failures = 0
+        self._retry_at = 0.0
+
+    def register(self, connection) -> bool:
+        """Export the `Report` method on the app's session-bus connection (main thread, at startup)."""
+        if self.backend != "kwin" or connection is None or self._registration:
+            return bool(self._registration)
+        try:
+            node = Gio.DBusNodeInfo.new_for_xml(core.KWIN_REPORT_XML)
+            self._registration = connection.register_object(core.KWIN_REPORT_PATH, node.interfaces[0],
+                                                            self._on_call, None, None)
+            self.connection = connection
+        except Exception as exc:                  # noqa: BLE001 — no app id on Linux is the default tone, not an error
+            self.log(f"app lookup: the KWin answer path could not be registered ({exc.__class__.__name__}); "
+                     "takes use the default tone")
+            self.backend = "none"
+            return False
+        return True
+
+    def _on_call(self, _connection, sender, _path, _iface, method, parameters, invocation):
+        """`Report` from the one-shot script: accepted only for a pending token AND from KWin's own bus name
+        (`GetNameOwner("org.kde.KWin")`, read when the lookup started); the slot is taken under the lock, once."""
+        if method != "Report":
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+            return
+        token, cls, desk, caption = parameters.unpack()
+        with self._lock:
+            slot = self._pending.get(token)
+            if slot is not None and slot.get("owner") and sender != slot["owner"]:
+                slot = None                       # someone else on the bus: never an answer
+            if slot is not None:
+                self._pending.pop(token, None)
+        if slot is None:
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", "not a pending lookup")
+            return
+        slot["found"] = {"class": cls, "desktop": desk, "title": caption}
+        slot["event"].set()
+        invocation.return_value(None)
+
+    def lookup(self) -> dict | None:
+        """`{class, desktop, title}` of the focused window, or None. Worker thread only."""
+        if self.backend == "x11":
+            found = core.x11_active_window()
+            return {"class": found[0], "desktop": "", "title": found[1]} if found else None
+        if self.backend == "kwin" and self.connection is not None:
+            if self._failures >= 3 and time.monotonic() < self._retry_at:
+                return None                       # three in a row: rest for a minute, then try KWin again
+            return self._kwin()
+        return None
+
+    def _failed(self) -> None:
+        self._failures += 1
+        if self._failures >= 3:
+            self._retry_at = time.monotonic() + KWIN_COOLDOWN
+
+    def _kwin(self) -> dict | None:
+        token = uuid.uuid4().hex
+        plugin = f"{core.KWIN_SCRIPT_NAME}-{token[:8]}"
+        path = ""
+        slot = {"event": threading.Event(), "found": None, "owner": ""}
+        loaded = False
+        try:
+            owner = self.connection.call_sync(
+                "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
+                GLib.Variant("(s)", ("org.kde.KWin",)), GLib.VariantType.new("(s)"), Gio.DBusCallFlags.NONE, 1000,
+                None)
+            slot["owner"] = owner.unpack()[0]
+            with self._lock:
+                self._pending[token] = slot
+            path = core.write_private_file(core.app_runtime_dir(), f"{plugin}-", ".js",
+                                           core.kwin_active_window_script(self.connection.get_unique_name(),
+                                                                          token).encode("utf-8"))
+            reply = self.connection.call_sync(
+                "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript",
+                GLib.Variant("(ss)", (path, plugin)), GLib.VariantType.new("(i)"), Gio.DBusCallFlags.NONE, 1000,
+                None)
+            number = reply.unpack()[0]
+            loaded = number >= 0
+            if not loaded:
+                raise RuntimeError("loadScript refused the script")
+            ran = False
+            for object_path in (f"/Scripting/Script{number}", f"/{number}"):   # Plasma 6, then Plasma 5
+                try:
+                    self.connection.call_sync("org.kde.KWin", object_path, "org.kde.kwin.Script", "run", None, None,
+                                              Gio.DBusCallFlags.NONE, 1000, None)
+                    ran = True
+                    break
+                except GLib.Error:
+                    continue
+            if not ran:
+                raise RuntimeError("the script could not be run")
+            if slot["event"].wait(core.ACTIVE_WINDOW_TIMEOUT):
+                self._failures = 0
+            else:
+                # S7: a KWin that never answers counts like an error — after 3 the lookup rests for a minute.
+                self._failed()
+                self.log("app lookup: KWin did not answer in time; this take uses the default tone")
+        except Exception as exc:                  # noqa: BLE001 — a lookup that fails is "no app", never a broken take
+            self._failed()
+            self.log(f"app lookup: KWin did not answer ({exc.__class__.__name__}); this take uses the default tone")
+        finally:
+            if loaded:
+                with contextlib.suppress(Exception):
+                    self.connection.call_sync("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript",
+                                              GLib.Variant("(s)", (plugin,)), None, Gio.DBusCallFlags.NONE, 1000,
+                                              None)
+            if path:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+            with self._lock:
+                self._pending.pop(token, None)
+        return slot["found"]
 
 
 class PillWindow(Gtk.Window):
@@ -1692,9 +2354,21 @@ class PillWindow(Gtk.Window):
             accessible.set_name("Dismiss")
         self.dismiss.hide()
 
+        # P8.1 item 3 (#74-3): `Replaced · [Original] [Result]` — a second compact button left of the action.
+        self.action2 = Gtk.Button()
+        self.action2.set_size_request(36, 36)
+        self.action2.set_valign(Gtk.Align.CENTER)
+        self.action2.set_margin_end(2)
+        self.action2.set_relief(Gtk.ReliefStyle.NONE)
+        self.action2.set_can_focus(False)
+        self.action2.get_style_context().add_class("pill-action")
+        self.action2.connect("clicked", lambda *_: self.app.pill_action2())
+        self.action2.hide()
+
         content.pack_start(left, False, False, 0)
         content.pack_start(middle, True, True, 0)
         content.pack_start(self.dismiss, False, False, 0)
+        content.pack_start(self.action2, False, False, 0)
         content.pack_start(self.action, False, False, 0)
 
         self.drain = Gtk.DrawingArea()
@@ -1704,6 +2378,23 @@ class PillWindow(Gtk.Window):
         self.drain.set_margin_bottom(DRAIN_MARGIN_BOTTOM)
         self.drain.connect("draw", self._draw_drain)
 
+        # P8.1 item 5 (#76-1 A): two short lines of words above today's row; the pill grows upward for them.
+        self.preview_label = Gtk.Label(xalign=0.0)
+        self.preview_label.get_style_context().add_class("pill-meta")
+        self.preview_label.set_line_wrap(True)
+        self.preview_label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        self.preview_label.set_lines(2)
+        self.preview_label.set_ellipsize(Pango.EllipsizeMode.START)
+        self.preview_label.set_max_width_chars(40)
+        self.preview_label.set_margin_start(TEXT_INSET)
+        self.preview_label.set_margin_end(TEXT_INSET)
+        self.preview_label.set_margin_top(8)
+        self.preview_label.set_no_show_all(True)
+        self.preview_label.hide()
+        self._preview_on = False
+        self._preview_markup = None
+
+        outer.pack_start(self.preview_label, False, False, 0)
         outer.pack_start(content, True, True, 0)
         outer.pack_start(self.drain, False, False, 0)
 
@@ -1769,7 +2460,7 @@ class PillWindow(Gtk.Window):
         if monitor is None:
             return
         work = monitor.get_workarea()
-        width, height = self.window_size(self.mode)
+        width, height = self.size_now(self.mode)
         self.move(*core.pill_position((work.x, work.y, work.width, work.height),
                                       width, height, PILL_GAP))
 
@@ -1832,9 +2523,37 @@ class PillWindow(Gtk.Window):
             self.show()                           # ... and ask the screen for a fresh map
             self.place()                          # a fresh map can be repositioned by the WM
 
+    def size_now(self, mode: str) -> tuple[int, int]:
+        """`window_size`, plus the preview's two lines while they show (P8.1 item 5)."""
+        width, height = self.window_size(mode)
+        if mode == "pill" and getattr(self, "_preview_on", False):
+            height += PREVIEW_EXTRA
+        return width, height
+
+    def set_preview(self, value) -> None:
+        """Show (markup, rtl) above today's row, or hide it (None). The pill grows upward and back in place."""
+        on = value is not None
+        if on:
+            markup, rtl = value
+            if markup != self._preview_markup:
+                self._preview_markup = markup
+                self.preview_label.set_markup(markup)
+            self.preview_label.set_direction(Gtk.TextDirection.RTL if rtl else Gtk.TextDirection.LTR)
+            self.preview_label.set_xalign(1.0 if rtl else 0.0)
+        if on == self._preview_on:
+            return
+        self._preview_on = on
+        self.preview_label.set_visible(on)
+        if not on:
+            self._preview_markup = None
+        if self.mode == "pill":
+            self._apply_mode("pill")
+
     def _apply_mode(self, mode: str) -> None:
         self.mode = mode
         width, height = self.window_size(mode)
+        if mode == "pill" and self._preview_on:   # P8.1 item 5: the words' two lines grow the pill upward
+            width, height = self.size_now(mode)
         self.surface.set_tooltip_text("Hold to dictate" if mode == "bubble" else None)
         self.set_size_request(width, height)      # the size a not-yet-mapped window maps at
         self.set_default_size(width, height)      # ... and the size the WM is asked to keep
@@ -1854,6 +2573,8 @@ class PillWindow(Gtk.Window):
         if not self.get_visible():
             return False
         width, height = self.window_size(self.mode)
+        if self.mode == "pill" and getattr(self, "_preview_on", False):
+            height += PREVIEW_EXTRA
         allocation = self.get_allocation()
         if (allocation.width, allocation.height) != (width, height):
             self.resize(width, height)
@@ -1861,6 +2582,9 @@ class PillWindow(Gtk.Window):
 
     def show_bubble_mode(self) -> None:
         """Idle: collapse to the round mic bubble (does nothing when there is no display)."""
+        self._preview_on = False
+        self._preview_markup = None
+        self.preview_label.hide()
         self.outer.hide()
         self.surface.show()
         self._apply_mode("bubble")
@@ -1883,6 +2607,7 @@ class PillWindow(Gtk.Window):
 
     # -- rendering ---------------------------------------------------------------
     def render(self, model: PillModel) -> None:
+        self.set_preview(model.preview)
         self.line1.set_text(model.line1)
         self.line1.set_tooltip_text(model.tooltip or None)
         self.set_line2(model.line2)
@@ -1917,6 +2642,12 @@ class PillWindow(Gtk.Window):
             self.action.show()
         else:
             self.action.hide()
+        if model.action2:
+            self.action2.set_label(model.action2)
+            self.action2.set_tooltip_text(model.action2)
+            self.action2.show()
+        else:
+            self.action2.hide()
         self.dismiss.set_visible(bool(model.offer))
 
         self._drain_visible = model.drain is not None
@@ -2233,6 +2964,23 @@ SINGLE_KEY_SAVED = "Saved — {chord} is the dictation key."
 MODE_SAVED = "Saved — Shortcut mode is now {mode}."
 
 
+# P8.1 items 3–4 (#74-2 / #75-2, GTK parity): the new actions' rows. Read-only here — the console's Dictation card
+# changes them (the installer writes shortcuts.json); the hint says who runs the key in each mode.
+ACTION_ROWS = {"edit": ("Edit selection", "Select text, press, say how to change it"),
+               "assistant": ("Ask assistant", "Press, ask about your recordings")}
+
+
+def action_row_hint(action: str, state: dict | None) -> str:
+    """`Select text, press, say how to change it · KDE runs whisper-dictate --edit` (Press mode) or `· held by this
+    app` (Hold mode)."""
+    lead = ACTION_ROWS[action][1]
+    if str((state or {}).get("mode") or "toggle") == "hold" and not os.path.exists(core.extra_entry_path(action)):
+        return f"{lead} · Hold to talk: this app reads the key"
+    if os.path.exists(core.extra_entry_path(action)):
+        return f"{lead} · KDE runs whisper-dictate {core.ACTION_VERBS[action]}"
+    return f"{lead} · run whisper-dictate --register-keys once (KDE), or bind {core.ACTION_VERBS[action]}"
+
+
 def shortcut_mode_name(mode: str) -> str:
     """The picker's own word for a mode, so the banner and the row never disagree; unknown reads as Press."""
     names = dict(SHORTCUT_MODE_ITEMS)
@@ -2250,7 +2998,13 @@ def listener_bindings(state) -> tuple[dict, list[str]]:
     chords = dict((state or {}).get("chords") or {})
     mode = str((state or {}).get("mode") or "toggle")
     bindings, problems = {}, []
-    for name in ("dictate", "translate"):
+    # P8.1 items 3–4: the new actions' chords (shortcuts.json, else Meta+Alt+E / Meta+Alt+A). In Hold mode the
+    # listener owns them; in Press mode KDE's hidden entries do (`--register-keys`) — never both, or one press
+    # would start two takes.
+    for name, text in core.action_chords(state).items():
+        if name in core.ACTION_DEFAULTS:
+            chords.setdefault(name, text)
+    for name in ("dictate", "translate") + tuple(core.ACTION_DEFAULTS):
         text = chords.get(name)
         if not text:
             continue
@@ -2260,6 +3014,8 @@ def listener_bindings(state) -> tuple[dict, list[str]]:
             continue
         if mode != "hold":
             continue                             # Press mode: KDE's hidden entries run the chords
+        if name in core.ACTION_DEFAULTS and os.path.exists(core.extra_entry_path(name)):
+            continue                             # KDE already runs this one (`--register-keys`): never two takes
         try:
             bindings[name] = core.parse_chord(str(text))
         except ValueError as exc:
@@ -2901,6 +3657,14 @@ class SettingsWindow(Gtk.Window):
         self.translate_key = self._single_key_picker("translate")
         self.translate_hint = self._row(group, "Translate", self._key_row_hint("translate"),
                                         self.translate_key)
+        # P8.1 items 3–4: the new keys, read-only (the console's Dictation card changes them).
+        chords = core.action_chords(self.shortcut_state)
+        self.action_rows = {}
+        for action, (title, _lead) in ACTION_ROWS.items():
+            value = Gtk.Label(xalign=1.0, label=core.shortcut_display(chords.get(action) or "") or "—")
+            value.set_selectable(False)
+            value.set_tooltip_text("Change it in Whisper ASR → System → Dictation")
+            self.action_rows[action] = self._row(group, title, action_row_hint(action, self.shortcut_state), value)
         note = Gtk.Label(xalign=0.0, label=SINGLE_KEY_NOTE)
         note.get_style_context().add_class("wd-subtitle")
         note.set_line_wrap(True)
@@ -3063,11 +3827,22 @@ class SettingsWindow(Gtk.Window):
             group, "Clean up",
             "After transcription the text model tidies the words, then they're pasted.", self.cleanup_mode)
         hint, example = cleanup_style_text(config.cleanup_style)
-        self.cleanup_style = self._seg("cleanup_style", CLEANUP_STYLE_ITEMS,
-                                      core.normalise_cleanup_style(config.cleanup_style),
-                                      on_pick=self._on_cleanup_style_picked, title="Style")
+        self.cleanup_style = self._menu_picker("cleanup_style", CLEANUP_STYLE_ITEMS,
+                                               core.normalise_cleanup_style(config.cleanup_style),
+                                               on_pick=self._on_cleanup_style_picked)
+        self.cleanup_style.set_tooltip_text("Style")
+        accessible = self.cleanup_style.get_accessible()
+        if accessible is not None:
+            accessible.set_name("Style")
         self.cleanup_style_hint = self._row(group, "Style", hint, self.cleanup_style)
         self.cleanup_style_example = self._caption(group, example)
+        # P8.1 item 2 (#73-5): Per app's rules live in the console — one link, shown only with Per app.
+        self.tone_link = Gtk.Button(label="Edit Tone per app ↗")
+        self.tone_link.set_relief(Gtk.ReliefStyle.NONE)
+        self.tone_link.set_tooltip_text("Opens System → Text & documents → Tone per app in Whisper ASR")
+        self.tone_link.connect("clicked", lambda *_: self.app.open_console(core.TONE_PER_APP_PAGE))
+        self.tone_link_hint = self._row(group, "Tone per app", "Which tone each app gets.", self.tone_link)
+        self._tone_row().set_no_show_all(True)   # shown by the style pick only (a window show_all must not)
         self.cleanup_timeout = Gtk.SpinButton.new_with_range(*core.CLEANUP_TIMEOUT_RANGE, 1)
         self.cleanup_timeout.set_numeric(True)
         self.cleanup_timeout.set_value(int(config.cleanup_timeout_sec))
@@ -3185,7 +3960,21 @@ class SettingsWindow(Gtk.Window):
         hint, example = cleanup_style_text(value)
         self.cleanup_style_hint.set_text(hint)
         self.cleanup_style_example.set_text(example)
+        row = self._tone_row()
+        if row is not None:
+            shown = core.normalise_cleanup_style(value) == "auto"
+            row.set_visible(shown)
+            if shown:
+                for widget in (row, row.get_child()):
+                    widget.show_all()
         self._refresh_text_model_row()
+
+    def _tone_row(self):
+        """The Tone per app link's list row (P8.1 item 2)."""
+        row = self.tone_link.get_parent()
+        while row is not None and not isinstance(row, Gtk.ListBoxRow):
+            row = row.get_parent()
+        return row
 
     def _on_cleanup_timeout_changed(self, spin) -> None:
         self.cleanup_slow_hint.set_text(cleanup_slow_label(int(spin.get_value())))
@@ -3591,6 +4380,14 @@ class SettingsWindow(Gtk.Window):
         self.mic_bubble.set_valign(Gtk.Align.CENTER)
         self.mic_bubble.get_style_context().add_class("wd-switch")
         self._row(group, "Mic bubble", "Hold it to dictate; release to stop.", self.mic_bubble)
+        # P8.1 item 5 (#76-2): PREVIEW, written by `write_config_key` on Apply; greyed when the console's master
+        # switch is off (read in the background when the window opens).
+        self.preview_switch = Gtk.Switch()
+        self.preview_switch.set_active(bool(getattr(config, "preview", True)))
+        self.preview_switch.set_valign(Gtk.Align.CENTER)
+        self.preview_switch.get_style_context().add_class("wd-switch")
+        self.preview_switch.set_tooltip_text("PREVIEW in dictate.conf")
+        self.preview_hint = self._row(group, "Show words while speaking", PREVIEW_HINT, self.preview_switch)
 
     def _build_paste_page(self, config) -> None:
         page = self._page("paste", "Paste")
@@ -4064,6 +4861,7 @@ class SettingsWindow(Gtk.Window):
         """Write MIC_DEVICE and RESTORE_CLIPBOARD (the keys `Config.save` deliberately leaves alone)."""
         values = {
             "MIC_DEVICE": core.normalise_mic_device(self.mic_device),
+            "PREVIEW": core.bool_value(bool(self.preview_switch.get_active())),
             "RESTORE_CLIPBOARD": core.bool_value(bool(self.restore_clipboard.get_active())),
         }
         for key, value in values.items():
@@ -4223,6 +5021,28 @@ class SettingsWindow(Gtk.Window):
         self._load_gpu_policy()
         self._load_dictate_state()
         self._refresh_microphones()
+        self._load_preview_master()
+
+    def _load_preview_master(self) -> None:
+        """P8.1 item 5 (#76-2): is the console's Live preview switch on? Off greys the row and says where."""
+        config = self.app.config
+        if not getattr(config, "exists", False):
+            return
+
+        def work():
+            try:
+                master = core.preview_master(config)
+            except Exception:                     # noqa: BLE001 — unknown is "leave the row as it is"
+                master = None
+            GLib.idle_add(self._preview_master_loaded, master)
+
+        threading.Thread(target=work, daemon=True, name="dictate-preview-master").start()
+
+    def _preview_master_loaded(self, master) -> bool:
+        off = master is not None and not master.get("enabled", True)
+        self.preview_switch.set_sensitive(not off)
+        self.preview_hint.set_text(PREVIEW_MASTER_OFF if off else PREVIEW_HINT)
+        return False
 
     def _refresh_from_disk(self) -> None:
         """The window now outlives a close, so a reopen must not show (or save) a stale form.
@@ -4255,6 +5075,8 @@ class SettingsWindow(Gtk.Window):
         self._on_cleanup_mode_picked(core.normalise_cleanup_mode(config.cleanup))
         # 62f / 62d: the two platform keys, read straight from the file the app already loaded.
         self.restore_clipboard.set_active(bool(config.restore_clipboard))
+        if getattr(self, "preview_switch", None) is not None:
+            self.preview_switch.set_active(bool(getattr(config, "preview", True)))
         self.mic_device = core.normalise_mic_device(getattr(config, "mic_device", ""))
         self._set_mic_rows()
         # 62e: the autostart file is the truth, not the switch.
@@ -4571,6 +5393,29 @@ class DictateApp(Gtk.Application):
         self._shortcuts_source = None            # the 2 s GLib timeout that re-reads shortcuts.json
         self._listener_retry_at = 0.0            # monotonic deadline for retrying a failed start
         self._listener_record = None             # the last listener.json content written
+        # P8.1 item 5: the take's preview snapshot (words in memory only, never logged or pasted).
+        self._preview = None
+        # P8.1 item 4: the assistant — the session (one question), its last reply or failure, the card, Read aloud.
+        self._assistant = None                   # core.AssistantSession
+        self._assistant_engine = None            # the take that asked (its id for every call and the report)
+        self._assistant_reply = None
+        self._assistant_failure = None
+        self._assistant_command = ""
+        self._last_answer = None                 # Show Last Answer… (memory only)
+        self._card = None                        # AnswerCard
+        self._card_model = None
+        self._card_shown_at = 0.0
+        self._card_hide = None
+        self._speaker = None                     # the pw-play / paplay process
+        self._speech_path = ""                   # its random 0600 WAV, removed when it ends
+        self._speaking = None
+        # P8.1 item 2: the focused window's app (KWin script / X11), looked up off the GTK thread at each press.
+        self.active_window = ActiveWindow(self._log)
+        # P8.1 item 1: the tray's Recent Dictations (texts in memory only, never in a menu label — W5).
+        self._recent_state = None                # None = loading; else core.classify_dictations' dict
+        self._recent_at = 0.0
+        self._recent_busy = False
+        self._recent_rows = {}                   # id -> (row, text) of the last list
 
     # -- bootstrap ---------------------------------------------------------------
     def _log(self, message, secret=None, **_kw):
@@ -4593,6 +5438,9 @@ class DictateApp(Gtk.Application):
         Gtk.Application.do_startup(self)
         GLib.set_prgname("whisper-dictate")
         self._log(f"whisper-dictate {VERSION} starting (dictate_core.py from {CORE_DIR})")
+        with contextlib.suppress(Exception):      # P8.1 item 2: the KWin script's answer path (KDE Wayland only)
+            self.active_window.register(self.get_dbus_connection())
+        self._log(f"app lookup: {self.active_window.backend}")
         self._load_css()
         self._build_tray()
         # A session end or a `kill` must stop a live recorder and remove the socket/pid.
@@ -4745,11 +5593,20 @@ class DictateApp(Gtk.Application):
             # 62a: an action, like the Mac — not the old check item that decided the bubble's mode.
             item("translate", translate_item_label(self.config.translate_target),
                  self._tray_translate)
+            item("edit", "Edit Selection by Voice", lambda: self._toggle("edit"))
+            item("assistant", "Ask Assistant", lambda: self._toggle("assistant"))
             items["sep_mid"] = Gtk.SeparatorMenuItem()
             menu.append(items["sep_mid"])
             item("last", "Last transcript", None, sensitive=False)
             item("retry", "Retry Last Take", self.retry_take)
             item("copy", "Copy Last Transcript", self.copy_last)
+            item("last_answer", "Show Last Answer…", self.show_last_answer)
+            # P8.1 item 1 (#72-4): Recent Dictations ›, rebuilt from the last `GET /v1/dictations?limit=5`.
+            recent_item = Gtk.MenuItem(label="Recent Dictations")
+            self._recent_menu = Gtk.Menu()
+            recent_item.set_submenu(self._recent_menu)
+            menu.append(recent_item)
+            items["recent"] = recent_item
             items["sep_tail"] = Gtk.SeparatorMenuItem()
             menu.append(items["sep_tail"])
             # Shortcut Mode > the two radios (the same file the Settings picker writes).
@@ -4781,6 +5638,7 @@ class DictateApp(Gtk.Application):
             indicator.set_menu(menu)
             self.indicator = indicator
             self._menu_items = items
+            self._rebuild_recent_menu()
             self._refresh_tray()
         except Exception as exc:                 # a broken tray must never stop dictation
             self._log(f"tray icon unavailable ({exc.__class__.__name__}); notification-only mode")
@@ -4846,7 +5704,7 @@ class DictateApp(Gtk.Application):
             can_retry=self.can_retry_last(), has_last_text=bool(self.last_text),
             mode=self._shortcut_mode_name(), chords=self.shortcut_chords(),
             mode_busy=self._mode_busy, cleanup_retry=self._cleanup_retry,
-            target=self.config.translate_target)
+            target=self.config.translate_target, has_last_answer=self._last_answer is not None)
         items["header"].set_label(model["header"])
         items["subheader"].set_label(model["subheader"])
         items["subheader"].set_visible(model["subheader_visible"])
@@ -4857,6 +5715,12 @@ class DictateApp(Gtk.Application):
         items["paste_spoken"].set_visible(model["paste_spoken_visible"])
         items["translate"].set_label(model["translate"])
         items["translate"].set_sensitive(model["translate_enabled"])
+        if "edit" in items:
+            items["edit"].set_sensitive(model["edit_enabled"])
+        if "assistant" in items:
+            items["assistant"].set_sensitive(model["assistant_enabled"])
+        if "last_answer" in items:
+            items["last_answer"].set_visible(model["last_answer_visible"])
         items["last"].set_visible(model["last_visible"])
         items["retry"].set_visible(model["retry_visible"])
         items["copy"].set_sensitive(model["copy_enabled"])
@@ -4869,6 +5733,135 @@ class DictateApp(Gtk.Application):
         elif model["mode_toggle"] and not items["mode_toggle"].get_active():
             items["mode_toggle"].set_active(True)
         items["mode_key"].set_label(model["mode_key"])
+        if "recent" in items:
+            items["recent"].set_visible(model["recent_visible"])
+
+    # -- P8.1 item 1: Recent Dictations (tray) ---------------------------------------------------------------
+    def refresh_recent(self, force: bool = False) -> bool:
+        """Read the last five takes off the GTK thread (`GET /v1/dictations?limit=5`). False when skipped."""
+        if self._recent_busy or self._quitting or not getattr(self.config, "exists", False):
+            return False
+        if not force and self._recent_state is not None and \
+                time.monotonic() - self._recent_at < RECENT_MAX_AGE:
+            return False
+        self._recent_busy = True
+        config = self.config
+
+        def work():
+            try:
+                state = core.fetch_recent_dictations(config)
+            except Exception as exc:              # noqa: BLE001 — a menu read must never crash the app
+                state = {"kind": "failed", "message": exc.__class__.__name__}
+            GLib.idle_add(self._recent_loaded, state)
+
+        threading.Thread(target=work, daemon=True, name="dictate-recent").start()
+        return True
+
+    def _recent_loaded(self, state) -> bool:
+        self._recent_busy = False
+        self._recent_state = state
+        self._recent_at = time.monotonic() if state.get("kind") == "list" else 0.0
+        self._recent_rows = {}
+        if state.get("kind") == "list" and state.get("keep_history", True):
+            for item in state.get("items") or []:
+                if item.get("copy"):
+                    self._recent_rows[item["id"]] = (core.recent_row(item), item["copy"])
+        if state.get("kind") != "list":
+            self._log(f"recent dictations: {state.get('kind')} ({state.get('message') or 'no answer'})")
+        self._rebuild_recent_menu()
+        return False
+
+    def _recent_after_take(self) -> bool:
+        self.refresh_recent(force=True)
+        return False
+
+    def _rebuild_recent_menu(self) -> None:
+        """Draw `core.recent_menu` into the submenu. A row's label never carries the dictated words (W5)."""
+        menu = getattr(self, "_recent_menu", None)
+        if menu is None:
+            return
+        for child in list(menu.get_children()):
+            menu.remove(child)
+        for entry in core.recent_menu(self._recent_state):
+            kind = entry[0]
+            if kind == "sep":
+                widget = Gtk.SeparatorMenuItem()
+            elif kind == "note":
+                widget = Gtk.MenuItem(label=("● " if entry[2] else "") + entry[1])
+                widget.set_sensitive(False)
+            elif kind == "row":
+                row = entry[1]
+                widget = Gtk.MenuItem(label=core.recent_tray_label(row))
+                widget.set_sensitive(not row["failed"] and not row["running"])
+                widget.connect("activate", lambda *_a, rid=row["id"]: self.copy_recent(rid))
+            else:
+                action, label = entry[1], entry[2]
+                widget = Gtk.MenuItem(label=label)
+                widget.connect("activate", lambda *_a, act=action: self._recent_action(act))
+            menu.append(widget)
+        menu.show_all()
+
+    def _recent_action(self, action: str) -> None:
+        if action == "history":
+            self.open_console(core.DICTATION_HISTORY_PAGE)
+        elif action == "turn-on":
+            self.open_console(core.DICTATION_SETTINGS_PAGE)
+        else:
+            self._recent_state = None
+            self._rebuild_recent_menu()
+            self.refresh_recent(force=True)
+
+    def copy_recent(self, dictation_id: str) -> bool:
+        """A Recent Dictations row: COPY its `text.copy` (never paste); the pill says `Copied · Mail 13:21`."""
+        found = self._recent_rows.get(dictation_id)
+        if found is None:
+            return False
+        row, text = found
+        self.keeper.cancel()                      # a pending restore must never overwrite what the click copied
+        try:
+            self._clipboard_set(text)
+        except Exception as exc:                  # noqa: BLE001 — the clipboard refused it
+            self._log(f"recent dictations: the clipboard failed ({exc.__class__.__name__})")
+            return False
+        self._log(f"recent dictations: copied a take ({len(text)} characters)")
+        if self.state in LIVE_STATES:
+            self._notify("Copied — press Ctrl+V to paste")
+            return True
+        self.state = "recent-copied"
+        self._message = core.recent_copy_pill(row)
+        self._show_pill()
+        self._refresh_pill()
+        model = self.pill_model()
+        if model.drain:
+            self._arm_hide(model.drain)
+        if not self._pill_visible():
+            self._notify(f"{self._message} — press Ctrl+V to paste")
+            self._settle_result()
+        return True
+
+    def open_console(self, path: str) -> None:
+        """A console page in the default browser (`<APP_URL>/#/…`)."""
+        uri = self.config.app_url.rstrip("/") + path
+        try:
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+        except Exception as exc:                 # noqa: BLE001 — no browser handler is not a dictation error
+            self._log(f"could not open the console ({exc.__class__.__name__})")
+            self._notify(f"Open {uri}")
+
+    def _adopt_failed_take(self) -> bool:
+        """A failed take kept by an earlier run (failed.wav + failed.json): Retry Last Take re-sends it, same id."""
+        if self.engine is not None or not getattr(self.config, "exists", False):
+            return False
+        kept = core.load_failed_take()
+        if kept is None:
+            return False
+        engine = self._new_engine(kept["mode"])
+        if not engine.adopt_failed_take(kept):
+            return False
+        self.engine = engine
+        self.last_mode = kept["mode"]
+        self._refresh_tray()
+        return True
 
     def _shortcut_mode_name(self) -> str:
         return str(core.read_shortcuts_state().get("mode") or "toggle")
@@ -4913,6 +5906,7 @@ class DictateApp(Gtk.Application):
             return False
         if self.state not in LIVE_STATES:
             self.probe_app_now()
+            self.refresh_recent()                # P8.1: at most once a minute, never during a take
         return True
 
     # -- 62d: the microphone list, off the GTK thread --------------------------------------------
@@ -4967,6 +5961,10 @@ class DictateApp(Gtk.Application):
             self._toggle("dictate")
         elif verb == "translate":
             self._toggle("translate")
+        elif verb == "edit":
+            self._toggle("edit")
+        elif verb == "assistant":
+            self._toggle("assistant")
         elif verb == "cancel":
             self.cancel_take()
         elif verb == "settings":
@@ -5191,7 +6189,7 @@ class DictateApp(Gtk.Application):
             return
         self._settle_result()
         self._hold = "listener"
-        self.start_take("translate" if event.name == "translate" else "dictate")
+        self.start_take(event.name if event.name in core.TAKE_MODES else "dictate")
         if self.state != "listening":
             self._hold = ""                 # the start failed: there is nothing to release
             return
@@ -5239,6 +6237,9 @@ class DictateApp(Gtk.Application):
         # 62a: the tray's offline header is driven by a background probe, not only by a failed take.
         self._app_watch = GLib.timeout_add(APP_WATCH_MS, self._watch_app)
         self.probe_app_now()
+        # P8.1 item 1: a take that failed before a restart can still be retried (same id), and the tray's list.
+        self._adopt_failed_take()
+        self.refresh_recent(force=True)
         # 62d: the microphone list a take's fallback notice needs; refreshed every 60 s, never on a take.
         self._mic_watch = GLib.timeout_add(MIC_WATCH_MS, self._watch_mics)
         self._watch_mics()
@@ -5273,6 +6274,8 @@ class DictateApp(Gtk.Application):
 
     def start_take(self, mode: str = "dictate", *, fallback_mic: bool = False):
         self._drop_retry_cleanup()
+        if self.state not in LIVE_STATES:
+            self._end_assistant("dismissed")     # P8.1 item 4: a new key press replaces the card
         self._retry_offer = False                 # 62b: a new take is the answer to the offer
         if self.state in LIVE_STATES:
             return
@@ -5302,6 +6305,13 @@ class DictateApp(Gtk.Application):
             return
         self.last_mode = mode
         self.state = "listening"
+        self._lookup_take_app(engine)            # P8.1 item 2: off the GTK thread; the upload reads it later
+        if mode == "edit":
+            engine.edit_verifier = self._edit_verifier
+            self._read_selection(engine)         # P8.1 item 3: the primary selection, off the GTK thread
+        self._preview = None
+        if engine.start_preview(on_update=lambda snapshot: GLib.idle_add(self._preview_update, engine, snapshot)):
+            self._log("preview: started")        # P8.1 item 5: a worker thread; the take never waits on it
         self._message = ""
         self._pinned = False
         self._hide_at = 0.0
@@ -5313,6 +6323,479 @@ class DictateApp(Gtk.Application):
         if not self._pill_visible():
             self._notify("Listening… press the shortcut again to stop")
         self._log(f"take started (mode {mode})")
+
+    def _lookup_take_app(self, engine, then=None) -> bool:
+        """Find the focused window's app for this take on a worker thread (≤ 0.6 s; never blocks the press).
+
+        The take's upload and text calls read `engine.app` when they run, seconds later. `then(app)` runs on the GTK
+        loop when the lookup is done (the edit key's copy-only check uses it). Logs the backend and the time only."""
+        finder = self.active_window
+        setter = getattr(engine, "set_app", None)
+        if finder is None or finder.backend == "none":
+            if setter is not None:
+                setter(None)                      # nothing to wait for: the preview may open now
+            if then is not None:
+                then(None)
+            return False
+
+        def work():
+            started = time.monotonic()
+            app = None
+            try:
+                found = finder.lookup()
+                if found:
+                    app = core.window_app(found.get("class", ""), found.get("desktop", ""), found.get("title", ""))
+            except Exception as exc:              # noqa: BLE001 — no app is the default tone, never a lost take
+                self._log(f"app lookup failed ({exc.__class__.__name__})")
+            if setter is not None:
+                setter(app)
+            elif engine.app is None:
+                engine.app = app
+            self._log(f"app lookup ({finder.backend}): {'an app' if app else 'nothing'} in "
+                      f"{int((time.monotonic() - started) * 1000)} ms"
+                      f"{'' if app is None or not app.category else ', with a category'}"
+                      f"{'' if app is None or not app.site else ', a site'}")
+            if then is not None:
+                GLib.idle_add(lambda: then(app) and False)
+
+        threading.Thread(target=work, daemon=True, name="dictate-app-lookup").start()
+        return True
+
+    # -- P8.1 item 3: edit by voice -----------------------------------------------------------------------------
+    def _read_selection(self, engine) -> None:
+        """Read the primary selection right after the press (≤ 2 s, a worker thread); a refusal ends the take."""
+        def work():
+            try:
+                read = core.read_primary_selection()
+            except Exception as exc:              # noqa: BLE001 — unreadable is "no selection", never a crash
+                read = core.SelectionRead("unavailable", why=exc.__class__.__name__)
+            engine.set_selection(read)
+            self._log(f"edit: selection {read.kind}" + (f" ({len(read.text)} characters)" if read.text else ""))
+            GLib.idle_add(self._selection_read, engine)
+
+        threading.Thread(target=work, daemon=True, name="dictate-selection").start()
+
+    def _selection_read(self, engine) -> bool:
+        if engine is not self.engine:
+            return False
+        if engine.selection_state == "found":
+            self._refresh_pill()                 # `Edit · “first words…”`
+            return False
+        result = engine.abort_edit()
+        if result is not None:
+            self._hold = ""
+            self._silence = None
+            self._apply_result(result)
+        return False
+
+    def _edit_verifier(self, selection: str, app) -> str:
+        """Right before the paste (a worker thread): paste only over the same selection in the same app, never into
+        a terminal. "" = paste; "terminal" / "moved" = copy instead."""
+        if app is not None and core.is_copy_only_app(app.id):
+            return "terminal"
+        now = core.read_primary_selection()
+        if now.kind != "found" or now.text != selection:
+            return "moved"
+        finder = self.active_window
+        if app is not None and finder is not None and finder.backend != "none":
+            found = finder.lookup()
+            current = core.window_app(found.get("class", ""), found.get("desktop", ""), "") if found else None
+            if current is None or (current.id or "").casefold() != (app.id or "").casefold():
+                return "moved"
+        return ""
+
+    def retry_edit_take(self) -> bool:
+        """Retry on `Edit took too long` / `Couldn't edit`: the same selection and instruction (never re-records)."""
+        engine = self.engine
+        if engine is None or self.state not in ("edit-timeout", "edit-failed"):
+            return False
+        self._load_config()
+        current = None if self.config_error else self.config
+        self._enter_editing()
+        self._show_pill()
+        self._start_ticker()
+
+        def work():
+            result = None
+            try:
+                result = engine.retry_edit(current)
+            except Exception as exc:              # noqa: BLE001 — the pill must never stay on Editing…
+                self._log(f"edit retry failed: {exc.__class__.__name__}")
+            if result is None:
+                result = core.Result("edit-failed", core.EXIT_APP, message="the retry failed", edit=True)
+            GLib.idle_add(self._retry_done, engine, result, "edit")
+
+        threading.Thread(target=work, daemon=True, name="dictate-edit-retry").start()
+        return True
+
+    def copy_edit_part(self, which: str) -> bool:
+        """`Original` / `Result` on an edit's pill: COPY (never paste) the selection as it was, or the rewrite (the
+        refused one on `Not changed`)."""
+        result = self._last_result
+        if result is None or not result.edit:
+            return False
+        text = {"Original": result.transcript, "Result": result.rejected or result.text}.get(which) or ""
+        if not text:
+            return False
+        self.keeper.cancel()
+        self._clipboard_set(text)
+        self._pinned = True
+        self._hide_at = 0.0
+        self._notify(f"{which} copied — press Ctrl+V to paste")
+        self._log(f"edit: {which.lower()} copied ({len(text)} characters)")
+        return True
+
+    def pill_action2(self) -> None:
+        """The second compact button (#74-3 `Result`)."""
+        action = self.pill_model().action2
+        if action:
+            self.copy_edit_part(action)
+
+    # -- P8.1 item 4: the assistant ------------------------------------------------------------------------------
+    def _start_assistant(self, engine, command: str) -> None:
+        """Ask: `POST /v1/assistant` on a worker thread; a running task is polled each second (the session)."""
+        self._end_assistant(None)
+        self._assistant_engine = engine
+        self._assistant_command = command
+        self._assistant_reply = self._assistant_failure = None
+        if not command:
+            self._assistant_notice(failure={"code": "text_required", "detail": ""})
+            return
+        session = core.AssistantSession(
+            self.config, engine.answered_id or engine.dictation_id, engine.app,
+            on_update=lambda update: GLib.idle_add(self._assistant_update, session, update), logger=self._log)
+        self._assistant = session
+        self.state = "thinking"
+        self._phase_started = time.monotonic()
+        self._show_pill()
+        self._refresh_pill()
+        self._refresh_tray()
+        session.ask(command)
+
+    def _assistant_update(self, session, update) -> bool:
+        """An answer, on the GTK loop. A stale session (a newer question, a dismissed card) is ignored."""
+        if session is not self._assistant:
+            return False
+        if update["kind"] == "failed":
+            if update.get("code") == "client_timeout" and self._assistant_engine is not None:
+                self._assistant_engine.report_assistant("client-timeout", answered=False)
+            self._assistant_notice(failure=update)
+            return False
+        reply = update["reply"]
+        self._assistant_reply = reply
+        if reply.status == "running":
+            if self.state != "thinking":
+                self.state = "thinking"
+                self._show_pill()
+            self._refresh_pill()
+            return False
+        if reply.status in ("done", "confirm", "choose"):
+            if reply.status == "done":
+                self._last_answer = reply
+            self._show_card(reply)
+            if reply.status == "done" and reply.speak and self._can_speak(reply):
+                self.speak_answer()
+            return False
+        self._assistant_notice(reply=reply)
+        return False
+
+    def _assistant_notice(self, *, reply=None, failure=None) -> None:
+        self._hide_card()
+        self._assistant_reply = reply
+        self._assistant_failure = failure
+        self.state = "assistant-notice"
+        self._show_pill()
+        self._refresh_pill()
+        self._refresh_tray()
+        model = self.pill_model()
+        if model.drain:
+            self._arm_hide(model.drain)
+        if not self._pill_visible():
+            self._notify(f"{model.line1} — {model.line2}", 6000)
+            self._settle_result()
+
+    def cancel_assistant(self) -> bool:
+        """× / Escape while the assistant works: the task is cancelled; its late answer is ignored."""
+        session = self._assistant
+        if session is None:
+            return False
+        session.cancel()
+        self._assistant = None
+        self._log("assistant: cancelled by ×")
+        self._assistant_notice(reply=core.AssistantReply(id="", status="cancelled"))
+        return True
+
+    def retry_assistant(self) -> bool:
+        """Retry on a failed answer: the same command again (never re-recorded)."""
+        engine, command = self._assistant_engine, self._assistant_command
+        if engine is None or not command:
+            return False
+        self._start_assistant(engine, command)
+        return True
+
+    def _assistant_open_notice(self) -> None:
+        reply, failure = self._assistant_reply, self._assistant_failure
+        if failure is not None and failure.get("code") == "assistant_off":
+            self.open_console(core.ASSISTANT_SETTINGS_PAGE)
+        elif failure is not None and failure.get("code") == "unauthorized":
+            self.open_settings()
+        elif reply is not None and reply.open_action:
+            self._open_assistant_path(reply.open_action["path"])
+
+    def _open_assistant_path(self, path: str) -> bool:
+        """Only a server-built console path under APP_URL (`core.assistant_open_url`); anything else is refused."""
+        url = core.assistant_open_url(self.config.app_url, path)
+        if url is None:
+            self._log("assistant: refused to open a path that is not a console page")
+            return False
+        try:
+            Gio.AppInfo.launch_default_for_uri(url, None)
+        except Exception as exc:                  # noqa: BLE001 — no browser handler
+            self._log(f"assistant: could not open the page ({exc.__class__.__name__})")
+            return False
+        return True
+
+    def _end_assistant(self, outcome) -> None:
+        """Drop the question: no late update reaches the GUI; `outcome` (dismissed) is reported for a shown answer."""
+        session, self._assistant = self._assistant, None
+        if session is not None:
+            last = session.last
+            if last is None or (last.get("kind") == "reply" and last["reply"].status == "running"):
+                session.cancel()                  # the server stops the task; its answer would be ignored anyway
+            session.close()
+        if self._card_model is not None and outcome and self._assistant_engine is not None:
+            self._assistant_engine.report_assistant(outcome)
+        self.stop_speaking()
+        self._hide_card()
+
+    # the card
+    def _show_card(self, reply) -> None:
+        model = answer_card(reply, can_speak=self._can_speak(reply))
+        if model is None:
+            return
+        self._assistant_reply = reply
+        self._card_model = model
+        self._card_shown_at = time.monotonic()
+        self.state = "idle"                       # the pill's job is done: the card shows the answer
+        if self.pill is not None:
+            self.collapse_pill()
+        if self.no_pill:
+            self._notify(f"{model['title']} — open the tray's Show Last Answer…", 6000)
+            return
+        if self._card is None:
+            try:
+                self._card = AnswerCard(self)
+            except Exception as exc:              # noqa: BLE001 — a card that cannot be made is a notification
+                self._log(f"assistant: the card could not be shown ({exc.__class__.__name__})")
+                self._notify(model["title"], 6000)
+                return
+        self._card.render(model)
+        self._card.place_and_show()
+        self._arm_card_hide(model.get("dwell") or ASSISTANT_DWELL)
+        self._refresh_tray()
+
+    def _arm_card_hide(self, seconds: float) -> None:
+        if self._card_hide is not None:
+            GLib.source_remove(self._card_hide)
+        self._card_hide = GLib.timeout_add(int(max(1.0, seconds) * 1000), self._card_timed_out)
+
+    def card_hovered(self) -> None:
+        """#75-4 A: the answer stays 30 s after the last hover."""
+        if self._card_model is not None and self._card_model["kind"] == "answer":
+            self._arm_card_hide(ASSISTANT_DWELL)
+
+    def _card_timed_out(self) -> bool:
+        self._card_hide = None
+        model = self._card_model
+        if model is not None and model["kind"] in ("confirm", "choose") and self._assistant_engine is not None:
+            self._assistant_engine.report_assistant("dismissed", answered=False)
+        elif model is not None and self._assistant_engine is not None:
+            self._assistant_engine.report_assistant("dismissed")
+        self._card_model = None
+        self._hide_card()
+        return False
+
+    def _hide_card(self) -> None:
+        if self._card_hide is not None:
+            GLib.source_remove(self._card_hide)
+            self._card_hide = None
+        if self._card is not None:
+            self._card.hide()
+        self._card_model = None
+
+    def card_action(self, action: str, arg=None) -> None:
+        """A card button, a choice (`arg` = its token), Escape (`dismiss`) or Return."""
+        reply, engine = self._assistant_reply, self._assistant_engine
+        model = self._card_model
+        if model is None or reply is None:
+            return
+        if action == "copy" and reply.copy_text:
+            self.keeper.cancel()
+            self._clipboard_set(reply.copy_text)
+            self._notify("Answer copied — press Ctrl+V to paste")
+            if engine is not None:
+                engine.report_assistant("copied")
+            self._log(f"assistant: answer copied ({len(reply.copy_text)} characters)")
+        elif action == "open" and reply.open_action:
+            if self._open_assistant_path(reply.open_action["path"]) and engine is not None:
+                engine.report_assistant("opened")
+        elif action == "link" and arg:
+            self._open_assistant_path(arg)
+        elif action == "speak":
+            if self._speaking is not None:
+                self.stop_speaking()
+            else:
+                self.speak_answer()
+        elif action == "go" and model["kind"] == "confirm" and model.get("token"):
+            self._answer_card(model["token"], True, "confirmed")
+        elif action == "choice" and arg:
+            self._answer_card(arg, True, "confirmed")
+        elif action in ("cancel", "dismiss"):
+            if model["kind"] in ("confirm", "choose"):
+                token = model.get("token") or (reply.choices[0]["token"] if reply.choices else None)
+                if token:
+                    self._answer_card(token, False, "declined")
+                    return
+            if engine is not None and model["kind"] == "answer":
+                engine.report_assistant("dismissed")
+            self._card_model = None
+            self.stop_speaking()
+            self._hide_card()
+            self._assistant = None
+
+    def _answer_card(self, token: str, accept: bool, outcome: str) -> None:
+        session, engine = self._assistant, self._assistant_engine
+        if engine is not None:
+            engine.report_assistant(outcome, answered=False)
+        self._card_model = None
+        self._hide_card()
+        if session is None:
+            return
+        if not accept:
+            session.answer(token, False)          # the app ends the task; its `cancelled` answer is shown
+            self._assistant_reply = None
+            self.state = "thinking"
+            self._show_pill()
+            self._refresh_pill()
+            return
+        self.state = "thinking"
+        self._phase_started = time.monotonic()
+        self._show_pill()
+        self._refresh_pill()
+        session.answer(token, True)
+
+    def card_key(self, keyval: int, control: bool) -> bool:
+        """Escape · Return / Ctrl+Return (after the 0.6 s guard) · 1–3 on a choose card."""
+        model = self._card_model
+        if model is None:
+            return False
+        if keyval == Gdk.KEY_Escape:
+            if self._speaking is not None:
+                self.stop_speaking()
+            else:
+                self.card_action("dismiss")
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            action = card_return_action(model, time.monotonic() - self._card_shown_at, control)
+            if action:
+                self.card_action(action)
+            return True
+        if model["kind"] == "choose" and Gdk.KEY_1 <= keyval <= Gdk.KEY_3:
+            index = keyval - Gdk.KEY_1 + 1
+            for key, _title, _meta, token in model["choices"]:
+                if key == index:
+                    self.card_action("choice", token)
+                    return True
+        return False
+
+    def show_last_answer(self) -> None:
+        """The tray's Show Last Answer… (memory only)."""
+        if self._last_answer is not None and self.state not in LIVE_STATES:
+            self._show_card(self._last_answer)
+
+    # Read aloud
+    @staticmethod
+    def _player() -> str | None:
+        return shutil.which("pw-play") or shutil.which("paplay")
+
+    def _can_speak(self, reply) -> bool:
+        speech = (reply.speech or {}) if reply is not None else {}
+        return bool(speech.get("available") and speech.get("model") and self._player())
+
+    def speak_answer(self) -> bool:
+        """`/v1/audio/speech` with the reply's model/voice → a 0600 WAV in the runtime dir → pw-play / paplay."""
+        reply, engine = self._assistant_reply or self._last_answer, self._assistant_engine
+        if reply is None or not reply.answer or not self._can_speak(reply):
+            return False
+        speech = reply.speech
+        self._speaking = {"voice": speech.get("voice") or speech.get("model")}
+        config, player = self.config, self._player()
+        if self._card is not None and self._card_model is not None:
+            self._card.set_speaking(True)
+
+        def work():
+            audio = core.fetch_speech(config, reply.answer, speech["model"], speech.get("voice"))
+            GLib.idle_add(self._speech_ready, audio, player, engine)
+
+        threading.Thread(target=work, daemon=True, name="dictate-speech").start()
+        return True
+
+    def _speech_ready(self, audio, player, engine) -> bool:
+        if self._speaking is None:
+            return False                          # stopped while it was being made
+        if not audio:
+            self._speaking = None
+            self._notify("Couldn't read the answer aloud", 4000)
+            if self._card is not None:
+                self._card.set_speaking(False)
+            return False
+        self._drop_speech_file()                  # an earlier answer's file never outlives the next one
+        try:
+            path = core.write_private_file(core.app_runtime_dir(), "answer-", ".wav", audio)
+            self._speech_path = path
+            self._speaker = subprocess.Popen([player, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            self._log(f"assistant: could not play the answer ({exc.__class__.__name__})")
+            self._speaking = None
+            self._speaker = None
+            self._drop_speech_file()
+            return False
+        if engine is not None:
+            engine.report_assistant("spoken")
+        GLib.timeout_add(250, self._watch_speaker)
+        return False
+
+    def _watch_speaker(self) -> bool:
+        speaker = self._speaker
+        if speaker is None:
+            return False
+        if speaker.poll() is None:
+            return True
+        self._speaker = None
+        self._speaking = None
+        self._drop_speech_file()
+        if self._card is not None:
+            self._card.set_speaking(False)
+        return False
+
+    def _drop_speech_file(self) -> None:
+        path, self._speech_path = getattr(self, "_speech_path", ""), ""
+        if path:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+
+    def stop_speaking(self) -> None:
+        speaker, self._speaker = self._speaker, None
+        self._speaking = None
+        if speaker is not None and speaker.poll() is None:
+            with contextlib.suppress(OSError):
+                speaker.terminate()
+        if speaker is not None:
+            self._drop_speech_file()
+        if self._card is not None:
+            with contextlib.suppress(Exception):
+                self._card.set_speaking(False)
 
     def _new_silence_tracker(self):
         """The take's auto-stop watch, or None when it is switched off (or set to 0 seconds)."""
@@ -5347,8 +6830,21 @@ class DictateApp(Gtk.Application):
 
     def _finish_idle(self, result):
         """The take's text is in: deliver it (through the portal when a session is ready)."""
+        if result.outcome == "assistant" and self.engine is not None:
+            self._start_assistant(self.engine, result.text)   # P8.1 item 4: asked, never pasted
+            return False
         if result.outcome != "text" or self.engine is None:
             self._apply_result(result)
+            return False
+        if result.edit and result.copy_reason:
+            # P8.1 item 3: a terminal, or the selection moved — the edited text is copied, the document unchanged.
+            self.keeper.cancel()
+            try:
+                copied = bool(self._clipboard_set(result.text))
+            except Exception as exc:              # noqa: BLE001
+                self._log(f"edit: the clipboard failed ({exc.__class__.__name__})")
+                copied = False
+            self._apply_result(self.engine.complete_edit_copy(result, copied))
             return False
         if self._portal_can_paste():
             # The clipboard first, on this thread (Gtk.Clipboard), then only the chord on the worker.
@@ -5367,6 +6863,7 @@ class DictateApp(Gtk.Application):
             return
         self.engine.cancel()
         self.engine = None
+        self._preview = None
         self.state = "idle"
         self._hold = ""
         self._silence = None
@@ -5415,13 +6912,14 @@ class DictateApp(Gtk.Application):
     def _apply_result(self, result: core.Result, take_mode: str | None = None):
         if self._retry_take_without_mic(result, take_mode):
             return
+        self._preview = None                      # P8.1 item 5: the final text is in — the preview words go
         self.state = result.outcome if result.outcome != "text" else "transcribing"
         self._auto_stopped = False
         self._message = result.message
         self._duration = result.duration
         self._last_result = result
         if result.outcome in ("done-typed", "done-pasted", "done-copied", "paste-denied",
-                              "done-cleaned-copied") + RAW_STATES:
+                              "done-cleaned-copied", "done-edited", "done-edit-copied") + RAW_STATES:
             self.last_text = result.text or self.last_text
         elif result.outcome in ("translate-failed", "dictionary-echo") and result.transcript:
             # Only the translation failed (or nothing was pasted): the transcript stays copyable.
@@ -5430,6 +6928,8 @@ class DictateApp(Gtk.Application):
         self._refresh_tray()
         if result.outcome in ("busy", "idle"):
             return
+        # P8.1 item 1: the tray's Recent Dictations follows the take (its report lands first).
+        GLib.timeout_add(RECENT_AFTER_TAKE_MS, self._recent_after_take)
         model = self.pill_model()
         self._show_pill()
         self._refresh_pill()
@@ -5457,6 +6957,10 @@ class DictateApp(Gtk.Application):
             self._notify("Cleaned text copied — press Ctrl+V to use it")
         elif outcome == "dictionary-echo":
             self._notify("Didn't paste — that sounded like your dictionary list", 6000)
+        elif outcome in core.EDIT_OUTCOMES:
+            if self.no_pill:
+                model = self.pill_model()
+                self._notify(f"{model.line1} — {model.line2}", 6000)
         elif outcome == "nothing-heard":
             self._notify(f"Failed: {result.message}", 6000)
         elif outcome == "app-unreachable":
@@ -5495,7 +6999,39 @@ class DictateApp(Gtk.Application):
                           auto_stopped=self._auto_stopped, quiet=quiet,
                           paste_slow=self.paste_waiting_long(),
                           translate_target=target, mic_notice=notice,
+                          edit=self._edit_facts(), assistant=self._assistant_facts(), preview=self._preview,
                           **self._cleanup_facts())
+
+    def _preview_update(self, engine, snapshot) -> bool:
+        """A new preview snapshot, on the GTK loop (P8.1 item 5). A stale take's words are dropped."""
+        if engine is not self.engine or self.state not in ("listening", "transcribing", "limit-reached"):
+            return False
+        self._preview = snapshot
+        if self.pill is not None and self.pill.get_visible():
+            model = self.pill_model()
+            self.pill.set_preview(model.preview)
+            self.pill.set_line2(model.line2)
+        return False
+
+    def _assistant_facts(self) -> dict:
+        return {"reply": self._assistant_reply, "failure": self._assistant_failure,
+                "command": self._assistant_command, "can_retry": bool(self._assistant_command),
+                "speaking": self._speaking}
+
+    def _edit_facts(self) -> dict:
+        """What the edit pill states need (P8.1 item 3). The selection itself only as its 30-character preview."""
+        engine = self.engine
+        result = self._last_result
+        facts = {"key": core.shortcut_display(self.shortcut_chords().get("edit") or "Meta+Alt+E"),
+                 "timeout": core.parse_edit_timeout(self.config.edit_timeout_sec)}
+        if engine is not None and engine.mode == "edit":
+            if engine.selection:
+                facts["preview"] = core.selection_preview(engine.selection)
+            facts["instruction"] = engine.instruction
+        if result is not None and result.edit:
+            facts.update(reason=result.fallback_reason, copy_reason=result.copy_reason,
+                         rejected=bool(result.rejected), op=result.edit_op, code=result.code)
+        return facts
 
     def _cleanup_facts(self) -> dict:
         """What the 58d pill states need: the last result's clean-up facts and the running clean-up's clock."""
@@ -5510,7 +7046,7 @@ class DictateApp(Gtk.Application):
                 "text_model": result.cleanup_model if result is not None else "",
                 "cleanup_retry": self._cleanup_retry,
                 "phase_seconds": max(0.0, time.monotonic() - self._phase_started)
-                if self.state == "cleaning-up" else 0.0}
+                if self.state in ("cleaning-up", "editing") else 0.0}
 
     def _pill_visible(self) -> bool:
         return bool(self.pill is not None and not self.pill.lost())
@@ -5734,11 +7270,14 @@ class DictateApp(Gtk.Application):
                 # GS-6: the worker moved on from the POST to the clean-up (58d `Cleaning up…` + As spoken).
                 self._enter_cleaning()
                 return True
+            if self.engine is not None and self.engine.state == "editing":
+                self._enter_editing()            # P8.1 item 3: the instruction is in; the text model rewrites
+                return True
             second = int(now - self._transcribe_started)
             if second != self._last_transcribe_second:
                 self._last_transcribe_second = second
                 self._refresh_pill()           # picks up "still waiting" after 20 s
-        elif self.state == "cleaning-up":
+        elif self.state in ("cleaning-up", "editing"):
             second = int(now - self._phase_started)
             if second != self._last_transcribe_second:
                 self._last_transcribe_second = second
@@ -5770,7 +7309,9 @@ class DictateApp(Gtk.Application):
 
     def pill_action(self):
         action = self.pill_model().action
-        if action == "Stop":
+        if action == "Stop" and self.state == "assistant-speaking":
+            self.stop_speaking()
+        elif action == "Stop":
             self.stop_take()
         elif action == "Copy":
             self._pinned = True
@@ -5784,6 +7325,14 @@ class DictateApp(Gtk.Application):
             self.paste_as_spoken()
         elif action == "Set Up":
             self.open_wording()
+        elif action in ("Original", "Result"):
+            self.copy_edit_part(action)            # P8.1 item 3: copies, never pastes
+        elif action == "Retry" and self.state in ("edit-timeout", "edit-failed"):
+            self.retry_edit_take()
+        elif action == "Retry" and self.state == "assistant-notice":
+            self.retry_assistant()
+        elif action == "Open" and self.state == "assistant-notice":
+            self._assistant_open_notice()
         elif action == "Retry" and self.state == "retry-offer":
             self.retry_offer_now()                 # 62b B2: the offer's own Retry
         elif action == "Retry" and self.state in RAW_STATES:
@@ -5792,7 +7341,15 @@ class DictateApp(Gtk.Application):
             self.retry_take()
 
     def pill_cancel(self) -> None:
-        """62b: the pill's hover × throws the take away (the tray's Cancel does the same)."""
+        """62b: the pill's hover × throws the take away (the tray's Cancel does the same); while an edit runs it
+        stops waiting for the rewrite (nothing is pasted)."""
+        if getattr(self, "state", "") == "editing" and self.engine is not None:
+            if self.engine.cancel_edit():
+                self._log("edit: stopped by ×")
+            return
+        if getattr(self, "state", "") == "thinking":
+            self.cancel_assistant()
+            return
         self.cancel_take()
 
     # -- 62b B2: "Settings changed — Retry the last take?" ---------------------------------------
@@ -5829,6 +7386,13 @@ class DictateApp(Gtk.Application):
         self._retry_offer = False
         self._log("settings changed: the retry offer was dismissed")
         self.collapse_pill()                       # settles *and* hides: `_settle_result` alone leaves the pill up
+
+    def _enter_editing(self) -> None:
+        self.state = "editing"
+        self._phase_started = time.monotonic()
+        self._last_transcribe_second = -1
+        self._refresh_pill()
+        self._refresh_tray()
 
     def _enter_cleaning(self) -> None:
         self.state = "cleaning-up"
@@ -5956,6 +7520,9 @@ class DictateApp(Gtk.Application):
 
     def _deliver_or_apply(self, result: core.Result):
         """A retried take's text is delivered like a fresh one (portal when ready, else the chain)."""
+        if result.outcome == "assistant" and self.engine is not None:
+            self._start_assistant(self.engine, result.text)
+            return
         if result.outcome == "text":
             self.state = "transcribing"
             self._refresh_pill()
@@ -6447,6 +8014,8 @@ def main(argv) -> int:
     # #48 C1: the probe owns the process too — it must never forward to (or disturb) the live app.
     if args.listener_probe:
         return listener_probe(args.seconds)
+    if args.register_keys:
+        return register_extra_keys(remove=args.register_keys == "unregister")
 
     # A live app owns the runtime: forward the verbs over the command socket and exit 0.
     if core.send_verb("status") is not None:
@@ -6470,6 +8039,9 @@ def main(argv) -> int:
             print("whisper-dictate: no display and no take requested; nothing to do",
                   file=sys.stderr)
             return 0
+        if any(verb in ("edit", "assistant") for verb in args.verbs):
+            print("whisper-dictate: no display — edit and the assistant need the desktop app", file=sys.stderr)
+            return core.EXIT_USAGE
         script = find_headless_script(APP_FILE)
         if script is None:
             print("whisper-dictate: no display and dictate.sh not found", file=sys.stderr)

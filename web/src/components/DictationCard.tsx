@@ -11,6 +11,10 @@
  * Card layout follows the approved design: one primary in the header's `.end` (owner's rule: actions
  * top-right, never on the card's bottom edge), app rows in the shared `.kv` shape, and a `.hint`
  * footer as the last element.
+ *
+ * P8.1 item 6 (#77-3 B, owner-approved 11 Nov): when this machine's Whisper Dictate sends to another server
+ * (`app_url` not loopback and not this page's host), the shortcut / permission / login rows collapse into one row —
+ * "Sends to <host>" + its reachability chip + Open <host> ↗; Uninstall and the footer stay. Tile: "Sends to <host>".
  */
 import { TONE_WORD, isToneAnswer } from "../lib/tones";
 import { useChange } from "../api/changes";
@@ -19,6 +23,8 @@ import { api, ApiError } from "../api/client";
 import { useStore } from "../api/store";
 import { normaliseState } from "../lib/textmodel";
 import { StatusChip } from "./StatusChip";
+import { Icon } from "./Icons";
+import { hostOf, isRemoteDictate, originOf } from "../lib/remoteServer";
 import { DictationHistoryRow } from "./DictationHistoryRow";
 import { LivePreviewRow } from "./LivePreviewRow";
 import { Switch } from "./Switch";
@@ -801,6 +807,12 @@ export function DictationCard() {
   const autostart = autoDraft ?? info.autostart;
   const target = languageName(info.translate_target);
   const site = info.app_url ? info.app_url.replace(/^https?:\/\//, "") : null;
+  // #77-3: this machine's app says it sends to another server (`remote` in dictate.json) — its settings, history and
+  // preview live there. The host shown still comes from app_url.
+  const remote = isRemoteDictate(info);
+  const remoteHost = remote ? hostOf(info.app_url) : null;
+  const remoteOrigin = remote ? originOf(info.app_url) : null;
+  const unreachable = remote && info.remote?.reachable === false;
   /**
    * Two views of the same pair, and they are not the same value:
    * `shortcuts` is **the shortcut in force** (a chord, or a Linux single key such as `RightCtrl` — as on the Mac)
@@ -1241,7 +1253,7 @@ export function DictationCard() {
     view === "installing" ? { tone: "busy", text: "Installing…" }
       : view === "removing" ? { tone: "busy", text: "Removing…" }
         : view === "stopping" ? { tone: "busy", text: "Turning off…" }
-          : view === "ready" ? { tone: "ok", text: "Ready" }
+          : view === "ready" ? (unreachable ? { tone: "warn", text: "Can't reach server" } : { tone: "ok", text: "Ready" })
             : view === "off" ? { tone: "off", text: "Off" }
               : view === "error" ? { tone: "bad", text: "Error" }
                 : { tone: "off", text: "Not set up" };
@@ -1335,7 +1347,7 @@ export function DictationCard() {
       aria-describedby={offline ? "dict-offline" : undefined}
       aria-busy={busy || undefined}
     >
-      <DictTile report={{ tone: chip.tone, word: chip.text, value: `Dictate ${dictateShown}` }} />
+      <DictTile report={{ tone: chip.tone, word: chip.text, value: remoteHost && (view === "ready" || view === "off") ? `Sends to ${remoteHost}` : `Dictate ${dictateShown}` }} />
       <div className="ch">
         <h2 id="h-dict">Dictation</h2>
         <span className="end">
@@ -1429,6 +1441,31 @@ export function DictationCard() {
 
       {(view === "ready" || view === "off") && (
         <>
+          {remoteHost ? (
+            <div className="drow dremote">
+              <span className="dico" aria-hidden="true"><Icon name="device" /></span>
+              <div className="dtext">
+                <div className="dt1">
+                  Sends to {remoteHost}
+                  {info.remote?.reachable === true && (
+                    <StatusChip tone="ok" word={`Connected${info.remote.auth === "key" ? " · paired" : ""}`} />
+                  )}
+                  {unreachable && <StatusChip tone="warn" word="Can't reach it" />}
+                </div>
+                <div className="sub">
+                  This {mac ? "Mac" : "computer"}&apos;s Whisper Dictate uses <b>{remoteOrigin ?? info.app_url}</b>. Its shortcuts are in the
+                  app&apos;s own Settings; its clean-up, history and preview are on {remoteHost}.
+                  {unreachable && ` Takes made while it is away are kept on this ${mac ? "Mac" : "computer"} for Retry.`}
+                </div>
+              </div>
+              {remoteOrigin && (
+                <a className="btn sm dremote-open" href={remoteOrigin} target="_blank" rel="noopener noreferrer">
+                  Open {remoteHost}<Icon name="ext" />
+                  <span className="sr"> (opens in a new tab)</span>
+                </a>
+              )}
+            </div>
+          ) : (
           <dl className="kv">
             {chordRow("dictate", "Dictate")}
             {chordRow("translate", `Translate → ${target}`)}
@@ -1491,6 +1528,7 @@ export function DictationCard() {
             {/* #72-2: keep every take (the server setting; Mac and Linux need no change). */}
             <DictationHistoryRow />
           </dl>
+          )}
 
           <dl className="kv dict-rm">
             <dt>Uninstall</dt>

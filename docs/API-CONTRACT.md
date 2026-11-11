@@ -142,6 +142,7 @@ interface Settings {
   builtin_n_ctx: number | null;   // #44f/#47g: the saved context (8192–65536, a 256-token step); null = the
                                   // worker's default
   access_password_set: boolean;  // read-only: is the app-wide access password set (see "Authentication")?
+  app_published: "local" | "network";  // read-only (A76): APP_BIND not loopback, or the HTTPS proxy runs
   dictation_history: boolean;    // P8.1, default true: "Keep dictation history" (see "P8.1 — Dictation history")
 }
 // PUT /api/settings?dry_run=1 → { would_delete: { audio: n, transcripts: n, documents: n } } so the UI can confirm before shrinking a window.
@@ -311,7 +312,7 @@ serves the *same* app over TLS; the plain HTTP service is untouched.
 - **Not proxied:** the worker ports (native `9001`, CUDA `9000`). The console does not need them from a
   phone; it talks to the app only.
 - **LAN only:** a self-signed certificate on a home network, not a production TLS setup. Each device accepts
-  the warning once; `FORCE=1 make tls` regenerates the certificate (e.g. after the LAN address changed) and
+  the warning once; `FORCE=1 make tls` re-issues the certificate with the same private key (e.g. after the LAN address changed; `ROTATE_KEY=1` makes a new key) and
   `TLS_HOSTS="10.0.0.5 nas.local"` adds names/addresses to it.
 
 
@@ -462,7 +463,22 @@ interface Provider {
 | PATCH | `/api/providers/{id}` | any field; `api_key` replaces the key; `api_key: ""` clears it | `Provider` |
 | DELETE | `/api/providers/{id}` | | 204 |
 | POST | `/api/providers/{id}/test` | | `Provider` (does a tiny 1-token request and records `last_test`) |
+| POST | `/api/providers/check` | `{kind, api_key, provider_id?, base_url?}` (A65, below) | `{ok, code?, message?}` (a typed key checked **without saving it**, free) |
 | GET | `/api/providers/{id}/models` | `refresh=1` bypasses the 10-min cache; `id` may be `new:<kind>` for an unsaved row | `{ models: {id, display_name, context_tokens: number\\|null, recommended: boolean}[], fetched_at, source: "live"\\|"cache"\\|"builtin" }` |
+
+**`POST /api/providers/check`** (A65, clean-up batch): checks a typed key **without saving it**, for the "checked as you type" status line.
+Body `{kind, api_key, provider_id?, base_url?}` (`kind` one of `anthropic | openai | opencode_zen | opencode_go | openai_compatible`; `api_key` 1-512
+characters; unknown fields refused). A custom endpoint (`openai_compatible`) is named either by `provider_id` (a saved custom provider: **its own saved
+base URL** is used) or, for one not saved yet, by a typed `base_url`, which must be http(s), carry no credentials and not be link-local or a metadata
+address (169.254.0.0/16, fe80::/10, fd00::/8, `metadata.google.internal`; literal or what the name resolves to); loopback and private LAN addresses stay
+allowed (LM Studio-like local servers). Not both; neither field is allowed for the other kinds. It calls only the provider's free model list with that key,
+**never a completion** (never a paid call), with a 10 s timeout and **no redirect followed**; nothing is stored or cached. The answer is coarse: `200 {ok: true}`;
+`200 {ok: false, code: "key_rejected" | "unreachable", message}` (a redirect, a non-JSON body, a 5xx and a parse error are all `unreachable` with one sentence);
+`200 {ok: null, code: "not_checkable", message}` for OpenCode Zen/Go (their model list is public, so a bad key cannot be told apart without a paid request: no outbound
+call). `422` bad kind / address / provider / key over 512 characters (the body never echoes the key); `403` cross-origin; `429` after 10 checks a minute per
+client, charged only after the input is valid (the client is the gate's verdict from `client_ip.py`: the peer address, or `X-Real-IP` when the peer is the HTTPS proxy, Q12). The key is
+never logged, stored, echoed or put in a message. A typed URL's name is resolved and checked once, off the event loop, before the request (counted by a 60-a-minute lookup limit first); **DNS rebinding between that check and the request is accepted**: the call is one blind `GET /models` with a 10 s timeout, never follows redirects, treats any status of 300 or more as unreachable and answers only ok / rejected / unreachable, so a rebinding name can at most make the app send one GET (with the typed key) to an address it should not, and learns nothing back. The NAT64 range and 100.100.100.200 are blocked too. The cloud-worker key (Groq/OpenAI) reuses `POST /api/workers/test` (free, already existed); the LM Studio token
+has its own route (`POST /api/textmodel/lmstudio-token/check`, "Text model" below).
 
 Model list rules (owner, 2026-10-21):
 - **With a key:** exactly the models that key can use. This is the live list from the provider, called with that key (anthropic, openai, opencode_zen, opencode_go,
@@ -1474,6 +1490,11 @@ shorter than 0.5 s into a neighbour and keeps `end > start`. Implemented in `ar_
     settings `wyoming_enhance` / `wyoming_denoise` (`PUT /api/settings`, boolean, `422` on null) win when set and apply to the next
     utterance without a restart. They are not seeded and `GET /api/settings` returns them only once one was stored. With
     enhancement off the listeners behave exactly as before (including the -44 dBFS gate).
+  - **Switch, visible (clean-up batch):** `GET /api/wyoming` returns `farfield: {enhance, from}`: the value the listeners use now
+    (`from: "saved"` when `wyoming_enhance` is stored, else `"default"` = `WYOMING_ENHANCE`). The Home Assistant card's one global switch
+    ("Hear quiet commands from across the room", shown when a speech-to-text listener exists) writes `PUT /api/settings {wyoming_enhance}`; it
+    applies to the next utterance with no restart and emits the `wyoming` change topic. `GET /api/settings` is unchanged. `wyoming_denoise`
+    stays hidden. A Recent row recorded with the boost off (`level.reason: "off"`) shows a muted "boost off" tag.
   - **Whisper's no-speech check** (Whisper answers only; Parakeet is unchanged): the app passes the worker's per-segment `no_speech_prob`
     and `avg_logprob` through (additive; a worker that does not send them changes nothing). On a clip boosted by 6 dB or more, segments with
     `no_speech_prob` above NSP and `avg_logprob` below ALP (thresholds in `utterance.py`) are dropped, the classic hallucination on TV, music and room
@@ -1610,12 +1631,15 @@ until the int8 set is downloaded.
   - `run/helper/host.json`: the `detect` result, refreshed at helper start and after every action.
   - `run/helper/status/<id>.json` and `run/helper/logs/<id>.log` per action (the newest 30 are kept).
   - The app writes requests through a separate rw bind mount (`./run/helper/requests:/host-helper/requests`); `./run` stays read-only at `/host-run`.
-  - Allowlist: `detect`, `setup`, `start`, `stop`, `uninstall`, `cancel`, `start_gpu`. Anything else is rejected (status `failed`, "rejected: …"). Ids match `^[a-z0-9-]{8,40}$` and must equal the file name. Request content is never evaluated; requests over 4 KB and symlinks are ignored. One action runs at a time; a second one fails with "another action is running".
+  - Allowlist: `detect`, `setup`, `start`, `stop`, `restart`, `uninstall`, `cancel`, `start_gpu`, `stop_gpu`, `restart_gpu`. Anything else is rejected (status `failed`, "rejected: …"). Ids match `^[a-z0-9-]{8,40}$` and must equal the file name. Request content is never evaluated; requests over 4 KB and symlinks are ignored. One action runs at a time; a second one fails with "another action is running".
   - The helper reuses `worker/setup.sh` (`check-python`, `create-env`, `install`, `use-existing`, `worker-start`, `worker-stop`, `uninstall`, `info`); the Makefile's `worker-start` / `worker-stop` / `setup-worker` call the same functions.
 - **Paths:** `.worker-env/` replaces `run/worker-env` from the earlier P3.7 build (nothing was ever created there on the owner's Mac). The worker runs with `.worker-env/` when it exists, else `~/whisper-env` (`sh worker/setup.sh python`).
 - **Setup (`setup`):** steps `check_python` "Checking Python", `create_env` "Creating environment", `install` "Installing mlx-whisper", `start_worker` "Starting worker". It creates `.worker-env/` in the app folder (git-ignored) and installs `mlx-whisper huggingface_hub` there. With `{"reuse_env": true}` and a working `~/whisper-env`, it uses that env instead (`create_env` / `install` are marked done without work). When done: `SETUP_MODE=full` in `.env`, worker status file `ready`, worker started; the app then enables the builtin "This Mac" worker and makes it the default if the current default worker isn't ready. Cancel kills the running step (and stops a worker it was starting); cancel or a failed step removes a `.worker-env/` that this action created. An action still `running` when the helper restarts is marked `failed` ("interrupted (the host helper restarted)").
 - **Uninstall (`uninstall`):** steps `stop_worker`, `remove_env`. Removes only `.worker-env/` (never `~/whisper-env`, never LM Studio models) and the registration: the app disables "This Mac" (moving the default to another enabled worker first; if there is none, This Mac stays the default and shows `not_set_up`).
 - **`start` / `stop`:** one step each (`start_worker`, `stop_worker`), the same logic as `make worker-start` / `worker-stop`. **`detect`:** one step `detect`. **`start_gpu`** (Linux + NVIDIA): `failed`, error `"not built yet (P7)"`.
+- **Restart / Stop the local worker (A76, clean-up batch).** `POST /api/host/actions` accepts three more actions: `stop_gpu` (steps `["stop_gpu"]`: `docker compose -f worker/cuda/docker-compose.yaml stop` only; the container and its models stay, never `down`, never `-v`), `restart_gpu` (steps `["stop_gpu","start_gpu"]`: stop, then start with a forced recreate, which re-reads `.env` and the bind-mounted code) and `restart` (the Mac's native worker: steps `["stop_worker","start_worker"]`; `stop` already existed). `stop_gpu` / `restart_gpu` are Linux only and `restart` is Mac only: otherwise `422 "not available on this machine"`. All of them: `503` helper offline, `409` another action running, and `409 {code: "jobs_running"}` while a job is running on that worker (the local CUDA row on Linux, the builtin This Mac row on the Mac; applies to `stop` too). The body may carry `force: true` (only for `stop`, `restart`, `stop_gpu`, `restart_gpu`; `422` otherwise) to stop anyway ("Stop anyway" in the console). `restart_gpu` re-registers the CUDA row when done, like `start_gpu`. **`restart_gpu` re-creates the CUDA container** (`up -d --force-recreate`): everything the worker keeps only in the container is lost (models held in GPU memory, jobs and downloads in flight, in-memory state); the downloaded models (`MODELS_DIR`) and data (`DATA_DIR`) are bind mounts on the host and stay, as does the code (bind-mounted too). The console asks before a Linux restart and says so. `jobs_running` counts running jobs, Live sessions and dictation-preview sessions on that worker, and while a stop / restart is queued or running the job queue holds new jobs back (the same hold as a Wyoming network apply, capped at 20 min), so none starts between the check and the stop. The helper itself only accepts `stop_gpu` / `restart_gpu` on Linux and `restart` on a Mac. While the container runs but its row is not registered yet, the Linux state reads `setting_up` ("starting · registering"), not `error`. A stop leaves the row enabled; routing follows the existing "default is offline" rule, and Home Assistant speech-to-text on that worker waits until it starts again.
+- **Linux `worker`** in `GET /api/host` now describes the local CUDA worker (the row `kind=openai_compatible` with `url = GPU_WORKER_URL`), not the Mac-only builtin row (which is disabled on Linux): `ready` (the row is enabled and answers; `worker_id` = that row), `error` (the container runs but does not answer, or the last `start_gpu` / `restart_gpu` / `stop_gpu` failed), `stopped` (the container exists, not running), `not_set_up` (no container, no row), `setting_up` (`start_gpu` / `restart_gpu` / `stop_gpu` queued or running; detail "starting / restarting / stopping the GPU worker"). The container state comes from the helper: `run/helper/gpu.state` = `running | exited | absent` (`docker inspect` of `${WORKER_NAME:-whisper-asr-api}`, Linux only, refreshed at most every 5 s), read by the app like `worker.state`. A missing file with an enabled row reads as `stopped`.
+- **`GET /api/settings`** gains read-only `app_published: "local" | "network"`: `network` when `APP_BIND` (the container env, from `.env`) is not a loopback address, or when the HTTPS proxy (`app-tls`) is running (the helper writes `run/helper/tls.state` = `on | off` every 5 s; the proxy is published on every interface). Not writable. The console shows a banner in System → Storage & access and a header pill "Open on the network · no password" only while `app_published = "network"` and `access_password_set = false`.
 
 ```ts
 interface HostInfo {               // GET /api/host
@@ -1634,7 +1658,7 @@ interface HostInfo {               // GET /api/host
             worker_id: string | null };              // the builtin "This Mac" row id while it is registered
   action: { id: string; action: HostActionName; status: HostActionStatus } | null;  // latest action except detect
 }
-type HostActionName = "detect" | "setup" | "start" | "stop" | "uninstall" | "start_gpu";
+type HostActionName = "detect" | "setup" | "start" | "stop" | "restart" | "uninstall" | "start_gpu" | "stop_gpu" | "restart_gpu";
 type HostActionStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 interface HostAction {             // GET /api/host/actions/{id}
   id: string; action: HostActionName; status: HostActionStatus;
@@ -2032,7 +2056,7 @@ documents follow the Original/Cleaned switch).
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/api/textmodel` | | `TextModelState` — the saved choice, `ready`/`reason`, the four sources, the `builtin` block. No request |
-| PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?, builtin_model?, unload_whisper?, builtin_n_ctx?, lmstudio_token?}` | `TextModelState` (saves on change, no Save button). 422 a bad source/URL/model/provider, a non-bool `cloud_allowed`/`cleanup_auto`/`unload_whisper`, a non-string `builtin_model`, a `builtin_model` longer than 64 characters or one this worker does not publish (when it publishes a block), a `builtin_n_ctx` that is not a whole number or is outside 8192–65536 (`n_ctx must be between 8192 and 65536 tokens, in steps of 256`); for `builtin_n_ctx` the **worker's** status: 409 busy, 507 not enough VRAM (with its numbers), 502 an unexpected failure — and then nothing was saved. A `builtin_model` the worker lists but this card cannot run is **saved** (200, with the row's `disabled_reason`), never a 409 |
+| PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?, builtin_model?, unload_whisper?, builtin_n_ctx?, lmstudio_token?, thinking?}` | `TextModelState` (saves on change, no Save button). 422 a bad source/URL/model/provider, a non-bool `cloud_allowed`/`cleanup_auto`/`unload_whisper`, a non-string `builtin_model`, a `builtin_model` longer than 64 characters or one this worker does not publish (when it publishes a block), a `builtin_n_ctx` that is not a whole number or is outside 8192–65536 (`n_ctx must be between 8192 and 65536 tokens, in steps of 256`); for `builtin_n_ctx` the **worker's** status: 409 busy, 507 not enough VRAM (with its numbers), 502 an unexpected failure — and then nothing was saved. A `builtin_model` the worker lists but this card cannot run is **saved** (200, with the row's `disabled_reason`), never a 409 |
 | GET | `/api/textmodel/models?source=lmstudio\|ollama\|builtin\|cloud` | `refresh=1` | `TextModelProbe` (detection + model list). 422 unknown source; 409 for cloud without a key |
 | POST | `/api/textmodel/test` | optional `{confirm_cloud?: true, source?: "lmstudio"\|"ollama"\|"builtin"\|"cloud", model?, provider_id?}` | `{ok, source, model, sec, error}` — a failed test is a result (200), not an HTTP error; 409 when the cloud is off **or** `confirm_cloud` is missing for a cloud test; 422 an unknown `source`, `provider_id`, `model` or a source that makes no sense. `source`/`model`/`provider_id` test one picker row **without saving it** (#46c); `source="builtin"` → the worker's `POST /text/generate` (a tiny prompt) |
 | POST | `/api/textmodel/builtin/download` | `{model?: "<registry key>"}` — `3.5-2b`, `3.5-4b`, `3.5-9b`, `3.8-4b`, `3.8-9b`, or a custom model's id (max 64 chars; absent = the saved choice) | **202** `TextModelState`. 422 a key this worker does not publish; 409 the worker's refusal — another download is running, or this card is below the row's own `min_total_mb` (`qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.`) |
@@ -2688,6 +2712,30 @@ field for field. Nothing in this half fetches anything.
   delete with no `model` (or one over 64 characters). A malformed request is always a 422, even on a worker
   with no custom support (the capability check comes after validation).
 
+### Thinking level per task (A64, clean-up batch)
+
+How much a text model "thinks", set separately for six tasks: `cleanup` (transcript and dictation clean-up), `translate` (text and audio
+translation, the assistant's translate), `edit` (edit by voice), `assistant` (intent routing and ask), `summaries` (the assistant's summaries)
+and `documents` (the requirements / translation documents; cloud providers only).
+
+- **`GET /api/textmodel`** gains `thinking`: `{cleanup, translate, edit, assistant, summaries, documents}`, each `"auto" | "off" | "low" |
+  "medium" | "high"` (a missing or unknown stored value reads as `"auto"`), and `thinking_support`: `"yes" | "no" | "unknown"` for the saved
+  source (`no` for Built-in, and for a source + model that refused a level; `yes` for Claude and OpenAI, and once a request with a level was
+  answered; `unknown` for LM Studio / Ollama / OpenCode / a custom endpoint until then).
+- **`PUT /api/textmodel {thinking}`** takes a partial object (`{"cleanup": "off"}` changes one task and keeps the others); `422` (a fixed
+  sentence, the value never echoed) for a non-object, an unknown task or an unknown level; `null` is no change. Stored as one setting,
+  `text_model_thinking` (the `text_model_` prefix emits the `textmodel` change topic).
+- **How a level is sent.** `auto` = the request exactly as before this setting existed (local: no field and the existing reasoning-only
+  retry; Claude: adaptive thinking at effort `high`; other cloud providers: no field). Any other level: LM Studio / Ollama / OpenAI /
+  OpenCode / custom endpoints get `reasoning_effort` = `"none"` (for `off`) or the level; Claude gets `thinking: {type: "disabled"}` for `off`, else
+  adaptive thinking with `output_config.effort` = the level. `high` also **doubles the local token budget** (`max_tokens`; reasoning tokens
+  count against it); cloud budgets are unchanged. The Built-in never thinks (always off): its levels are ignored.
+- **A server that refuses the field** (400, 404, 415 or 422 to a request carrying it) gets **one** retry without it; the source + model (or
+  provider id + model) is remembered as unsupported until the app restarts (one log line, no error shown; the card's note says it is ignored).
+  A cloud retry is a second request: it is a failed request, normally not billed. Other statuses (401, 403, 429, 5xx) are never retried
+  without the field. A reply that is only reasoning still gets the existing one retry with reasoning off, whatever the level.
+- Tasks are named by the callers (`thinking_task("...")` in the app); the per-run clean-up pick (#46c) uses the `cleanup` level.
+
 ### Optional LM Studio token (#56n4, built 2026-10-30)
 
 One write-only token for an LM Studio with "Require authentication" on (LM Studio → Developer → Server Settings),
@@ -2697,6 +2745,11 @@ shared by Wording, Clean up, GPU sharing and the conversation proxy (P10 MP, bui
   characters); `""` or `null` clears it. Anything else is `422` with a fixed sentence (`The LM Studio token must be one
   word of letters, digits and symbols (no spaces), at most 512 characters.`) — the value is never echoed, not even by
   FastAPI's own validation (the field has no pydantic bound for that reason). Saving drops the cached LM Studio probe.
+- **Check while typing (A65):** `POST /api/textmodel/lmstudio-token/check {token}` asks LM Studio (the saved LM Studio Base URL, one free
+  `GET /models`) whether it answers with that typed token, and saves nothing. `200 {ok: true, code: "accepted", message}`,
+  `{ok: false, code: "refused" | "unreachable" | "unexpected", message}`; a malformed token is the same fixed `422` as the write (never
+  echoed); `403` cross-origin; `429` after 10 a minute per client. LM Studio without authentication accepts any token, so `accepted` means
+  "answered with this token". Never logged.
 - **Read:** `GET`/`PUT /api/textmodel` answer only `lmstudio_token_set: bool`. No route, log line or error sentence
   ever carries the value; it lives in the `settings` table (`lmstudio_token`), read by key only, like the provider keys.
 - **Use:** when saved it is sent as `Authorization: Bearer <token>` on every LM Studio call — the OpenAI-compatible
@@ -4914,7 +4967,7 @@ resolved `off`, `reason: "tone:off"`; counts as `ok`). `GET /api/dictations?q=` 
 An app that is not an owner rule or a built-in one is classed by the category it declares about itself.
 - **Header** `X-Dictation-App-Category` (optional) on `/v1|/openai/v1/text/cleanup`, `/text/translate` and the audio routes: Mac
   `LSApplicationCategoryType` (`public.app-category.developer-tools`) or the Linux `.desktop` `Categories=` string
-  (`Development;IDE;`). Normalised (trimmed, lower-case, only `a-z 0-9 ; . _ - space`, at most 80 characters); a bad value
+  (`Development;IDE;`); the value may be percent-encoded UTF-8 (`Development%3BIDE%3B`), decoded like the app id / name labels first. Normalised (trimmed, lower-case, only `a-z 0-9 ; . _ - space`, at most 80 characters); a bad value
   is ignored (never an error) and the value is never logged.
 - **Resolution:** after owner rules, the site category and the app's built-in category, before the default tone. Mapping
   (first known `;` token wins, the `public.app-category.` prefix is dropped): `developer-tools` / `development` → code,
@@ -5029,14 +5082,15 @@ only (cloud → `409 no_text_model`).
 - `POST /v1/dictations/{id}/report` `paste.reason` (optional, any paste status): why a result was copied instead of
   pasted: `terminal` (copy-only app) · `moved` (the app or selection changed) · `readonly` (read-only text) · `access`
   (no paste permission). Stored as `steps.paste.reason`. Unknown value → `422 bad_request`.
-- `edit.via` (optional): how the client read the selection, `ax` (Accessibility) or `copy` (the ⌘C fallback). It goes
+- `edit.via` (optional): how the client read the selection, `ax` (Accessibility), `copy` (the ⌘C fallback) or `primary` (Linux: the Wayland / X11 primary selection). It goes
   in the report's `edit` object, alone or with `status` (`edit` now needs at least one of the two). Stored as
-  `steps.edit.via`; it is kept when `/v1/text/edit` answers later, and by Re-run edit. Unknown value → `422`.
+  `steps.edit.via`; it is kept when `/v1/text/edit` answers later, and by Re-run edit. An unknown string value is **ignored** (not stored, the rest of the report still applies; an `edit` holding only an unknown `via` is accepted and changes nothing); a non-string `via`, or `edit` with neither field, → `422`.
 
 ### Shortcut
 `shortcuts.json` `chords.edit` (optional; default Mac `Ctrl+Alt+E`, Linux `Meta+Alt+E`; a #59 single key allowed);
 the helper's `set_shortcuts` accepts an optional `edit`, the three must not clash (`422`, existing message);
 `dictate.json` publishes `shortcuts.edit`.
+Linux installer (`worker/dictate-install.sh`, 2026-11-11): in Press mode it writes the hidden KDE entries `whisper-dictate-edit.desktop` (`--edit`, `Meta+Alt+E`) and `whisper-dictate-assistant.desktop` (`--assistant`, `Meta+Alt+A`) beside Dictate / Translate, keeps a chord the owner changed in KDE's editor (else `chords.edit` / `chords.assistant` from `shortcuts.json`, else the default), leaves a chord off an entry when it equals another action's, and removes both on turn off / uninstall and in Hold mode (the listener owns those keys). Its `dictate.json` always carries `shortcuts` and `chords` with `edit` / `assistant` (`shortcuts` = what the entries carry, or the stored chord in Hold mode) and `preview: {enabled}` (`PREVIEW` in `dictate.conf`, default on). It does not publish `assistant.enabled` (the Mac does not either: the server's switch is the truth). The helper does not yet pass an `edit` / `assistant` chord from `set_shortcuts` to the installer (open).
 
 ### Mac task (this machine)
 1. `TakeMode.edit`; `HotKeyCenter.editID = 4`; `ShortcutsState` reads/writes `chords.edit` (resolve/clash rules
@@ -5278,3 +5332,131 @@ Client key `PREVIEW=on|off` in `dictate.conf` (shared Mac/Linux, default `on`); 
 - Opening an id that is open under another key → `404 preview_not_found`. At most 2 open previews per key (`409 too_many`), 4 in all. A push body is read as a stream and refused with `413 push_too_large` once it passes 5 s, even without a Content-Length. The error body is `{error: {message, type, param, code, reason?}, reason?}`. `vram` is reported as `502 worker_failed` on a second 507 (the one retry is Live's).
 - `steps.preview` `status` is `shown | unavailable | failed | paused`; a take that never showed text (silence) records `unavailable` + `reason: "no_text"`; a refused open records `unavailable` + its reason. Never any text.
 - Caps per take: buffer 305 s, 5 s per push, 900 runs, open at most 900 s, idle sweep 30 s, 4 open previews.
+
+## P8.1 — Remote server for Whisper Dictate (item 6; contract S0 2026-11-11, owner "all recommended"; backend built at S2 2026-11-11, web and Mac not yet; plan = docs/P8.1-PLAN.md "Item 6")
+
+A dictation app on another machine signs in with a per-device `wak_` key (scope `v1`), got by a pairing code or
+pasted. Keys still never open `/api`; everything the client reads comes from `/v1`.
+
+### `GET /v1/dictate/state` (also `/openai/v1/dictate/state`)
+Gate: like every `/v1` route (scope `v1`: password, a valid `v1` key, or open/loopback as the switches say).
+`Cache-Control: no-store`. Cheap: no worker or LM Studio probe on the request path (cached values only, ≤ 1 s
+budget); `worker.online` is the last health poll.
+200:
+
+    { "app": {"name": "Whisper ASR", "version": "…"},
+      "auth": {"via": "key" | "password" | "open" | "loopback",
+               "key": {"id", "name", "prefix"} | null,          // never the secret or hash
+               "can_change_settings": bool },                    // true for password / loopback / no password set
+      "worker": {"online": bool, "model": "large-v3-turbo", "loaded_model": "…" | null},
+      "vocabulary": {"on": bool, "budget": 550, "terms": [{"term": "…", "enabled": true}]},   // = GET /api/vocabulary
+      "text_model": { …the GET /api/textmodel body… },           // carries no token (it never does; test asserts)
+      "gpu_share": {"policy": "…"},
+      "assistant": {"enabled": bool},
+      "preview": {"enabled": bool},
+      "history": {"enabled": bool} }
+
+401/429: the existing `/v1` shapes. Clients fall back to the `/api` reads on 404/405 (an older app).
+
+### Pairing (console creates a code; the client trades it for a key)
+- `POST /api/dictate/pairings {name?}` (console; password; `check_origin`) → 201
+  `{id, code, expires_at, expires_in_s: 600, app_url, plain_http, tls: {spki_sha256, short} | null, note}`.
+  `app_url` = the address the page was opened at (the #50 rules: 409 for a loopback-only bind or a loopback Host).
+  `tls` comes from `/tls-public/spki_sha256` (null when `make tls` was never run).
+- `GET /api/dictate/pairings/{id}` → `{id, status: "waiting"|"paired"|"expired"|"cancelled", expires_at,
+  device: {name, key_id} | null}`; never the code after creation, never a key. #69 topic `api_keys` on pair.
+- `DELETE /api/dictate/pairings/{id}` → cancel (idempotent); 200 with the same body as the GET. A pairing a device has
+  already claimed (its key is being made) or finished is **not** changed: the call answers with its current view
+  (`waiting` while the key is made, then `paired`), so "cancelled" is never shown while a key is issued. A claimed
+  code stays `waiting` even past its 10 minutes until the key exists.
+- `POST /v1/dictate/pair` and its alias `POST /openai/v1/dictate/pair` — **both exempt from the gate** (like `POST /api/worker/pair`; the code is the credential; exact paths, as in `auth.py`):
+  body `{code, device: {name (1–64), client: "mac/0.2.0"}}` → 201 `{key, key_id, name, scopes: ["v1"], app: {version}}`
+  (the only time the secret is shown; `Cache-Control: no-store`). Creates the key `Whisper Dictate — <name>`
+  (`api_keys.create`; 409 `too_many_keys` passes through).
+  401 `bad_code` (unknown/expired/cancelled), 409 `code_used`, 422 `bad_device`, 429 after 30 code attempts per
+  address per minute (the 2048 most recently seen addresses are remembered; least recently used goes first) or
+  300 per minute across all addresses. Codes: #50 alphabet, single use, 10 min, memory only; neither
+  the code nor the key is ever logged.
+
+### History (additive to "P8.1 — Dictation history")
+An entry made with a key records `device` = the key's name at that time (nullable column; password/open = null),
+so the console can say "from Whisper Dictate — Studio Mac".
+
+### TLS
+`scripts/tls.sh` keeps `run/tls/server.key` on `FORCE=1` (new SANs, same key; `ROTATE_KEY=1` makes a new key) and
+writes `run/tls/public/{server.crt,spki_sha256}`; compose mounts `./run/tls/public:/tls-public:ro` (never the key). The app service also mounts an empty read-only
+tmpfs over `/host-run/tls`, so the `./run:/host-run:ro` mount cannot expose `server.key` to the app container either.
+Clients pin `sha256(SubjectPublicKeyInfo DER)`, base64 in config (`TLS_PIN=sha256/<b64>`), shown as 8×4 hex.
+
+### Mac task (this machine)
+`Settings → Server` (URL, Pair / key / password, certificate, Test); secret in the login Keychain
+(`local.whisper-asr.dictate.server`, account = origin), `AUTH=keychain`; `TrustStore` + SPKI pinning in
+`URLSessionTransport`; `untrustedCertificate` / `certificateChanged` errors; `GET /v1/dictate/state` with `/api`
+fallback; read-only clean-up settings when `can_change_settings` is false; stop polling on 401; plain-http rules;
+`SMAppService` login item when no helper plist; `NSLocalNetworkUsageDescription`; `make dictate-zip`.
+
+### Linux task (LAPTOP-B, after the owner's go)
+Same routes and rules: `/v1/dictate/state` with fallback; pin via `ssl` with `CERT_NONE` + compare
+`sha256(SPKI)` of `getpeercert(binary_form=True)` (stdlib DER walker, shared vectors
+`dictate/testdata/tls_pins.json`) **before** any request body is sent (handshake-only probe, then the request on
+the same verified connection); secret in Secret Service (`secret-tool`/libsecret) when available, else the 0600
+conf; skip `POST /api/dictate/listener` for a non-loopback `APP_URL`; GTK Settings → Server like the Mac.
+
+### Decided additions (owner "all recommended", 2026-11-11) — S2 backend
+- **`DELETE /v1/dictate/pair`** (also `/openai/v1/dictate/pair`) — self-unpair for the Mac's **Unpair** (a key can't
+  call `/api/keys`). Gate: the normal `/v1` gate (it is **not** exempt). Revokes the **calling** key (a `wak_` Bearer
+  key only) → `204`, `Cache-Control: no-store`; the key then answers `401`. A caller that is the console password,
+  an open server or loopback has no key to revoke → `409 {error:{…, code: "not_a_key"}}` (`/v1` error shape).
+  A legacy key (`API_KEY` env, prefix `legacy-env`) is a key but not a paired device: the same `409 not_a_key`.
+  Fires the `api_keys` change topic (#69).
+- **`GET /api/keys`** rows gain additive `paired: {device, client} | null`: set for a key made by
+  `POST /v1/dictate/pair` (`device` = the name the Mac sent, cleaned; `client` = `"mac/0.2.0"`), else `null`.
+  `POST /api/keys` / PATCH rows carry `paired: null`.
+- **`GET /api/tls`** (console, password gate, no key opens it) → `{tls: TlsInfo | null}`, `Cache-Control: no-store`;
+  `TlsInfo = {url, spki_sha256, short, names, not_after}`:
+  - `url` = `https://<the request's Host hostname>:<APP_TLS_PORT, default 8443>` (the hostname only; the
+    plain-HTTP port is never reused);
+  - `spki_sha256` = base64 of SHA-256 over the leaf's SPKI DER (the contents of `/tls-public/spki_sha256`,
+    re-computed from `server.crt` when that file is missing or malformed);
+  - `short` = the first 32 hex characters of that hash, upper-case, 8 groups of 4 separated by a space
+    (`"AB12 CD34 EF56 7890 1A2B 3C4D 5E6F 7A8B"`);
+  - `names` = the certificate's SANs (DNS names and IP literals, in order); `not_after` = ISO `…Z`;
+  - `null` when `/tls-public/spki_sha256` is missing (`make tls` never ran). An unreadable or missing
+    `server.crt` only leaves `names: []` and `not_after: null`. The `tls` block of a pairing response is
+    `{spki_sha256, short}` with the same two fields.
+- **`device: string | null`** on every dictation entry (`GET /api/dictations[/{id}]`, `GET /v1/dictations[/{id}]`,
+  list rows included): the name of the key the entry was made with, at that time (later renames don't change it);
+  `null` for a password, open or loopback entry.
+- **`POST /v1/dictate/pair` details.** Body is a JSON object ≤ 8 KB. `device.name` is stripped of control
+  characters and surrounding space and must be 1–64 characters afterwards (else `422 bad_device`; that answer does
+  **not** use up the code: it is checked before the code is claimed). The key is named `Whisper Dictate — <name>`,
+  cut so the whole name is ≤ 64 characters (`Whisper Dictate — ` is 18, so at most 46 characters of the device name
+  are kept in the key name; `paired.device` keeps the full cleaned name).
+  `device.client` must match `^[a-z]{1,16}/[A-Za-z0-9._+-]{1,32}$`. The code is compared upper-cased and trimmed,
+  constant-time. Errors use the OpenAI `/v1` shape `{error: {message, type, param, code}}` (`Cache-Control: no-store`;
+  the `429` also has `Retry-After: 60`); a body over 8 KB is `413 body_too_large`, a non-object `422 bad_request`.
+  Bad **codes** count against the per-address pairing limit (30/min → `429 rate_limited`), **not** against the
+  password/key lockout (`AUTH_MAX_FAILURES`): guessing a code can never lock the console. Bad **credentials** on any
+  other route keep their own lockout.
+- **Pairing console routes.** `DELETE` answers `200` with the same body as `GET` (`status: "cancelled"`), again
+  on a repeat; an id the app doesn't know (a restart forgets them) is `404`. Console errors use `{error, detail, code}`
+  (`cross_origin` 403, `unreachable` 409, `not_found` 404). `app_url` follows the #50 rules (`app_origin`). `name` is an optional label for the
+  waiting card (≤ 80 characters). At most 5 live pairings; the oldest finished ones are dropped first. A code lives
+  10 minutes and dies on use, cancel or restart. `GET` of an unknown id → `404`.
+- **State details.** `auth.key` is `{id, name, prefix}` for `via: "key"`, else `null`. `via` is `"key"` when a `wak_`
+  (or legacy) key opened the request, `"password"` when the access password did, `"loopback"` for a trusted
+  loopback caller, `"open"` otherwise. `can_change_settings` is `false` only for `via: "key"` **on a server with an
+  access password** (with no password the console itself is open, so a key can change what anyone can).
+  `worker.model` is the default worker's model name (`null` when never seen), `loaded_model` its resident one.
+  `text_model` is the `GET /api/textmodel` body. `gpu_share` carries `policy` only. `assistant.enabled`,
+  `preview.enabled` (the master switch), `history.enabled` are the console switches.
+- **Q12 — real client address behind the HTTPS proxy.** The app counts auth failures, and pairing-code attempts,
+  per *client address*. That is the TCP peer, except that `X-Real-IP` is used **only when the peer is the
+  `app-tls` proxy** (the address(es) `app-tls` resolves to inside the compose network, cached 30 s, plus any
+  address or CIDR listed in the env `TRUSTED_PROXY_IPS`, comma separated). From any other peer `X-Real-IP` is
+  ignored, so it can't be spoofed from the LAN. An `X-Real-IP` that isn't a valid IP address is ignored too.
+  The loopback exemption still looks at the TCP peer only. Result: one phone with a wrong password no longer
+  locks every other HTTPS client out.
+- **Accepted risk — `PAIR_GLOBAL_LIMIT` (300 attempts/min across all addresses).** An unauthenticated LAN host that
+  spreads attempts over ~10 source addresses can hold `/v1/dictate/pair` at `429` for about 60 s for everyone. It
+  never touches the password lockout (separate counters), and a code still needs to be guessed, so this is accepted.

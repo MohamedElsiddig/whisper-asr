@@ -398,6 +398,13 @@ extension AppClient {
 
     /// GET /api/gpu-share → the policy (nil when it could not be read).
     public func gpuPolicy() async -> GpuPolicy? {
+        let a = await dictateState()
+        if let s = a.state { return s.gpuPolicy }
+        guard a.fallsBack else { return nil }
+        return await legacyGpuPolicy()
+    }
+
+    func legacyGpuPolicy() async -> GpuPolicy? {
         guard let u = try? url(Self.gpuSharePath) else { return nil }
         let req = HTTPRequest(method: "GET", url: u, headers: authorised(["Accept": "application/json"]),
                               timeout: Self.healthTimeout)

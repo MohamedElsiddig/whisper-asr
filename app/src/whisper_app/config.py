@@ -13,7 +13,7 @@ LANGS = ("ar", "en", "auto")
 # instead of stopping the app (the listeners are optional; the console must still start).
 WYOMING_NUMBERS = {"wyoming_max_listeners": (8, 1, 64), "wyoming_max_conn": (4, 1, 64),
                    "wyoming_max_conn_total": (16, 1, 256), "wyoming_idle_sec": (30, 1, 3600),
-                   "wyoming_max_conn_sec": (300, 5, 86400), "app_host_port": (9000, 1, 65535)}
+                   "wyoming_max_conn_sec": (300, 5, 86400), "app_host_port": (9000, 1, 65535), "app_tls_port": (8443, 1, 65535)}
 # P10 MP: the LM Studio conversation proxy (lm_proxy.py). Same rule: a bad value -> the default + a warning.
 LM_PROXY_NUMBERS = {"lm_proxy_port": (10320, 1024, 65535), "lm_proxy_max_body_mb": (8, 1, 64),
                     "lm_proxy_max_concurrent": (4, 1, 32), "lm_proxy_first_byte_sec": (120, 1, 3600),
@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     # #50 S1: the agent script the printed one-liner fetches (GET /api/worker/install.sh). Baked into the app
     # image from worker/agent/; point it at the checkout when running the API outside the image.
     worker_agent_script: str = "/app/agent/install.sh"
+    # #50 S3: the files a Mac without a worker installs (GET /api/worker/bundle.tar.gz): worker.py, its shared
+    # helpers and the supervisor. Baked into the image by app/Dockerfile from the same sources, never a fork.
+    worker_agent_bundle: str = "/app/worker-bundle"
     # Decision 27: SETUP_MODE in .env (make up asks): "full" | "app-only" (no local worker; remote workers only).
     setup_mode: str = ""
     # Decision 29: the host helper's output (run/helper via the read-only run/ mount) and its request folder (rw).
@@ -72,6 +75,13 @@ class Settings(BaseSettings):
     auth_pbkdf2_iterations: int = Field(210000, ge=1000)
     auth_trust_loopback: bool = True   # the container healthcheck and the stdio MCP proxy connect over loopback
     auth_max_failures: int = Field(10, ge=1, le=1000)
+    # Q12: addresses/CIDRs (comma separated) of a reverse proxy whose `X-Real-IP` may be trusted, besides the
+    # compose service `app-tls` (client_ip.py). Empty = only `app-tls`.
+    trusted_proxy_ips: str = ""
+    # Item 6: the HTTPS proxy's public part (`make tls` writes run/tls/public/{server.crt,spki_sha256}; compose mounts
+    # that directory read-only at /tls-public, never server.key) and the port it is published on (docker-compose.yml).
+    tls_public_dir: str = "/tls-public"
+    app_tls_port: int = 8443
 
     # P10 MW2: Wyoming listeners for Home Assistant (docs/WYOMING-PLAN.md §3.5, §6.1). WYOMING_BIND / WYOMING_PORTS
     # are what deploy/compose.wyoming.yml publishes; the override also hands the same values (shell first, then .env)

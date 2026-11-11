@@ -2117,6 +2117,11 @@ cat > "$D/wl-copy.txt"
         self.assertFalse(core.is_latin_text("café"))      # Latin, but still not ASCII
 
 
+def hold_extras() -> dict:
+    """P8.1 items 3–4: in Hold mode the listener also owns the new actions' default chords (Meta+Alt+E, …)."""
+    return {name: core.parse_chord(text) for name, text in core.ACTION_DEFAULTS.items()}
+
+
 # --------------------------------------------------------------------------- app module
 def load_app_module():
     loader = importlib.machinery.SourceFileLoader("whisper_dictate_app", APP_FILE)
@@ -6064,7 +6069,7 @@ def _gui_probe_body(display: str) -> int:
         quote gets the whole 234 px line (measured: 36 characters at 11.5 px)."""
         pill = one_state("done-pasted", text="hello")
         try:
-            content = pill.outer.get_children()[0]
+            content = pill.middle.get_parent()          # P8.1 item 5: the preview row sits above it in `outer`
             assert not pill.left.get_visible(), "an empty level slot is still allocated"
             client = pill.get_size()
             assert client.width == app.PILL_WINDOW[0], (client.width, client.height)
@@ -6100,7 +6105,7 @@ def _gui_probe_body(display: str) -> int:
                                                   ("transcribing", True, False, {"duration": 3})):
             pill = one_state(state_name, **kwargs)
             try:
-                content = pill.outer.get_children()[0]
+                content = pill.middle.get_parent()
                 assert pill.left.get_visible(), f"{state_name}: the level slot is missing"
                 assert pill.level.get_visible() == bars, (state_name, pill.level.get_visible())
                 assert pill.spinner.get_visible() == spinner, (state_name, pill.spinner.get_visible())
@@ -6376,9 +6381,11 @@ def _gui_probe_body(display: str) -> int:
             shortcuts = row_texts(window, "shortcuts")
             assert shortcuts[0] == ("Shortcut mode",
                                     "Press Meta+Alt+D to start, press again to stop."), shortcuts
-            assert shortcuts[1:] == [
+            assert shortcuts[1:3] == [
                 ("Dictate", "KDE shortcut · runs whisper-dictate --toggle"),
                 ("Translate", "KDE shortcut · runs whisper-dictate --translate")], shortcuts
+            # P8.1 items 3–4: the new keys' read-only rows follow.
+            assert [title for title, _hint in shortcuts[3:]] == [t for t, _l in app.ACTION_ROWS.values()], shortcuts
             assert row_texts(window, "language") == [
                 ("Model", "Used for every take."),
                 ("Language", "Auto detects each take."),
@@ -6391,14 +6398,16 @@ def _gui_probe_body(display: str) -> int:
             assert recording[1:] == [
                 ("Max seconds", "Stops and transcribes at the limit. 0 = no limit."),
                 ("Stop after silence", "Stops by itself after you stop speaking. 0 = never."),
-                ("Mic bubble", "Hold it to dictate; release to stop.")], recording
+                ("Mic bubble", "Hold it to dictate; release to stop."),
+                ("Show words while speaking", app.PREVIEW_HINT)], recording      # P8.1 item 5 (#76-2)
             cleanup = row_texts(window, "cleanup")
+            # P8.1 item 2: the Tone per app link row follows the example (shown only with Per app).
             assert [title for title, _hint in cleanup] == [
-                "Clean up", "Style", "", "If the text model is slow", "Text model", "", "GPU sharing"], \
-                cleanup
+                "Clean up", "Style", "", "Tone per app", "If the text model is slow", "Text model", "",
+                "GPU sharing"], cleanup
             assert cleanup[1][1] == app.CLEANUP_STYLE_HINTS["light"], cleanup
             assert app.CLEANUP_STYLE_EXAMPLES["light"] in cleanup[2][1], cleanup
-            assert cleanup[4][1] == "App-wide: console clean-up and translate use it too.", cleanup
+            assert cleanup[5][1] == "App-wide: console clean-up and translate use it too.", cleanup
             paste = row_texts(window, "paste")
             assert paste[0][0] == "Paste at the cursor" and "Allow now" in paste[0][1], paste
             assert paste[1] == ("When to paste", "The chord the app presses for you."), paste
@@ -6423,8 +6432,10 @@ def _gui_probe_body(display: str) -> int:
             assert isinstance(window.mic_button, Gtk.MenuButton), type(window.mic_button)
             # 58c: the three-way rows are linked radios with their indicator off; each option is named by its
             # tooltip ("Style: Formal"), and the row's title labels the group through a mnemonic relation.
-            for name, title in (("cleanup_mode", "Clean up"), ("cleanup_style", "Style"),
-                                ("gpu_policy", "GPU sharing")):
+            # P8.1 item 2 (#73-5): Style has six choices now — the menu picker, like Model and Language.
+            assert isinstance(window.cleanup_style, Gtk.MenuButton), type(window.cleanup_style)
+            assert window.cleanup_style.get_accessible().get_name() == "Style"
+            for name, title in (("cleanup_mode", "Clean up"), ("gpu_policy", "GPU sharing")):
                 buttons = window.pickers[name]["rows"]
                 assert all(isinstance(b, Gtk.RadioButton) for b in buttons.values()), name
                 assert not any(b.get_mode() for b in buttons.values()), name
@@ -6433,7 +6444,7 @@ def _gui_probe_body(display: str) -> int:
                         (name, value, button.get_tooltip_text())
                     assert button.get_accessible().get_name(), (name, value)
             for label in [w for w in walk(window.pages["cleanup"]["box"]) if isinstance(w, Gtk.Label)]:
-                if label.get_text() in ("Clean up", "Style", "GPU sharing"):
+                if label.get_text() in ("Clean up", "GPU sharing"):     # Style is a menu picker (P8.1 item 2)
                     target = label.get_mnemonic_widget()
                     assert isinstance(target, Gtk.RadioButton), (label.get_text(), target)
             # KDE convention: Close / Apply; the Test button lives in the status card.
@@ -6496,7 +6507,7 @@ def _gui_probe_body(display: str) -> int:
                     for index, row in enumerate(rows):
                         assert not row.get_activatable(), f"{name}: row {index} is activatable"
                         assert not row.get_selectable(), f"{name}: row {index} is selectable"
-                        if not index:
+                        if not index or not row.get_visible():   # a hidden row (Tone per app) draws nothing
                             continue
                         header = row.get_header()
                         assert isinstance(header, Gtk.Separator), (name, index, header)
@@ -7168,6 +7179,86 @@ def _gui_probe_body(display: str) -> int:
             window.destroy()
             settle(10)
 
+    def p81_pill_and_card() -> None:
+        """P8.1 items 3–4: the edit pill's two compact buttons fit the 300 px pill, and the answer card lays out
+        the answer, confirm and choose words (RTL for Arabic) with only copy/open/speak/answer buttons."""
+        pill = one_state("done-edited", text="Could you send it?")
+        try:
+            assert pill.action.get_visible() and pill.action.get_label() == "Original", pill.action.get_label()
+            assert pill.action2.get_visible() and pill.action2.get_label() == "Result", pill.action2.get_label()
+            assert pill.get_size().width == app.PILL_WINDOW[0], pill.get_size().width
+        finally:
+            pill.destroy()
+        pill = one_state("done-pasted", text="x")
+        try:
+            assert not pill.action2.get_visible(), "the second button leaked into a dictation"
+            assert not pill.preview_label.get_visible(), "a preview row without words"
+        finally:
+            pill.destroy()
+        # P8.1 item 5 (#76-1 A): the words grow the pill upward by two short lines; Arabic reads right to left.
+        live = {"state": "live", "stable": "مرحبا بك في", "tentative": "الاجتماع"}
+        pill = one_state("listening", elapsed=3, preview=live)
+        try:
+            assert pill.preview_label.get_visible(), "the preview row is hidden while there are words"
+            assert pill.preview_label.get_direction() == Gtk.TextDirection.RTL, pill.preview_label.get_direction()
+            height = pill.get_size().height
+            assert height == app.PILL_WINDOW[1] + app.PREVIEW_EXTRA, (height, app.PILL_WINDOW)
+            pill.render(app.pill_model("done-pasted", text="x"))
+            settle()
+            assert not pill.preview_label.get_visible(), "the words outlived the take"
+            assert pill.size_now("pill") == app.PILL_WINDOW, pill.size_now("pill")
+        finally:
+            pill.destroy()
+
+        class CardApp:
+            def __init__(self):
+                self.actions = []
+
+            def card_action(self, action, arg=None):
+                self.actions.append((action, arg))
+
+            def card_hovered(self):
+                pass
+
+            def card_key(self, keyval, control):
+                return False
+
+        fake = CardApp()
+        card = app.AnswerCard(fake)
+        try:
+            reply = core.parse_assistant_reply({
+                "id": "t1", "status": "done", "understood": "Summarise “Weekly sync”",
+                "answer": {"text": "[sample] Three decisions.", "lang": "en"},
+                "sources": [{"title": "Weekly sync", "t": 812.4, "path": "/#/job/j1?t=812"}],
+                "actions": [{"kind": "copy", "label": "Copy", "text": "[sample] Three decisions."},
+                            {"kind": "open", "label": "Open recording", "path": "/#/job/j1"}],
+                "speech": {"available": False, "reason": "no_voice"}})
+            card.render(app.answer_card(reply))
+            settle()
+            labels = [b.get_label() for b in card.buttons_box.get_children()]
+            assert labels == ["Read aloud", "Open recording", "Copy ↩"], labels
+            assert not card.buttons["speak"].get_sensitive(), "Read aloud is live with no voice"
+            assert card.body_label.get_text() == "[sample] Three decisions.", card.body_label.get_text()
+            assert card.get_preferred_width()[0] >= app.CARD_WIDTH, card.get_preferred_width()
+            card.buttons["copy"].clicked()
+            assert fake.actions[-1] == ("copy", None), fake.actions
+            arabic = core.parse_assistant_reply({"id": "t2", "status": "done", "understood": "لخص",
+                                                 "answer": {"text": "مرحبا بك", "lang": "ar"}})
+            card.render(app.answer_card(arabic))
+            settle()
+            assert card.body_label.get_direction() == Gtk.TextDirection.RTL, card.body_label.get_direction()
+            choose = core.parse_assistant_reply({"id": "t3", "status": "choose", "answer": {"text": "Which one?"},
+                                                 "choices": [{"token": "a", "label": "Weekly sync · 10 Nov"},
+                                                             {"token": "b", "label": "Daily · 9 Nov"}]})
+            card.render(app.answer_card(choose))
+            settle()
+            rows = [b.get_label() for b in card.choices_box.get_children()]
+            assert rows == ["1  Weekly sync · 10 Nov", "2  Daily · 9 Nov"], rows
+            card.choices_box.get_children()[1].clicked()
+            assert fake.actions[-1] == ("choice", "b"), fake.actions
+        finally:
+            card.destroy()
+
     def pill_hover_and_offer() -> None:
         """62b: hovering a listening pill swaps the bars for a 28 px ×; the B2 offer carries Retry and its own ×.
 
@@ -7279,7 +7370,7 @@ def _gui_probe_body(display: str) -> int:
             settle()
             assert window.cleanup_style.get_sensitive() and window.cleanup_timeout.get_sensitive()
             assert window.chip_cleanup.get_text() == "Clean up · Light", window.chip_cleanup.get_text()
-            window.pickers["cleanup_style"]["rows"]["formal"].set_active(True)
+            window._set_picker_value("cleanup_style", "formal")
             settle()
             assert window.cleanup_style_hint.get_text() == app.CLEANUP_STYLE_HINTS["formal"], \
                 window.cleanup_style_hint.get_text()
@@ -7391,7 +7482,7 @@ def _gui_probe_body(display: str) -> int:
             assert window._picker_value("cleanup_style") == "standard", \
                 window._picker_value("cleanup_style")
             assert window.pickers["cleanup_mode"]["rows"]["on"].get_active(), "On is not the picked segment"
-            assert window.pickers["cleanup_style"]["rows"]["standard"].get_active()
+            assert window.pickers["cleanup_style"]["label"].get_text() == "Standard"
             assert window.chip_cleanup.get_text() == "Clean up · Standard", window.chip_cleanup.get_text()
             assert window.cleanup_style.get_sensitive(), "Style is dimmed although Clean up is on"
             assert int(window.cleanup_timeout.get_value()) == 30, window.cleanup_timeout.get_value()
@@ -7746,6 +7837,7 @@ def _gui_probe_body(display: str) -> int:
         ("a mode save follows the file and keeps the window open", settings_mode_save_follows_the_file),
         ("Model, Language and When to paste stay open on a click", settings_pickers),
         ("the pill's hover x and the B2 offer", pill_hover_and_offer),
+        ("P8.1: the edit pill's two buttons and the answer card", p81_pill_and_card),
         ("the Clean up page, its Off state and the text model menu", settings_cleanup_page),
         ("the Clean up page reads on / standard from the file", settings_cleanup_reads_on_and_standard),
         ("the Microphone row names the mic a take uses", settings_mic_row),
@@ -9224,7 +9316,7 @@ class HoldAppTests(unittest.TestCase):
         listener = FakeEvdevListener.instances[0]
         self.assertEqual(listener.started, 1)
         self.assertEqual(listener.bindings, {"dictate": ("Meta", "Alt", "D"),
-                                             "translate": ("Meta", "Alt", "T")})
+                                             "translate": ("Meta", "Alt", "T"), **hold_extras()})
         state = self.listener_state()
         self.assertEqual((state["state"], state["devices"], state["pid"]),
                          ("ready", 2, os.getpid()))
@@ -9249,7 +9341,7 @@ class HoldAppTests(unittest.TestCase):
         listener = FakeEvdevListener.instances[0]
         self.assertEqual(listener.mode, "hold")
         self.assertEqual(listener.bindings, {"dictate": ("RightAlt",),
-                                             "translate": ("Meta", "Alt", "T")})
+                                             "translate": ("Meta", "Alt", "T"), **hold_extras()})
 
     def test_the_choice_survives_an_installer_rewrite_of_the_chords(self):
         """`single_keys` is a top-level key the installer keeps: an Enable that rewrites `chords` must not
@@ -9370,7 +9462,7 @@ class HoldAppTests(unittest.TestCase):
         app._watch_shortcuts()
         listener = FakeEvdevListener.instances[-1]
         self.assertEqual(listener.bindings, {"dictate": ("RightMeta",),
-                                             "translate": ("Ctrl", "Alt", "T")})
+                                             "translate": ("Ctrl", "Alt", "T"), **hold_extras()})
         self.assertEqual(listener.mode, "hold")
 
     def test_a_missing_module_leaves_a_toggle(self):
@@ -10227,7 +10319,7 @@ class CleanupClientTests(SandboxCase):
                              {"text": "um so we meet", "style": "standard", "language": "ar", "timeout_sec": 20})
 
     def test_auto_language_is_not_sent_and_bad_values_are_normalised(self):
-        body = json.loads(core.cleanup_body("x", "Casual", "auto", 999))
+        body = json.loads(core.cleanup_body("x", "Chatty", "auto", 999))     # Casual is a style since P8.1
         self.assertEqual(body, {"text": "x", "style": "light", "timeout_sec": 120})
 
     def test_http_failures_fall_back(self):
@@ -11521,6 +11613,17 @@ class GS6FixRoundGuiTests(unittest.TestCase):
     def test_the_app_keeper_never_reads_on_the_gtk_loop(self):
         with open(APP_FILE, encoding="utf-8") as f:
             self.assertIn("main_thread_guard=True", f.read())
+
+
+# P8.1 (dictate/linux/test_p81.py) runs in this same process, so `make dictate-linux-test` picks it up without a
+# new Makefile line. Prefixed, so no class here is ever shadowed by one there.
+import test_p81 as _p81                                                 # noqa: E402
+
+for _name in dir(_p81):
+    _value = getattr(_p81, _name)
+    if isinstance(_value, type) and issubclass(_value, unittest.TestCase) and _value.__module__ == _p81.__name__:
+        globals()[f"P81_{_name}"] = _value
+del _name, _value
 
 
 if __name__ == "__main__":

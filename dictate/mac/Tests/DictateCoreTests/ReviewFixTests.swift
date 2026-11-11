@@ -37,10 +37,10 @@ struct ReviewFixTests {
         #expect(await cache.current(client("http://127.0.0.1:8010")) == "Names and terms: Eight", "new app: refetched")
         #expect(await cache.current(client("http://127.0.0.1:8010", "pw")) == "Names and terms: EightAuth", "new password: refetched")
         #expect(await cache.current(client("http://127.0.0.1:8010", "pw")) == "Names and terms: EightAuth")
-        #expect(t.requests.count == 3)
+        #expect(t.requests("/api/vocabulary").count == 3)
         await cache.invalidate()
         _ = await cache.current(client("http://127.0.0.1:8010", "pw"))
-        #expect(t.requests.count == 4, "invalidate forces the next fetch")
+        #expect(t.requests("/api/vocabulary").count == 4, "invalidate forces the next fetch")
     }
 
     /// S2: one line per event, the password scrubbed first.

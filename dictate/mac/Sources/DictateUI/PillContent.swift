@@ -6,13 +6,15 @@ import Foundation
 
 /// Settings sidebar pages (55c D1 + 58a Clean up), in sidebar order.
 public enum SettingsPage: String, CaseIterable, Sendable, Identifiable {
-    case general, shortcuts, languageModel, cleanup, recording, paste, permissions
+    /// P8.1 item 6 (#77-6 A): `server` right after General (URL, Sign-in, Certificate, Test).
+    case general, server, shortcuts, languageModel, cleanup, recording, paste, permissions
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
         case .general: return "General"
+        case .server: return "Server"
         case .shortcuts: return "Shortcuts"
         case .languageModel: return "Language & Model"
         case .cleanup: return "Clean up"
@@ -86,6 +88,10 @@ public enum PillAction: Equatable, Sendable {
     case copyAnswer, openAnswer, speakAnswer, stopSpeaking, retryAssistant, confirmGo, confirmCancel, openAssistantSettings
     case openLink(String)
     case choose(Int)
+    /// P8.1 item 6 (#77-12): `Sign-in refused` / `Password not sent` → Settings → Server.
+    case openServerSettings
+    /// P8.1 item 6 (#77-12): `Certificate changed` / `Approve the server` → the certificate window (77-9).
+    case reviewCertificate
 
     public var label: String {
         switch self {
@@ -94,7 +100,8 @@ public enum PillAction: Equatable, Sendable {
         case .retry, .retryCleanup, .retryEdit: return "Retry"
         case .copyOriginal: return "Original"
         case .copyResult: return "Result"
-        case .openSettings, .openMicrophone: return "Open"
+        case .openSettings, .openMicrophone, .openServerSettings: return "Open"
+        case .reviewCertificate: return "Review"
         case .pasteAsSpoken: return "As spoken"
         case .openWording: return "Set Up"
         case .copyAnswer: return "Copy"
@@ -114,6 +121,8 @@ public enum PillAction: Equatable, Sendable {
         case .copy: return "Copy the text"
         case .retry: return "Retry"
         case .openSettings: return "Open Settings"
+        case .openServerSettings: return "Open Settings → Server"
+        case .reviewCertificate: return "Review the server's certificate"
         case .openMicrophone: return "Open the Microphone permission"
         case .stop: return "Stop and transcribe"
         case .pasteAsSpoken: return "Paste as spoken"
@@ -186,6 +195,10 @@ public struct PillInput: Equatable, Sendable {
     /// The delivered text (done states).
     public var text: String = ""
     public var appURL: String = DictateConfig.defaultAppURL
+    /// P8.1 item 6: what signs in to the server (a refused key says "pair again in Settings → Server").
+    public var credential: CredentialKind = .password
+    /// Review W2: the take was refused before recording (a changed certificate / a blocked password).
+    public var notRecorded = false
     /// Seconds in the current phase (transcribing for more than `waitingAfter` reads "still waiting").
     public var phaseSeconds: Double = 0
     /// The microphone fallback, worded (`micNotice`), shown for the first seconds of the take: the short line
@@ -592,13 +605,25 @@ public struct PillContent: Equatable, Sendable {
             PillContent(title: title, subtitle: UIText.oneLine(second), tone: .error, action: action, dwell: errorHide,
                         tooltip: UIText.oneLine(e.message))
         }
+        // P8.1 item 6 (#77-12): a server that is not this Mac, and the three certificate / password stops.
+        if let r = ServerStatusText.pill(e, server: ServerContext(appURL: i.appURL, credential: i.credential),
+                                         notRecorded: i.notRecorded) {
+            switch r.kind {
+            case let .error(a): return error(r.title, r.subtitle, a)
+            case let .neutral(a):
+                return PillContent(title: r.title, subtitle: UIText.oneLine(r.subtitle), tone: .normal, action: a, dwell: errorHide,
+                                   tooltip: UIText.oneLine(e.message))
+            }
+        }
         switch e {
+        case .untrustedCertificate, .certificateChanged, .plainPasswordBlocked:
+            return error("Server", e.message)               // handled by `ServerStatusText.pill` above
         case .unreachable:
             return error("Can't reach the app", UIText.hostPort(i.appURL))
         case .wrongPassword:
-            return error("Wrong password", "Check Settings → General", .openSettings(.general))
+            return error("Wrong password", "Check Settings → Server", .openSettings(.server))
         case let .rateLimited(after):
-            return error("Wrong password", "Locked for \(after ?? 30) s — check Settings → General", .openSettings(.general))
+            return error("Wrong password", "Locked for \(after ?? 30) s — check Settings → Server", .openSettings(.server))
         case .workerOffline:
             return error("No worker online", "start the GPU worker, then Retry")
         case .historyClearing:

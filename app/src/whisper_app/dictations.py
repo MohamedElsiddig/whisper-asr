@@ -45,7 +45,7 @@ ASSISTANT_WAITING = ("running", "confirm", "choose")
 ASSISTANT_STALE_SEC = 900                      # a step still waiting after this long (a restart) reads as not answered
 REJECTED_MAX = 4000                            # a stored refused rewrite is cut here
 PASTE_REASONS = ("terminal", "moved", "readonly", "access")   # why a result was copied, not pasted
-EDIT_VIA = ("ax", "copy")                                      # how the selection was read
+EDIT_VIA = ("ax", "copy", "primary")                           # how the selection was read
 LIVE_JOB = ("queued", "running", "fetching")
 BATCH = 200                       # rows read per pass while the derived `status` filter is applied
 
@@ -174,9 +174,15 @@ def site_header(headers) -> str | None:
 
 
 def category_header(headers) -> str | None:
-    """`X-Dictation-App-Category`: the app's declared category, normalised; a bad value is ignored (never an error,
+    """`X-Dictation-App-Category`: the app's declared category, percent-decoded and normalised; a bad value is ignored (never an error,
     never logged)."""
-    return normalize_category(headers.get("x-dictation-app-category"))
+    raw = headers.get("x-dictation-app-category")
+    if raw is not None:
+        try:
+            raw = unquote(raw, errors="strict")         # percent-encoded like the id / name labels (Linux sends `A%3BB%3B`)
+        except UnicodeDecodeError:
+            return None
+    return normalize_category(raw)
 
 
 def app_from_headers(headers) -> tuple[str | None, str | None]:
@@ -217,10 +223,10 @@ class Dictations:
         self.svc = svc
         self.db = svc.db
         self.db.execute(SCHEMA)
-        for col in ("app_site", "app_category", "selection_text", "edited_text", "answer_text"):
+        for col in ("app_site", "app_category", "selection_text", "edited_text", "answer_text", "device"):
             if col not in {c["name"] for c in self.db.all("PRAGMA table_info(dictations)")}:
                 try:
-                    self.db.execute(f"ALTER TABLE dictations ADD COLUMN {col} TEXT")   # P8.1 item 2 (additive)
+                    self.db.execute(f"ALTER TABLE dictations ADD COLUMN {col} TEXT")   # P8.1 item 2 + item 6 `device` (additive)
                 except sqlite3.OperationalError as e:
                     if "duplicate column" not in str(e).lower():                       # another boot added it first
                         raise
@@ -560,7 +566,7 @@ class Dictations:
             **extra,
             "id": r["id"], "job_id": r["job_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
             "client": r["client"], "client_version": r["client_version"], "mode": r["mode"], "target": r["target"],
-            "app": app, "status": status, "language": language, "audio_sec": job["audio_sec"],
+            "device": r["device"], "app": app, "status": status, "language": language, "audio_sec": job["audio_sec"],
             "audio_available": bool(job["audio_available"]), "model": job["model"],
             "worker_label": job["worker_label"],
             "text": text,
@@ -735,10 +741,17 @@ class Capture:
         t, at = self.take, now_iso()
         self.d.db.execute(
             "INSERT INTO dictations(id, job_id, client, client_version, mode, target, app_id, app_name, app_site,"
-            " app_category, api_key_id, delivered, steps, attempts, created_at, updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,'none',?,1,?,?)",
+            " app_category, api_key_id, device, delivered, steps, attempts, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'none',?,1,?,?)",
             (t.id, job_id, t.client, t.version, t.mode, t.target, t.app_id, t.app_name, t.site, t.category, self.key_id,
-             json.dumps(steps, ensure_ascii=False), at, at))
+             self._device(), json.dumps(steps, ensure_ascii=False), at, at))
+
+    def _device(self) -> str | None:
+        """Item 6: the name of the key this entry is made with, as it is now (a later rename doesn't change it);
+        None for the password, open mode and loopback."""
+        keys = getattr(self.d.svc, "api_keys", None)
+        info = keys.info(self.key_id) if keys is not None and self.key_id else None
+        return info["name"] if info else None
 
     def attach(self, job_id: str) -> None:
         self.job_id = job_id

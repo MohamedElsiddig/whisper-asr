@@ -290,7 +290,7 @@ final class LineBox: @unchecked Sendable {
         await cap.feed(speech(16_000))
         s.take.pressed(.menu(.dictate))
         _ = await until(5) { s.take.phase.isTerminal }
-        check("a 401 ends at Wrong password / Open", titles.last == "Wrong password" && PillContent.make(pill.input()).action == .openSettings(.general), "\(titles)")
+        check("a 401 ends at Wrong password / Open", titles.last == "Wrong password" && PillContent.make(pill.input()).action == .openSettings(.server), "\(titles)")
         check("…and the menu header says so", { var i = MenuContent.Input(); i.phase = s.take.phase; return MenuContent.make(i).header }() == "Whisper Dictate · Wrong password")
         s.take.pressed(.menu(.dictate))
         check("hover cancel: cancel() discards the take", s.take.cancel() && s.take.phase == .idle)
@@ -318,7 +318,7 @@ final class LineBox: @unchecked Sendable {
         app.update { $0.dictationsBody = #"{"items": [\#(ok), \#(bad)], "keep_history": true}"#; $0.password = "" }
         var cfg = DictateConfig()
         cfg.appURL = url
-        let loader = RecentDictationsLoader(client: { AppClient(config: cfg, transport: URLSessionTransport()) })
+        let loader = RecentDictationsLoader(client: { AppClient(config: cfg, transport: URLSessionTransport(), secrets: MemorySecretStore()) })
         loader.onChange = { [weak menu] m in menu?.updateRecent(m) }
         var clicked: [RecentDictationsAction] = []
         menu.handlers.recent = { clicked.append($0) }
@@ -777,7 +777,7 @@ final class LineBox: @unchecked Sendable {
         var c = DictateConfig()
         c.appURL = url
         var err: DictateError? = nil
-        do { _ = try await AppClient(config: c, transport: URLSessionTransport()).transcribe(Data([1, 2, 3])) } catch { err = error }
+        do { _ = try await AppClient(config: c, transport: URLSessionTransport(), secrets: MemorySecretStore()).transcribe(Data([1, 2, 3])) } catch { err = error }
         check("a reply over 4 MB is cut and ends as http-error (no text)", err == .noText, "\(String(describing: err))")
     }
 }

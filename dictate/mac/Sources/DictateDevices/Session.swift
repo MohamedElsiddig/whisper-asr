@@ -41,6 +41,8 @@ import Foundation
     /// dictate.conf was reloaded (S3 refreshes Settings) / could not be (S3 shows why).
     public var onConfigReload: (@MainActor (Result<DictateConfig, ConfigError>) -> Void)? = nil
     public private(set) var started = false
+    /// P8.1 item 6: the pins of the transport this session sends through (nil for a test transport).
+    private let trustStore: TrustStore?
 
     public init(config: DictateConfig, paths: Paths = Paths(), logger: DeviceLogger = DeviceLogger(),
                 capture: (any AudioCapture)? = nil, devices: any AudioDeviceSource = SystemAudioDevices(),
@@ -55,6 +57,8 @@ import Foundation
                 tickInterval: Double = 0.1) {
         self.paths = paths
         self.logger = logger
+        self.trustStore = (transport as? URLSessionTransport)?.trust
+        trustStore?.apply(config: config)                 // P8.1 item 6: TLS_PIN of the APP_URL origin
         self.devices = devices
         logger.secret = config.password
         let log = logger.closure
@@ -143,6 +147,7 @@ import Foundation
                 }
                 logger.secret = c.password
                 take.config = c                      // applies to the next take; a running take keeps its own
+                trustStore?.apply(config: c)         // P8.1 item 6: the pin of the (possibly new) APP_URL origin
                 logger("dictate.conf reloaded")
                 onConfigReload?(.success(c))
             } catch {

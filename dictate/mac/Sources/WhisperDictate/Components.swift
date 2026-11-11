@@ -212,7 +212,10 @@ struct StatusHeaderView: View {
                 }
             }
             Spacer(minLength: 8)
-            Button("Test Connection", action: test).controlSize(.regular)
+            // #77-6: `Test…` opens Settings → Server and runs its Test.
+            Button("Test…", action: test).controlSize(.regular)
+                .accessibilityLabel("Test the connection")
+                .accessibilityHint("Opens Settings → Server and runs Test")
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: Theme.headerRadius, style: .continuous).fill(Theme.card.color))
@@ -545,5 +548,24 @@ struct ShortcutOptionsButton: View {
         t.append(NSAttributedString(string: "\t" + key, attributes: [.font: font, .paragraphStyle: tab,
                                                                       .foregroundColor: NSColor.secondaryLabelColor]))
         return t
+    }
+}
+
+/// #77: the one primary (blue, filled) button of a row or window — `Pair with a Code…`, `Pair`, `Review…`, `Trust This
+/// Server`, `Keep Blocked`, `Pair Instead`. Drawn the same on screen and offscreen (the system's prominent style turns
+/// grey in a window that is not key); white on the selection blue is ≥ 4.5:1 in both appearances.
+struct PrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13))
+            .foregroundStyle(enabled ? Color.white : Color.secondary.opacity(0.7))
+            .padding(.horizontal, 9)
+            .frame(minHeight: 22)
+            // Disabled = the plain grey button, as the mockups draw `Continue` before Test passes.
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(enabled ? Theme.defaultButton.color.opacity(configuration.isPressed ? 0.8 : 1) : Theme.chip.color))
+            .contentShape(Rectangle())
     }
 }

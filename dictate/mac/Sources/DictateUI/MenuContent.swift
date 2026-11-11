@@ -8,12 +8,23 @@ public enum ConnectionState: Equatable, Sendable {
     case unknown
     case checking
     case connected(model: String, milliseconds: Int)
-    case wrongPassword
+    /// 401: the key or password was refused. The monitor stops polling (P8.1 item 6) until Test, a Settings change, a take
+    /// or 5 minutes. (Was `wrongPassword`.)
+    case signInRefused
     case unreachable
     /// Answered, but not 2xx.
     case http(String)
+    /// P8.1 item 6: a pinned server presented another key. Nothing is sent.
+    case certificateChanged(CertificateChange)
+    /// P8.1 item 6: first connection to an https server no CA vouches for: the owner approves its fingerprint.
+    case approveCertificate(CertificateApproval)
+    /// P8.1 item 6: the console password would cross plain http to another machine and was not sent.
+    case passwordBlocked
 
     public var isUnreachable: Bool { self == .unreachable }
+    public var isSignInRefused: Bool { self == .signInRefused }
+    /// Nothing may be sent to the server (a changed certificate).
+    public var blocksSending: Bool { if case .certificateChanged = self { return true }; return false }
     public var isConnected: Bool { if case .connected = self { return true }; return false }
 }
 
@@ -38,7 +49,25 @@ public enum StatusIconKind: String, CaseIterable, Sendable {
         case .failed(.unreachable): return .offline
         case .failed: return .error
         case .idle, .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied, .edited, .editCopied, .editUnchanged, .answered:
-            return connection.isUnreachable ? .offline : .idle
+            switch connection {
+            // #77-12 (approved image): a changed certificate gets today's "Can't reach" ⊘ (nothing is sent); refused /
+            // approve / password not sent the `!` badge. No new shapes (`badge(connection:)` says red or amber).
+            case .unreachable, .certificateChanged: return .offline
+            case .signInRefused, .approveCertificate, .passwordBlocked: return .error
+            default: return .idle
+            }
+        }
+    }
+
+    public enum BadgeTone: Sendable { case red, amber }
+
+    /// #77-12: the badge colour of the menu-bar icon for a server state: red for offline / changed certificate, amber
+    /// for refused sign-in / approve the certificate / password not sent. nil = today's icon colour.
+    public static func badge(connection: ConnectionState) -> BadgeTone? {
+        switch connection {
+        case .unreachable, .certificateChanged: return .red
+        case .signInRefused, .approveCertificate, .passwordBlocked: return .amber
+        default: return nil
         }
     }
 
@@ -101,6 +130,12 @@ public struct MenuContent: Equatable, Sendable {
     /// #59f: `Shortcut Mode   Hold to Talk ›` and the submenu's disabled footer `Dictation key: Right ⌘` (single key only).
     public var modeValue: String { UIText.modeTitle(mode) }
     public var dictationKeyFooter: String? = nil
+    /// P8.1 item 6 (#77-12): the block for a remote that is offline / refused the key / changed its certificate / is
+    /// new, the line under the header while connected to a remote (`🔒 gpu-laptop.local · 42 ms`) and the console
+    /// item's title (`Open Whisper ASR on gpu-laptop.local`).
+    public var alert: MenuAlert? = nil
+    public var serverLine: String? = nil
+    public var consoleTitle = "Open Whisper ASR"
 
     public static func == (a: MenuContent, b: MenuContent) -> Bool {
         a.header == b.header && a.offline?.title == b.offline?.title && a.offline?.detail == b.offline?.detail
@@ -111,6 +146,7 @@ public struct MenuContent: Equatable, Sendable {
             && a.edit == b.edit && a.editKeyText == b.editKeyText && a.showCopyEditOriginal == b.showCopyEditOriginal
             && a.assistant == b.assistant && a.assistantKeyText == b.assistantKeyText && a.showAssistant == b.showAssistant
             && a.showLastAnswer == b.showLastAnswer
+            && a.alert == b.alert && a.serverLine == b.serverLine && a.consoleTitle == b.consoleTitle
     }
 
     public static let editTitle = "Edit Selection by Voice"
@@ -126,6 +162,8 @@ public struct MenuContent: Equatable, Sendable {
         public var elapsed: Double = 0
         public var connection: ConnectionState = .unknown
         public var appURL: String = DictateConfig.defaultAppURL
+        /// P8.1 item 6: what signs in (a refused key says "pair again", a refused password "wrong password").
+        public var credential: CredentialKind = .password
         public var lastText: String = ""
         public var shortcutMode: ShortcutMode = .toggle
         public var needsRestart = false
@@ -150,6 +188,18 @@ public struct MenuContent: Equatable, Sendable {
 
     public static func make(_ i: Input) -> MenuContent {
         var c = makeItems(i)
+        let server = ServerContext(appURL: i.appURL, credential: i.credential)
+        c.consoleTitle = ServerStatusText.openConsoleTitle(server)
+        if !i.phase.isLive {
+            c.alert = MenuAlert.make(i.connection, server: server)
+            c.serverLine = ServerStatusText.menuLine(i.connection, server: server)
+            if c.alert?.disablesStart == true {
+                c.dictate.enabled = false
+                c.translate.enabled = false
+                c.edit.enabled = false
+                c.assistant.enabled = false
+            }
+        }
         c.dictateKeyText = i.dictateSingle?.display
         c.translateKeyText = i.translateSingle?.display
         c.dictationKeyFooter = i.dictateSingle.map { "Dictation key: \($0.display)" }
@@ -168,8 +218,11 @@ public struct MenuContent: Equatable, Sendable {
                                           || { if case .failed(.unreachable) = i.phase { return true }; return false }())
         let restart = i.needsRestart ? MenuItemState(AccessWatch_restartTitle, enabled: !i.phase.isLive) : nil
         if offline {
+            let remote = ServerURL.isRemote(i.appURL)
+            let host = ServerURL.displayHost(of: i.appURL)
             return MenuContent(header: nil,
-                               offline: ("Can't reach the app", "\(UIText.hostPort(i.appURL)) — is Whisper ASR running?"),
+                               offline: remote ? ("Can't reach \(host)", "Is it awake and on this network? Your takes are kept.")
+                                   : ("Can't reach the app", "\(UIText.hostPort(i.appURL)) — is Whisper ASR running?"),
                                dictate: MenuItemState("Start Dictation", enabled: false),
                                translate: MenuItemState(translateTitle, enabled: false),
                                edit: MenuItemState(editTitle, enabled: false),

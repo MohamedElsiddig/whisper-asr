@@ -1,5 +1,5 @@
 # Whisper ASR tracker
-<!-- eyebrow: For the owner · status 9 Nov 2026 -->
+<!-- eyebrow: For the owner · status 11 Nov 2026 -->
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
@@ -9,18 +9,18 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 - **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
 - **Just finished:** #71 System tab overhaul — tested by you on the Mac (9 Nov, "perfect"); pushed to GitHub, the laptop pulls and redeploys next (8c80ca6, 9 Nov): tiles + one open section per tab, one Workers tile, one status chip, switches, Storage and Text as tiles, phone picker. QA walked 60 views (desktop/phone, light/dark, Linux and offline variants); the laptop gets it after your test and the push. The Mac also has the laptop's 7–9 Nov work live and its Wyoming ports back.
-- **Now:** LM Studio proxy fix (403 shown as its real error, not a token problem); then review the #77 mockups (item 6), then #78 P4, #79 P9, #80 P5 mockups. Every remaining phase is planned and answered. Then item 6 → Linux side → clean-up batch (Mac as a remote worker built on a branch) → P4 → P9 → P5.
+- **Now:** every remaining phase is planned AND designed (owner approved #77–#80 on 11 Nov) — only code is left. P8.1 item 6 (mini app on a remote server) built, QA'd and committed locally; clean-up batch tested by you on the Mac (11 Nov). Item 6 is tested Mac → laptop after the push. Push waits until the rest of P8.1 is finished (owner, 11 Nov). LM proxy 403 fix pushed for the laptop to test. Then the Linux side of P8.1 → P4 Speakers (spike first) → P9 Notes → P5 Meet and Teams.
 
 ## Status legend
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 75 |
+| Done & tested | Live, and your test is recorded | 76 |
 | Done (live) | Live and checked by QA, no owner test recorded | 22 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 0 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 1 |
 | In progress | Being built, designed or investigated now | 0 |
-| Designed – not built | Mockup approved, no code yet | 0 |
-| Planned | In the plan, nothing built | 8 |
+| Designed – not built | Mockup approved, no code yet | 1 |
+| Planned | In the plan, nothing built | 5 |
 | Dropped | Dropped or parked by your decision | 9 |
 | **Total** |  | **114** |
 
@@ -48,7 +48,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 | P10 Home Assistant | Wyoming speech-to-text and text-to-speech, LM Studio proxy, GPU hand-over | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (laptop) | Parakeet v2 for English on the laptop, in jobs and Home Assistant | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker | Built and live on the Mac 6 Nov; you tested 9 Nov | ✅ |
-| P12 Desktop app | Console in its own native window on the Mac and Linux | Parked 30 Oct | ⬜ |
+| P12 Desktop app | Linux mini app ported to GTK 4 + libadwaita (owner chose it over GTK 3 and Qt/Kirigami and approved the design, 11 Nov); built on the laptop after it tests the Mac's pushes | Design approved 11 Nov; next on the laptop | ⬜ |
 
 ## 1. Transcription & jobs
 
@@ -265,8 +265,8 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | A61 | Resume recording into the same transcript after a break | not yet: P9 | ⬜ |
 | A62 | Connectors: Slack, Linear/GitHub issues, after my approval | not yet: P9 | ⬜ |
 | A63 | API keys per client, revocable one by one | 7 › API keys per client | ✅ |
-| A64 | A "thinking" level per task | not yet: small item | ⬜ |
-| A65 | Provider keys checked as I type | not yet: small item | ⬜ |
+| A64 | A "thinking" level per task | Clean-up batch — you tested 11 Nov | ✅ |
+| A65 | Provider keys checked as I type | Clean-up batch — you tested 11 Nov | ✅ |
 | A66 | Personal vocabulary, learning from my corrections | 2 › Personal vocabulary | ✅ |
 | A67 | Boost quiet or whispered speech | 1 › Quiet or whispered speech | ✅ |
 | A68 | Dictate into any app with a hotkey (Whisper Dictate) | 6 › Mac dictation app; 6 › Linux dictation app | ✅ |
@@ -277,7 +277,7 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | A73 | Transcribe from a YouTube or audio link | 1 › Transcribe from a link | ✅ |
 | A74 | Auto-correct with my local model, keeping the original | 2 › Clean up transcript | ✅ |
 | A75 | Choose the clean-up / translate model: LM Studio, Ollama, built-in, cloud | 5 › Text model source | ✅ |
-| A76 | Laptop: Restart/Stop instead of "Set up"; warn when open on the network | not yet: small follow-up | ⬜ |
+| A76 | Laptop: Restart/Stop instead of "Set up"; warn when open on the network | Clean-up batch — Mac Restart tested by you 11 Nov; laptop Stop/Restart after the push | 🟡 |
 | A77 | Remember people's voices; a rename sticks | not yet: P4 | ⬜ |
 | A78 | Calendar link + calendars for title and attendees | not yet: P5 | ⬜ |
 | A79 | Offer "Record this call?" when a call starts, with a consent notice | not yet: P5 — the mini app detects the call (owner, 9 Nov) | ⬜ |
@@ -298,14 +298,14 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | Edit by voice | — | Select text, press ⌃⌥E, say "make it formal" / "shorter" / "translate to Arabic": the selection is rewritten (local text model, safety checks, ⌘Z undo, Copy original); edits in Dictation history with Re-run edit; new apps auto-detected by their declared type; you tested 10 Nov ("all good") | P8.1 item 3, #74 (74-1 A, 74-2–74-4), 10 Nov | Done & tested |
 | Assistant key | — | Press ⌃⌥A and ask: "summarise my last recording", "what did we say about the budget", translate/copy the last transcript, generate documents (asks first), open; answer card with Copy/Open; uses your Text model (local or cloud); own Assistant settings tile; answers in Dictation history with Ask again ; built and live 11 Nov (2eb4674); you tested 11 Nov | P8.1 item 4, #75 approved 10 Nov | Done & tested |
 | Streaming preview | — | words appear in the pill while you speak (~1.35 s to first words with a set language, ~2.3–2.7 s on auto); the document changes once at release; Live preview switch in the console, "Show words while speaking" on the Mac | P8.1 item 5, #76 approved 10 Nov; built and live 11 Nov; you tested 11 Nov | Done & tested |
-| Mini app on a remote server | APP_URL in a config file only; password only; self-signed https rejected | Server + API key in Settings with Test, approve a self-signed certificate once, standalone installer | P8.1 item 6 (owner 10 Nov, after streaming) | Planned |
+| Mini app on a remote server | APP_URL in a config file only; password only; self-signed https rejected | Settings → Server: pair with a code (or key/password) + Test; certificate pinned on first use, a changed certificate stops recording; console Pair panel, "Paired" keys, device name on entries; `make dictate-zip` installer (QA 19/19, reviewed; committed locally 11 Nov, not deployed yet) | P8.1 item 6 (#77) | Built – awaiting owner test |
 | Speakers | — | Count and name speakers, remember voices, echo removal, "this is me" | P4 | Planned |
 | Notes & Collaboration | — | Notes workspace, AI Summary tab, ask your note, follow-up email draft, Share link, consent notice, resume a recording, connectors (Slack, Linear/GitHub) after approval | P9 | Planned |
 | Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?" from the dictation mini app, which detects the meeting (mic in use by Zoom/Teams/Meet, calendar event); documents with attendees and action-item owners | P5 | Planned |
-| Small items | — | "thinking" level per task, keys checked as you type, an optional visible on/off switch for the far-field boost | OpenWhispr sweep, #70 · **after P8.1, before the next phase (owner, 10 Nov)** | Planned |
+| Small items | — | "thinking" level per task (refusals remembered only after a retry works), keys checked as you type (format at once, then a free live check; link-local/metadata blocked), a visible far-field boost switch, laptop Restart/Stop (QA + 2 reviews; merged 318eb8a; you tested on the Mac 11 Nov — laptop Stop/Restart still to test) | OpenWhispr sweep, #70, A64/A65/A76 | Done & tested |
 | Laptop Restart/Stop button | Shows "Set up" when the worker already runs | Restart / Stop, plus a warning when the app is open on the network | small follow-up · **after P8.1, before the next phase (owner, 10 Nov)** | Planned |
 | Mac as a remote worker | Setup from another app fails on a Mac ("no checkout"; wrong "CPU" message; port bugs) | Pair this Mac's existing worker with its own token on port 9002 (local app untouched); a Mac with no worker downloads the worker from the app (no repo), runs at login; correct Apple Silicon / Intel messages | #50 fix, plan docs/WORKER-MAC-PAIRING-PLAN.md · **after P8.1, before the next phase (owner, 10 Nov)** | Planned |
-| Desktop app | Console in a browser tab | Native window on the Mac and Linux | P12 (parked) | Planned |
+| Desktop app | Linux mini app in GTK 3; console in a browser tab | Linux mini app ported to GTK 4 + libadwaita: dark OSD pill on layer-shell, settings pages, History, Welcome/pairing; KDE Plasma only, GNOME dropped for now (owner, 11 Nov) | P12 (laptop, after its tests) | Designed – not built |
 
 ## Dropped by decision
 

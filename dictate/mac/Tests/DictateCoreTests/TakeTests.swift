@@ -107,7 +107,7 @@ struct TakeTests {
         let flag = LockedFlag()
         let t = FakeTransport { req throws(TransportError) in
             if req.url.path == "/v1/text/translate" && !flag.value { return json(502, #"{"error": "busy"}"#) }
-            return healthyRoutes()[req.url.path]!
+            return healthyRoutes()[req.url.path] ?? json(404, #"{\"detail\":\"Not Found\"}"#)
         }
         let rig = Rig(transport: t) { $0.translateTarget = "de" }
         await rig.dictate(.key(.translate))
@@ -340,7 +340,7 @@ struct TakeTests {
         let up = LockedFlag()
         let t = FakeTransport { req throws(TransportError) in
             guard up.value else { throw TransportError("Could not connect to the server.") }
-            return healthyRoutes()[req.url.path]!
+            return healthyRoutes()[req.url.path] ?? json(404, #"{\"detail\":\"Not Found\"}"#)
         }
         let rig = Rig(transport: t)
         await rig.dictate()

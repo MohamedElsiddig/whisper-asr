@@ -794,3 +794,13 @@ async def test_auto_uses_the_declared_category_and_stores_it(h, monkeypatch, wav
     assert r.json() == {"style": "casual", "tone": {"source": "declared", "match": "chat"}}
     r = await h.client.post("/api/dictation/tones/resolve", json={"category": 5})
     assert r.status_code == 422
+
+
+def test_category_header_is_percent_decoded_like_the_labels():
+    for raw in ("Development%3BIDE%3B", "Development;IDE;"):
+        t = parse_take({"x-dictation-id": ID, "x-dictation-app-category": raw}, translations=False)
+        assert t.category == "development;ide;"
+        assert tones.declared_category(t.category) == ("code", "development")
+        assert tones.resolve(tones.validate({}), "x", None, t.category)[1] == {"source": "declared", "match": "development"}
+    bad = parse_take({"x-dictation-id": ID, "x-dictation-app-category": "%ff%fe"}, translations=False)
+    assert bad.category is None

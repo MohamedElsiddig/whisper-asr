@@ -259,7 +259,7 @@ extension PillContent {
         case "not_found":
             return notice("That question expired", "The app restarted — ask again")
         case "unauthorized":
-            return notice("Wrong password", "Check Settings → General", action: .openSettings(.general), tone: .error)
+            return notice("Wrong password", "Check Settings → Server", action: .openSettings(.server), tone: .error)
         case "unreachable", "bad_url":
             return notice("Can't reach the app", UIText.hostPort(i.appURL), action: retry, tone: .error, tooltip: detail)
         case "timeout", "client_timeout":

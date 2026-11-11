@@ -329,7 +329,7 @@ describe("#67a the Add worker chooser and the cloud form", () => {
     const add = vi.spyOn(api, "addWorker").mockResolvedValue(groq());
     render(<CloudWorkerForm onDone={() => {}} />);
     await screen.findByRole("radiogroup", { name: /Model/ });
-    fireEvent.change(screen.getByLabelText(/API key/), { target: { value: "gsk_bad" } });
+    fireEvent.change(screen.getByLabelText(/API key/), { target: { value: "gsk_bad0123456789abcdef" } });
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
     expect(await screen.findByText("✗ Groq rejected this key (401). Check it on console.groq.com → API keys.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add Groq" }));

@@ -83,6 +83,7 @@ import SwiftUI
     static func tile(_ page: DictateUIPage) -> NSColor {
         switch page {
         case .general, .shortcuts: return rgb(0x8E8E93)
+        case .server: return rgb(0x14A098)          // #77-6: the teal server tile
         case .languageModel: return rgb(0x2F7CF6)
         case .cleanup: return rgb(0xA855F7)
         case .recording: return rgb(0xF59E0B)
@@ -96,6 +97,9 @@ import SwiftUI
     static let micTile = rgb(0xF59E0B)
     static let axTile = rgb(0x2F7CF6)
     static let imTile = rgb(0x8E8E93)
+    /// #77-11: the Connect step's Server (teal) and Pairing code (grey) row tiles.
+    static let serverTile = rgb(0x14A098)
+    static let keyTile = rgb(0x8E8E93)
 }
 
 typealias DictateUIPage = DictateUI.SettingsPage

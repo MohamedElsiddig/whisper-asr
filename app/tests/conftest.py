@@ -15,7 +15,7 @@ ENV_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "OPENAI_M
             "SETUP_MODE", "HELPER_DIR", "HELPER_REQUESTS_DIR", "WORKER_SETUP_FILE",
             # the optional access password must never leak in from the owner's .env / shell
             "API_KEY", "APP_PASSWORD", "AUTH_PBKDF2_ITERATIONS", "AUTH_TRUST_LOOPBACK", "AUTH_MAX_FAILURES",
-            "APP_BIND",
+            "APP_BIND", "TRUSTED_PROXY_IPS", "APP_TLS_PORT", "TLS_PUBLIC_DIR",
             # P10 MW2: deploy/compose.wyoming.yml hands these to the container; tests set their own
             "WYOMING_ENHANCE", "WYOMING_DENOISE", "WYOMING_BIND", "WYOMING_PORTS", "WYOMING_PUBLISHED", "WYOMING_LISTEN_HOST", "WYOMING_MAX_LISTENERS",
             "WYOMING_MAX_CONN", "WYOMING_MAX_CONN_TOTAL", "WYOMING_IDLE_SEC", "WYOMING_MAX_CONN_SEC", "APP_HOST_PORT",
@@ -351,7 +351,9 @@ def settings(tmp_path, host, clean_env):
                     helper_dir=str(tmp_path / "helper"), helper_requests_dir=str(tmp_path / "helper" / "requests"),
                     worker_setup_file=str(tmp_path / "worker-setup.json"),
                     # stage MT: a scratch voice-model folder, and a companion address that refuses at once
-                    tts_models_dir=str(tmp_path / "tts-models"), tts_paradee_url="http://127.0.0.1:9")
+                    tts_models_dir=str(tmp_path / "tts-models"), tts_paradee_url="http://127.0.0.1:9",
+                    # item 6: never the real /tls-public mount
+                    tls_public_dir=str(tmp_path / "tls-public"))
 
 
 @pytest.fixture(scope="session")

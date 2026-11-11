@@ -41,6 +41,7 @@ import contextlib
 import logging
 import re
 import time
+from contextvars import ContextVar
 from urllib.parse import urlparse, urlunparse
 
 import httpx
@@ -128,9 +129,28 @@ CLOUD_TEST_CONFIRM = "Confirm sending a test request to the cloud provider first
 # A local server that thinks before it answers can return 200 with everything in `reasoning_content` and
 # nothing in `content` (LM Studio, `finish_reason: "length"`): the retry asks for no reasoning at all.
 REASONING_EFFORT_OFF = "none"
+# A64 (clean-up batch): the thinking level per task. `auto` = the request exactly as before this setting existed.
+THINKING_SETTING = "text_model_thinking"
+THINKING_TASKS = ("cleanup", "translate", "edit", "assistant", "summaries", "documents")
+THINKING_LEVELS = ("auto", "off", "low", "medium", "high")
+THINKING_REFUSED_STATUS = (400, 404, 415, 422)
+_TASK: ContextVar[str | None] = ContextVar("text_model_task", default=None)
+HIGH_TOKEN_FACTOR = 2            # `high` doubles the LOCAL token budget (reasoning tokens count against max_tokens)
+THINKING_BAD = (f"thinking must be an object of {', '.join(THINKING_TASKS)} set to one of "
+                f"{', '.join(THINKING_LEVELS)}.")
 # The retry keeps the caller's timeout (a clean-up batch allows 300 s), capped: a thinking model must not be
 # able to double one call's wait.
 RETRY_TIMEOUT_MAX_SEC = 60.0
+
+
+@contextlib.contextmanager
+def thinking_task(task: str):
+    """Name the caller for the `generate()` calls inside the block, so its thinking level applies (A64)."""
+    token = _TASK.set(task)
+    try:
+        yield
+    finally:
+        _TASK.reset(token)
 
 
 class TextModelError(Exception):
@@ -427,6 +447,8 @@ class TextModelService:
         self.read_setting = read_setting
         self.providers = providers
         self.clients = clients
+        self._thinking_refused: set[tuple[str, str]] = set()     # A64: (source, model) that refused a level
+        self._thinking_ok: set[tuple[str, str]] = set()          # ... and ones that took one
         self.builtin_fn = builtin_fn
         self.builtin_state_fn = builtin_state or (lambda: (False, BUILTIN_OFFLINE))
         self.builtin_info_fn = builtin_info or (lambda: None)
@@ -1160,7 +1182,48 @@ class TextModelService:
         """GET /api/textmodel: the saved choice, whether it can work, the four sources and the built-in block."""
         ready, reason = self.ready()
         return {**self.config(), "ready": ready, "reason": reason, "sources": self.sources(),
-                "builtin": self.builtin(), **self._token_state()}
+                "builtin": self.builtin(), **self._token_state(),
+                "thinking": self.thinking_levels(), "thinking_support": self.thinking_support()}
+
+    # ---------------------------------------------------------------- A64: the thinking level per task
+    def thinking_levels(self) -> dict:
+        """`{task: level}` for all six tasks; a missing or unknown stored value reads as `auto`."""
+        raw = self.read_setting(THINKING_SETTING, {}) if self.read_setting is not None else {}
+        raw = raw if isinstance(raw, dict) else {}
+        return {t: (raw[t] if raw.get(t) in THINKING_LEVELS else "auto") for t in THINKING_TASKS}
+
+    def thinking_level(self, task: str | None) -> str:
+        return self.thinking_levels().get(task, "auto") if task else "auto"
+
+    def thinking_support(self, source: str | None = None) -> str:
+        """`yes | no | unknown` for the saved source: Built-in never thinks (`no`); Claude and OpenAI take the field
+        (`yes`); LM Studio / Ollama / OpenCode / a custom endpoint are `unknown` until a request carrying a level
+        was answered (`yes`) or refused (`no`)."""
+        cfg = self.config(source)
+        if cfg["source"] == "builtin":
+            return "no"
+        if cfg["source"] == "cloud":
+            row = self.cloud_provider()
+            if row is None:
+                return "unknown"
+            if row["kind"] in ("anthropic", "openai"):
+                return "no" if getattr(self.clients, "effort_refused", lambda r: False)(row) else "yes"
+            return self._thinking_known(str(row["id"]), row["model"])
+        return self._thinking_known(cfg["source"], cfg["model"])
+
+    def _thinking_known(self, who: str, model: str | None) -> str:
+        pair = (who, model or "")
+        return "no" if pair in self._thinking_refused else "yes" if pair in self._thinking_ok else "unknown"
+
+    @staticmethod
+    def _check_thinking(value) -> dict:
+        """A partial `{task: level}`; anything else is a 422 with a fixed sentence (the value is never repeated)."""
+        if not isinstance(value, dict):
+            raise TextModelError(422, THINKING_BAD)
+        for task, level in value.items():
+            if task not in THINKING_TASKS or level not in THINKING_LEVELS:
+                raise TextModelError(422, THINKING_BAD)
+        return dict(value)
 
     def _token_state(self) -> dict:
         """#56n4 + W3: whether a token is saved, the host it is for (not a secret), and whether the current LM Studio
@@ -1258,6 +1321,9 @@ class TextModelService:
                 touched["unload_whisper"] = value
             if value is True:
                 self._set_builtin_error(None)   # the fix the red block asks for was just applied
+        thinking_write = None
+        if fields.get("thinking") is not None:
+            thinking_write = {**self.thinking_levels(), **self._check_thinking(fields["thinking"])}
         token_write = None
         if "lmstudio_token" in fields:
             token_write = (self._check_token(fields["lmstudio_token"]),)
@@ -1293,6 +1359,8 @@ class TextModelService:
             self.write_setting(k, v)
         for k, v in touched.items():
             self.write_setting(k, v)
+        if thinking_write is not None:
+            self.write_setting(THINKING_SETTING, thinking_write)
         if token_write is not None:
             # bound to the LM Studio host saved by this same request (a Base URL edit in the patch wins)
             lm_url = new["base_url"] if new["source"] == "lmstudio" else self.lmstudio_base_url()
@@ -1749,6 +1817,31 @@ class TextModelService:
                 "detail": None, "fetched_at": listed.get("fetched_at") or now_iso(),
                 "source_kind": "provider", "provider_id": row["id"], "provider_label": row["label"]}
 
+    async def check_lmstudio_token(self, value) -> dict:
+        """A65: does LM Studio accept this typed token? One free `GET /models` on the saved LM Studio URL with the
+        draft as the Bearer token. Saves nothing, caches nothing, and the token is never logged or echoed (a
+        malformed one is the 422 `TOKEN_BAD`, which never repeats it). LM Studio without authentication accepts any
+        token, so `ok` means "answered with this token", not "authentication is on"."""
+        token = self._check_token(value)
+        if token is None:
+            raise TextModelError(422, TOKEN_BAD)
+        cfg = self.config()
+        base_url = _normalise_base_url(self._urls().get("lmstudio") or
+                                       (cfg["base_url"] if cfg["source"] == "lmstudio" else None) or
+                                       DEFAULT_BASE_URL["lmstudio"])
+        try:
+            async with httpx.AsyncClient(transport=self.http_transport,
+                                         timeout=httpx.Timeout(DETECT_TIMEOUT_SEC)) as c:
+                r = await c.get(base_url + "/models", headers={"Authorization": f"Bearer {token}"})
+        except httpx.HTTPError:
+            return {"ok": False, "code": "unreachable",
+                    "message": f"No answer from {_netloc(base_url)} — is LM Studio running?"}
+        if r.status_code in (401, 403):
+            return {"ok": False, "code": "refused", "message": "LM Studio refused this token."}
+        if r.status_code >= 400:
+            return {"ok": False, "code": "unexpected", "message": f"LM Studio answered {r.status_code}."}
+        return {"ok": True, "code": "accepted", "message": "LM Studio accepted this token."}
+
     async def _probe_local(self, source: str, refresh: bool = False) -> dict:
         cfg = self.config()
         # the source's own saved URL first (it may not be the selected one), then the effective (legacy) value
@@ -1880,21 +1973,25 @@ class TextModelService:
 
     async def generate(self, system: str, user: str, max_tokens: int = 1024, timeout: float = 120.0,
                        source: str | None = None, config: dict | None = None,
-                       response_format: dict | None = None) -> str:
+                       response_format: dict | None = None, task: str | None = None) -> str:
         """One completion from the configured source (`source` = another source, used by the card's test;
         `config` = a `run_config()` resolved for one run, #46c — it is used as it is and nothing is saved).
         `max_tokens` applies to the local/built-in sources; the cloud path reuses the provider's own
         generation settings (streaming, its own cap). `response_format` (P8.1 item 4: an OpenAI
         `{"type": "json_schema", ...}`) goes to LM Studio / Ollama only; a server that answers 4xx to it gets one
-        retry without it. Built-in and Cloud ignore it (the caller's prompt carries the schema)."""
+        retry without it. Built-in and Cloud ignore it (the caller's prompt carries the schema).
+        `task` (A64) names the caller (`cleanup`, `translate`, `edit`, `assistant`, `summaries`) so its thinking level
+        applies; callers set it with `thinking_task(...)` (so the stand-ins that replace `generate()` need no new
+        keyword). No task, or `auto`, sends the request exactly as before. The Built-in never thinks."""
         if not isinstance(system, str) or not isinstance(user, str):
             raise TextModelError(422, "system and user must be strings")
         cfg = config if config is not None else self.config(source)
         if cfg["source"] == "builtin":
             return await self._generate_builtin(system, user, max_tokens, timeout, cfg=config)
+        level = self.thinking_level(task or _TASK.get())
         if cfg["source"] == "cloud":
-            return await self._generate_cloud(system, user, cfg)
-        return await self._generate_local(system, user, cfg, max_tokens, timeout, response_format)
+            return await self._generate_cloud(system, user, cfg, level)
+        return await self._generate_local(system, user, cfg, max_tokens, timeout, response_format, level)
 
     async def _generate_builtin(self, system, user, max_tokens, timeout, cfg=None) -> str:
         """The worker's `POST /text/generate` (#44). The saved model and switch are sent with it; a 507 keeps
@@ -1944,7 +2041,7 @@ class TextModelService:
         self._set_builtin_error(None)            # it worked: the red block (if any) is over
         return text
 
-    async def _generate_cloud(self, system, user, cfg) -> str:
+    async def _generate_cloud(self, system, user, cfg, level: str = "auto") -> str:
         if not cfg.get("cloud_allowed", False):
             raise TextModelError(409, "Cloud clean-up is off (turn it on in System → Wording).")
         row = cfg.get("provider_row") or self.cloud_provider()
@@ -1954,7 +2051,8 @@ class TextModelService:
             # a per-run pick (#46c): the provider's own model, overridden for this run only
             row = {**dict(row), "model": cfg["model"]}
         try:
-            text = await self.clients.generate(dict(row), system, user, session="wa-textmodel")
+            text = await self.clients.generate(dict(row), system, user, session="wa-textmodel",
+                                               **({"effort": level} if level != "auto" else {}))
         except ProviderNeedsKey as e:
             raise TextModelError(409, str(e)) from e
         except ProviderError as e:
@@ -2045,7 +2143,62 @@ class TextModelService:
         return (f"{model} ran out of room before it wrote an answer (the reply hit the token limit). "
                 f"Try again, or pick a model that answers more briefly.")
 
-    async def _generate_local(self, system, user, cfg, max_tokens, timeout, response_format=None) -> str:
+    async def _chat_first(self, base_url, headers, body, timeout, model, who, sent_level: bool,
+                          plain_tokens: int | None = None) -> dict:
+        """The first request. A refusal of an optional field (400 / 404 / 415 / 422 — never a 401 / 403 / 429 / 5xx,
+        which another request would not fix) is answered by asking again without one of them, **one removal at a
+        time**, so the thing that made it succeed is the thing remembered (A64): the thinking level is remembered as
+        unsupported (for this source + model, until a restart, one log line) only when a retry that dropped it — and
+        kept `response_format` — succeeded. A genuine 400 (a bad model, a bad body) fails every attempt and marks
+        nothing. Dropping the level also puts back the normal token budget (`plain_tokens`: `high` had doubled it)."""
+        level = sent_level and "reasoning_effort" in body
+        rf = "response_format" in body
+        try:
+            return await self._chat_noted(base_url, headers, body, timeout, model, who, level)
+        except TextModelError as e:
+            if e.remote_status not in THINKING_REFUSED_STATUS or not (level or rf):
+                raise
+            first = e
+        attempts = []
+        if level:
+            attempts.append(("level", {k: v for k, v in body.items() if k != "reasoning_effort"}))
+        if rf:
+            attempts.append(("rf", {k: v for k, v in body.items() if k != "response_format"}))
+        if level and rf:
+            attempts.append(("both", {k: v for k, v in body.items() if k not in ("reasoning_effort", "response_format")}))
+        err = first
+        for what, trial in attempts:
+            if what != "rf" and plain_tokens is not None:
+                trial["max_tokens"] = max(1, int(plain_tokens))
+            try:
+                out = await self._chat_once(base_url, headers, trial, timeout)
+            except TextModelError as e2:
+                if e2.remote_status not in THINKING_REFUSED_STATUS:
+                    raise
+                err = e2
+                continue
+            if what in ("level", "both"):
+                log.info("text model %s: %s refused the thinking level (%d); answered without it", model,
+                         _netloc(base_url), first.remote_status)
+                self._thinking_refused.add((who, model))
+            elif what == "rf":
+                log.info("text model %s: %s refused response_format (%d); answered without it", model,
+                         _netloc(base_url), first.remote_status)
+                if level:
+                    self._thinking_ok.add((who, model))
+            body.clear()
+            body.update(trial)
+            return out
+        raise err
+
+    async def _chat_noted(self, base_url, headers, body, timeout, model, who, level: bool) -> dict:
+        out = await self._chat_once(base_url, headers, body, timeout)
+        if level:
+            self._thinking_ok.add((who, model))
+        return out
+
+    async def _generate_local(self, system, user, cfg, max_tokens, timeout, response_format=None,
+                              level: str = "auto") -> str:
         """One completion from LM Studio/Ollama. A 200 with empty `content` is not trusted straight away: a
         thinking model puts its whole answer in `reasoning_content` and stops on the token limit (measured
         with LM Studio's `qwen3.5-2b`), so the request is retried once with reasoning off before it fails.
@@ -2064,6 +2217,11 @@ class TextModelService:
         if key is not None and not self._scoped.get(key):
             token = await self._hold(cfg, release_whisper=False)
         try:
+            who = cfg["source"]
+            send_level = level != "auto" and (who, model) not in self._thinking_refused
+            plain_tokens = int(max_tokens)
+            if send_level and level == "high":    # reasoning tokens count against the budget: room for both
+                max_tokens = int(max_tokens) * HIGH_TOKEN_FACTOR
             body = {"model": model, "messages": [{"role": "system", "content": system},
                                                  {"role": "user", "content": user}],
                     "max_tokens": max(1, int(max_tokens)), "temperature": 0, "stream": False}
@@ -2072,19 +2230,9 @@ class TextModelService:
                 body["ttl"] = ttl
             if response_format:
                 body["response_format"] = response_format
-            try:
-                first = await self._chat_once(base_url, headers, body, timeout)
-            except TextModelError as e:
-                # only a refusal of the field itself is retried: 400 / 404 / 415 / 422 (never a 401 / 403 / 429 / 5xx,
-                # which another request would not fix)
-                refused = e.remote_status in (400, 404, 415, 422)
-                if not (response_format and refused):
-                    raise
-                # this server refuses the optional field: ask again without it (the schema is in the prompt too)
-                log.info("text model %s: %s refused response_format (%d); retrying without it", model,
-                         _netloc(base_url), e.remote_status)
-                body.pop("response_format")
-                first = await self._chat_once(base_url, headers, body, timeout)
+            if send_level:
+                body["reasoning_effort"] = REASONING_EFFORT_OFF if level == "off" else level
+            first = await self._chat_first(base_url, headers, body, timeout, model, who, send_level, plain_tokens)
             text = first["content"]
             if isinstance(text, str) and text.strip():
                 return text

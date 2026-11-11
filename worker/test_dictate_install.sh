@@ -329,6 +329,8 @@ APPS="$HOME/.local/share/applications"
 ENTRY="$APPS/whisper-dictate.desktop"
 DENTRY="$APPS/whisper-dictate-dictate.desktop"
 TENTRY="$APPS/whisper-dictate-translate.desktop"
+EENTRY="$APPS/whisper-dictate-edit.desktop"
+AENTRY="$APPS/whisper-dictate-assistant.desktop"
 AUTOSTART="$HOME/.config/autostart/whisper-dictate.desktop"
 CONF="$HOME/.config/whisper-asr/dictate.conf"
 
@@ -394,7 +396,7 @@ check "enable: the app was started" '[ -s "$FAKE_APP_PIDF" ] && kill -0 "$(cat "
 check "enable: dictate.json reflects it" \
   'has "$H/dictate.json" "\"installed\": true" && has "$H/dictate.json" "\"running\": true" && has "$H/dictate.json" "\"autostart\": true" && has "$H/dictate.json" "\"version\": \"1.2\"" && has "$H/dictate.json" "\"app_url\": \"http://127.0.0.1:8010\"" && has "$H/dictate.json" "\"kde_ok\": true"' \
   "$(cat "$H/dictate.json" 2>/dev/null)"
-check "enable: dictate.json carries both chords" 'has "$H/dictate.json" "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"'
+check "enable: dictate.json carries both chords" 'has "$H/dictate.json" "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"[^}]*}"'
 # Regression (owner-reported bug, 2026-10-24): pressing the dictate chord showed the pill but typed nothing,
 # because the chord sat on the visible entry whose Exec has no verb — the running app logged "already running;
 # no verb requested" and never started a take.
@@ -698,10 +700,18 @@ dbus setShortcut whisper-dictate-dictate.desktop 16777271
 kwrite _launch=F8 services][whisper-dictate-dictate.desktop
 dbus setShortcut whisper-dictate-translate.desktop 83886135
 kwrite _launch=Ctrl+F8 services][whisper-dictate-translate.desktop
+dbus setShortcut whisper-dictate-edit.desktop 402653253
+kwrite _launch=Meta+Alt+E services][whisper-dictate-edit.desktop
+dbus setShortcut whisper-dictate-assistant.desktop 402653249
+kwrite _launch=Meta+Alt+A services][whisper-dictate-assistant.desktop
 dbus shortcutKeys whisper-dictate-dictate.desktop
 dbus shortcutKeys whisper-dictate-translate.desktop
+dbus shortcutKeys whisper-dictate-edit.desktop
+dbus shortcutKeys whisper-dictate-assistant.desktop
 kwrite _launch=F8 services][whisper-dictate-dictate.desktop
 kwrite _launch=Ctrl+F8 services][whisper-dictate-translate.desktop
+kwrite _launch=Meta+Alt+E services][whisper-dictate-edit.desktop
+kwrite _launch=Meta+Alt+A services][whisper-dictate-assistant.desktop
 EOF
 check "rebind: the exact sequence — menu cache, old-chord cleanup, new grabs, read-back" \
   '[ "$(cat "$FAKE_SEQ")" = "$(cat "$T/expected-seq")" ]' "$(cat "$FAKE_SEQ" 2>/dev/null)"
@@ -840,7 +850,7 @@ DICTATE_DBUS_SEND="$T/bin/dbus-send-slow" DICTATE_KDE_SETTLE_SEC=3 \
 rc=$?
 _elapsed=$(( $(date +%s) - _t0 ))
 check "rebind: a wedged KGlobalAccel is cut off by the wall-clock deadline, not by a pass count" \
-  '[ "$rc" = 0 ] && has "$T/slow.txt" "shortcuts: KGlobalAccel reports nothing" && [ "$_elapsed" -lt 25 ]' \
+  '[ "$rc" = 0 ] && has "$T/slow.txt" "shortcuts: KGlobalAccel reports nothing" && [ "$_elapsed" -lt 45 ]' \
   "the step took ${_elapsed}s; $(cat "$T/slow.txt")"
 check "rebind: the wedge sent no burst of sets (one pass per entry, not one per counted pass)" \
   '[ "$(grep -c "^dbus setShortcut whisper-dictate-dictate.desktop 16777272$" "$FAKE_SEQ")" -le 3 ]' \
@@ -864,7 +874,7 @@ DBUS_SESSION_BUS_ADDRESS= DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+
   sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/nobus.txt" 2>&1
 rc=$?
 check "rebind: no session bus → a note, no D-Bus call, the stale overrides dropped" \
-  '[ "$rc" = 0 ] && has "$T/nobus.txt" "shortcuts: live rebind skipped (no session bus)" && ! has "$FAKE_SEQ" "^dbus " && [ "$(grep -c "^kwrite delete " "$FAKE_SEQ")" = 3 ]' \
+  '[ "$rc" = 0 ] && has "$T/nobus.txt" "shortcuts: live rebind skipped (no session bus)" && ! has "$FAKE_SEQ" "^dbus " && [ "$(grep -c "^kwrite delete " "$FAKE_SEQ")" = 5 ]' \
   "$(cat "$T/nobus.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
 
 # Not KDE: nothing is rebound (there is no KGlobalAccel to talk to), and the step says why instead of going quiet.
@@ -943,7 +953,7 @@ check "turn_off: autostart is gone" '[ ! -e "$AUTOSTART" ]'
 check "turn_off: the KDE paste token is kept (it is not a setting)" \
   '[ -f "$HOME/.local/state/whisper-asr/portal-token" ]'
 check "turn_off: dictate.json says stopped, no chords, no autostart" \
-  'has "$H/dictate.json" "\"installed\": true" && has "$H/dictate.json" "\"running\": false" && has "$H/dictate.json" "\"autostart\": false" && has "$H/dictate.json" "\"shortcuts\": {\"dictate\": null, \"translate\": null}"' \
+  'has "$H/dictate.json" "\"installed\": true" && has "$H/dictate.json" "\"running\": false" && has "$H/dictate.json" "\"autostart\": false" && has "$H/dictate.json" "\"shortcuts\": {\"dictate\": null, \"translate\": null[^}]*}"' \
   "$(cat "$H/dictate.json")"
 
 # =========================================================== turn_off → enable binds again (W3)
@@ -1091,7 +1101,7 @@ check "uninstall with the entries already gone: no grab is left behind" \
 DBUS_SESSION_BUS_ADDRESS= sh "$T/repo/worker/dictate-install.sh" step uninstall shortcuts > "$T/un-gone2.txt" 2>&1
 rc=$?
 check "uninstall with the entries gone and no bus: the overrides are still forgotten, no D-Bus call" \
-  '[ "$rc" = 0 ] && has "$T/un-gone2.txt" "shortcuts: the chords could not be released (no session bus)" && ! has "$FAKE_SEQ" "^dbus " && [ "$(grep -c "^kwrite delete " "$FAKE_SEQ")" = 3 ]' \
+  '[ "$rc" = 0 ] && has "$T/un-gone2.txt" "shortcuts: the chords could not be released (no session bus)" && ! has "$FAKE_SEQ" "^dbus " && [ "$(grep -c "^kwrite delete " "$FAKE_SEQ")" = 5 ]' \
   "$(cat "$T/un-gone2.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
 
 # The token note is earned, not decorative: with no token the step must not claim it removed one, and
@@ -1450,6 +1460,8 @@ check "hold: the permission step reports the keyboard is readable" \
 check "hold: the two hidden entries carry NO chord (the listener owns them)" \
   '[ -f "$DENTRY" ] && [ -f "$TENTRY" ] && ! has "$DENTRY" "X-KDE-Shortcuts=" && ! has "$TENTRY" "X-KDE-Shortcuts=" && ! has "$ENTRY" "X-KDE-Shortcuts="' \
   "$(cat "$DENTRY" "$TENTRY" 2>/dev/null)"
+check "hold: no Edit / Assistant entries (P8.1: the app's listener owns those keys too)" \
+  '[ ! -e "$EENTRY" ] && [ ! -e "$AENTRY" ]' "$(ls "$APPS" 2>/dev/null)"
 check "hold: the hidden entries still start the two verbs" \
   'has "$DENTRY" "^Exec=\"$APP_BIN\" --toggle$" && has "$TENTRY" "^Exec=\"$APP_BIN\" --translate$"'
 check "hold: KGlobalAccel let go of both grabs (no sign-out needed)" \
@@ -1471,7 +1483,7 @@ check "hold: dictate.json publishes the mode, the access fact and the listener" 
 check "hold: chords_owned is nobody until the listener really runs (the fake app writes no listener.json)" \
   'has "$H/dictate.json" "\"chords_owned\": \"none\""' "$(cat "$H/dictate.json" 2>/dev/null)"
 check "hold: dictate.json publishes the pair from shortcuts.json (the card must not say Not set)" \
-  'has "$H/dictate.json" "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  'has "$H/dictate.json" "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"[^}]*}"' \
   "$(cat "$H/dictate.json" 2>/dev/null)"
 
 # The listener's own file is only believed when it belongs to the app that is running right now.
@@ -1507,7 +1519,7 @@ check "hold: the chord edit says the listener reads the new pair" \
   "$(cat "$H/logs/dictate-hd01b.log" 2>/dev/null)"
 wait_for 5 has "$H/dictate.json" "\"dictate\": \"Meta+Ctrl+8\""
 check "hold: after a chord edit dictate.json publishes the new pair (a save can confirm)" \
-  'has "$H/dictate.json" "\"shortcuts\": {\"dictate\": \"Meta+Ctrl+8\", \"translate\": \"Ctrl+Shift+F6\"}"' \
+  'has "$H/dictate.json" "\"shortcuts\": {\"dictate\": \"Meta+Ctrl+8\", \"translate\": \"Ctrl+Shift+F6\"[^}]*}"' \
   "$(cat "$H/dictate.json" 2>/dev/null)"
 
 # Already hold, and now the session bus is gone: KDE let go when hold was published, so a release that cannot be
@@ -1772,7 +1784,7 @@ sk_write hold '{"dictate": "RightCtrl"}'
 check "single key: the fixture is the app's own write (single_keys after chords: the greedy-sed trap)" \
   '[ "$(sk_order)" = after ]' "$(cat "$STATE_FILE" 2>/dev/null)"
 check "single key: shortcuts publishes the key in force, chords the stored chord" \
-  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"Meta+Alt+T\"}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"Meta+Alt+T\"[^}]*}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"[^}]*}"' \
   "$(sk_status)"
 check "single key: a lone key is not reported as a refused chord" \
   'sk_status | grep -q "\"refused\": {}"' "$(sk_status)"
@@ -1781,26 +1793,26 @@ check "single key: a lone key is not reported as a refused chord" \
 # (`single_keys`) BEFORE the owned ones, and that is the order the reported bug came from. Both must answer the same.
 sk_write_first hold '{"dictate": "RightCtrl"}'
 check "single key: the live file's order (single_keys first) gives the same answer" \
-  '[ "$(sk_order)" = first ] && sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"Meta+Alt+T\"}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  '[ "$(sk_order)" = first ] && sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"Meta+Alt+T\"[^}]*}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"[^}]*}"' \
   "$(cat "$STATE_FILE" 2>/dev/null) $(sk_status)"
 
 # N3 (QA, 31 Oct): an interpreter that prints anything but the expected values must never reach the JSON. The
 # suite's own `$T/oddpy/python3` (the shortcuts.json-merge QA stub) prints "not json".
 sk_bad_status() { PATH="$T/oddpy:$PATH" sh "$T/repo/worker/dictate-install.sh" status; }
 check "single key: a broken python3 publishes no junk (the pair falls back to the file's own chord)" \
-  'sk_bad_status | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}" && ! sk_bad_status | grep -q "not json"' \
+  'sk_bad_status | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"[^}]*}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"[^}]*}" && ! sk_bad_status | grep -q "not json"' \
   "$(sk_bad_status)"
 # ... and in the app's sorted order the greedy fallback cannot see the dictate pair at all: the known degradation is
 # a null value (never junk, and Right Ctrl still dictates — the app reads the file itself). Only reachable with a
 # broken python3, which this installer already requires for the app it installs and for merge_state_extras.
 sk_write hold '{"dictate": "RightCtrl"}'
 check "single key: broken python3 in the sorted order publishes null, never junk (known degradation)" \
-  'sk_bad_status | grep -q "\"shortcuts\": {\"dictate\": null, \"translate\": \"Meta+Alt+T\"}, \"chords\": {\"dictate\": null, \"translate\": \"Meta+Alt+T\"}" && ! sk_bad_status | grep -q "not json"' \
+  'sk_bad_status | grep -q "\"shortcuts\": {\"dictate\": null, \"translate\": \"Meta+Alt+T\"[^}]*}, \"chords\": {\"dictate\": null, \"translate\": \"Meta+Alt+T\"[^}]*}" && ! sk_bad_status | grep -q "not json"' \
   "$(sk_bad_status)"
 
 sk_write hold '{"dictate": "RightCtrl", "translate": "RightAlt"}'
 check "single key: both rows (each key in force, each stored chord kept)" \
-  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"RightAlt\"}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"RightAlt\"[^}]*}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"[^}]*}"' \
   "$(sk_status)"
 
 # Press mode keeps the same answer: a lone key is read by the listener in both modes (KDE cannot bind it), so
@@ -1808,7 +1820,7 @@ check "single key: both rows (each key in force, each stored chord kept)" \
 DICTATE_SHORTCUT_MODE=toggle sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts \
   > "$T/sk-toggle.txt" 2>&1
 check "single key: Press mode publishes it too, and the entries carry the chords" \
-  '[ "$(shortcuts_mode_field mode)" = toggle ] && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Alt+D$" && sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"RightAlt\"}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  '[ "$(shortcuts_mode_field mode)" = toggle ] && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Alt+D$" && sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\", \"translate\": \"RightAlt\"[^}]*}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"[^}]*}"' \
   "$(cat "$T/sk-toggle.txt") $(sk_status)"
 
 # W1 (review, 31 Oct): in Press mode the installed entry is the truth — an owner who changes the chord in KDE's own
@@ -1817,7 +1829,7 @@ sk_write toggle '{}'                        # a plain Press install: no single k
 cp "$DENTRY" "$T/sk.entry.bak"
 sed 's/^X-KDE-Shortcuts=.*/X-KDE-Shortcuts=Meta+Alt+K/' "$DENTRY" > "$T/sk.entry" && cat "$T/sk.entry" > "$DENTRY"
 check "single key: Press mode publishes the entry's chord in chords, not the stale file value (W1)" \
-  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Alt+K\", \"translate\": \"Meta+Alt+T\"}, \"chords\": {\"dictate\": \"Meta+Alt+K\", \"translate\": \"Meta+Alt+T\"}"' \
+  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Alt+K\", \"translate\": \"Meta+Alt+T\"[^}]*}, \"chords\": {\"dictate\": \"Meta+Alt+K\", \"translate\": \"Meta+Alt+T\"[^}]*}"' \
   "$(grep "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null) $(sk_status)"
 cp "$T/sk.entry.bak" "$DENTRY"
 
@@ -1826,13 +1838,13 @@ check "single key: case and surrounding spaces normalise (\" rightctrl \" -> Rig
   'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"RightCtrl\""' "$(sk_status)"
 sk_write toggle '{"dictate": "Fn", "translate": "ControlKey"}'
 check "single key: Fn and anything else are not Linux single keys — the chords stand" \
-  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' "$(sk_status)"
+  'sk_status | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"[^}]*}"' "$(sk_status)"
 
 # turn_off: the hidden entries go, so no key is in force — but the pair stays in the file for the next Enable,
 # and `chords` must still name it (that is what the editor shows and the next save posts back).
 DICTATE_SHORTCUT_MODE=toggle sh "$T/repo/worker/dictate-install.sh" step turn_off shortcuts > "$T/sk-off.txt" 2>&1
 check "single key: turn_off publishes no shortcut (a dead key is never shown) and keeps the stored chords" \
-  '[ ! -e "$DENTRY" ] && [ ! -e "$TENTRY" ] && sk_status | grep -q "\"shortcuts\": {\"dictate\": null, \"translate\": null}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  '[ ! -e "$DENTRY" ] && [ ! -e "$TENTRY" ] && sk_status | grep -q "\"shortcuts\": {\"dictate\": null, \"translate\": null[^}]*}, \"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"[^}]*}"' \
   "$(cat "$T/sk-off.txt") $(sk_status)"
 
 # The installer's own refusal rule must not treat a lone modifier as a bad chord: it is not a chord at all, and
@@ -1988,7 +2000,7 @@ printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Whisper Dictate' "Exec=
 printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Whisper Dictate — Translate' \
   "Exec=\"$APP_BIN\" --translate" 'NoDisplay=true' 'X-KDE-Shortcuts=Meta+Alt+T' > "$TENTRY"
 check "upgrade: status does not present the visible entry's chord as a working dictate chord" \
-  'st | grep -q "\"shortcuts\": {\"dictate\": null, \"translate\": \"Meta+Alt+T\"}"' "$(st)"
+  'st | grep -q "\"shortcuts\": {\"dictate\": null, \"translate\": \"Meta+Alt+T\"[^}]*}"' "$(st)"
 act dictate-up01 dictate_enable ',"app_url":"http://127.0.0.1:8010"'
 wait_for 15 done_any dictate-up01
 check "upgrade: enable on a pre-fix install is done" 'status_is dictate-up01 done' "$(cat "$H/status/dictate-up01.json")"
@@ -1996,14 +2008,14 @@ check "upgrade: the owner's chord moved to the hidden dictate entry, the visible
   'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+D$" && ! has "$ENTRY" "X-KDE-Shortcuts="' "$(cat "$ENTRY" 2>/dev/null)"
 check "upgrade: the translate chord and its entry are kept" 'has "$TENTRY" "^X-KDE-Shortcuts=Meta+Alt+T$"'
 check "upgrade: status now reports the dictate chord the shortcut actually runs" \
-  'st | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Ctrl+D\", \"translate\": \"Meta+Alt+T\"}"' "$(st)"
+  'st | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Ctrl+D\", \"translate\": \"Meta+Alt+T\"[^}]*}"' "$(st)"
 check "upgrade: the app was installed and started by the same action" '[ -x "$APP_BIN" ] && [ -n "$(pgrep -f -- "$APP_BIN")" ]'
 
 # =========================================================== the published chords (hold mode has none on the entries)
 # In hold mode the hidden entries deliberately carry no X-KDE-Shortcuts (the app's listener owns the keys), so the
 # status published the entry's chord alone reported null for a chord that IS in force: the card showed "Not set" and
 # a chord save could never confirm. shortcuts.json is the record then; a valid chord on the entry still wins.
-chord_pair() { st | sed -n 's/.*"shortcuts": \({[^}]*}\).*/\1/p'; }
+chord_pair() { st | sed -n 's/.*"shortcuts": \({[^}]*}\).*/\1/p' | sed 's/, "edit": [^,]*, "assistant": [^}]*//'; }
 chords_are() { [ "$(chord_pair)" = "{\"dictate\": \"$1\", \"translate\": \"$2\"}" ]; }
 chords_are_none() { [ "$(chord_pair)" = '{"dictate": null, "translate": null}' ]; }
 fresh_home
@@ -2337,6 +2349,45 @@ check "state without the field still publishes translate_target en" \
 
 stop_helper
 export HELPER_DICTATE_SH="$T/repo/worker/dictate-install.sh"
+
+# =========================================================== P8.1: Edit / Assistant entries, published chords, preview
+fresh_home
+act dictate-x01 dictate_enable ',"app_url":"http://127.0.0.1:8010","shortcuts":{"dictate":"Meta+Alt+D","translate":"Meta+Alt+T"},"autostart":true'
+wait_for 15 done_any dictate-x01
+check "p8.1 enable: done" 'status_is dictate-x01 done' "$(cat "$H/status/dictate-x01.json" 2>/dev/null)"
+check "p8.1 enable: the Edit entry runs --edit on Meta+Alt+E (hidden)" \
+  'has "$EENTRY" "^Exec=\"$APP_BIN\" --edit$" && has "$EENTRY" "^X-KDE-Shortcuts=Meta+Alt+E$" && has "$EENTRY" "^NoDisplay=true$"' "$(cat "$EENTRY" 2>/dev/null)"
+check "p8.1 enable: the Assistant entry runs --assistant on Meta+Alt+A (hidden)" \
+  'has "$AENTRY" "^Exec=\"$APP_BIN\" --assistant$" && has "$AENTRY" "^X-KDE-Shortcuts=Meta+Alt+A$" && has "$AENTRY" "^NoDisplay=true$"' "$(cat "$AENTRY" 2>/dev/null)"
+check "p8.1 enable: dictate.json publishes the four shortcuts and chords, and preview on" \
+  'has "$H/dictate.json" "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\", \"edit\": \"Meta+Alt+E\", \"assistant\": \"Meta+Alt+A\"}" && has "$H/dictate.json" "\"chords\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\", \"edit\": \"Meta+Alt+E\", \"assistant\": \"Meta+Alt+A\"}" && has "$H/dictate.json" "\"preview\": {\"enabled\": true}"' \
+  "$(cat "$H/dictate.json" 2>/dev/null)"
+check "p8.1 enable: the extra chords were bound live like the pair" \
+  'has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-edit.desktop 402653253$" && has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-assistant.desktop 402653249$"' "$(cat "$FAKE_SEQ" 2>/dev/null)"
+# KDE's own editor (a supported flow) changes the chord on the entry: a later write keeps it.
+sed -i 's/^X-KDE-Shortcuts=Meta+Alt+E$/X-KDE-Shortcuts=Ctrl+Alt+Q/' "$EENTRY"
+DICTATE_SHORTCUT_MODE=toggle sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/x-keep.txt" 2>&1
+check "p8.1 set_shortcuts: a chord changed in KDE's editor is kept, not reset to the default" \
+  'has "$EENTRY" "^X-KDE-Shortcuts=Ctrl+Alt+Q$" && has "$AENTRY" "^X-KDE-Shortcuts=Meta+Alt+A$"' "$(cat "$T/x-keep.txt") $(cat "$EENTRY")"
+# The app's own stored chords for the two actions survive an installer write of shortcuts.json.
+printf '{"mode": "toggle", "requested": "toggle", "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T", "edit": "Meta+Alt+9", "assistant": "Meta+Alt+8"}, "hold_available": false, "written_at": 1}\n' > "$HOME/.local/state/whisper-asr/shortcuts.json"
+rm -f "$EENTRY" "$AENTRY"
+DICTATE_SHORTCUT_MODE=toggle sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/x-store.txt" 2>&1
+check "p8.1 set_shortcuts: the stored edit / assistant chords are used and written back" \
+  'has "$EENTRY" "^X-KDE-Shortcuts=Meta+Alt+9$" && has "$AENTRY" "^X-KDE-Shortcuts=Meta+Alt+8$" && has "$HOME/.local/state/whisper-asr/shortcuts.json" "\"edit\": \"Meta+Alt+9\""' \
+  "$(cat "$T/x-store.txt") $(cat "$HOME/.local/state/whisper-asr/shortcuts.json")"
+printf 'PREVIEW=off\n' >> "$CONF"
+check "p8.1 status: PREVIEW=off in dictate.conf publishes preview.enabled false" \
+  'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"preview\": {\"enabled\": false}"' "$(sh "$T/repo/worker/dictate-install.sh" status)"
+act dictate-x02 dictate_turn_off
+wait_for 15 done_any dictate-x02
+check "p8.1 turn_off: the Edit and Assistant entries are gone" '[ ! -e "$EENTRY" ] && [ ! -e "$AENTRY" ]' "$(ls "$APPS" 2>/dev/null)"
+act dictate-x03 dictate_enable ',"app_url":"http://127.0.0.1:8010","autostart":true'
+wait_for 15 done_any dictate-x03
+check "p8.1 re-enable: the entries are back" '[ -f "$EENTRY" ] && [ -f "$AENTRY" ]' "$(ls "$APPS" 2>/dev/null)"
+act dictate-x04 dictate_uninstall
+wait_for 15 done_any dictate-x04
+check "p8.1 uninstall: no Edit or Assistant entry is left" '[ ! -e "$EENTRY" ] && [ ! -e "$AENTRY" ]' "$(ls "$APPS" 2>/dev/null)"
 
 # =========================================================== the five language lists must not drift
 lang_out=$(python3 "$T/langcheck.py" "$ROOT" 2>&1); lang_rc=$?

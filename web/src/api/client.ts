@@ -1,4 +1,4 @@
-import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState, Dictation, DictationCleanupBody, DictationEditBody, DictationList, DictationQuery, DictationRetranscribeBody, ToneAnswer, ToneResolve, ToneSettings, AssistantReply, AssistantSettings } from "./types";
+import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderKind, ProviderModels, KeyCheck, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState, DictatePairing, DictatePairingStatus, TlsInfo, Dictation, DictationCleanupBody, DictationEditBody, DictationList, DictationQuery, DictationRetranscribeBody, ToneAnswer, ToneResolve, ToneSettings, AssistantReply, AssistantSettings } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 import { isTurboArRefusal } from "../lib/turboAr";
 
@@ -288,7 +288,7 @@ export const api = {
   updateWorker: (id: string, w: Partial<WorkerInput> & { enabled?: boolean }) => req<WorkerInfo>(`/api/workers/${encodeURIComponent(id)}`, json("PATCH", w)),
   removeWorker: (id: string) => req<void>(`/api/workers/${encodeURIComponent(id)}`, { method: "DELETE" }),
   testWorker: (id: string) => req<WorkerTest>(`/api/workers/${encodeURIComponent(id)}/test`, { method: "POST" }),
-  testWorkerDraft: (w: WorkerInput) => req<WorkerTest>("/api/workers/test", json("POST", w)),
+  testWorkerDraft: (w: WorkerInput, signal?: AbortSignal) => req<WorkerTest>("/api/workers/test", { ...json("POST", w), ...(signal ? { signal } : {}) }),
   /** P6 (#67a): the cloud providers and models (static, no network). */
   cloudCatalogue: () => req<CloudCatalogue>("/api/workers/cloud/catalogue"),
   workerModels: (id: string) => req<{ models: string[] }>(`/api/workers/${encodeURIComponent(id)}/models`),
@@ -328,8 +328,8 @@ export const api = {
   discardVariant: (id: string, model: ModelKey) => req<void>(`/api/jobs/${encodeURIComponent(id)}/variants/${model}`, { method: "DELETE" }),
   // Change 27a: the host helper (localhost only; 503 = helper offline, 409 = an action is already running).
   host: () => req<HostInfo>("/api/host"),
-  hostAction: (action: HostActionKind, reuseEnv?: boolean) =>
-    req<{ id: string }>("/api/host/actions", json("POST", reuseEnv ? { action, reuse_env: true } : { action })),
+  hostAction: (action: HostActionKind, reuseEnv?: boolean, force?: boolean) =>
+    req<{ id: string }>("/api/host/actions", json("POST", { action, ...(reuseEnv ? { reuse_env: true } : {}), ...(force ? { force: true } : {}) })),
   hostActionStatus: (id: string) => req<HostAction>(`/api/host/actions/${encodeURIComponent(id)}`),
   cancelHostAction: (id: string) => req<unknown>(`/api/host/actions/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   prompts: () => req<DocPrompt[]>("/api/prompts"),
@@ -341,6 +341,11 @@ export const api = {
   updateProvider: (id: string, p: Partial<ProviderInput> & { enabled?: boolean }) =>
     req<Provider>(`/api/providers/${encodeURIComponent(id)}`, json("PATCH", p)),
   removeProvider: (id: string) => req<void>(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  /** A65: a typed key checked with a free model-list call; nothing is saved (429 after 10 a minute). */
+  checkProviderKey: (b: { kind: ProviderKind; api_key: string; base_url?: string | null; provider_id?: string | null }, signal?: AbortSignal) =>
+    req<KeyCheck>("/api/providers/check", { ...json("POST", { kind: b.kind, api_key: b.api_key, ...(b.provider_id ? { provider_id: b.provider_id } : {}), ...(b.base_url ? { base_url: b.base_url } : {}) }), ...(signal ? { signal } : {}) }),
+  checkLmStudioToken: (token: string, signal?: AbortSignal) =>
+    req<KeyCheck>("/api/textmodel/lmstudio-token/check", { ...json("POST", { token }), ...(signal ? { signal } : {}) }),
   testProvider: (id: string) => req<Provider>(`/api/providers/${encodeURIComponent(id)}/test`, { method: "POST" }),
   providerModels: (id: string, refresh = false) =>
     req<ProviderModels>(`/api/providers/${encodeURIComponent(id)}/models${refresh ? "?refresh=1" : ""}`),
@@ -505,6 +510,15 @@ export const api = {
   patchApiKey: (id: string, b: { name?: string; scopes?: ApiKeyScope[] }) => req<ApiKey>(`/api/keys/${encodeURIComponent(id)}`, json("PATCH", b)),
   revokeApiKey: (id: string) => req<ApiKey>(`/api/keys/${encodeURIComponent(id)}`, { method: "DELETE" }),
   purgeApiKey: (id: string) => req<{ id: string; deleted: true }>(`/api/keys/${encodeURIComponent(id)}?purge=1`, { method: "DELETE" }),
+  // P8.1 item 6 (#77-1): pairing Whisper Dictate on another computer. The code lives only in the panel's state.
+  createDictatePairing: (b: { name?: string } = {}) =>
+    req<DictatePairing>("/api/dictate/pairings", { ...json("POST", b), cache: "no-store" }),
+  dictatePairing: (id: string) => req<DictatePairingStatus>(`/api/dictate/pairings/${encodeURIComponent(id)}`, { cache: "no-store" }),
+  /** Idempotent. `keepalive` so a cancel sent while the page goes away still leaves. */
+  cancelDictatePairing: (id: string) =>
+    req<unknown>(`/api/dictate/pairings/${encodeURIComponent(id)}`, { method: "DELETE", keepalive: true }),
+  /** #77-5: this machine's HTTPS certificate (null = `make tls` never run). */
+  tls: () => req<{ tls: TlsInfo | null }>("/api/tls", { cache: "no-store" }),
   // P8.1 (#72): dictation history. Errors carry `{error, detail, code}` (the code is in `ApiError.body`).
   dictations: (q: DictationQuery = {}) => req<DictationList>(`/api/dictations${dictationsQueryString(q)}`, { cache: "no-store" }),
   dictation: (id: string) => req<Dictation>(`/api/dictations/${encodeURIComponent(id)}`, { cache: "no-store" }),

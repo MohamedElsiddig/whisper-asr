@@ -40,6 +40,15 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
     /// 422 `dictionary_echo`). Nothing is pasted.
     case dictionaryEcho
 
+    // P8.1 item 6, a remote server. None of these ever sends audio, text or a secret.
+    /// First connection to an https server whose certificate no CA vouches for (trust on first use): the take is kept
+    /// and the owner approves the fingerprint in Settings.
+    case untrustedCertificate(origin: String, spki: TLSFingerprint, subject: String, notAfter: Date?)
+    /// A pinned server presented another key: a hard stop for every request, never accepted automatically.
+    case certificateChanged(origin: String, pinned: TLSFingerprint, now: TLSFingerprint)
+    /// The console password would cross the network unencrypted and the owner has not said `Send anyway`.
+    case plainPasswordBlocked(origin: String)
+
     // P8.1 item 3, edit by voice. The selection is never part of an error.
     /// Nothing selected (AX empty and ⌘C copied nothing): no recording.
     case noSelection
@@ -60,6 +69,17 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
     /// `/v1/text/edit` failed: `code` = the server's code (`no_text_model`, `model_failed`, …, or "" for none).
     case editFailed(code: String, detail: String)
 
+    /// The certificate matter behind this error, if it is one.
+    public var certificateIssue: CertificateIssue? {
+        switch self {
+        case let .untrustedCertificate(origin, spki, subject, notAfter):
+            return .untrusted(CertificateApproval(origin: origin, fingerprint: spki, subject: subject, notAfter: notAfter))
+        case let .certificateChanged(origin, pinned, now):
+            return .changed(CertificateChange(origin: origin, pinned: pinned, now: now))
+        default: return nil
+        }
+    }
+
     /// The Linux state name for this failure.
     public var outcome: String {
         switch self {
@@ -75,6 +95,9 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
         case .translateFailed: return "translate-failed"
         case .pasteFailed: return "typing-failed"
         case .dictionaryEcho: return "dictionary-echo"
+        case .untrustedCertificate: return "certificate-untrusted"
+        case .certificateChanged: return "certificate-changed"
+        case .plainPasswordBlocked: return "password-blocked"
         case .noSelection: return "edit-no-selection"
         case .secureField: return "edit-secure-field"
         case .secureInput: return "edit-secure-input"
@@ -91,7 +114,7 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
     public var keepsAudio: Bool {
         switch self {
         case .unreachable, .wrongPassword, .rateLimited, .workerOffline, .historyClearing, .noTranslateEndpoint,
-             .http, .noText, .pasteFailed:
+             .http, .noText, .pasteFailed, .untrustedCertificate, .certificateChanged, .plainPasswordBlocked:
             return true
         case .tooLarge, .noSpeech, .tooShort, .noAudio, .recorderFailed, .microphoneDenied, .translateFailed,
              .dictionaryEcho, .noSelection, .secureField, .secureInput, .selectionTooLong, .keysHeld, .editNeedsAccessibility,
@@ -137,6 +160,12 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
             return "could not paste or copy the text" + (detail.isEmpty ? "" : " (\(detail))")
         case .dictionaryEcho:
             return "Heard only your dictionary words — nothing pasted"
+        case let .untrustedCertificate(origin, spki, _, _):
+            return "the certificate of \(ServerURL.displayHost(of: origin)) is not trusted yet (\(spki.short)) — approve it in Settings → Server; nothing was sent"
+        case let .certificateChanged(origin, _, _):
+            return "the certificate of \(ServerURL.displayHost(of: origin)) changed — nothing was sent; review it in Settings → Server"
+        case let .plainPasswordBlocked(origin):
+            return "this would send the console password unencrypted to \(ServerURL.displayHost(of: origin)) — pair with a key instead, or choose Send Anyway in Settings → Server"
         case .noSelection:
             return "select some text first, then press the edit key and say the change"
         case .secureField:

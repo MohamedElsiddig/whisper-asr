@@ -13,6 +13,7 @@ import type { Theme } from "../lib/theme";
 import { builtinLoaded } from "../lib/vram";
 import { Icon, type IconName } from "./Icons";
 import { LiveChip, useLiveView } from "./LiveChip";
+import { NetworkPill } from "./NetworkOpen";
 import { EndedEarlyNotice, GlobalRecordingBar, RecoveryCard } from "./RecordingBar";
 
 /**
@@ -205,6 +206,7 @@ export function TopBar({ page, theme, onToggleTheme }: { page: Page; theme: Them
           {result.text}
         </span>
       )}
+      <NetworkPill />
       <LiveChip />
       <HealthPill />
       <button className="iconbtn" type="button" onClick={onToggleTheme} aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}>

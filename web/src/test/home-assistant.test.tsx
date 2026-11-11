@@ -1256,9 +1256,66 @@ describe("#70 S2 audio level tag on speech-to-text Recent rows", () => {
     const t = await rowFor(lv({ denoise_db: 6.4 }));
     expect(t!.firstChild!.textContent).toBe("quiet input · +14 dB · noise reduced");
   });
-  it("no tag for reason off or no level", async () => {
-    expect(await rowFor(lv({ reason: "off" }))).toBeNull();
+  it("a muted boost off tag while the boost was off; no tag without a level", async () => {
+    const t = await rowFor(lv({ reason: "off" }));
+    expect(t!.textContent).toBe("boost off");
+    expect(t!.className).toContain("ha-lv-off");
     cleanup();
     expect(await rowFor(undefined)).toBeNull();
+  });
+});
+
+describe("far-field boost switch (clean-up batch)", () => {
+  const route = (enhance: boolean, extra: Record<string, Handler> = {}) =>
+    mockApi({
+      "GET /api/wyoming": () => json(overview({ listeners: [listener()], farfield: { enhance, from: "default" } })),
+      "GET /api/tts/models": () => json({ models: [], sample: { en: "", ar: "" } }),
+      ...extra,
+    });
+
+  it("shows the effective value and writes wyoming_enhance", async () => {
+    route(true, { "PUT /api/settings": () => json({}) });
+    render(<HomeAssistantCard />);
+    const sw = await screen.findByRole("switch", { name: /Hear quiet commands from across the room/ });
+    expect(sw).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(sw);
+    await waitFor(() => expect(screen.getByRole("switch", { name: /Hear quiet commands/ })).toHaveAttribute("aria-checked", "false"));
+    expect(calls.find((c) => c.method === "PUT" && c.url === "/api/settings")?.body).toEqual({ wyoming_enhance: false });
+    expect(screen.getByText(/quiet commands from across the room may be thrown away/)).toBeInTheDocument();
+  });
+
+  it("off from the env default shows off and can be turned on", async () => {
+    route(false, { "PUT /api/settings": () => json({}) });
+    render(<HomeAssistantCard />);
+    const sw = await screen.findByRole("switch", { name: /Hear quiet commands/ });
+    expect(sw).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(sw);
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ wyoming_enhance: true }));
+  });
+
+  it("puts the switch back and says why when the write fails", async () => {
+    route(true, { "PUT /api/settings": () => json({ error: "boom", detail: "boom" }, 500) });
+    render(<HomeAssistantCard />);
+    fireEvent.click(await screen.findByRole("switch", { name: /Hear quiet commands/ }));
+    expect(await screen.findByText(/Couldn't change it/)).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: /Hear quiet commands/ })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("is not shown by an older backend (no farfield) or with no speech-to-text listener", async () => {
+    mockApi({
+      "GET /api/wyoming": () => json(overview({ listeners: [listener()] })),
+      "GET /api/tts/models": () => json({ models: [], sample: { en: "", ar: "" } }),
+    });
+    const { unmount } = render(<HomeAssistantCard />);
+    await screen.findByText("Assist EN");
+    expect(screen.queryByRole("switch", { name: /Hear quiet commands/ })).toBeNull();
+    unmount();
+    mockApi({
+      "GET /api/wyoming": () => json(overview({ listeners: [speak()], farfield: { enhance: true, from: "default" } })),
+      "GET /api/tts/models": () => json({ models: [], sample: { en: "", ar: "" } }),
+    });
+    render(<HomeAssistantCard />);
+    await screen.findByText("Speak EN");
+    expect(screen.queryByRole("switch", { name: /Hear quiet commands/ })).toBeNull();
   });
 });

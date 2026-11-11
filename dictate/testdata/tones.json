@@ -25,7 +25,12 @@
   ],
   "browsers": {
     "mac": ["com.apple.Safari", "com.google.Chrome", "org.mozilla.firefox", "company.thebrowser.Browser",
-            "com.microsoft.edgemac", "com.brave.Browser"]
+            "com.microsoft.edgemac", "com.brave.Browser"],
+    "linux_about": "Linux GTK app (P8.1 Linux build, 11 Nov — owner plan; the contract's Linux task 3 said no titles, see docs/LINUX-P8.1-HANDOFF.md): the desktop-file ids / WM classes whose window caption is read (KWin script or xprop), compared case-insensitively; the caption is matched with the same `match` rules and only the key is sent.",
+    "linux": ["firefox", "org.mozilla.firefox", "firefox-esr", "firefox_firefox", "navigator", "librewolf",
+              "google-chrome", "com.google.chrome", "chromium", "chromium-browser", "org.chromium.chromium",
+              "brave-browser", "com.brave.browser", "microsoft-edge", "com.microsoft.edge", "vivaldi-stable",
+              "opera"]
   },
   "titles": [
     {"title": "Inbox (3) - someone@example.com - Gmail", "site": "gmail"},

@@ -7,8 +7,8 @@ the `access_password` settings key: either the record dict, or `""` for an expli
 an APP_PASSWORD env seed on later boots). The hash is never returned by the API.
 
 Exempt: OPTIONS, `GET`/`HEAD /v1/models` (the container healthcheck target), the two #50 S1 machine-facing
-paths (`GET /api/worker/install.sh`, `POST /api/worker/pair` — the pairing code is that call's own credential)
-and requests from loopback (the healthcheck and the stdio MCP proxy run inside the container). The middleware
+paths (`GET /api/worker/install.sh`, `POST /api/worker/pair` — the pairing code is that call's own credential),
+item 6's `POST /v1/dictate/pair` (+ `/openai/v1/…`: same idea, exact paths) and requests from loopback (the healthcheck and the stdio MCP proxy run inside the container). The middleware
 is a raw ASGI app, not `BaseHTTPMiddleware`: SSE (`/api/events`) and audio streaming must not be buffered.
 
 API keys (api_keys.py): a `wak_…` key (or the legacy `API_KEY`) with the path's scope is accepted next to the
@@ -16,6 +16,9 @@ password on `/v1`, `/openai/v1` (scope `v1`) and `/mcp` (scope `mcp`), never on 
 only applies to a scope whose "Require a key" switch is on (`ApiKeys.required`). Loopback stays trusted. A bad
 credential counts toward the per-address lockout like a bad password. Every request the middleware lets through
 carries `state["auth_ok"] = True`; the route helper `request_authorized` reads it.
+
+Q12: failures are counted per *client address* (`state["client_ip"]`): the TCP peer, or `X-Real-IP` when the peer is
+the HTTPS proxy (client_ip.py). The loopback exemption always looks at the TCP peer.
 """
 import asyncio
 import base64
@@ -291,11 +294,12 @@ def request_key_id(request) -> str | None:
 class AccessAuthMiddleware:
     """Raw ASGI gate (no buffering): 401 with a Basic challenge, or 429 once an address is locked out."""
 
-    def __init__(self, app, guard: AccessGuard, trust_loopback: bool = True, keys=None):
+    def __init__(self, app, guard: AccessGuard, trust_loopback: bool = True, keys=None, proxy=None):
         self.app = app
         self.guard = guard
         self.trust_loopback = trust_loopback
         self.keys = keys           # ApiKeys (None: the password is the only credential)
+        self.proxy = proxy         # Q12: client_ip.ProxyTrust (None: the TCP peer is always the client)
 
     @staticmethod
     def _exempt(method: str, path: str) -> bool:
@@ -309,7 +313,27 @@ class AccessAuthMiddleware:
         """
         if method in ("GET", "HEAD") and path in ("/v1/models", "/api/worker/install.sh"):
             return True
-        return method == "POST" and path == "/api/worker/pair"
+        if method == "GET" and path == "/api/worker/bundle.tar.gz":
+            return True          # #50 S3: gated by the setup's issued token inside the route, not by the password
+        # item 6: the pairing code is that call's own credential (single use, 10 min, 30 tries per address per minute)
+        return method == "POST" and path in ("/api/worker/pair", "/v1/dictate/pair", "/openai/v1/dictate/pair")
+
+    @staticmethod
+    def _state(scope) -> dict:
+        state = scope.get("state")
+        if not isinstance(state, dict):
+            scope["state"] = state = {}
+        return state
+
+    async def _client(self, scope, peer: str) -> str:
+        if self.proxy is None:
+            return peer
+        header = None
+        for name, value in scope.get("headers", ()):
+            if name == b"x-real-ip":
+                header = value.decode("latin-1")
+                break
+        return await self.proxy.client(peer, header)
 
     @staticmethod
     def _mark(scope, authed: bool) -> None:
@@ -335,6 +359,9 @@ class AccessAuthMiddleware:
             return await self.app(scope, receive, send)
         method = scope.get("method", "GET")
         path = scope.get("path", "")
+        peer = (scope.get("client") or ("", 0))[0]
+        client = await self._client(scope, peer)       # Q12: what failures and pairing attempts are counted by
+        self._state(scope)["client_ip"] = client
         if method == "OPTIONS" or self._exempt(method, path):
             return await self.app(scope, receive, send)
         key_scope = scope_for_path(path) if self.keys is not None else None
@@ -344,8 +371,8 @@ class AccessAuthMiddleware:
                 self._note_key(scope, key_scope)       # an open gate still counts a key's use
             self._mark(scope, False)
             return await self.app(scope, receive, send)
-        host = (scope.get("client") or ("", 0))[0]
-        loopback = is_loopback(host)
+        host = client                       # the lockout counts this; the loopback trust below looks at the TCP peer
+        loopback = is_loopback(peer)
         env_strict = not password and bool(key_scope) and self.keys.env_gated(key_scope)
         if loopback and self.trust_loopback and not env_strict:
             self._mark(scope, False)

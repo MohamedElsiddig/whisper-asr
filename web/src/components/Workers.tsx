@@ -626,6 +626,8 @@ export function WorkersCard() {
   const host = useStore((s) => s.host);
   const routing = useStore((s) => s.routing);
   const error = useStore((s) => s.workersError);
+  const published = useStore((s) => s.settings?.app_published);        // A76: the footer follows the real publish
+  const passwordSet = useStore((s) => s.settings?.access_password_set === true);
   const platform: HostPlatform = host?.platform ?? "unknown";
   const linux = platform === "linux";
   // On Linux there is no native MLX worker: the builtin "This Mac" row is Mac-only noise. Same helper as
@@ -731,7 +733,11 @@ export function WorkersCard() {
         </ul>
       )}
       {cloudDef && <CloudUses w={cloudDef} platform={platform} />}
-      <div className="foot">The app stays on localhost. Remote workers are reached from {machineNoun(platform)} only; use a token on the LAN.</div>
+      <div className="foot">
+        {published === "network"
+          ? `This app is open on the network${passwordSet ? " (access password set)" : " with no password"}. Remote workers are reached from ${machineNoun(platform)}; use a token on the LAN.`
+          : `The app stays on localhost. Remote workers are reached from ${machineNoun(platform)} only; use a token on the LAN.`}
+      </div>
     </section>
   );
 }

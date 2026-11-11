@@ -13,6 +13,9 @@ import { SaveButton } from "./Buttons";
 import { PrivacyNote } from "./Cloud";
 import { ChangedElsewhere } from "./ChangedElsewhere";
 import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
+import { keyFormat, useKeyCheck } from "../lib/keys";
+import { cloudRunner } from "../lib/keyCheck";
+import { KeyStatus } from "./KeyStatus";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -122,6 +125,15 @@ export function CloudWorkerForm({ initial, onDone, onCancel, cancelLabel = "Back
     ...(savedOn && saved ? { key_from_provider: saved.id } : token.trim() ? { token: token.trim() } : {}),
   });
 
+  // A65: the key is judged as you type; a free check (the draft test lists models, sends no audio) follows 800 ms after.
+  const keyCheck = useKeyCheck({
+    kind: prov,
+    value: token,
+    extra: model,
+    enabled: !savedOn && !!model,
+    run: cloudRunner(body(), prov),
+  });
+
   async function runTest() {
     setErr(null);
     if (!model) return setErr("Pick a model first.");
@@ -144,6 +156,7 @@ export function CloudWorkerForm({ initial, onDone, onCancel, cancelLabel = "Back
     setErr(null);
     if (!model) return setErr("Pick a model.");
     if (!editing && !token.trim() && !savedOn) return setErr(`Paste your ${L} API key.`);
+    if (!savedOn && keyFormat(prov, token).state === "bad") return setErr(keyFormat(prov, token).message ?? "That doesn't look like a key.");
     if (removed) return;
     setSaving(true);
     try {
@@ -226,11 +239,14 @@ export function CloudWorkerForm({ initial, onDone, onCancel, cancelLabel = "Back
               placeholder={KEY_PLACEHOLDER[prov]}
               autoComplete="new-password"
               spellCheck={false}
+              aria-invalid={keyCheck.fmt.state === "bad"}
+              aria-describedby={`${uid}-ks`}
               autoFocus={!editing}
             />
             <button type="button" className="show" aria-controls={`${uid}-k`} aria-pressed={show} aria-label={show ? "Hide the key" : "Show the key"} onClick={() => setShow((s) => !s)}>{show ? "Hide" : "Show"}</button>
           </span>
         )}
+        {!savedOn && <KeyStatus id={`${uid}-ks`} fmt={keyCheck.fmt} live={keyCheck.live} onStrip={(v) => { setToken(v); setTest(null); }} />}
       </div>
       <div className="fl">
         <span id={`${uid}-ml`}>Model <small>prices are the provider's list price, an estimate</small></span>

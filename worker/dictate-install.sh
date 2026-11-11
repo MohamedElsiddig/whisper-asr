@@ -78,6 +78,8 @@ APPS="$DATA_HOME/applications"
 ENTRY="$APPS/whisper-dictate.desktop"                      # visible: opens the tray app, carries no chord
 DENTRY="$APPS/whisper-dictate-dictate.desktop"             # hidden: the dictate chord -> --toggle
 TENTRY="$APPS/whisper-dictate-translate.desktop"           # hidden: the translate chord -> --translate
+EENTRY="$APPS/whisper-dictate-edit.desktop"                # hidden (Press mode): the edit chord -> --edit
+AENTRY="$APPS/whisper-dictate-assistant.desktop"           # hidden (Press mode): the assistant chord -> --assistant
 AUTOSTART="$CONF_HOME/autostart/whisper-dictate.desktop"
 CONF="$CONF_HOME/whisper-asr/dictate.conf"
 CONF_EXAMPLE="$SRC/dictate.conf.example"
@@ -106,6 +108,8 @@ WANT_AUTOSTART=${DICTATE_AUTOSTART:-1}
 REMOVE_SETTINGS=${DICTATE_REMOVE_SETTINGS:-0}
 DEFAULT_D="Meta+Alt+D"
 DEFAULT_T="Meta+Alt+T"
+DEFAULT_E="Meta+Alt+E"                       # P8.1 items 3/4: Press-mode entries the app's --register-keys also writes
+DEFAULT_A="Meta+Alt+A"
 # Design #48 C2: toggle is the default; hold is the app's own key listener. `requested` remembers what the owner
 # asked for even when the session had to fall back (the input group only applies to a new login), so the next
 # Enable after signing in gets hold without the owner setting it again.
@@ -326,6 +330,30 @@ published_chord() {  # entry stored-chord -> the chord in force: the entry's whe
   return 0                             # neither: jstr() publishes null
 }
 
+stored_extra_chord() {  # edit|assistant -> that action's chord in shortcuts.json ("" when absent, unreadable or not a chord)
+  [ -f "$SHORTCUTS" ] || return 0
+  _sec=$(python3 -I - "$SHORTCUTS" "$1" 2>/dev/null <<'PYEOF'
+import json, sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        data = json.load(f)
+except (OSError, ValueError):
+    data = None
+group = data.get("chords") if isinstance(data, dict) else None
+value = group.get(sys.argv[2]) if isinstance(group, dict) else None
+sys.stdout.write(value.strip() if isinstance(value, str) and "\n" not in value else "")
+PYEOF
+)
+  chord_grammar_ok "$_sec" && printf '%s' "$_sec"
+  return 0
+}
+
+extra_chord() {  # edit|assistant entry default -> the chord in force: the entry's (KDE's editor), the stored one, the default
+  _xc=$(chord_or "$(existing_chord "$2")" "$(stored_extra_chord "$1")" "$3")
+  printf '%s' "$_xc"
+}
+
 # The app's own single keys and the chords it stores (L12 / #59). Both are nested objects of shortcuts.json, and
 # neither may be read with `state_field`: that sed is greedy (the last match on the line wins) and the app writes
 # the file with `json.dumps(..., sort_keys=True)`, which puts `single_keys` AFTER `chords` — so `state_field dictate`
@@ -508,7 +536,13 @@ write_shortcuts_state() {  # mode dictate-chord translate-chord
   ensure_dir "$STATE"
   requested_mode
   _ws_hold=0; hold_available && _ws_hold=1
-  _ws_json="{\"mode\": $(jstr "$1"), \"requested\": $(jstr "$REQUESTED_MODE"), \"chords\": {\"dictate\": $(jstr "$2"), \"translate\": $(jstr "$3")}, \"hold_available\": $(jbool $_ws_hold), \"written_at\": $(date +%s)}"
+  # The app's own edit / assistant chords (P8.1) are kept when it stored them: this write must never drop them.
+  _ws_x=""
+  for _wsa in edit assistant; do
+    _wsv=$(stored_extra_chord "$_wsa")
+    [ -n "$_wsv" ] && _ws_x="$_ws_x, \"$_wsa\": $(jstr "$_wsv")"
+  done
+  _ws_json="{\"mode\": $(jstr "$1"), \"requested\": $(jstr "$REQUESTED_MODE"), \"chords\": {\"dictate\": $(jstr "$2"), \"translate\": $(jstr "$3")$_ws_x}, \"hold_available\": $(jbool $_ws_hold), \"written_at\": $(date +%s)}"
   write_text "$SHORTCUTS" 0600 "$(merge_state_extras "$SHORTCUTS" "$_ws_json")"
 }
 
@@ -927,7 +961,7 @@ rebind_shortcuts() {  # dictate-chord translate-chord: make the pair live now (K
     note "shortcuts: live rebind skipped ($REBIND_WHY) — the entries carry the new chords and KDE applies them at the next sign-in"
     # Whatever the reason, a remembered override must not survive: it would bring the OLD chord back at sign-in.
     if [ "$REBIND_WHY" != "not a KDE session" ]; then
-      for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do [ -f "$_rbe" ] && kde_forget "$_rbe"; done
+      for _rbe in "$ENTRY" "$DENTRY" "$TENTRY" "$EENTRY" "$AENTRY"; do [ -f "$_rbe" ] && kde_forget "$_rbe"; done
     fi
     return 0
   fi
@@ -937,13 +971,19 @@ rebind_shortcuts() {  # dictate-chord translate-chord: make the pair live now (K
   fi
   kde_bind "$DENTRY" "$1"
   kde_bind "$TENTRY" "$2"
+  [ -n "${XCHORD_E:-}" ] && kde_bind "$EENTRY" "$XCHORD_E"
+  [ -n "${XCHORD_A:-}" ] && kde_bind "$AENTRY" "$XCHORD_A"
   _rbr=0
   kde_verify "$DENTRY" "$1" || _rbr=1
   kde_verify "$TENTRY" "$2" || _rbr=1
+  [ -z "${XCHORD_E:-}" ] || kde_verify "$EENTRY" "$XCHORD_E" || _rbr=1
+  [ -z "${XCHORD_A:-}" ] || kde_verify "$AENTRY" "$XCHORD_A" || _rbr=1
   # KGlobalAccel can rewrite its own `_launch` line a moment after each set; writing both last leaves the file
   # naming exactly the chord that is live and in the entry (measured live: a leftover `_launch=Ctrl+F8` survived).
   kde_save "$DENTRY" "$1"
   kde_save "$TENTRY" "$2"
+  [ -z "${XCHORD_E:-}" ] || kde_save "$EENTRY" "$XCHORD_E"
+  [ -z "${XCHORD_A:-}" ] || kde_save "$AENTRY" "$XCHORD_A"
   if [ "$_rbr" = 0 ]; then
     note "shortcuts: KGlobalAccel rebound ($1 · $2)"
   else
@@ -966,7 +1006,7 @@ clear_shortcuts() {  # release both chords; 0 only when the release is confirmed
     note "shortcuts: the chords could not be released ($REBIND_WHY)"
     # The forgotten override is read from kglobalshortcutsrc by its fixed entry name, so the .desktop files are
     # not needed (uninstall removes them first) — a stale chord must not come back at the next sign-in.
-    for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do kde_forget "$_rbe"; done
+    for _rbe in "$ENTRY" "$DENTRY" "$TENTRY" "$EENTRY" "$AENTRY"; do kde_forget "$_rbe"; done
     return 1
   fi
   if ! have_cmd "$KWRITECONFIG"; then
@@ -982,6 +1022,9 @@ clear_shortcuts() {  # release both chords; 0 only when the release is confirmed
     kde_release "$_cle" || _cls_ok=1
   done
   kde_erase "$ENTRY"
+  _cls_why=${RELEASE_WHY:-}
+  for _cle in "$EENTRY" "$AENTRY"; do kde_release "$_cle" || true; done     # best effort: not part of the proof
+  RELEASE_WHY=$_cls_why
   if [ "$_cls_ok" = 0 ]; then
     note "shortcuts: KGlobalAccel released the chords"
   else
@@ -1052,6 +1095,34 @@ entry_translate() {  # chord (hidden entry: KDE needs its own entry for the seco
     'NoDisplay=true' \
     'StartupWMClass=whisper-dictate'
   if [ -n "${1:-}" ]; then printf 'X-KDE-Shortcuts=%s\n' "$1"; fi
+}
+
+entry_extra() {  # title comment verb chord (hidden Press-mode entry for the Edit / Assistant actions)
+  printf '%s\n' \
+    '[Desktop Entry]' \
+    'Type=Application' \
+    "Name=Whisper Dictate — $1" \
+    "Comment=$2" \
+    "Exec=\"$BIN\" $3" \
+    'Icon=audio-input-microphone' \
+    'Terminal=false' \
+    'NoDisplay=true' \
+    'StartupWMClass=whisper-dictate'
+  if [ -n "${4:-}" ]; then printf 'X-KDE-Shortcuts=%s\n' "$4"; fi
+}
+
+write_extra_entries() {  # dictate-chord translate-chord: Press mode only. -> XCHORD_E / XCHORD_A (what was written)
+  # A chord that equals another action's is left off: KGlobalAccel keeps one grab per chord (the app's own rule).
+  XCHORD_E=$(extra_chord edit "$EENTRY" "$DEFAULT_E"); XCHORD_A=$(extra_chord assistant "$AENTRY" "$DEFAULT_A")
+  [ "$XCHORD_E" = "$1" ] || [ "$XCHORD_E" = "$2" ] && XCHORD_E=""
+  [ "$XCHORD_A" = "$1" ] || [ "$XCHORD_A" = "$2" ] || [ "$XCHORD_A" = "$XCHORD_E" ] && XCHORD_A=""
+  write_text "$EENTRY" 0644 "$(entry_extra 'Edit selection' 'Edit the selected text by voice' --edit "$XCHORD_E")"
+  write_text "$AENTRY" 0644 "$(entry_extra 'Ask assistant' 'Ask about your recordings' --assistant "$XCHORD_A")"
+}
+
+remove_extra_entries() {  # hold mode and turn off: the app's listener (or nobody) owns these keys
+  XCHORD_E=""; XCHORD_A=""
+  rm -f "$EENTRY" "$AENTRY" 2>/dev/null
 }
 
 entry_autostart() {
@@ -1601,10 +1672,10 @@ step_app() {
 
 step_menu_entry() {
   if [ "$MODE" = uninstall ]; then
-    if ! rm -f "$ENTRY" "$DENTRY" "$TENTRY" 2>/dev/null; then
+    if ! rm -f "$ENTRY" "$DENTRY" "$TENTRY" "$EENTRY" "$AENTRY" 2>/dev/null; then
       die "Couldn't remove the menu entries in $(pretty "$APPS") — the folder is read-only. Nothing else was changed."
     fi
-    note "removed $(pretty "$ENTRY"), $(pretty "$DENTRY") and $(pretty "$TENTRY")"
+    note "removed $(pretty "$ENTRY"), $(pretty "$DENTRY"), $(pretty "$TENTRY"), $(pretty "$EENTRY") and $(pretty "$AENTRY")"
     return 0
   fi
   # Owner decision 2026-10-27 (A): `enable` must refuse an identical pair before it writes a single entry. The
@@ -1630,6 +1701,12 @@ step_menu_entry() {
   write_text "$DENTRY" 0644 "$(entry_dictate "$_mcd")"
   write_text "$TENTRY" 0644 "$(entry_translate "$_mct")"
   note "wrote $(pretty "$ENTRY"), $(pretty "$DENTRY") and $(pretty "$TENTRY")"
+  if [ "$_me_hold" = 1 ]; then
+    remove_extra_entries
+  else
+    write_extra_entries "$_mcd" "$_mct"
+    note "wrote $(pretty "$EENTRY") and $(pretty "$AENTRY")"
+  fi
   if [ "$_me_hold" = 1 ]; then
     note "menu entries: no chord on the hidden entries — Hold to talk reads the keyboard itself"
   fi
@@ -1694,6 +1771,7 @@ step_shortcuts() {
         if [ "$_publish_hold" = 1 ]; then
           write_text "$DENTRY" 0644 "$(entry_dictate "")"
           write_text "$TENTRY" 0644 "$(entry_translate "")"
+          remove_extra_entries                            # the listener owns edit/assistant too
           refresh_menu
           write_shortcuts_state hold "$_cd" "$_ct"
           note "$_hold_note"
@@ -1701,6 +1779,7 @@ step_shortcuts() {
           # Honest fallback: the chords stay KDE's, with the pair on the entries again.
           write_text "$DENTRY" 0644 "$(entry_dictate "$_cd")"
           write_text "$TENTRY" 0644 "$(entry_translate "$_ct")"
+          write_extra_entries "$_cd" "$_ct"
           refresh_menu
           rebind_shortcuts "$_cd" "$_ct"
           write_shortcuts_state toggle "$_cd" "$_ct"
@@ -1709,6 +1788,7 @@ step_shortcuts() {
       else
         write_text "$DENTRY" 0644 "$(entry_dictate "$_cd")"
         write_text "$TENTRY" 0644 "$(entry_translate "$_ct")"
+        write_extra_entries "$_cd" "$_ct"
         refresh_menu
         # The other direction: publish toggle first, so the app stops its listener, and only then hand the chord
         # back to KDE — its `--toggle` must never land on top of a live listener take.
@@ -1723,15 +1803,15 @@ step_shortcuts() {
       resolve_enable_pair                                 # keep the pair for the next Enable (read before the rewrite)
       write_text "$ENTRY" 0644 "$(entry_app)"             # the app and its menu entry stay installed
       clear_shortcuts || true                             # let go of both grabs before the entries go (noted if not confirmed)
-      if ! rm -f "$DENTRY" "$TENTRY" 2>/dev/null; then
+      if ! rm -f "$DENTRY" "$TENTRY" "$EENTRY" "$AENTRY" 2>/dev/null; then
         die "Couldn't remove $(pretty "$DENTRY") or $(pretty "$TENTRY") — the folder is read-only. Nothing else was changed."
       fi
       refresh_menu
       write_shortcuts_state toggle "$PAIR_DICTATE" "$PAIR_TRANSLATE"   # nothing owns the chords now
-      note "chords cleared; the hidden dictate and translate entries were removed" ;;
+      note "chords cleared; the hidden dictate, translate, edit and assistant entries were removed" ;;
     uninstall)
       clear_shortcuts || true                             # best effort: uninstalling must still finish
-      if ! (rm -f "$ENTRY" "$DENTRY" "$TENTRY") 2>/dev/null; then
+      if ! (rm -f "$ENTRY" "$DENTRY" "$TENTRY" "$EENTRY" "$AENTRY") 2>/dev/null; then
         die "Couldn't remove the menu entries in $(pretty "$APPS") — the folder is read-only."
       fi
       refresh_menu
@@ -2136,6 +2216,17 @@ status_json() {
   # the fallback — `published_chord` already prefers it in hold mode (the entries carry no chord there), and
   # `turn_off` deletes the entries but keeps the pair for the next Enable, so `chords` still names it.
   _cd=${_pd:-$STORED_CHORD_D}; _ct=${_pt:-$STORED_CHORD_T}
+  # P8.1 items 3/4: the Press-mode Edit / Assistant chords. In force = the entry's chord (none once the entry is gone
+  # or in hold mode, where the listener owns the key and shortcuts.json is the record); `chords` = what is stored.
+  _pe=$(existing_chord "$EENTRY"); chord_grammar_ok "$_pe" || _pe=""
+  _pa=$(existing_chord "$AENTRY"); chord_grammar_ok "$_pa" || _pa=""
+  _ce=$(extra_chord edit "$EENTRY" "$DEFAULT_E"); _ca=$(extra_chord assistant "$AENTRY" "$DEFAULT_A")
+  if [ "$_smode" = hold ]; then _pe=$_ce; _pa=$_ca; fi
+  # PREVIEW (P8.1 item 5): "Show words while speaking", default on; the app re-reads dictate.conf itself.
+  _prev=true
+  if read_conf_value PREVIEW; then
+    case "$(printf '%s' "$CONF_VALUE" | tr 'A-Z' 'a-z')" in 0|off|false|no) _prev=false ;; esac
+  fi
   _sd=$_pd; _st=$_pt
   if [ -f "$DENTRY" ] && [ -f "$TENTRY" ]; then
     _sk=$(single_key_canon "$STORED_KEY_D"); [ -n "$_sk" ] && _sd=$_sk
@@ -2147,9 +2238,10 @@ status_json() {
   _refused=""
   if _rw=$(chord_refusal "$_sd"); then _refused="\"dictate\": $(jstr "$_rw")"; fi
   if _rw=$(chord_refusal "$_st"); then _refused="${_refused:+$_refused, }\"translate\": $(jstr "$_rw")"; fi
-  printf '{"installed": %s, "version": %s, "running": %s, "autostart": %s, "shortcuts": {"dictate": %s, "translate": %s}, "chords": {"dictate": %s, "translate": %s}, "refused": {%s}, "kde_ok": %s, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "kde_settings": %s, "shortcut_mode": %s, "hold_available": %s, "chords_owned": %s, "listener": %s}\n' \
+  printf '{"installed": %s, "version": %s, "running": %s, "autostart": %s, "shortcuts": {"dictate": %s, "translate": %s, "edit": %s, "assistant": %s}, "chords": {"dictate": %s, "translate": %s, "edit": %s, "assistant": %s}, "preview": {"enabled": %s}, "refused": {%s}, "kde_ok": %s, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "kde_settings": %s, "shortcut_mode": %s, "hold_available": %s, "chords_owned": %s, "listener": %s}\n' \
     "$(jbool $_inst)" "$(jstr "$_ver")" "$(jbool $_run)" "$(jbool $_auto)" \
-    "$(jstr "$_sd")" "$(jstr "$_st")" "$(jstr "$_cd")" "$(jstr "$_ct")" "$_refused" "$(jbool $_kde)" \
+    "$(jstr "$_sd")" "$(jstr "$_st")" "$(jstr "$_pe")" "$(jstr "$_pa")" "$(jstr "$_cd")" "$(jstr "$_ct")" \
+    "$(jstr "$_ce")" "$(jstr "$_ca")" "$_prev" "$_refused" "$(jbool $_kde)" \
     "$(jstr "$APP_URL_EFFECTIVE")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRANSLATE_TARGET" "$(jbool $_kdeset)" \
     "$(jstr "$_smode")" "$(jbool $_hok)" "$(jstr "$_owned")" "$LISTENER_JSON"
 }

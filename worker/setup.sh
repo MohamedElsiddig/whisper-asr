@@ -15,6 +15,8 @@
 #                                    Builds what is missing first: the whisper-asr:cuda base image (Dockerfile.base,
 #                                    one time, ~10 min) and then the app image (whisper-asr-api:local, only when it
 #                                    does not exist yet), then `compose up -d` + `compose ps`. Never runs `down`/`rm`.
+#   sh worker/setup.sh gpu-stop      A76: `compose stop` of worker/cuda only (the container stays; never down, never -v).
+#   sh worker/setup.sh gpu-restart   A76: gpu-stop, then gpu-start with `up -d --force-recreate` (re-reads .env + code).
 # The host helper runs `setup` as separate steps (same functions):
 #   check-python | create-env | install | use-existing | mode-set full|app-only | info (key=value lines)
 # Setup mode (decision 27), remembered in .env as SETUP_MODE=full|app-only. MODE=full|app-only overrides it
@@ -245,7 +247,7 @@ gpu_start() {  # start the CUDA worker, building whatever is missing first (one 
   if [ "$DRY" = 1 ]; then
     echo "+ docker image inspect $base || docker build -t $base -f $ctx/Dockerfile.base $ctx  (base built once)"
     echo "+ docker image inspect $app || docker compose -f $compose build whisper-asr-api  (app built when missing)"
-    echo "+ docker compose -f $compose up -d"
+    echo "+ docker compose -f $compose up -d${GPU_RECREATE:+ --force-recreate}"
     echo "+ docker compose -f $compose ps"
     return 0
   fi
@@ -271,10 +273,36 @@ gpu_start() {  # start the CUDA worker, building whatever is missing first (one 
     fi
   fi
   # 3. Start (or leave running) only this project's container.
-  if ! docker compose -f "$compose" up -d; then
+  # A restart passes GPU_RECREATE=1: a forced recreate re-reads .env (token, binds) and the bind-mounted code,
+  # which a plain `docker restart` would not.
+  if ! docker compose -f "$compose" up -d ${GPU_RECREATE:+--force-recreate}; then
     echo "ERROR docker compose up -d failed for $compose"; return 1
   fi
   docker compose -f "$compose" ps || true
+}
+
+gpu_stop() {  # A76: stop the CUDA worker's container only. Never `down` (the container stays), never `-v`, never
+              # another project: the compose file is worker/cuda's own.
+  compose="$ROOT/worker/cuda/docker-compose.yaml"
+  if [ ! -f "$compose" ]; then
+    echo "ERROR $compose not found"; return 1
+  fi
+  if [ "$DRY" = 1 ]; then
+    echo "+ docker compose -f $compose stop"
+    return 0
+  fi
+  if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+    echo "ERROR docker compose is not available (needed for the CUDA worker)"; return 1
+  fi
+  if ! docker compose -f "$compose" stop; then
+    echo "ERROR docker compose stop failed for $compose"; return 1
+  fi
+  echo "CUDA worker stopped"
+}
+
+gpu_restart() {  # A76: stop, then start with a forced recreate
+  gpu_stop || return 1
+  GPU_RECREATE=1 gpu_start
 }
 
 info() {  # key=value lines for the host helper's detect
@@ -374,6 +402,10 @@ case "$cmd" in
     worker_stop ;;
   gpu-start)
     gpu_start ;;
+  gpu-stop)
+    gpu_stop ;;
+  gpu-restart)
+    gpu_restart ;;
   setup-parakeet)
     setup_parakeet ;;
   uninstall-parakeet)
@@ -388,6 +420,6 @@ case "$cmd" in
       write_status missing "$APP_ENV" "uninstalled"
     fi ;;
   *)
-    echo "usage: $0 setup|uninstall|setup-parakeet|uninstall-parakeet|check|python|up|worker-start|worker-stop|gpu-start|check-python|create-env|install|use-existing|mode-set|info"
+    echo "usage: $0 setup|uninstall|setup-parakeet|uninstall-parakeet|check|python|up|worker-start|worker-stop|gpu-start|gpu-stop|gpu-restart|check-python|create-env|install|use-existing|mode-set|info"
     exit 2 ;;
 esac

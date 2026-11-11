@@ -74,6 +74,17 @@ public final class FakeApp: @unchecked Sendable {
         public var translateStatus = 200
         public var translateBody: String? = nil
         public var password = ""                          // when set, a missing/wrong Bearer is 401
+        /// P8.1 item 6: `wak_` keys accepted as the Bearer when `password` is set (a paired Mac). Revoked by `DELETE /v1/dictate/pair`.
+        public var acceptedKeys: Set<String> = []
+        /// `GET /v1/dictate/state`: nil = 404 (an older app); otherwise this JSON (`FakeApp.stateJSON(...)` builds one).
+        public var stateBody: String? = nil
+        /// `POST /v1/dictate/pair` (outside the gate): the code it accepts (`ABCD-EFG2`), what it answers with and the key
+        /// it creates. `pairStatus` ≠ 201 answers `pairCode`-style errors: 401 bad_code / 409 code_used / 422 / 429.
+        public var pairCode = "ABCD-EFG2"
+        public var pairStatus = 201
+        public var pairErrorCode = ""
+        public var pairKey = "wak_k3x9test0123456789abcdef"
+        public var pairKeyID = "key-1"
         public var vocabulary: String = #"{"on": true, "budget": 550, "terms": [{"term": "SABIC", "enabled": true}, {"term": "Nawaf Al-Harbi", "enabled": true}]}"#
         public var vocabularyStatus = 200
         public var healthBody = #"{"status": "ok", "worker": {"loaded_model": "large-v3-turbo"}}"#
@@ -262,7 +273,10 @@ public final class FakeApp: @unchecked Sendable {
         func quoted(_ t: String) -> String {
             String(decoding: try! JSONSerialization.data(withJSONObject: ["text": t]), as: UTF8.self)
         }
-        if !s.password.isEmpty && req.header("authorization") != "Bearer \(s.password)" {
+        // P8.1 item 6: pairing is outside the gate (the code is the credential); unpairing is the key's own call.
+        if req.path == "/v1/dictate/pair" { return pairRoute(req, s, json) }
+        let bearer = req.header("authorization") ?? ""
+        if !s.password.isEmpty && bearer != "Bearer \(s.password)" && !s.acceptedKeys.contains(where: { bearer == "Bearer \($0)" }) {
             return req.path.hasPrefix("/v1/")
                 ? json(401, #"{"error": {"message": "invalid password", "type": "authentication_error", "param": null, "code": "invalid_api_key"}}"#)
                 : json(401, #"{"error": "authentication required", "detail": "password"}"#)
@@ -298,6 +312,9 @@ public final class FakeApp: @unchecked Sendable {
             return json(s.vocabularyStatus, s.vocabulary)
         case ("GET", "/api/health"):
             return json(200, s.healthBody)
+        case ("GET", "/v1/dictate/state"):
+            guard let body = s.stateBody else { return json(404, #"{"detail": "Not Found"}"#) }
+            return json(200, body)
         case ("POST", "/v1/text/cleanup"):
             if let b = s.cleanupBody { return json(s.cleanupStatus, b) }
             let input = (req.json?["text"] as? String) ?? ""
@@ -353,6 +370,54 @@ public final class FakeApp: @unchecked Sendable {
 }
 
 extension FakeApp {
+    /// A `GET /v1/dictate/state` body (contract §3). `via` key → can_change_settings false.
+    public static func stateJSON(via: String = "password", keyName: String? = nil, version: String = "0.9.0",
+                                 workerOnline: Bool = true, model: String = "large-v3-turbo",
+                                 terms: [String] = ["SABIC", "Nawaf Al-Harbi"], assistant: Bool = true, preview: Bool = true,
+                                 gpu: String = "smart", textModel: String? = nil) -> String {
+        let key: Any = keyName.map { ["id": "key-1", "name": $0, "prefix": "wak_k3x9"] as [String: Any] } ?? NSNull()
+        let tm: Any = (textModel.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) })
+            ?? ["source": "lmstudio", "model": "sample-text-model", "ready": true, "reason": NSNull()] as [String: Any]
+        let o: [String: Any] = [
+            "app": ["name": "Whisper ASR", "version": version],
+            "auth": ["via": via, "key": key, "can_change_settings": via != "key"],
+            "worker": ["online": workerOnline, "model": model, "loaded_model": (workerOnline ? model as Any : NSNull())],
+            "vocabulary": ["on": true, "budget": 550, "terms": terms.map { ["term": $0, "enabled": true] }],
+            "text_model": tm, "gpu_share": ["policy": gpu], "assistant": ["enabled": assistant],
+            "preview": ["enabled": preview], "history": ["enabled": true]]
+        return String(decoding: try! JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    fileprivate func pairRoute(_ req: Request, _ s: Script, _ json: (Int, String) -> HTTPResponse) -> HTTPResponse {
+        func err(_ status: Int, _ code: String) -> HTTPResponse {
+            json(status, #"{"error": {"message": "refused by the fake", "type": "invalid_request_error", "param": null, "code": "\#(code)"}}"#)
+        }
+        switch req.method {
+        case "POST":
+            guard s.pairStatus == 201 else {
+                let code = s.pairErrorCode.isEmpty ? (s.pairStatus == 401 ? "bad_code" : s.pairStatus == 409 ? "code_used" : "bad_device") : s.pairErrorCode
+                var r = err(s.pairStatus, code)
+                if s.pairStatus == 429 { r.headers["Retry-After"] = "30" }
+                return r
+            }
+            guard (req.json?["code"] as? String) == s.pairCode else { return err(401, "bad_code") }
+            let name = ((req.json?["device"] as? [String: Any])?["name"] as? String) ?? "Mac"
+            update { $0.acceptedKeys.insert($0.pairKey) }
+            let body: [String: Any] = ["key": s.pairKey, "key_id": s.pairKeyID, "name": "Whisper Dictate — \(name)",
+                                       "scopes": ["v1"], "app": ["version": "0.9.0"]]
+            var r = json(201, String(decoding: try! JSONSerialization.data(withJSONObject: body), as: UTF8.self))
+            r.headers["Cache-Control"] = "no-store"
+            return r
+        case "DELETE":
+            let bearer = req.header("authorization") ?? ""
+            guard s.acceptedKeys.contains(where: { bearer == "Bearer \($0)" }) else { return err(401, "invalid_api_key") }
+            update { sc in sc.acceptedKeys = sc.acceptedKeys.filter { bearer != "Bearer \($0)" } }
+            return HTTPResponse(status: 204)
+        default:
+            return json(405, #"{"detail": "Method Not Allowed"}"#)
+        }
+    }
+
     /// The assistant requests that consume `assistantAnswers` (asks, polls, accepted confirms), in order.
     public var assistantCalls: [Request] {
         requests.filter {

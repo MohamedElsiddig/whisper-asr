@@ -15,8 +15,10 @@ from __future__ import annotations
 import array
 import contextlib
 import dataclasses
+import datetime
 import http.client
 import json
+import math
 import os
 import re
 import shlex
@@ -28,7 +30,9 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -62,22 +66,27 @@ DEFAULTS = {
 KNOWN_KEYS = tuple(DEFAULTS)
 # Read but never written by `Config.save`: put the owner's clipboard back after a paste (#62f now has the GTK
 # switch that writes it). A missing key means on, like the Mac's default.
-READ_ONLY_KEYS = ("RESTORE_CLIPBOARD",)
+READ_ONLY_KEYS = ("RESTORE_CLIPBOARD", "EDIT_TIMEOUT_SEC")    # P8.1 item 3: the edit's deadline, conf only
 # Platform keys the Linux side reads but `Config.save` does not own, so the shared conf writers keep the exact key
 # set the Mac suite checks byte for byte (dictate/testdata/conf-linux-saved.conf):
 #   MIC_DEVICE   the PipeWire node.name a take records from (empty = the system default), #62d;
 #   RESTORE_CLIPBOARD (above).
 # Both are written by the GTK app itself (`write_config_key` in whisper-dictate), which preserves every other line.
-PLATFORM_KEYS = ("MIC_DEVICE",) + READ_ONLY_KEYS
+PLATFORM_KEYS = ("MIC_DEVICE", "PREVIEW") + READ_ONLY_KEYS     # PREVIEW: P8.1 item 5, Settings → Recording
 MIC_DEVICE_CHARS = 256
 # The profile suffix PipeWire puts on a source's description; the picker drops it (`Built-in Audio Analog Stereo`
 # → `Built-in Audio`), as design #62d draws it.
 SOURCE_PROFILE_SUFFIXES = (" Analog Stereo", " Digital Stereo", " Analog Mono", " Digital Mono",
                            " Stereo", " Mono")
 CLEANUP_MODES = ("off", "on", "translate-only")
-CLEANUP_STYLES = ("light", "standard", "formal")
+# P8.1 item 2: casual, plain (rules only, no text model) and auto (Per app: the server picks the tone for the app the
+# take goes into). An unknown value is still light; `off` is not a client style (dictate/testdata/tones.json).
+CLEANUP_STYLES = ("light", "standard", "formal", "casual", "plain", "auto")
+CLEANUP_STYLE_TITLES = {"auto": "Per app", "light": "Light", "standard": "Standard", "formal": "Formal",
+                        "casual": "Casual", "plain": "Plain"}
 DEFAULT_CLEANUP_MODE = "off"
 DEFAULT_CLEANUP_STYLE = "light"
+NEW_SETUP_CLEANUP_STYLE = "auto"   # no dictate.conf yet = Per app; a file without the key keeps light
 DEFAULT_CLEANUP_TIMEOUT = 15
 CLEANUP_TIMEOUT_RANGE = (3, 120)
 CLEANUP_CLIENT_SLACK = 2.0     # the client waits this much longer than the server's own deadline
@@ -163,15 +172,50 @@ def config_path() -> str:
 
 
 def runtime_dir() -> str:
-    """The take directory dictate.sh already uses (WAV, recorder output, take lock)."""
-    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-    return os.path.join(base, "whisper-asr-dictate")
+    """The take directory dictate.sh already uses (WAV, recorder output, take lock). Without XDG_RUNTIME_DIR the
+    fallback is per user (`/tmp/whisper-asr-dictate-<uid>`), never one shared `/tmp` name."""
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    return os.path.join(base, "whisper-asr-dictate") if base else f"/tmp/whisper-asr-dictate-{os.getuid()}"
 
 
 def app_runtime_dir() -> str:
-    """The app's own runtime dir: command socket + pid file (shared by every entry point)."""
-    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-    return os.path.join(base, "whisper-asr")
+    """The app's own runtime dir: command socket + pid file (shared by every entry point); per user without
+    XDG_RUNTIME_DIR (`/tmp/whisper-asr-<uid>`)."""
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    return os.path.join(base, "whisper-asr") if base else f"/tmp/whisper-asr-{os.getuid()}"
+
+
+def private_dir(path: str) -> str:
+    """Create `path` 0700 if needed, then refuse it unless it is a real directory (not a symlink) owned by this user
+    with no group/world bits — a `/tmp` name someone else made first is never written into. Raises OSError."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise OSError(f"{path} is not a directory")
+    if info.st_uid != os.getuid():
+        raise OSError(f"{path} belongs to another user")
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        os.chmod(path, 0o700)                    # our own real directory with a loose mode: tighten it
+        if stat.S_IMODE(os.lstat(path).st_mode) & 0o077:
+            raise OSError(f"{path} is open to other users and could not be made private")
+    return path
+
+
+def write_private_file(directory: str, prefix: str, suffix: str, data: bytes) -> str:
+    """A new 0600 file with a random name in a checked private dir (O_CREAT|O_EXCL|O_NOFOLLOW: never an existing
+    file or a planted symlink). Returns its path; raises OSError."""
+    private_dir(directory)
+    path = os.path.join(directory, f"{prefix}{uuid.uuid4().hex}{suffix}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise
+    return path
 
 
 def state_dir() -> str:
@@ -408,6 +452,8 @@ class Config:
     cleanup_timeout_sec: int = DEFAULT_CLEANUP_TIMEOUT   # 3–120, the server's deadline (client waits +2 s)
     restore_clipboard: bool = True             # RESTORE_CLIPBOARD, read only (see READ_ONLY_KEYS)
     mic_device: str = ""                        # MIC_DEVICE: PipeWire node.name; empty = system default (#62d)
+    edit_timeout_sec: int = 30                  # EDIT_TIMEOUT_SEC (P8.1 item 3), 3–120; the client waits +2 s
+    preview: bool = True                        # PREVIEW (P8.1 item 5): words in the pill while speaking
     exists: bool = False
 
     # -- reading -----------------------------------------------------------------
@@ -415,7 +461,7 @@ class Config:
     def load(cls, path: str | None = None) -> "Config":
         path = path or config_path()
         if not os.path.exists(path):
-            return cls(exists=False)
+            return cls(exists=False, cleanup_style=NEW_SETUP_CLEANUP_STYLE)
         try:
             mode = stat.S_IMODE(os.stat(path).st_mode)
         except OSError as exc:
@@ -442,6 +488,8 @@ class Config:
                   cleanup_timeout_sec=parse_cleanup_timeout(values["CLEANUP_TIMEOUT_SEC"]),
                   restore_clipboard=parse_bool(values["RESTORE_CLIPBOARD"], True),
                   mic_device=str(values.get("MIC_DEVICE") or ""),
+                  edit_timeout_sec=parse_edit_timeout(values.get("EDIT_TIMEOUT_SEC")),
+                  preview=parse_bool(values.get("PREVIEW"), True),
                   exists=True)
         cfg.validate()
         return cfg
@@ -485,6 +533,8 @@ class Config:
         # MIC_DEVICE never blocks a take: a node name with whitespace/control characters is trimmed to something
         # pw-record can take as one argument, and anything else is kept as written (it may simply be unplugged).
         self.mic_device = normalise_mic_device(self.mic_device)
+        self.edit_timeout_sec = parse_edit_timeout(self.edit_timeout_sec)
+        self.preview = parse_bool(self.preview, True)
         try:
             self.silence_sec = float(self.silence_sec)
         except (TypeError, ValueError):
@@ -919,7 +969,7 @@ def read_shortcuts_state(path: str | None = None) -> dict:
                 why = "not a shortcut this Linux app can use yet"
             if why is not None:
                 # Like the Mac: a refused chord (hand-edited, or from an older build) falls back to the default.
-                fallback = DEFAULT_SHORTCUTS.get(name)
+                fallback = all_default_shortcuts().get(name)
                 _log_once(f"shortcuts: the {name} shortcut {text} is refused ({why}) — using "
                           f"{fallback or 'none'}")
                 if fallback:
@@ -950,7 +1000,7 @@ def read_shortcuts_state(path: str | None = None) -> dict:
     if "dictate" in kept:
         for name in [n for n in kept if n != "dictate"
                      and chord_key(kept[n]) == chord_key(kept["dictate"])]:
-            fallback = DEFAULT_SHORTCUTS.get(name)
+            fallback = all_default_shortcuts().get(name)
             shown = shortcut_display(kept[name])
             _log_once(f"shortcuts: {shown} is already the dictate shortcut — using {fallback or 'none'} "
                       f"for {name}")
@@ -1115,7 +1165,7 @@ def read_pid(path: str | None = None) -> int | None:
 def write_pid(path: str | None = None) -> None:
     target = path or pid_path()
     directory = os.path.dirname(target)
-    _ensure_dir(directory)
+    private_dir(directory)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".dictate.pid.", suffix=".tmp")
     try:
         os.fchmod(fd, 0o600)
@@ -1162,7 +1212,11 @@ class TakeLock:
         return True
 
     def acquire(self) -> bool:
-        _ensure_dir(os.path.dirname(self.path))
+        try:
+            private_dir(os.path.dirname(self.path))       # never a lock in someone else's (or a shared) folder
+        except OSError as exc:
+            self._logger(f"cannot take the lock: {exc}")
+            return False
         if self._create():
             return True
         holder = None
@@ -1208,7 +1262,10 @@ class Recorder:
         exe = shutil.which("pw-record")
         if not exe:
             raise MissingTool("missing pw-record — it comes with PipeWire")
-        _ensure_dir(os.path.dirname(self.wav_path))
+        try:
+            private_dir(os.path.dirname(self.wav_path))   # the take's audio only ever lands in a private folder
+        except OSError as exc:
+            raise RecorderError(f"the take folder is not private: {exc}") from exc
         with contextlib.suppress(OSError):
             os.unlink(self.wav_path)
         try:
@@ -1414,6 +1471,7 @@ class PostResult:
     code: int | None = None
     text: str = ""
     message: str = ""
+    dictation_id: str = ""       # P8.1: the `X-Dictation-Id` the app answered with ("" = no history entry)
 
 
 def _error_message(payload: bytes) -> str:
@@ -1450,8 +1508,17 @@ def _unauthorized_message() -> str:
 
 
 def post_audio(config: Config, wav_path: str, mode: str = "dictate", prompt: str = "",
-               timeout: int = REQUEST_TIMEOUT) -> PostResult:
-    """POST the WAV the way dictate.sh does (urllib only): multipart, Bearer only when set."""
+               timeout: int = REQUEST_TIMEOUT, headers: dict | None = None) -> PostResult:
+    """POST the WAV the way dictate.sh does (urllib only): multipart, Bearer only when set.
+
+    `headers` (P8.1 item 1): the take's `X-Dictation-*` headers. The answer's `X-Dictation-Id` (success or error)
+    comes back as `PostResult.dictation_id`; without one there is no history entry and nothing is reported.
+    """
+    return _post_audio(config, wav_path, mode, prompt, timeout, headers)
+
+
+def _post_audio(config: Config, wav_path: str, mode: str, prompt: str, timeout: int,
+                headers: dict | None) -> PostResult:
     endpoint = config.endpoint(mode)
     url = config.app_url + endpoint
     try:
@@ -1471,13 +1538,18 @@ def post_audio(config: Config, wav_path: str, mode: str = "dictate", prompt: str
     request.add_header("Accept", "application/json")
     if config.password:
         request.add_header("Authorization", f"Bearer {config.password}")
+    for name, value in (headers or {}).items():
+        request.add_header(name, value)
 
+    answered = ""
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             status = int(getattr(response, "status", 200))
+            answered = answered_dictation_id(response.headers) or ""
             payload = response.read(4 * 1024 * 1024)
     except urllib.error.HTTPError as exc:
         status = int(exc.code)
+        answered = answered_dictation_id(exc.headers) or ""
         try:
             payload = exc.read(1024 * 1024)
         except Exception:                        # the body is optional detail, never a blocker
@@ -1494,6 +1566,13 @@ def post_audio(config: Config, wav_path: str, mode: str = "dictate", prompt: str
         message += " — is it running? (make status)"
         return PostResult("unreachable", "unreachable", None, "", message)
 
+    result = _audio_answer(status, payload, mode)
+    result.dictation_id = answered
+    return result
+
+
+def _audio_answer(status: int, payload: bytes, mode: str) -> PostResult:
+    """An audio route's answer, classified (the dictation id is attached by the caller)."""
     if status == 200:
         try:
             data = json.loads(payload.decode("utf-8", "replace"))
@@ -1580,7 +1659,8 @@ class TranslateResult:
 
 
 def translate_text(config: Config, text: str, target: str, source: str | None = None,
-                   timeout: int = REQUEST_TIMEOUT, style: str | None = None) -> TranslateResult:
+                   timeout: int = REQUEST_TIMEOUT, style: str | None = None,
+                   headers: dict | None = None) -> TranslateResult:
     """POST /v1/text/translate — used when the target is not English (the server has the terms).
 
     `style` (GS-6): the take's clean-up style rides on the translation (one model call); None sends no style, so
@@ -1595,6 +1675,8 @@ def translate_text(config: Config, text: str, target: str, source: str | None = 
     request.add_header("Accept", "application/json")
     if config.password:
         request.add_header("Authorization", f"Bearer {config.password}")
+    for name, value in (headers or {}).items():      # P8.1: X-Dictation-Id (+ the app labels with style auto)
+        request.add_header(name, value)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             status = int(getattr(response, "status", 200))
@@ -1663,6 +1745,8 @@ class CleanupResult:
     reason: str = ""
     fallback: str = ""
     model: str = ""
+    code: str = ""                # the app's error code (`bad_style`, …), never a text
+    status: int = 0               # the HTTP status (0 = no answer)
 
 
 def cleanup_fallback_line(fallback: str, reason: str = "") -> str:
@@ -1732,14 +1816,21 @@ def classify_cleanup(status: int, payload: bytes | None) -> CleanupResult:
     if status in (404, 405):
         return CleanupResult("fallback", fallback="failed", reason="this app build has no clean-up yet")
     return CleanupResult("fallback", fallback="failed",
-                         reason=_cleanup_reason(_error_message(payload or b""), status))
+                         reason=_cleanup_reason(_error_message(payload or b""), status), code=code, status=status)
 
 
 def classify_cleanup_transport(error: str) -> CleanupResult:
     """No HTTP answer: a timeout is "too slow", anything else "the app didn't answer"."""
     if "timed out" in str(error or "").lower():
-        return CleanupResult("fallback", fallback="too-slow")
+        return CleanupResult("fallback", fallback="too-slow", code="client-timeout")
     return CleanupResult("fallback", fallback="failed", reason="the app didn't answer")
+
+
+def is_bad_style(status: int, code: str = "", detail: str = "") -> bool:
+    """An older app refusing a P8.1 style (`422 bad_style`, or a 422 that names the style)."""
+    if code == "bad_style":
+        return True
+    return int(status or 0) == 422 and "style" in str(detail or "").lower()
 
 
 def cleanup_body(text: str, style: str, language: str | None, timeout_sec: int) -> bytes:
@@ -1751,12 +1842,14 @@ def cleanup_body(text: str, style: str, language: str | None, timeout_sec: int) 
     return json.dumps(payload, sort_keys=True).encode("utf-8")
 
 
-def _cleanup_request(config: Config, body: bytes, wait: float) -> CleanupResult:
+def _cleanup_request(config: Config, body: bytes, wait: float, headers: dict | None = None) -> CleanupResult:
     request = urllib.request.Request(config.app_url + CLEANUP_PATH, data=body, method="POST")
     request.add_header("Content-Type", "application/json")
     request.add_header("Accept", "application/json")
     if config.password:
         request.add_header("Authorization", f"Bearer {config.password}")
+    for name, value in (headers or {}).items():      # P8.1: X-Dictation-Id (+ the app labels with style auto)
+        request.add_header(name, value)
     try:
         with urllib.request.urlopen(request, timeout=max(0.1, wait)) as response:
             return classify_cleanup(int(getattr(response, "status", 200)), response.read(1024 * 1024))
@@ -1789,12 +1882,15 @@ class CleanupCall:
     """
 
     def __init__(self, config: Config, text: str, style: str, language: str | None, timeout_sec: int,
-                 *, deadline: float | None = None, request=None):
+                 *, deadline: float | None = None, request=None, headers: dict | None = None):
         self.wait_seconds = (float(deadline) if deadline is not None
                              else parse_cleanup_timeout(timeout_sec) + CLEANUP_CLIENT_SLACK)
         self._body = cleanup_body(text, style, language, timeout_sec)
         self._config = config
         self._request = request or _cleanup_request
+        self._headers = dict(headers or {})
+        self.started = 0.0                        # P8.1: when the request went out (the report's cleanup.sec)
+        self.client_timeout = False               # P8.1: the client gave up with no answer from the app
         self._done = threading.Event()
         self._lock = threading.Lock()
         self._result: CleanupResult | None = None
@@ -1814,7 +1910,10 @@ class CleanupCall:
     def wait(self) -> CleanupResult:
         def run():
             try:
-                result = self._request(self._config, self._body, self.wait_seconds)
+                if self._headers and self._request is _cleanup_request:
+                    result = self._request(self._config, self._body, self.wait_seconds, self._headers)
+                else:
+                    result = self._request(self._config, self._body, self.wait_seconds)
             except Exception as exc:              # never lose the take to a client bug: paste as spoken
                 result = CleanupResult("fallback", fallback="failed",
                                        reason=f"the clean-up failed ({exc.__class__.__name__})")
@@ -1822,9 +1921,11 @@ class CleanupCall:
 
         if self._done.is_set():
             return self._result                   # QA-3: stopped before it started — nothing is sent
+        self.started = time.monotonic()
         threading.Thread(target=run, daemon=True, name="dictate-cleanup").start()
         if not self._done.wait(self.wait_seconds):
-            self._finish(CleanupResult("fallback", fallback="too-slow"))
+            if self._finish(CleanupResult("fallback", fallback="too-slow")):
+                self.client_timeout = True        # the deadline won: the app never answered
         return self._result
 
 
@@ -2448,10 +2549,1831 @@ def keep_failed_audio(wav_path: str | None) -> str | None:
     try:
         _ensure_dir(os.path.dirname(target))
         shutil.copyfile(wav_path, target)
+        os.chmod(target, 0o600)                  # P8.1: the kept take is the owner's voice — 0600, like failed.json
         log(f"saved the failed take to {target}")
         return target
     except OSError:
         return None
+
+
+# --------------------------------------------------------------------------- P8.1 item 1: dictation history
+# docs/API-CONTRACT.md "P8.1 — Dictation history" (Linux task) and the Mac's Dictations.swift. Every take gets an id
+# (`X-Dictation-Id`, a UUID v4 made at listening and reused by Retry). The app answers with the id it stored (it may
+# be its own when ours was refused); only then is the take's outcome reported (fire and forget, 2 s) — no header in
+# the answer = history off or an older app, and nothing changes. Shared vectors: dictate/testdata/dictation.json.
+# Nothing here logs or returns a dictated text: lengths, codes and outcomes only.
+CLIENT_NAME = "linux"
+DICTATIONS_PATH = "/v1/dictations"
+DICTATION_REPORT_TIMEOUT = 2.0
+RECENT_DICTATIONS_LIMIT = 5
+RECENT_LINE_LIMIT = 48
+APP_ID_LIMIT = 200
+APP_NAME_LIMIT = 120
+APP_CATEGORY_LIMIT = 80
+REPORT_ERROR_LIMIT = 300
+TAKE_MODES = ("dictate", "translate", "edit", "assistant")
+DICTATION_HISTORY_PAGE = "/#/dictation"                  # the console's Dictation page (#72-1 B)
+DICTATION_SETTINGS_PAGE = "/#/system?tab=dictation"      # the Keep dictation history switch (#72-2)
+_DICTATION_ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
+_CLIENT_VERSION_RE = re.compile(r"[A-Za-z0-9._+-]{1,32}")
+_BIDI_CONTROLS = {chr(c) for c in list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A))}
+
+
+def is_dictation_id(value) -> bool:
+    """`[A-Za-z0-9_-]{8,64}` — the contract's id rule (ASCII only)."""
+    return isinstance(value, str) and value.isascii() and _DICTATION_ID_RE.fullmatch(value) is not None
+
+
+def new_dictation_id() -> str:
+    """A take's id: a UUID v4, lower case (36 characters)."""
+    return str(uuid.uuid4())
+
+
+def answered_dictation_id(headers) -> str | None:
+    """The `X-Dictation-Id` an answer carried (any header case), when it is a valid id; None = no history entry."""
+    if headers is None:
+        return None
+    value = None
+    getter = getattr(headers, "get", None)
+    if getter is not None:
+        value = getter("X-Dictation-Id")
+        if value is None and isinstance(headers, dict):
+            for key, item in headers.items():
+                if str(key).lower() == "x-dictation-id":
+                    value = item
+                    break
+    value = str(value or "").strip()
+    return value if is_dictation_id(value) else None
+
+
+def client_header(version: str = VERSION, name: str = CLIENT_NAME) -> str:
+    """`linux/<version>`: the version as the contract allows it (≤ 32 of `[A-Za-z0-9._+-]`), else `dev`."""
+    text = str(version or "")
+    return f"{name}/{text if _CLIENT_VERSION_RE.fullmatch(text) else 'dev'}"
+
+
+_CATEGORY_KEEP_RE = re.compile(r"[^A-Za-z0-9;._ -]")
+
+
+def category_header(text, limit: int = 80) -> str | None:
+    """`X-Dictation-App-Category` on Linux: the `.desktop` `Categories=` string sent RAW (`Development;IDE;`), only
+    `A-Z a-z 0-9 ; . _ - space` kept, at most `limit` characters. The server normalises it (lower case, its own
+    character set); a percent-encoded value would never match its mapping. None when nothing is left."""
+    if not isinstance(text, str):
+        return None
+    clean = _CATEGORY_KEEP_RE.sub("", text).strip()[:max(0, int(limit))].strip()
+    return clean or None
+
+
+def label_header(text, limit: int) -> str | None:
+    """A label header value (app id / name / category): control characters dropped, trimmed, cut to `limit` code
+    points, percent-encoded UTF-8 (only `A-Z a-z 0-9 - . _ ~` kept as they are). None when nothing is left."""
+    if not isinstance(text, str):
+        return None
+    clean = "".join(ch for ch in text if unicodedata.category(ch) != "Cc").strip()
+    if not clean:
+        return None
+    return urllib.parse.quote(clean[:max(0, int(limit))], safe="-._~")
+
+
+@dataclasses.dataclass(frozen=True)
+class DictationApp:
+    """The app a take goes into (labels only). `site` is a key of `SITES` matched HERE from a browser's window
+    title (P8.1 item 2); the title itself is never kept, logged or sent."""
+    id: str | None = None
+    name: str | None = None
+    category: str | None = None
+    site: str | None = None
+
+
+def app_headers(app: "DictationApp | None") -> dict:
+    """`X-Dictation-App-Id` / `-App-Name` / `-App-Category` (encoded labels) and `X-Dictation-Site` (a fixed key)."""
+    out: dict = {}
+    if app is None:
+        return out
+    for header, value, limit in (("X-Dictation-App-Id", app.id, APP_ID_LIMIT),
+                                 ("X-Dictation-App-Name", app.name, APP_NAME_LIMIT)):
+        encoded = label_header(value, limit)
+        if encoded:
+            out[header] = encoded
+    category = category_header(app.category, APP_CATEGORY_LIMIT)     # raw (QA B1): the server matches tokens
+    if category:
+        out["X-Dictation-App-Category"] = category
+    if app.site and app.site in SITE_KEYS:
+        out["X-Dictation-Site"] = app.site
+    return out
+
+
+def audio_headers(dictation_id: str, mode: str, target: str | None = None,
+                  app: "DictationApp | None" = None, version: str = VERSION) -> dict:
+    """The headers of `/v1/audio/transcriptions` and `/v1/audio/translations` for one take."""
+    if not is_dictation_id(dictation_id):
+        return {}
+    mode = mode if mode in TAKE_MODES else "dictate"
+    out = {"X-Dictation-Id": dictation_id, "X-Dictation-Client": client_header(version), "X-Dictation-Mode": mode}
+    if mode == "translate" and target:
+        out["X-Dictation-Target"] = str(target)
+    out.update(app_headers(app))
+    return out
+
+
+def text_headers(dictation_id: str | None, app: "DictationApp | None" = None) -> dict:
+    """`/v1/text/*`: `X-Dictation-Id` (+ the app labels when the style is auto, and on `/v1/text/edit`)."""
+    out = {"X-Dictation-Id": dictation_id} if is_dictation_id(dictation_id) else {}
+    out.update(app_headers(app))
+    return out
+
+
+def _round1(value) -> float:
+    """Half away from zero, like the Mac's `(v * 10).rounded() / 10` (Python's round is half to even)."""
+    return math.floor(max(0.0, float(value)) * 10 + 0.5) / 10
+
+
+def report_body(*, paste: str | None = None, via: str | None = None, reason: str | None = None,
+                error: str | None = None, delivered: str | None = None, cleanup: str | None = None,
+                cleanup_sec: float | None = None, total_sec: float | None = None, edit: str | None = None,
+                edit_via: str | None = None, assistant: str | None = None) -> dict:
+    """`POST /v1/dictations/{id}/report`'s body: only the fields given (the server merges reports)."""
+    body: dict = {}
+    if paste:
+        item = {"status": paste}
+        if via:
+            item["via"] = via
+        if reason:
+            item["reason"] = reason
+        if error:
+            item["error"] = str(error)[:REPORT_ERROR_LIMIT]
+        body["paste"] = item
+    if edit or edit_via:
+        body["edit"] = {k: v for k, v in (("status", edit), ("via", edit_via)) if v}
+    if assistant:
+        body["assistant"] = {"outcome": assistant}
+    if delivered:
+        body["delivered"] = delivered
+    if cleanup:
+        item = {"status": cleanup}
+        if cleanup_sec is not None:
+            item["sec"] = _round1(cleanup_sec)
+        body["cleanup"] = item
+    if total_sec is not None:
+        body["total_sec"] = _round1(total_sec)
+    return body
+
+
+def delivery_report(outcome: str, typed_via: str = "", *, delivered: str = "spoken", error: str = "",
+                    as_spoken: bool = False, cleanup_timeout: bool = False, cleanup_sec: float | None = None,
+                    total_sec: float | None = None, copy_reason: str | None = "access",
+                    edit_status: str | None = None) -> dict | None:
+    """The contract's Linux mapping (task 3): a finished take's outcome → the report body, or None (no report).
+
+    typed → pasted/typed · Ctrl+V (xdotool) → pasted/ctrl-v · the KDE portal → pasted/portal · the portal dialog said
+    no → denied/portal · only on the clipboard → copied/clipboard (+ why) · nothing could hold it → failed + error.
+    A failure before a transcript exists sends nothing (the app recorded it already).
+    """
+    raw = outcome.endswith("-raw")
+    base = outcome[:-4] if raw else outcome
+    if base in ("done-typed", "done-pasted", "done-edited"):
+        via = {"typed": "typed", "portal": "portal"}.get(typed_via, "ctrl-v")
+        body = report_body(paste="pasted", via=via, delivered=delivered)
+    elif outcome == "paste-denied":
+        body = report_body(paste="denied", via="portal", delivered=delivered)
+    elif base in ("done-copied", "done-edit-copied"):
+        body = report_body(paste="copied", via="clipboard", reason=copy_reason, delivered=delivered)
+    elif outcome == "done-cleaned-copied":
+        body = report_body(paste="copied", via="clipboard", delivered="cleaned")
+    elif outcome == "typing-failed":
+        body = report_body(paste="failed", error=error or "paste failed")
+    else:
+        return None
+    if raw and cleanup_timeout:
+        body["cleanup"] = report_body(cleanup="client-timeout", cleanup_sec=cleanup_sec)["cleanup"]
+    elif not raw and as_spoken and base in ("done-typed", "done-pasted", "done-copied", "paste-denied"):
+        body["cleanup"] = {"status": "as-spoken"}
+    if edit_status:
+        body["edit"] = {"status": edit_status}
+    if total_sec is not None:
+        body["total_sec"] = _round1(total_sec)
+    return body
+
+
+def send_dictation_report(config: Config, dictation_id: str, body: dict,
+                          timeout: float = DICTATION_REPORT_TIMEOUT) -> int:
+    """POST /v1/dictations/{id}/report (2 s). The HTTP status, or 0 for no answer. Never raises, never logs a text."""
+    if not is_dictation_id(dictation_id) or not body:
+        return 0
+    answer = app_call(config, "POST", f"{DICTATIONS_PATH}/{dictation_id}/report", json_body=body, timeout=timeout)
+    return answer.status
+
+
+def report_async(config: Config, dictation_id: str, body: dict, logger=log) -> "threading.Thread | None":
+    """Fire and forget on a daemon thread: a slow or failing report never touches the take."""
+    if not is_dictation_id(dictation_id) or not body:
+        return None
+
+    def run():
+        status = send_dictation_report(config, dictation_id, body)
+        logger(f"report: {', '.join(sorted(body))} -> {'HTTP ' + str(status) if status else 'no answer'}")
+
+    thread = threading.Thread(target=run, daemon=True, name="dictate-report")
+    thread.start()
+    return thread
+
+
+# -- a small call that never raises (every P8.1 route) -----------------------------------------------------------
+@dataclasses.dataclass
+class AppAnswer:
+    status: int                   # 0 = no answer
+    body: bytes = b""
+    headers: dict = dataclasses.field(default_factory=dict)   # lower-case names
+    error: str = ""               # "" · "timeout" · "unreachable"
+
+    def json(self):
+        try:
+            return json.loads(self.body.decode("utf-8", "replace"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+
+
+def app_call(config: Config, method: str, path: str, *, json_body=None, data: bytes | None = None,
+             content_type: str = "", headers: dict | None = None, timeout: float = HEALTH_TIMEOUT,
+             limit: int = 4 * 1024 * 1024) -> AppAnswer:
+    """One request to the app (Bearer when set). Never raises; never logs the body."""
+    if json_body is not None:
+        data = json.dumps(json_body, sort_keys=True).encode("utf-8")
+        content_type = content_type or "application/json"
+    request = urllib.request.Request(config.app_url + path, data=data, method=method)
+    request.add_header("Accept", "application/json")
+    if content_type:
+        request.add_header("Content-Type", content_type)
+    if config.password:
+        request.add_header("Authorization", f"Bearer {config.password}")
+    for name, value in (headers or {}).items():
+        request.add_header(name, value)
+    try:
+        with urllib.request.urlopen(request, timeout=max(0.1, float(timeout))) as response:
+            return AppAnswer(int(getattr(response, "status", 200)), response.read(limit),
+                             {k.lower(): v for k, v in response.headers.items()})
+    except urllib.error.HTTPError as exc:
+        try:
+            payload = exc.read(1024 * 1024)
+        except Exception:                        # the body is optional detail
+            payload = b""
+        finally:
+            with contextlib.suppress(Exception):
+                exc.close()
+        found = {k.lower(): v for k, v in (exc.headers.items() if exc.headers is not None else [])}
+        return AppAnswer(int(exc.code), payload, found)
+    except (TimeoutError, socket.timeout):
+        return AppAnswer(0, error="timeout")
+    except urllib.error.URLError as exc:
+        reason = getattr(exc, "reason", None)
+        timed = isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason or "")
+        return AppAnswer(0, error="timeout" if timed else "unreachable")
+    except (http.client.HTTPException, OSError, ValueError):
+        return AppAnswer(0, error="unreachable")
+
+
+def answer_code(data) -> str:
+    """An error answer's `code`: top level (`{error, code, detail}`) or under `error` (the OpenAI shape)."""
+    if not isinstance(data, dict):
+        return ""
+    if isinstance(data.get("code"), str) and data["code"]:
+        return data["code"]
+    err = data.get("error")
+    if isinstance(err, dict) and isinstance(err.get("code"), str):
+        return err["code"]
+    return ""
+
+
+def answer_detail(data) -> str:
+    """An error answer's human sentence (`detail`, `error`, or `error.message`), one line."""
+    if not isinstance(data, dict):
+        return ""
+    for value in (data.get("detail"), data.get("error"),
+                  (data.get("error") or {}).get("message") if isinstance(data.get("error"), dict) else None):
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())
+    return ""
+
+
+# -- the failed take on disk (owner answer 6: one take, 0600, replaced by the next failure) ----------------------
+def failed_meta_path() -> str:
+    """`~/.local/state/whisper-asr/failed.json` `{id, mode, target?}`, next to failed.wav."""
+    return os.path.join(state_dir(), "failed.json")
+
+
+def save_failed_meta(dictation_id: str, mode: str, target: str | None = None) -> bool:
+    """Pair the kept failed.wav with its take's id, so a Retry after a restart re-sends the SAME id."""
+    if not is_dictation_id(dictation_id):
+        return False
+    meta = {"id": dictation_id, "mode": mode if mode in TAKE_MODES else "dictate"}
+    if target:
+        meta["target"] = str(target)
+    try:
+        _atomic_write(failed_meta_path(), json.dumps(meta, sort_keys=True))
+        return True
+    except OSError:
+        return False
+
+
+def drop_failed_meta() -> None:
+    with contextlib.suppress(OSError):
+        os.unlink(failed_meta_path())
+
+
+def load_failed_take() -> dict | None:
+    """The kept take `{id, mode, target, wav}`, or None (none, unreadable, or the two files don't belong together)."""
+    try:
+        with open(failed_meta_path(), encoding="utf-8") as handle:
+            meta = json.load(handle)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(meta, dict) or not is_dictation_id(meta.get("id")):
+        return None
+    wav = failed_wav_path()
+    try:
+        if os.path.getsize(wav) <= 44:
+            return None
+    except OSError:
+        return None
+    mode = meta.get("mode") if meta.get("mode") in TAKE_MODES else "dictate"
+    target = meta.get("target") if isinstance(meta.get("target"), str) else None
+    return {"id": meta["id"], "mode": mode, "target": target, "wav": wav}
+
+
+def clear_failed_take() -> None:
+    """A Retry delivered the take: the kept audio and its id go."""
+    for path in (failed_wav_path(), failed_meta_path()):
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+
+# -- Recent dictations (the tray submenu; #72-4 adapted — W5: the tray carries no transcript text) ---------------
+def _parse_iso(text) -> "datetime.datetime | None":
+    if not isinstance(text, str) or not text:
+        return None
+    value = text.strip()
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    try:
+        stamp = datetime.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=datetime.timezone.utc)
+
+
+def recent_item(obj) -> dict | None:
+    """One `Dictation` reduced to what the menu needs (the text stays in this process's memory only)."""
+    if not isinstance(obj, dict) or not isinstance(obj.get("id"), str):
+        return None
+    text = obj.get("text") if isinstance(obj.get("text"), dict) else {}
+    copy = text.get("copy") if isinstance(text.get("copy"), str) and text.get("copy").strip() else None
+    app = obj.get("app") if isinstance(obj.get("app"), dict) else {}
+    name = app.get("name") if isinstance(app.get("name"), str) and app.get("name") else None
+    steps = obj.get("steps") if isinstance(obj.get("steps"), dict) else {}
+    transcribe = steps.get("transcribe") if isinstance(steps.get("transcribe"), dict) else {}
+    code = transcribe.get("code") if transcribe.get("status") == "failed" else None
+    status = obj.get("status") if obj.get("status") in ("running", "ok", "partial", "failed") else (
+        "failed" if copy is None else "ok")
+    command = text.get("command") if isinstance(text.get("command"), str) and text.get("command").strip() else None
+    return {"id": obj["id"], "created_at": _parse_iso(obj.get("created_at")), "status": status, "copy": copy,
+            "client": obj.get("client") if isinstance(obj.get("client"), str) else "other", "app_name": name,
+            "failure_code": code if isinstance(code, str) else None,
+            "mode": obj.get("mode") if isinstance(obj.get("mode"), str) else None, "command": command}
+
+
+def classify_dictations(status: int, data) -> dict:
+    """`GET /v1/dictations` → `{kind: list, items, keep_history}` · `{kind: unreachable}` · `{kind: failed, message}`."""
+    if status == 0:
+        return {"kind": "unreachable"}
+    if status != 200:
+        if status == 401:
+            return {"kind": "failed", "message": "wrong password"}
+        if status in (404, 405):
+            return {"kind": "failed", "message": "this Whisper ASR has no dictation history yet"}
+        return {"kind": "failed", "message": f"the app answered HTTP {status}"}
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return {"kind": "failed", "message": "the app's answer had no list"}
+    keep = data.get("keep_history")
+    items = [item for item in (recent_item(o) for o in data["items"]) if item is not None]
+    return {"kind": "list", "items": items, "keep_history": keep if isinstance(keep, bool) else True}
+
+
+def fetch_recent_dictations(config: Config, limit: int = RECENT_DICTATIONS_LIMIT) -> dict:
+    """`GET /v1/dictations?limit=5` (blocking: call it off the GTK loop)."""
+    answer = app_call(config, "GET", f"{DICTATIONS_PATH}?limit={max(1, min(20, int(limit)))}")
+    return classify_dictations(answer.status, answer.json())
+
+
+def strip_bidi(text: str) -> str:
+    """Drop the bidi embeddings / overrides / isolates a server text could carry."""
+    return "".join(ch for ch in str(text or "") if ch not in _BIDI_CONTROLS)
+
+
+def one_line(text: str, limit: int) -> str:
+    """Whitespace collapsed to one line (bidi controls dropped), cut at `limit` characters with `…`."""
+    flat = " ".join(strip_bidi(text).split())
+    if len(flat) <= limit:
+        return flat
+    return flat[:max(0, limit - 1)].rstrip() + "…"
+
+
+def _is_rtl_char(ch: str) -> bool:
+    code = ord(ch)
+    return (0x0590 <= code <= 0x08FF or 0xFB1D <= code <= 0xFDFF or 0xFE70 <= code <= 0xFEFF
+            or 0x10800 <= code <= 0x10FFF or 0x1E800 <= code <= 0x1EFFF)
+
+
+def is_rtl_start(text: str) -> bool:
+    """The first strong letter is Hebrew / Arabic (Syriac, Thaana, N'Ko and the presentation forms included)."""
+    for ch in str(text or ""):
+        if _is_rtl_char(ch):
+            return True
+        if ch.isalpha():
+            return False
+    return False
+
+
+def recent_row(item: dict, tz=None) -> dict:
+    """The Mac's `RecentDictationsMenu.row`: time (local 24 h), one line, app, failed/running, rtl, label."""
+    stamp = item.get("created_at")
+    time_text = stamp.astimezone(tz).strftime("%H:%M") if stamp is not None else "--:--"
+    name = strip_bidi(item.get("app_name") or "") or None
+    app = name or ("Linux" if item.get("client") == "linux" else None)
+    running = item.get("status") == "running" and item.get("copy") is None
+    failed = not running and item.get("copy") is None
+    reason = (item.get("failure_code") or "failed").replace("_", " ")
+    if running:
+        line = "Transcribing…"
+    elif failed:
+        line = f"No text — {reason}"
+    elif item.get("mode") == "assistant" and item.get("command"):
+        line = "? " + one_line(f"“{item['command']}”", RECENT_LINE_LIMIT - 2)
+    else:
+        line = one_line(item.get("copy") or "", RECENT_LINE_LIMIT)
+    if failed:
+        label = f"{time_text}, failed, {reason}"
+    elif running:
+        label = f"{time_text}{', ' + app if app else ''}, transcribing"
+    else:
+        label = f"{time_text}{', ' + app if app else ''}, {line}, copy"
+    return {"id": item.get("id"), "time": time_text, "line": line, "app": app, "failed": failed,
+            "running": running, "rtl": not failed and not running and is_rtl_start(line), "label": label}
+
+
+def recent_tray_label(row: dict) -> str:
+    """The tray row WITHOUT the dictated words (W5: the dbusmenu is readable by every process in the session):
+    `13:21 · Mail · Copy`, `12:37 · Failed — worker offline`, `18:14 · TextEdit · Transcribing…`."""
+    head = row["time"] + (f" · {row['app']}" if row.get("app") else "")
+    if row.get("failed"):
+        return f"{row['time']} · Failed — {row['line'].split(' — ', 1)[-1]}"
+    if row.get("running"):
+        return f"{head} · Transcribing…"
+    return f"{head} · Copy"
+
+
+def recent_menu(state: dict | None, tz=None) -> list:
+    """The submenu's entries for a fetch state (`None` = loading): `(kind, …)` tuples the tray draws.
+
+    kinds: `note` (text, error) · `row` (row dict) · `action` (`history` | `turn-on` | `try-again`, label) · `sep`.
+    """
+    history = ("action", "history", "Open Dictation History…")
+    if state is None:
+        return [("note", "Loading…", False), ("sep",), history]
+    kind = state.get("kind")
+    if kind == "unreachable":
+        return [("note", "Can't reach Whisper ASR", True), ("action", "try-again", "Try Again")]
+    if kind != "list":
+        return [("note", "Couldn't load dictations", True), ("action", "try-again", "Try Again")]
+    if not state.get("keep_history", True):
+        return [("note", "Dictation history is off", False), ("action", "turn-on", "Turn On in Whisper ASR…")]
+    items = list(state.get("items") or [])[:RECENT_DICTATIONS_LIMIT]
+    if not items:
+        return [("note", "No dictations yet", False), ("sep",), history]
+    return ([("note", "Click to copy", False)] + [("row", recent_row(item, tz)) for item in items]
+            + [("sep",), history])
+
+
+def recent_copy_pill(row: dict) -> str:
+    """The pill after a click: `Copied · Mail 13:21`."""
+    return "Copied · " + " ".join(part for part in (row.get("app"), row.get("time")) if part)
+
+
+# --------------------------------------------------------------------------- P8.1 item 2: tone per app
+# docs/API-CONTRACT.md "P8.1 — Tone per app" + "Category auto-detect", the Mac's SiteHint.swift, design #73. The
+# client sends `style: auto` and the app the take goes into; the SERVER picks the tone. On Linux the app is the
+# focused window, found per desktop (each piece small and isolated, LAPTOP-B checks them on KDE):
+#   KDE Plasma Wayland — a one-shot KWin script over D-Bus (the GTK app runs it; the script text is built here),
+#   X11 — `xprop` (_NET_ACTIVE_WINDOW → WM_CLASS / _NET_WM_NAME), else `xdotool getactivewindow`,
+#   GNOME Wayland / anything else — no app (the server's default tone).
+# The window's `.desktop` file gives the name and `Categories=` (X-Dictation-App-Category). For a known browser the
+# window title is matched HERE against the fixed site list (dictate/testdata/tones.json) and only the key is sent;
+# the title is never kept, logged, stored or sent.
+SITES = (
+    {"key": "gmail", "name": "Gmail", "category": "email", "tails": ("gmail",), "tail_prefix": None,
+     "bar_head": False},
+    {"key": "outlook", "name": "Outlook", "category": "email", "tails": ("outlook", "outlook (pwa)"),
+     "tail_prefix": None, "bar_head": False},
+    {"key": "slack", "name": "Slack", "category": "chat", "tails": ("slack",), "tail_prefix": None, "bar_head": False},
+    {"key": "whatsapp", "name": "WhatsApp", "category": "chat", "tails": ("whatsapp", "whatsapp web"),
+     "tail_prefix": None, "bar_head": False},
+    {"key": "teams", "name": "Teams", "category": "chat", "tails": (), "tail_prefix": "microsoft teams",
+     "bar_head": False},
+    {"key": "discord", "name": "Discord", "category": "chat", "tails": ("discord",), "tail_prefix": None,
+     "bar_head": True},
+)
+SITE_KEYS = frozenset(site["key"] for site in SITES)
+# The browsers a title is read for (desktop-file ids and WM classes, compared case-insensitively). The server's own
+# Linux browser ids (dictation_tones.py) plus the common packagings; dictate/testdata/tones.json `browsers.linux`.
+LINUX_BROWSERS = ("firefox", "org.mozilla.firefox", "firefox-esr", "firefox_firefox", "navigator", "librewolf",
+                  "google-chrome", "com.google.chrome", "chromium", "chromium-browser", "org.chromium.chromium",
+                  "brave-browser", "com.brave.browser", "microsoft-edge", "com.microsoft.edge", "vivaldi-stable",
+                  "opera")
+_LINUX_BROWSER_SET = frozenset(LINUX_BROWSERS)
+_BROWSER_TITLE_NAMES = frozenset((
+    "google chrome", "chrome", "chromium", "mozilla firefox", "firefox", "firefox developer edition",
+    "firefox nightly", "safari", "microsoft edge", "edge", "brave", "brave browser", "arc", "vivaldi", "librewolf"))
+_TITLE_SEPARATORS = (" - ", " – ", " — ", " | ", " · ")
+_TITLE_MARKER_RE = re.compile(r"^(\(\d+\+?\)|\[\d+\+?\]|[•*!])\s*")
+_TITLE_MORE_RE = re.compile(r"\s+and \d+ more pages?$", re.IGNORECASE)
+TONE_PER_APP_PAGE = "/#/system?tab=text&sec=tone-per-app"    # the console's Tone per app section (#73-1 A)
+
+
+def is_linux_browser(app_id) -> bool:
+    return isinstance(app_id, str) and app_id.strip().lower() in _LINUX_BROWSER_SET
+
+
+def _title_normalise(text: str) -> str:
+    """Format and control characters dropped (Edge's zero-width space), white space collapsed."""
+    kept = "".join(ch for ch in str(text or "") if unicodedata.category(ch) not in ("Cf", "Cc"))
+    return " ".join(kept.split())
+
+
+def _title_split(text: str) -> tuple[list, str | None]:
+    """The title's parts and the separator after the first one."""
+    parts, first, rest = [], None, text
+    while True:
+        best = None
+        for sep in _TITLE_SEPARATORS:
+            at = rest.find(sep)
+            if at >= 0 and (best is None or at < best[0]):
+                best = (at, sep)
+        if best is None:
+            break
+        parts.append(rest[:best[0]])
+        if first is None:
+            first = best[1]
+        rest = rest[best[0] + len(best[1]):]
+    parts.append(rest)
+    return [p.strip() for p in parts if p.strip()], first
+
+
+def _title_clean(part: str) -> str:
+    """A part without unread counts and markers (`(3) `, `[2] `, `• `, `* `, `! `) and Edge's `and 3 more pages`."""
+    text = part
+    while True:
+        cut = _TITLE_MARKER_RE.sub("", text, count=1)
+        if cut == text:
+            break
+        text = cut
+    return _TITLE_MORE_RE.sub("", text).strip()
+
+
+def site_from_title(title) -> str | None:
+    """The site key a browser window title points at, or None (the Mac's `SiteHint.match`, same vectors)."""
+    if not isinstance(title, str):
+        return None
+    parts, first_sep = _title_split(_title_normalise(title))
+    if not parts:
+        return None
+    segs = [_title_clean(p) for p in parts]
+    dropped = False
+    while len(segs) > 1 and segs[-1].lower() in _BROWSER_TITLE_NAMES:
+        segs.pop()
+        dropped = True
+    candidates = [segs[-1].lower()]
+    if dropped and len(segs) >= 3:
+        candidates.append(segs[-2].lower())            # `… - Profile` after a dropped browser name
+    for site in SITES:
+        for cand in candidates:
+            if cand in site["tails"] or (site["tail_prefix"] and cand.startswith(site["tail_prefix"])):
+                return site["key"]
+        if site["bar_head"] and len(segs) >= 2 and first_sep == " | " and segs[0].lower() in site["tails"]:
+            return site["key"]
+    return None
+
+
+def site_for_window(app_id, resource_class, title) -> str | None:
+    """A site key only for a known browser window; anything else never gets one."""
+    if not (is_linux_browser(app_id) or is_linux_browser(resource_class)):
+        return None
+    return site_from_title(title)
+
+
+def cleanup_style_title(style: str) -> str:
+    """`Per app` · `Light` · … (tones.json `config.titles`)."""
+    return CLEANUP_STYLE_TITLES.get(normalise_cleanup_style(style), "Light")
+
+
+# -- the focused window (the desktop pieces are small and isolated; LAPTOP-B tests them on KDE) ---------------
+ACTIVE_WINDOW_TIMEOUT = 0.6       # the whole lookup's budget: a take never waits on it
+KWIN_SCRIPT_NAME = "whisper-dictate-active-window"
+KWIN_REPORT_PATH = "/com/whisperasr/Dictate/ActiveWindow"
+KWIN_REPORT_IFACE = "com.whisperasr.Dictate.ActiveWindow"
+KWIN_REPORT_XML = (f"<node><interface name='{KWIN_REPORT_IFACE}'><method name='Report'>"
+                   "<arg type='s' name='token' direction='in'/><arg type='s' name='resourceClass' direction='in'/>"
+                   "<arg type='s' name='desktopFileName' direction='in'/><arg type='s' name='caption' direction='in'/>"
+                   "</method></interface></node>")
+_DESKTOP_SCAN_LIMIT = 4000
+
+
+def active_window_backend(environ=None) -> str:
+    """`kwin` (Plasma Wayland) · `x11` (an X11 session) · `none` (GNOME Wayland and the rest: no app, default tone)."""
+    env = os.environ if environ is None else environ
+    session = str(env.get("XDG_SESSION_TYPE") or "").lower()
+    wayland = session == "wayland" or (not session and bool(env.get("WAYLAND_DISPLAY")))
+    names = ":".join(str(env.get(key) or "") for key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP",
+                                                          "DESKTOP_SESSION")).lower()
+    if wayland:
+        return "kwin" if ("kde" in names or "plasma" in names) else "none"
+    if session == "x11" or env.get("DISPLAY"):
+        return "x11"
+    return "none"
+
+
+def kwin_active_window_script(service: str, token: str, browsers=LINUX_BROWSERS) -> str:
+    """The one-shot KWin script: report the active window's class, desktop file and — only for a known browser —
+    its caption back to this app over D-Bus (`callDBus`). Plasma 6 `workspace.activeWindow`, Plasma 5
+    `workspace.activeClient`. Every value is a JSON literal, so nothing can break out of the script."""
+    return (
+        "(function () {\n"
+        f"  var service = {json.dumps(service)}, token = {json.dumps(token)};\n"
+        f"  var browsers = {json.dumps([b.lower() for b in browsers])};\n"
+        "  var w = null;\n"
+        "  try { w = workspace.activeWindow; } catch (e) { w = null; }\n"
+        "  if (!w) { try { w = workspace.activeClient; } catch (e) { w = null; } }\n"
+        "  var cls = w ? String(w.resourceClass || '') : '';\n"
+        "  var desk = w ? String(w.desktopFileName || '') : '';\n"
+        "  var browser = browsers.indexOf(cls.toLowerCase()) >= 0 || browsers.indexOf(desk.toLowerCase()) >= 0;\n"
+        "  var caption = (w && browser) ? String(w.caption || '') : '';\n"
+        f"  callDBus(service, {json.dumps(KWIN_REPORT_PATH)}, {json.dumps(KWIN_REPORT_IFACE)}, 'Report',\n"
+        "           token, cls, desk, caption);\n"
+        "})();\n")
+
+
+def parse_desktop_entry(text: str) -> dict:
+    """`[Desktop Entry]`'s Name (unlocalised), Categories, StartupWMClass and NoDisplay; other groups ignored."""
+    out: dict = {}
+    group = ""
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            group = line[1:-1]
+            continue
+        if group != "Desktop Entry" or "=" not in line:
+            continue
+        key, value = (part.strip() for part in line.split("=", 1))
+        if key in ("Name", "Categories", "StartupWMClass", "NoDisplay") and key not in out:
+            out[key] = value
+    return out
+
+
+def desktop_dirs(environ=None) -> list:
+    """`applications/` under XDG_DATA_HOME, XDG_DATA_DIRS and the two flatpak export trees, de-duplicated."""
+    env = os.environ if environ is None else environ
+    home = env.get("XDG_DATA_HOME") or os.path.join(env.get("HOME") or _home(), ".local", "share")
+    dirs = [home] + [d for d in str(env.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if d]
+    dirs += [os.path.join(home, "flatpak", "exports", "share"), "/var/lib/flatpak/exports/share"]
+    seen, out = set(), []
+    for base in dirs:
+        path = os.path.join(base, "applications")
+        if path not in seen:
+            seen.add(path)
+            out.append(path)
+    return out
+
+
+def find_desktop_entry(desktop_file: str = "", resource_class: str = "", dirs=None) -> str | None:
+    """The `.desktop` file of a window: by its desktop-file name, its class (as is and lower case), else the first
+    file whose StartupWMClass is the class. None when there is none (the category is then not sent)."""
+    dirs = desktop_dirs() if dirs is None else dirs
+    names = []
+    for name in (desktop_file, resource_class, str(resource_class or "").lower()):
+        name = str(name or "").strip()
+        if name and "/" not in name and name not in names:
+            names.append(name if name.endswith(".desktop") else name + ".desktop")
+    for directory in dirs:
+        try:
+            present = set(os.listdir(directory))          # exact names, also on a case-insensitive file system
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(directory, name)
+            if name in present and os.path.isfile(path):
+                return path
+    wanted = str(resource_class or "").strip().lower()
+    if not wanted:
+        return None
+    scanned = 0
+    for directory in dirs:
+        try:
+            entries = sorted(os.listdir(directory))
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.endswith(".desktop"):
+                continue
+            scanned += 1
+            if scanned > _DESKTOP_SCAN_LIMIT:
+                return None
+            path = os.path.join(directory, entry)
+            try:
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    info = parse_desktop_entry(handle.read(64 * 1024))
+            except OSError:
+                continue
+            if str(info.get("StartupWMClass") or "").strip().lower() == wanted:
+                return path
+    return None
+
+
+def window_app(resource_class: str = "", desktop_file: str = "", title: str = "", dirs=None) -> "DictationApp | None":
+    """The take's app from a window's class / desktop-file name (+ its title, used only for a browser's site key).
+
+    id = the desktop-file name, else the `.desktop` file found for the class, else the class itself; name and
+    Categories come from the `.desktop` file. None when nothing at all is known."""
+    cls = str(resource_class or "").strip()
+    desk = str(desktop_file or "").strip()
+    if desk.endswith(".desktop"):
+        desk = desk[:-len(".desktop")]
+    if not cls and not desk:
+        return None
+    path = find_desktop_entry(desk, cls, dirs)
+    info: dict = {}
+    if path is not None:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                info = parse_desktop_entry(handle.read(64 * 1024))
+        except OSError:
+            info = {}
+    app_id = desk or (os.path.basename(path)[:-len(".desktop")] if path else "") or cls
+    name = info.get("Name") or None
+    category = info.get("Categories") or None
+    return DictationApp(id=app_id, name=name, category=category, site=site_for_window(app_id, cls, title))
+
+
+def parse_xprop_active(text: str) -> str | None:
+    """`_NET_ACTIVE_WINDOW(WINDOW): window id # 0x3a00007` → `0x3a00007` (None for 0x0 / nothing)."""
+    match = re.search(r"#\s*(0x[0-9a-fA-F]+)", str(text or ""))
+    if not match or int(match.group(1), 16) == 0:
+        return None
+    return match.group(1)
+
+
+def parse_xprop_window(text: str) -> tuple[str, str]:
+    """(class, title) from `xprop -id … WM_CLASS _NET_WM_NAME`: WM_CLASS's second string, the UTF-8 name."""
+    cls, title = "", ""
+    for line in str(text or "").splitlines():
+        if line.startswith("WM_CLASS"):
+            names = re.findall(r'"((?:[^"\\]|\\.)*)"', line)
+            if names:
+                cls = names[-1]
+        elif line.startswith("_NET_WM_NAME"):
+            found = re.search(r'=\s*"((?:[^"\\]|\\.)*)"', line)
+            if found:
+                title = found.group(1).replace('\\"', '"').replace("\\\\", "\\")
+    return cls, title
+
+
+def x11_active_window(run=None, which=shutil.which) -> tuple[str, str] | None:
+    """(class, title) of the X11 focused window, or None. `xprop` first, then `xdotool` (class only).
+    Bounded (2 s per call); the title is returned for the browser check only and never logged."""
+    run = run or subprocess.run
+
+    def call(argv):
+        try:
+            done = run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=2.0, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if done.returncode != 0:
+            return None
+        return (done.stdout or b"").decode("utf-8", "replace")
+
+    if which("xprop"):
+        window = parse_xprop_active(call(["xprop", "-root", "_NET_ACTIVE_WINDOW"]) or "")
+        if window:
+            props = call(["xprop", "-id", window, "WM_CLASS", "_NET_WM_NAME"])
+            if props:
+                cls, title = parse_xprop_window(props)
+                if cls:
+                    return cls, title
+    if which("xdotool"):
+        out = call(["xdotool", "getactivewindow", "getwindowclassname"])
+        if out and out.strip():
+            return out.strip(), ""
+    return None
+
+
+# --------------------------------------------------------------------------- P8.1 item 3: edit by voice
+# docs/API-CONTRACT.md "P8.1 — Edit by voice" (Linux task), the Mac's Edit.swift, design #74. Select text, press
+# Meta+Alt+E, say how to change it. The selection is the PRIMARY selection (`wl-paste --primary`, X11
+# `xclip -selection primary -o`, 2 s each; no Ctrl+C fallback, owner Q4); the instruction is transcribed with
+# `X-Dictation-Mode: edit` and `POST /v1/text/edit` rewrites the selection. The result is pasted over the selection
+# only when it is verified — the same text still selected in the same app, and the app is not copy-only (terminals,
+# dictate/testdata/edit.json) — else it is copied. Nothing here logs, stores or returns the selection in an error.
+EDIT_PATH = "/v1/text/edit"
+EDIT_TIMEOUT_DEFAULT = 30
+EDIT_TIMEOUT_RANGE = (3, 120)
+EDIT_CLIENT_SLACK = 2.0
+EDIT_MAX_TEXT_CHARS = 20000
+EDIT_MAX_INSTRUCTION_CHARS = 500
+EDIT_PREVIEW_CHARS = 30
+EDIT_SELECTION_TIMEOUT = 2.0
+# How the selection was read, for the report's `edit.via`: the primary selection. The server's EDIT_VIA gains
+# `primary` in backend-dev's matching commit (before it, an older app answers this report 422 — fire and forget).
+EDIT_VIA = "primary"
+# Copy-only apps (a pasted line break could run a command): dictate/testdata/edit.json `copy_only.linux`.
+EDIT_COPY_ONLY = ("org.kde.konsole", "konsole", "org.gnome.Terminal", "gnome-terminal-server", "kitty", "Alacritty",
+                  "org.alacritty", "org.wezfurlong.wezterm", "wezterm", "hyper", "tabby", "rio")
+_EDIT_COPY_ONLY_SET = frozenset(app.casefold() for app in EDIT_COPY_ONLY)
+EDIT_OPS = {"formal": "Formal", "casual": "Casual", "shorter": "Shorter", "longer": "Longer", "grammar": "Fix grammar",
+            "bullets": "Bullet points", "translate": "Translate", "cleanup": "Clean up", "free": "Your words"}
+EDIT_COPY_REASONS = {"terminal": "terminal", "moved": "moved", "read-only": "readonly", "access": "access"}
+
+
+def parse_edit_timeout(raw) -> int:
+    """EDIT_TIMEOUT_SEC: Python `float()`, rounded half-to-even, clamped to 3–120; not a number = 30."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return EDIT_TIMEOUT_DEFAULT
+    if value != value or value in (float("inf"), float("-inf")):
+        return EDIT_TIMEOUT_DEFAULT
+    low, high = EDIT_TIMEOUT_RANGE
+    return int(min(high, max(low, round(value))))
+
+
+def is_copy_only_app(app_id) -> bool:
+    """Terminals: the edit's result is copied, never pasted (compared case-insensitively)."""
+    return isinstance(app_id, str) and app_id.strip().casefold() in _EDIT_COPY_ONLY_SET
+
+
+def shorten_instruction(text: str) -> str:
+    """Over 500 code points: cut at the last word boundary within the cap (one long word: at the cap)."""
+    text = str(text or "")
+    if len(text) <= EDIT_MAX_INSTRUCTION_CHARS:
+        return text
+    head = text[:EDIT_MAX_INSTRUCTION_CHARS]
+    if text[EDIT_MAX_INSTRUCTION_CHARS].isspace():
+        return head.strip()
+    space = max((i for i, ch in enumerate(head) if ch.isspace()), default=-1)
+    return head if space < 0 else head[:space].strip()
+
+
+def is_empty_selection(text) -> bool:
+    return not str(text or "").strip()
+
+
+def selection_too_long(text) -> bool:
+    return len(str(text or "")) > EDIT_MAX_TEXT_CHARS
+
+
+def selection_preview(text: str) -> str:
+    """The listening pill's `“hey can u send me the file by…”` (whitespace collapsed, at most 30 characters)."""
+    flat = " ".join(str(text or "").split())
+    if len(flat) <= EDIT_PREVIEW_CHARS:
+        return f"“{flat}”"
+    return f"“{flat[:EDIT_PREVIEW_CHARS].rstrip()}…”"
+
+
+def edit_op_word(op) -> str | None:
+    return EDIT_OPS.get(op) if isinstance(op, str) else None
+
+
+def edit_reason_words(reason: str, op: str | None = None) -> str:
+    """Why the text was not changed — the pill's line 2 (#74-3)."""
+    if reason == "guard:length":
+        if op == "shorter":
+            return "Rewrite wasn't shorter"
+        if op == "longer":
+            return "Rewrite wasn't longer"
+        return "Changed the length too much"
+    return {"guard:language": "Changed the language", "guard:code": "Changed code", "guard:list": "Wasn't a list",
+            "guard:echo": "Echoed the instruction", "guard:empty": "Answered nothing",
+            "unchanged": "The model changed nothing", "tone:off": "Clean-up is off for this app",
+            "tone:plain-unchanged": "Nothing to clean up"}.get(reason, "Text unchanged")
+
+
+@dataclasses.dataclass
+class EditResult:
+    """What `POST /v1/text/edit` came to. kind: edited · unchanged · not_an_edit · too_slow · failed.
+    `rejected` = the refused rewrite (`rejected_text`), only for the pill's Result (copy, never paste)."""
+    kind: str
+    text: str = ""
+    op: str | None = None
+    reason: str = ""
+    rejected: str | None = None
+    code: str = ""
+    detail: str = ""
+    model: str = ""
+    answered: bool = True
+
+
+def classify_edit(status: int, payload: bytes | None) -> EditResult:
+    """The answer, classified (`{error, code, detail}` errors; the Mac's `classifyEdit`, edit.json `answers`)."""
+    try:
+        data = json.loads((payload or b"").decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    code = answer_code(data)
+    op = data.get("op") if isinstance(data.get("op"), str) else None
+    if status == 200:
+        text = data.get("text")
+        if not isinstance(text, str):
+            return EditResult("failed", detail="the app returned no text")
+        if data.get("edited") is not True:
+            reason = data.get("reason") if isinstance(data.get("reason"), str) and data.get("reason") else "unchanged"
+            rejected = data.get("rejected_text")
+            rejected = rejected if isinstance(rejected, str) and rejected.strip() and reason != "guard:empty" else None
+            return EditResult("unchanged", op=op, reason=reason, rejected=rejected)
+        if is_empty_selection(text):
+            return EditResult("unchanged", op=op, reason="guard:empty")
+        model = data.get("model") if isinstance(data.get("model"), str) else ""
+        return EditResult("edited", text=text, op=op, model=model)
+    if status == 422 and code == "not_an_edit":
+        return EditResult("not_an_edit")
+    if status == 409 and code in ("no_text_model", ""):
+        return EditResult("failed", code="no_text_model", detail="no text model")
+    if status == 504:
+        return EditResult("too_slow")
+    if status == 401:
+        return EditResult("failed", code="unauthorized", detail="the app rejected the password")
+    if status in (404, 405):
+        return EditResult("failed", code="no_edit_endpoint", detail="this app build has no edit by voice yet")
+    detail = answer_detail(data)
+    return EditResult("failed", code=code, detail=detail or f"the app answered HTTP {status}")
+
+
+def edit_body(text: str, instruction: str, timeout_sec: int) -> bytes:
+    """`{text, instruction, timeout_sec}` — the selection exactly as selected."""
+    return json.dumps({"text": text, "instruction": instruction, "timeout_sec": parse_edit_timeout(timeout_sec)},
+                      sort_keys=True).encode("utf-8")
+
+
+def _edit_request(config: Config, body: bytes, wait: float, headers: dict) -> EditResult:
+    answer = app_call(config, "POST", EDIT_PATH, data=body, content_type="application/json", headers=headers,
+                      timeout=wait)
+    if answer.status == 0:
+        result = EditResult("too_slow" if answer.error == "timeout" else "failed",
+                            detail="" if answer.error == "timeout" else "the app didn't answer")
+        result.answered = False
+        return result
+    return classify_edit(answer.status, answer.body)
+
+
+class EditCall:
+    """One `/v1/text/edit` that the first of (the answer, `EDIT_TIMEOUT_SEC + 2` s, `stop()`) ends. Like CleanupCall:
+    a daemon thread, a late answer ignored. `request(config, body, wait, headers)` is the HTTP half (tests fake it)."""
+
+    def __init__(self, config: Config, text: str, instruction: str, timeout_sec: int, *, headers: dict | None = None,
+                 deadline: float | None = None, request=None):
+        self.wait_seconds = (float(deadline) if deadline is not None
+                             else parse_edit_timeout(timeout_sec) + EDIT_CLIENT_SLACK)
+        self._config = config
+        self._body = edit_body(text, instruction, timeout_sec)
+        self._headers = dict(headers or {})
+        self._request = request or _edit_request
+        self._done = threading.Event()
+        self._lock = threading.Lock()
+        self._result: EditResult | None = None
+        self.started = 0.0
+
+    def _finish(self, result: EditResult) -> bool:
+        with self._lock:
+            if self._result is not None:
+                return False
+            self._result = result
+        self._done.set()
+        return True
+
+    def stop(self) -> bool:
+        stopped = EditResult("failed", detail="cancelled")
+        stopped.answered = False
+        return self._finish(stopped)
+
+    def wait(self) -> EditResult:
+        def run():
+            try:
+                result = self._request(self._config, self._body, self.wait_seconds, self._headers)
+            except Exception as exc:              # a client bug never loses the document: nothing is pasted
+                result = EditResult("failed", detail=f"the edit failed ({exc.__class__.__name__})")
+            self._finish(result)
+
+        if self._done.is_set():
+            return self._result
+        self.started = time.monotonic()
+        threading.Thread(target=run, daemon=True, name="dictate-edit").start()
+        if not self._done.wait(self.wait_seconds):
+            late = EditResult("too_slow")
+            late.answered = False
+            self._finish(late)
+        return self._result
+
+
+@dataclasses.dataclass
+class SelectionRead:
+    """What reading the primary selection came to. kind: found · empty · secure (a password manager's entry) ·
+    too-long · unavailable (no wl-paste / xclip, or no display). `text` is memory only, never logged."""
+    kind: str
+    text: str = ""
+    why: str = ""
+
+
+def read_primary_selection(environ=None, run=None, which=shutil.which) -> SelectionRead:
+    """The highlighted text (Wayland `wl-paste --primary`, X11 `xclip -selection primary -o`), 2 s per call.
+
+    Password fields do not export the primary selection in GTK or Qt; an entry a password manager marked
+    (`x-kde-passwordManagerHint`) is refused without reading it. A stale primary (text no longer highlighted) is a
+    known limit: the pill shows the first words so the owner can press Escape.
+    """
+    env = os.environ if environ is None else environ
+    run = run or subprocess.run
+
+    def call(argv):
+        try:
+            done = run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=EDIT_SELECTION_TIMEOUT,
+                       check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done
+
+    if env.get("WAYLAND_DISPLAY") and which("wl-paste"):
+        listing = call(["wl-paste", "--primary", "--list-types"])
+        if listing is not None and listing.returncode == 0 and is_password_manager_entry(
+                (listing.stdout or b"").decode("utf-8", "replace").split()):
+            return SelectionRead("secure")
+        done = call(["wl-paste", "--primary", "--no-newline", "--type", "text"])
+    elif env.get("DISPLAY") and which("xclip"):
+        listing = call(["xclip", "-selection", "primary", "-o", "-t", "TARGETS"])
+        if listing is not None and listing.returncode == 0 and is_password_manager_entry(
+                (listing.stdout or b"").decode("utf-8", "replace").split()):
+            return SelectionRead("secure")
+        done = call(["xclip", "-selection", "primary", "-o"])
+    else:
+        return SelectionRead("unavailable", why="no wl-paste (Wayland) or xclip (X11)")
+    if done is None:
+        return SelectionRead("unavailable", why="the selection could not be read in time")
+    text = (done.stdout or b"").decode("utf-8", "replace") if done.returncode == 0 else ""
+    if is_empty_selection(text):
+        return SelectionRead("empty")
+    if selection_too_long(text):
+        return SelectionRead("too-long")
+    return SelectionRead("found", text=text)
+
+
+# -- the extra shortcuts (P8.1 items 3–4): KDE entries for Press mode -------------------------------------------
+# Hold mode: the app's own key listener owns every chord in shortcuts.json (defaults below). Press mode: KDE owns the
+# chords through hidden `.desktop` entries — the installer writes those for Dictate and Translate only, so the
+# GTK app can add the two new ones itself (`whisper-dictate --register-keys`): same template, `X-KDE-Shortcuts`,
+# `kbuildsycoca6`; KDE reads them at the next sign-in (or bind the commands in System Settings → Shortcuts).
+ACTION_DEFAULTS = {"edit": "Meta+Alt+E", "assistant": "Meta+Alt+A"}
+ACTION_VERBS = {"edit": "--edit", "assistant": "--assistant"}
+ACTION_TITLES = {"edit": ("Edit selection", "Edit the selected text by voice"),
+                 "assistant": ("Ask assistant", "Ask about your recordings")}
+
+
+def all_default_shortcuts() -> dict:
+    return {**DEFAULT_SHORTCUTS, **ACTION_DEFAULTS}
+
+
+def action_chords(state: dict | None) -> dict:
+    """Every action's shortcut in force: shortcuts.json's chords, else the defaults (a default that is already
+    another action's shortcut is dropped — one key is never two actions)."""
+    chords = dict((state or {}).get("chords") or {})
+    out = {}
+    for name, default in all_default_shortcuts().items():
+        text = chords.get(name)
+        out[name] = text if isinstance(text, str) and text.strip() else default
+    taken = {}
+    for name in list(out):
+        key = chord_key(out[name])
+        if key in taken:
+            del out[name]
+        else:
+            taken[key] = name
+    return out
+
+
+def extra_entry_path(action: str, environ=None) -> str:
+    env = os.environ if environ is None else environ
+    base = env.get("XDG_DATA_HOME") or os.path.join(env.get("HOME") or _home(), ".local", "share")
+    return os.path.join(base, "applications", f"whisper-dictate-{action}.desktop")
+
+
+def extra_entry_text(action: str, binary: str, chord: str | None) -> str:
+    """The hidden entry for one extra action (the installer's own template, `Exec="<bin>" --edit`)."""
+    title, comment = ACTION_TITLES[action]
+    lines = ["[Desktop Entry]", "Type=Application", f"Name=Whisper Dictate — {title}", f"Comment={comment}",
+             f'Exec="{binary}" {ACTION_VERBS[action]}', "Icon=audio-input-microphone", "Terminal=false",
+             "NoDisplay=true", "StartupWMClass=whisper-dictate"]
+    if chord and validate_chord(chord) and single_key(chord) is None:
+        lines.append(f"X-KDE-Shortcuts={chord}")
+    return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- P8.1 item 4: the assistant key
+# docs/API-CONTRACT.md "P8.1 — Assistant key" (Linux task), the Mac's Assistant.swift, design #75 (A). Press
+# Meta+Alt+A, ask about your recordings. The command is transcribed (`X-Dictation-Mode: assistant`, language auto, no
+# clean-up), sent to `POST /v1/assistant`; a `202 running` task is polled every second, confirm / choose cards are
+# answered with single-use tokens, and the answer is SHOWN — never typed or pasted. The client opens only the console
+# paths the server built (`/#/…` under APP_URL). Nothing here logs the command or the answer (lengths, intent, status).
+ASSISTANT_PATH = "/v1/assistant"
+ASSISTANT_CONFIRM_PATH = "/v1/assistant/confirm"
+SPEECH_PATH = "/v1/audio/speech"
+ASSISTANT_SETTINGS_PAGE = "/#/system?tab=machines&sec=assistant"     # the Assistant tile (#75-3 A)
+ASSISTANT_WAIT_SEC = 20.0
+ASSISTANT_TIMEOUT_SEC = 120.0
+ASSISTANT_CLIENT_SLACK = 5.0
+ASSISTANT_POLL_SEC = 1.0
+ASSISTANT_ANSWER_DWELL = 30.0
+ASSISTANT_NOTICE_DWELL = 8.0
+ASSISTANT_TOKEN_SEC = 120.0
+ASSISTANT_RETURN_GUARD = 0.6      # a Return this soon after the card showed is a stray key from the app you were in
+ASSISTANT_STATUSES = ("done", "running", "confirm", "choose", "refused", "failed", "cancelled")
+ASSISTANT_OUTCOMES = ("copied", "opened", "spoken", "confirmed", "declined", "dismissed", "client-timeout")
+_TASK_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def text_direction(text: str) -> str:
+    """`rtl` when the first STRONG letter is Arabic / Hebrew (digits, spaces, punctuation skipped), else `ltr`
+    (dictate/testdata/preview.json `direction`; the assistant's answer and the preview words use it)."""
+    for ch in str(text or ""):
+        if unicodedata.category(ch) in ("Lu", "Ll", "Lt", "Lm", "Lo"):
+            return "rtl" if _is_rtl_char(ch) else "ltr"
+    return "ltr"
+
+
+def assistant_command(heard: str) -> str:
+    """The command as sent: whitespace collapsed, cut at a word boundary to the server's 500 characters."""
+    return shorten_instruction(" ".join(str(heard or "").split()))
+
+
+def assistant_open_url(app_url: str, path) -> str | None:
+    """Only what the server built: a console path `/#/…` (no scheme, host, `..`, backslash, `//`, whitespace or
+    control character), under APP_URL's own scheme, host and port. None = refused (never opened)."""
+    if not isinstance(path, str) or not path.startswith("/#/") or len(path) > 512:
+        return None
+    if ".." in path or "\\" in path or "//" in path[1:]:
+        return None
+    if any(ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf") for ch in path):
+        return None
+    try:
+        base = urllib.parse.urlsplit(str(app_url or ""))
+    except ValueError:
+        return None
+    if base.scheme not in ("http", "https") or not base.hostname:
+        return None
+    full = str(app_url).rstrip("/") + path
+    try:
+        parsed = urllib.parse.urlsplit(full)
+        same = (parsed.scheme, parsed.hostname, parsed.port) == (base.scheme, base.hostname, base.port)
+    except ValueError:
+        return None
+    return full if same else None
+
+
+@dataclasses.dataclass
+class AssistantReply:
+    """`AssistantReply` (the ask, the poll, the confirm and the cancel all answer it). Memory only, never logged."""
+    id: str
+    status: str
+    intent: str | None = None
+    source: str | None = None
+    understood: str | None = None
+    answer: str | None = None
+    lang: str | None = None
+    truncated: bool = False
+    sources: list = dataclasses.field(default_factory=list)       # [{title, t, path}]
+    actions: list = dataclasses.field(default_factory=list)       # [{kind, label, text?/path?}] (known kinds only)
+    progress: dict | None = None                                  # {step, done, total}
+    confirm: dict | None = None                                   # {token, prompt, expires_sec}
+    choices: list = dataclasses.field(default_factory=list)       # [{token, label}] ≤ 3
+    speech: dict = dataclasses.field(default_factory=lambda: {"available": False, "model": None, "voice": None,
+                                                               "reason": "no_voice"})
+    speak: bool = False
+    error_code: str | None = None
+    error_detail: str | None = None
+    model: str | None = None
+    engine: str | None = None
+    cloud: bool = False
+    provider: str | None = None
+    sec: float | None = None
+
+    @property
+    def copy_text(self) -> str | None:
+        """What Copy copies: the copy action's text, else a done answer."""
+        for action in self.actions:
+            if action["kind"] == "copy" and action.get("text"):
+                return action["text"]
+        if self.status == "done" and self.answer:
+            return self.answer
+        return None
+
+    @property
+    def open_action(self) -> dict | None:
+        return next((a for a in self.actions if a["kind"] == "open"), None)
+
+    @property
+    def has_speak(self) -> bool:
+        return any(a["kind"] == "speak" for a in self.actions)
+
+    @property
+    def rtl(self) -> bool:
+        if self.lang == "ar":
+            return True
+        return text_direction(self.answer or self.understood or "") == "rtl"
+
+
+def _text(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _number(value) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def parse_assistant_reply(data) -> AssistantReply | None:
+    """A reply object, or None (no id, or an unknown status). Unknown action kinds are dropped."""
+    if not isinstance(data, dict) or not _text(data.get("id")) or data.get("status") not in ASSISTANT_STATUSES:
+        return None
+    reply = AssistantReply(id=data["id"], status=data["status"], intent=_text(data.get("intent")),
+                           source=_text(data.get("source")), understood=_text(data.get("understood")))
+    answer = data.get("answer")
+    if isinstance(answer, dict) and isinstance(answer.get("text"), str):
+        reply.answer, reply.lang = answer["text"], _text(answer.get("lang"))
+        reply.truncated = bool(answer.get("truncated"))
+    for source in data.get("sources") or []:
+        if isinstance(source, dict) and _text(source.get("path")):
+            reply.sources.append({"title": _text(source.get("title")) or "Recording", "t": _number(source.get("t")),
+                                  "path": source["path"]})
+    for action in data.get("actions") or []:
+        if not isinstance(action, dict):
+            continue
+        kind, label = action.get("kind"), _text(action.get("label"))
+        if kind == "copy" and isinstance(action.get("text"), str):
+            reply.actions.append({"kind": "copy", "label": label or "Copy", "text": action["text"]})
+        elif kind == "open" and _text(action.get("path")):
+            reply.actions.append({"kind": "open", "label": label or "Open", "path": action["path"]})
+        elif kind == "speak":
+            reply.actions.append({"kind": "speak", "label": label or "Read aloud"})
+    progress = data.get("progress")
+    if isinstance(progress, dict):
+        reply.progress = {"step": _text(progress.get("step")) or "", "done": int(_number(progress.get("done")) or 0),
+                          "total": int(_number(progress.get("total")) or 0)}
+    confirm = data.get("confirm")
+    if isinstance(confirm, dict) and _text(confirm.get("token")):
+        reply.confirm = {"token": confirm["token"], "prompt": _text(confirm.get("prompt")) or "",
+                         "expires_sec": _number(confirm.get("expires_sec")) or ASSISTANT_TOKEN_SEC}
+    for choice in data.get("choices") or []:
+        if isinstance(choice, dict) and _text(choice.get("token")):
+            reply.choices.append({"token": choice["token"], "label": _text(choice.get("label")) or "Recording"})
+    reply.choices = reply.choices[:3]
+    speech = data.get("speech")
+    if isinstance(speech, dict):
+        reply.speech = {"available": bool(speech.get("available")), "model": _text(speech.get("model")),
+                        "voice": _text(speech.get("voice")), "reason": _text(speech.get("reason"))}
+    reply.speak = data.get("speak") is True
+    error = data.get("error")
+    if isinstance(error, dict):
+        reply.error_code, reply.error_detail = _text(error.get("code")), _text(error.get("detail"))
+    reply.model, reply.engine = _text(data.get("model")), _text(data.get("engine"))
+    reply.cloud = data.get("cloud") is True or reply.engine == "cloud"
+    reply.provider, reply.sec = _text(data.get("provider")), _number(data.get("sec"))
+    return reply
+
+
+def classify_assistant(status: int, data, error: str = "") -> dict:
+    """`{kind: reply, reply}` (200 / 202) or `{kind: failed, code, detail, answered}`."""
+    if status == 0:
+        return {"kind": "failed", "code": "timeout" if error == "timeout" else "unreachable",
+                "detail": "the app didn't answer", "answered": False}
+    if status in (200, 202):
+        reply = parse_assistant_reply(data)
+        if reply is not None:
+            return {"kind": "reply", "reply": reply}
+        return {"kind": "failed", "code": "bad_reply", "detail": "the app's answer was not a reply", "answered": True}
+    code = answer_code(data)
+    if status == 401:
+        return {"kind": "failed", "code": "unauthorized", "detail": "the app rejected the password", "answered": True}
+    if status in (404, 405) and not code:
+        return {"kind": "failed", "code": "no_assistant_endpoint", "detail": "this app build has no assistant yet",
+                "answered": True}
+    detail = answer_detail(data)
+    return {"kind": "failed", "code": code or f"http_{status}",
+            "detail": detail or f"the app answered HTTP {status}", "answered": True}
+
+
+def assistant_body(text: str, *, speak: bool = False, language: str | None = None,
+                   wait_sec: float = ASSISTANT_WAIT_SEC, timeout_sec: float = ASSISTANT_TIMEOUT_SEC) -> dict:
+    body = {"text": text, "speak": bool(speak), "wait_sec": wait_sec, "timeout_sec": timeout_sec}
+    if language in ("auto", "en", "ar"):
+        body["language"] = language
+    return body
+
+
+def assistant_task_ok(task_id) -> bool:
+    return isinstance(task_id, str) and task_id.isascii() and _TASK_ID_RE.fullmatch(task_id) is not None
+
+
+def assistant_call(config: Config, method: str, path: str, *, body=None, dictation_id: str | None = None,
+                   app: "DictationApp | None" = None, timeout: float = ASSISTANT_WAIT_SEC + 10) -> dict:
+    """One assistant request (`X-Dictation-Id` on every call of the take, the app labels on the ask)."""
+    answer = app_call(config, method, path, json_body=body, headers=text_headers(dictation_id, app),
+                      timeout=timeout)
+    return classify_assistant(answer.status, answer.json(), answer.error)
+
+
+def fetch_speech(config: Config, text: str, model: str, voice: str | None = None,
+                 timeout: float = REQUEST_TIMEOUT) -> bytes | None:
+    """`POST /v1/audio/speech` → WAV bytes for Read aloud; None when the app refused or did not answer."""
+    body = {"model": model, "input": text, "response_format": "wav"}
+    if voice:
+        body["voice"] = voice
+    answer = app_call(config, "POST", SPEECH_PATH, json_body=body, headers={"Accept": "audio/wav"},
+                      timeout=timeout, limit=64 * 1024 * 1024)
+    return answer.body if answer.status == 200 and len(answer.body) > 44 else None
+
+
+class AssistantSession:
+    """One question: the ask, the 1 s poll of a running task, confirm / choose / cancel — on daemon threads, every
+    update handed to `on_update(update)` in order (the GUI wraps it in `GLib.idle_add`). A generation counter drops
+    every answer that belongs to a step the user already moved past; the client deadline is `timeout_sec + 5 s`
+    from the ask (then `{kind: failed, code: client_timeout}`). `call(method, path, body, timeout)` is the HTTP half
+    (tests fake it)."""
+
+    def __init__(self, config: Config, dictation_id: str | None, app: "DictationApp | None" = None, on_update=None,
+                 *, wait_sec: float = ASSISTANT_WAIT_SEC, timeout_sec: float = ASSISTANT_TIMEOUT_SEC,
+                 poll_sec: float = ASSISTANT_POLL_SEC, deadline: float | None = None, call=None, logger=log):
+        self.config, self.dictation_id, self.app = config, dictation_id, app
+        self.on_update = on_update or (lambda update: None)
+        self.wait_sec, self.timeout_sec, self.poll_sec = wait_sec, timeout_sec, poll_sec
+        self.deadline_sec = deadline if deadline is not None else timeout_sec + ASSISTANT_CLIENT_SLACK
+        self._call = call or self._http
+        self.log = logger
+        self._lock = threading.Lock()
+        self._generation = 0
+        self._ends_at = 0.0
+        self.task_id: str | None = None
+        self.last: dict | None = None
+        self.closed = False
+
+    def _http(self, method, path, body, timeout):
+        app = self.app if path == ASSISTANT_PATH else None
+        return assistant_call(self.config, method, path, body=body, dictation_id=self.dictation_id, app=app,
+                              timeout=timeout)
+
+    def _next(self) -> int:
+        with self._lock:
+            self._generation += 1
+            return self._generation
+
+    def _current(self, generation: int) -> bool:
+        with self._lock:
+            return generation == self._generation and not self.closed
+
+    def _emit(self, generation: int, update: dict) -> bool:
+        if not self._current(generation):
+            return False
+        reply = update.get("reply")
+        if reply is not None:
+            self.task_id = reply.id
+        self.last = update
+        if update["kind"] == "reply":
+            self.log(f"assistant: {reply.status}{' ' + reply.intent if reply.intent else ''}"
+                     f"{' (' + reply.source + ')' if reply.source else ''}"
+                     f"{', ' + str(len(reply.answer)) + ' characters' if reply.answer else ''}"
+                     f"{', ' + reply.error_code if reply.error_code else ''}")
+        else:
+            self.log(f"assistant: failed ({update['code']})")
+        self.on_update(update)
+        return True
+
+    def _run(self, generation: int, method: str, path: str, body) -> None:
+        update = self._call(method, path, body, self.wait_sec + 10)
+        if not self._emit(generation, update):
+            return
+        while update["kind"] == "reply" and update["reply"].status == "running":
+            if time.monotonic() >= self._ends_at:
+                self._emit(generation, {"kind": "failed", "code": "client_timeout",
+                                        "detail": "the answer took too long", "answered": False})
+                return
+            time.sleep(self.poll_sec)
+            if not self._current(generation):
+                return
+            task = update["reply"].id
+            if not assistant_task_ok(task):
+                self._emit(generation, {"kind": "failed", "code": "not_found", "detail": "bad task id",
+                                        "answered": False})
+                return
+            update = self._call("GET", f"{ASSISTANT_PATH}/{task}", None, 10)
+            if not self._emit(generation, update):
+                return
+
+    def _start(self, method: str, path: str, body) -> None:
+        generation = self._next()
+        threading.Thread(target=self._run, args=(generation, method, path, body), daemon=True,
+                         name="dictate-assistant").start()
+
+    def ask(self, text: str, *, speak: bool = False, language: str | None = "auto") -> None:
+        self._ends_at = time.monotonic() + self.deadline_sec
+        self._start("POST", ASSISTANT_PATH, assistant_body(text, speak=speak, language=language,
+                                                            wait_sec=self.wait_sec, timeout_sec=self.timeout_sec))
+
+    def answer(self, token: str, accept: bool) -> None:
+        """Go / Cancel on a confirm card, or a picked choice (`accept=True` with the choice's token)."""
+        self._ends_at = time.monotonic() + self.deadline_sec
+        self._start("POST", ASSISTANT_CONFIRM_PATH, {"token": token, "accept": bool(accept),
+                                                     "wait_sec": self.wait_sec})
+
+    def cancel(self) -> bool:
+        """× / Escape while it runs: stop listening to it and ask the app to cancel the task (fire and forget)."""
+        self._next()
+        task = self.task_id
+        if not assistant_task_ok(task):
+            return False
+        threading.Thread(target=lambda: self._call("POST", f"{ASSISTANT_PATH}/{task}/cancel", {}, 10),
+                         daemon=True, name="dictate-assistant-cancel").start()
+        return True
+
+    def close(self) -> None:
+        """A new take replaced it, or the card was dismissed: no update reaches the GUI any more."""
+        with self._lock:
+            self._generation += 1
+            self.closed = True
+
+
+# --------------------------------------------------------------------------- P8.1 item 5: the streaming preview
+# docs/API-CONTRACT.md "P8.1 — Streaming preview" (Linux task), the Mac's Preview.swift, design #76 (A). While a take
+# listens, the new samples of rec.wav (pw-record's growing file, read past its header from the last offset) go to
+# `/v1/dictations/{take}/preview/audio` every ~0.4 s on a worker thread; the words that come back are shown in the
+# pill only — never pasted, copied, logged or stored. The preview can never change a take: the recorder, the final
+# upload (byte-identical with the preview on or off), the clean-up and the paste read nothing from here, and the first
+# error just stops it (`busy` is not an error). PREVIEW=on|off in dictate.conf (default on); the console's master
+# switch answers the open with `409 preview_off` (then: no preview, no note). Shared rules: testdata/preview.json.
+PREVIEW_PUSH_SEC = 0.4
+PREVIEW_PUSH_DEADLINE = 2.0
+PREVIEW_OPEN_DEADLINE = 3.0
+PREVIEW_PAUSED_AFTER = 5.0
+PREVIEW_RATE = 16000
+PREVIEW_MAX_PUSH_SAMPLES = 5 * PREVIEW_RATE
+PREVIEW_MAX_PROMPT = 2000
+PREVIEW_PILL_CHARS = 72
+PREVIEW_STATUS_PATH = "/v1/dictations/preview/status"
+PREVIEW_MODES = ("dictate", "translate", "edit")
+
+
+def preview_direction(text: str) -> str:
+    """The paragraph direction: the first STRONG character (preview.json `direction`)."""
+    return text_direction(text)
+
+
+def preview_tail(text: str, limit: int) -> str:
+    """Whitespace collapsed; longer than `limit`: `…` plus the last whole words that fit in `limit` characters in
+    total (the ellipsis counts 1); a single word longer than that is cut from its start (preview.json `tail`)."""
+    flat = " ".join(str(text or "").split())
+    if len(flat) <= limit:
+        return flat
+    budget = max(0, limit - 1)
+    kept = ""
+    for word in reversed(flat.split(" ")):
+        candidate = word if not kept else f"{word} {kept}"
+        if len(candidate) > budget:
+            break
+        kept = candidate
+    if not kept:
+        last = flat.split(" ")[-1]
+        kept = last[-budget:] if budget else ""
+    return "…" + kept
+
+
+def preview_should_apply(shown: int, answer: int) -> bool:
+    """Only an answer newer than the one shown (preview.json `seq`)."""
+    return int(answer) > int(shown)
+
+
+def preview_split(stable: str, tentative: str, limit: int = PREVIEW_PILL_CHARS) -> tuple[str, str]:
+    """The shown tail split back into its settled and still-changing parts."""
+    settled, changing = " ".join(str(stable or "").split()), " ".join(str(tentative or "").split())
+    shown = preview_tail(" ".join(p for p in (settled, changing) if p), limit)
+    if not changing:
+        return shown, ""
+    if shown.endswith(changing) and len(shown) > len(changing):
+        head = shown[:-len(changing)].rstrip(" ")
+        return head, changing
+    return "", shown
+
+
+class PreviewTracker:
+    """The client rules on the answers: newest `seq` only, `busy` is not an error, 5 s of busy pauses, the first
+    error stops the preview for good (this take). `snapshot()` is what the pill draws:
+    `{state: off|waiting|live|paused|failed, reason, stable, tentative, seq}`."""
+
+    def __init__(self):
+        self.state, self.reason = "waiting", ""
+        self.stable = self.tentative = ""
+        self.seq = 0
+        self._busy_since: float | None = None
+
+    @property
+    def stopped(self) -> bool:
+        return self.state in ("off", "failed")
+
+    def snapshot(self) -> dict:
+        return {"state": self.state, "reason": self.reason, "stable": self.stable, "tentative": self.tentative,
+                "seq": self.seq}
+
+    def answer(self, answer: dict, now: float) -> bool:
+        if self.stopped:
+            return False
+        before = self.snapshot()
+        if preview_should_apply(self.seq, answer.get("seq", 0)):
+            self.seq = int(answer["seq"])
+            self.stable, self.tentative = answer.get("stable") or "", answer.get("tentative") or ""
+        if answer.get("busy"):
+            if self._busy_since is None:
+                self._busy_since = now
+        else:
+            self._busy_since = None
+        paused = self._busy_since is not None and now - self._busy_since >= PREVIEW_PAUSED_AFTER
+        words = bool(" ".join(self.stable.split()) or " ".join(self.tentative.split()))
+        self.state = "paused" if paused else ("live" if words else "waiting")
+        return self.snapshot() != before
+
+    def fail(self, reason: str) -> bool:
+        if self.stopped:
+            return False
+        self.state, self.reason = "failed", str(reason or "failed")
+        self.stable = self.tentative = ""
+        return True
+
+    def off(self) -> bool:
+        if self.stopped:
+            return False
+        self.state, self.reason = "off", ""
+        self.stable = self.tentative = ""
+        return True
+
+
+def wav_data_offset(header: bytes) -> int | None:
+    """Where a WAV's sample data starts (after the `data` chunk header), or None while it is not written yet."""
+    if len(header) < 12 or header[:4] != b"RIFF" or header[8:12] != b"WAVE":
+        return None
+    position = 12
+    while position + 8 <= len(header):
+        chunk, size = header[position:position + 4], int.from_bytes(header[position + 4:position + 8], "little")
+        if chunk == b"data":
+            return position + 8
+        if size <= 0 or size > 1 << 20:          # a streaming header's placeholder: never skip past the data
+            return None
+        position += 8 + size + (size & 1)
+    return None
+
+
+def wav_samples_since(path: str, offset: int, limit: int = PREVIEW_MAX_PUSH_SAMPLES) -> tuple[int, bytes] | None:
+    """A COPY of the take's s16le samples from sample `offset` on (at most `limit`), read past the header of the
+    growing rec.wav. `(offset, b"")` = nothing new yet; None = the file is gone (the take ended)."""
+    try:
+        with open(path, "rb") as handle:
+            header = handle.read(4096)
+            start = wav_data_offset(header)
+            if start is None:
+                return max(0, int(offset)), b""
+            handle.seek(start + max(0, int(offset)) * 2)
+            data = handle.read(max(0, int(limit)) * 2)
+    except OSError:
+        return None
+    if len(data) % 2:
+        data = data[:-1]
+    return max(0, int(offset)), data
+
+
+def preview_open_body(model: str, language: str, prompt: str, mode: str) -> dict:
+    body = {"model": model, "language": language if language in ("ar", "en", "auto") else "auto",
+            "mode": mode if mode in PREVIEW_MODES else "dictate"}
+    prompt = str(prompt or "").strip()
+    if prompt and len(prompt) <= PREVIEW_MAX_PROMPT:
+        body["prompt"] = prompt
+    return body
+
+
+def _preview_reason(data) -> str:
+    if not isinstance(data, dict):
+        return ""
+    if isinstance(data.get("reason"), str) and data["reason"]:
+        return data["reason"]
+    error = data.get("error")
+    if isinstance(error, dict) and isinstance(error.get("reason"), str):
+        return error["reason"]
+    return ""
+
+
+def classify_preview_open(status: int, data) -> tuple:
+    """`(opened, push_ms|None)` · `(off,)` (the console switch, or an app without the preview) · `(refused, reason)`."""
+    if status in (200, 201):
+        if isinstance(data, dict) and data.get("preview") == "on":
+            push = data.get("push_ms")
+            return ("opened", int(push) if isinstance(push, int) and not isinstance(push, bool) else None)
+        return ("refused", "bad_answer")
+    reason, code = _preview_reason(data), answer_code(data)
+    if status == 409 and reason == "preview_off":
+        return ("off",)
+    if status in (404, 405) and not code:
+        return ("off",)                           # an older app
+    if status == 409 and reason:
+        return ("refused", reason)
+    if status == 401:
+        return ("refused", "password")
+    if status == 503:
+        return ("refused", "offline")
+    if status == 0:
+        return ("refused", "unreachable")
+    return ("refused", code or f"http-{status}")
+
+
+def classify_preview_push(status: int, data) -> tuple:
+    """`(answer, {seq, stable, tentative, language, busy})` or `(failed, code)`."""
+    if status != 200:
+        return ("failed", answer_code(data) or ("unreachable" if status == 0 else f"http-{status}"))
+    seq = data.get("seq") if isinstance(data, dict) else None
+    if not isinstance(seq, int) or isinstance(seq, bool):
+        return ("failed", "bad_answer")
+    return ("answer", {"seq": seq, "stable": data.get("stable") if isinstance(data.get("stable"), str) else "",
+                       "tentative": data.get("tentative") if isinstance(data.get("tentative"), str) else "",
+                       "language": data.get("language") if isinstance(data.get("language"), str) else None,
+                       "busy": data.get("busy") is True})
+
+
+def preview_master(config: Config) -> dict | None:
+    """`GET /v1/dictations/preview/status` → `{enabled, push_ms}` (the console's switch); None = unknown."""
+    answer = app_call(config, "GET", PREVIEW_STATUS_PATH)
+    data = answer.json()
+    if answer.status != 200 or not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
+        return None
+    push = data.get("push_ms")
+    return {"enabled": data["enabled"], "push_ms": push if isinstance(push, int) else None}
+
+
+class PreviewStreamer:
+    """One take's preview: open, push the new samples every `push_ms`, apply the answers, close. A daemon thread;
+    `on_update(snapshot)` is called with each changed snapshot, in order (the GUI wraps it in `GLib.idle_add`).
+    `stop()` never waits: the `DELETE` follows on its own thread whenever a session may exist.
+
+    `call(method, path, json_body, data, timeout)` is the HTTP half (tests fake it); `source(offset)` gives the
+    samples since `offset` (`wav_samples_since` on rec.wav by default). Never logs a word."""
+
+    def __init__(self, config: Config, take_id: str, *, headers: dict | None = None, mode: str = "dictate",
+                 wav: str | None = None, source=None, on_update=None, call=None, logger=log,
+                 interval: float = PREVIEW_PUSH_SEC, push_deadline: float = PREVIEW_PUSH_DEADLINE,
+                 open_deadline: float = PREVIEW_OPEN_DEADLINE, prompt_loader=None, use_server_interval: bool = True,
+                 clock=time.monotonic, app_ready: "threading.Event | None" = None, app_wait: float = 0.8):
+        self.config, self.take_id, self.mode = config, take_id, mode
+        # `headers` may be a callable: built when the open is sent, so the take's app (looked up at the press, on
+        # another thread) is in them — the streamer waits at most `app_wait` s for `app_ready` first.
+        self._headers = headers
+        self.app_ready, self.app_wait = app_ready, app_wait
+        self.source = source or (lambda offset: wav_samples_since(wav, offset))
+        self.on_update = on_update or (lambda snapshot: None)
+        self._call = call or self._http
+        self.log = logger
+        self.interval, self.push_deadline, self.open_deadline = interval, push_deadline, open_deadline
+        self.use_server_interval = use_server_interval
+        self.prompt_loader = prompt_loader or (lambda: fetch_vocabulary_prompt(config))
+        self.clock = clock
+        self.tracker = PreviewTracker()
+        self.pushes = 0
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._closer: threading.Thread | None = None
+        self._may_exist = False
+        self._lock = threading.Lock()
+
+    @property
+    def path(self) -> str:
+        return f"{DICTATIONS_PATH}/{self.take_id}/preview"
+
+    @property
+    def headers(self) -> dict:
+        value = self._headers() if callable(self._headers) else self._headers
+        return dict(value or {})
+
+    def _http(self, method, path, json_body, data, timeout):
+        if data is not None:
+            answer = app_call(self.config, method, path, data=data, content_type="audio/L16; rate=16000",
+                              timeout=timeout)
+        else:
+            answer = app_call(self.config, method, path, json_body=json_body, headers=self.headers, timeout=timeout)
+        return answer.status, answer.json()
+
+    def start(self) -> bool:
+        if not is_dictation_id(self.take_id) or self._thread is not None:
+            return False
+        self._thread = threading.Thread(target=self._run, daemon=True, name="dictate-preview")
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        """Release, cancel or Escape: the loop ends now; the close follows by itself (fire and forget)."""
+        self._stop.set()
+        with self._lock:
+            if self._may_exist and self._closer is None:
+                self._may_exist = False
+                self._closer = threading.Thread(target=self._close, daemon=True, name="dictate-preview-close")
+                self._closer.start()
+
+    def join(self, timeout: float = 5.0) -> None:
+        """Tests: wait for the loop and its close."""
+        if self._thread is not None:
+            self._thread.join(timeout)
+        if self._closer is not None:
+            self._closer.join(timeout)
+
+    def _close(self) -> None:
+        with contextlib.suppress(Exception):
+            self._call("DELETE", self.path, None, None, 2.0)
+
+    def _emit(self) -> None:
+        if not self._stop.is_set():
+            self.on_update(self.tracker.snapshot())
+
+    def _run(self) -> None:
+        try:
+            prompt = self.prompt_loader()
+        except Exception:                         # noqa: BLE001 — the preview goes without the vocabulary
+            prompt = ""
+        if self._stop.is_set():
+            return
+        if self.app_ready is not None and not self.app_ready.wait(max(0.0, self.app_wait)):
+            self.log("preview: the app lookup did not finish in time — the preview opens without the app labels")
+        if self._stop.is_set():
+            return
+        body = preview_open_body(self.config.model, self.config.language, prompt, self.mode)
+        with self._lock:
+            self._may_exist = True                # an open that times out may still have made a session
+        try:
+            status, data = self._call("POST", self.path, body, None, self.open_deadline)
+        except Exception:                         # noqa: BLE001
+            status, data = 0, None
+        opened = classify_preview_open(status, data)
+        if opened[0] != "opened":
+            with self._lock:
+                self._may_exist = opened[0] == "refused" and opened[1] in ("unreachable",)
+            if opened[0] == "off":
+                self.log("preview: off (the console switch, or this app has no preview)")
+                self.tracker.off()
+            else:
+                self.log(f"preview: unavailable ({opened[1]}) — the take records as usual")
+                self.tracker.fail(opened[1])
+            self._emit()
+            if self._stop.is_set():
+                self.stop()
+            return
+        interval = self.interval
+        if self.use_server_interval and opened[1] and 100 <= opened[1] <= 5000:
+            interval = opened[1] / 1000.0
+        self.log(f"preview: opened (push every {int(round(interval * 1000))} ms)")
+        self._emit()
+        offset = 0
+        while not self._stop.wait(interval):
+            chunk = self.source(offset)
+            if chunk is None:
+                break                             # the recording ended
+            at, data = chunk
+            if not data:
+                continue                          # nothing new (the app refuses an empty push)
+            try:
+                status, answer = self._call("POST", f"{self.path}/audio?offset={at}", None, data,
+                                            self.push_deadline)
+            except Exception:                     # noqa: BLE001
+                status, answer = 0, None
+            if self._stop.is_set():
+                break
+            kind, value = classify_preview_push(status, answer)
+            if kind == "failed":
+                if value == "preview_not_found":
+                    with self._lock:
+                        self._may_exist = False
+                self.log(f"preview: stopped ({value}) — the take goes on")
+                self.tracker.fail(value)
+                self._emit()
+                break
+            offset = at + len(data) // 2
+            self.pushes += 1
+            if self.tracker.answer(value, self.clock()):
+                self._emit()
+        self.stop()
 
 
 # --------------------------------------------------------------------------- take engine
@@ -2470,12 +4392,24 @@ class Result:
     cleanup_model: str = ""      # the text model that cleaned it, when the reply said
     fallback: str = ""           # too-slow | no-text-model | failed: the clean-up failed, the text is AS SPOKEN
     fallback_reason: str = ""    # why (`failed` only); never the dictated text
+    # P8.1 item 3 (edit by voice): the result replaces a selection. `copy_reason` (terminal · moved · access) = it
+    # was copied instead; `rejected` = a refused rewrite (copy only); `code` = the app's error code.
+    edit: bool = False
+    copy_reason: str = ""
+    edit_op: str | None = None
+    rejected: str | None = None
+    code: str = ""
 
 
 # GS-6: the result states of a clean-up (`-raw` = the transcript went in as spoken after a failed clean-up).
 RAW_OUTCOMES = ("done-typed-raw", "done-pasted-raw", "done-copied-raw")
 # Failures whose audio is kept in failed.wav for the pill's Retry.
 AUDIO_RETRY_OUTCOMES = ("app-unreachable", "wrong-password", "worker-offline", "no-translate", "http-error")
+# P8.1 item 3: an edit's end states. `edit-timeout` / `edit-failed` can re-run the edit (Retry); the others end there.
+EDIT_OUTCOMES = ("done-edited", "done-edit-copied", "edit-unchanged", "edit-not-an-edit", "edit-timeout",
+                 "edit-failed", "edit-no-selection", "edit-secure", "edit-too-long", "edit-no-tool")
+EDIT_REFUSALS = {"empty": "edit-no-selection", "secure": "edit-secure", "too-long": "edit-too-long",
+                 "unavailable": "edit-no-tool"}
 DICTIONARY_ECHO_MESSAGE = "Heard only your dictionary words — nothing to paste"
 
 
@@ -2500,11 +4434,11 @@ class TakeEngine:
     def __init__(self, config: Config, *, mode: str = "dictate", logger=log, notifier=notify,
                  clipboard=None, wav: str | None = None, lock: TakeLock | None = None,
                  keeper: ClipboardKeeper | None = None, cleanup_deadline: float | None = None,
-                 cleanup_request=None, config_loader=None):
+                 cleanup_request=None, config_loader=None, reporter=None, app: "DictationApp | None" = None):
         # The take's settings, frozen when the engine is made (one engine per take). Only a Retry swaps in the
         # CURRENT APP_URL and PASSWORD (owner 55b, option B); language, model, mode and target stay the take's.
         self.config = config
-        self.mode = "translate" if mode == "translate" else "dictate"
+        self.mode = mode if mode in TAKE_MODES else "dictate"
         self.log = logger
         self.notify = notifier
         self.clipboard = clipboard
@@ -2535,6 +4469,33 @@ class TakeEngine:
         self._kept_audio = False
         self._retrying_audio = False              # a retry is re-sending failed.wav (W5)
         self._retrying_kept = False               # a retry is re-pasting kept text (W5)                  # this take's failure kept its audio in failed.wav
+        # P8.1 item 1 (dictation history): the take's id, the id the app answered with (only then is the outcome
+        # reported), and what the report needs. `reporter(config, id, body)` replaces the fire-and-forget POST in
+        # tests. `app` (item 2) is the window the take goes into: labels only, set by the GUI at the press.
+        self.dictation_id = ""
+        self.answered_id = ""
+        self.app = app
+        self.reporter = reporter
+        self._adopted = False                     # a failed take kept on disk by an earlier run (failed.json)
+        self._ended_at = 0.0                      # the take's end (the report's total_sec)
+        self._as_spoken = False                   # As spoken was chosen during the clean-up
+        self._cleanup_timeout = False             # the client gave up on the clean-up with no answer
+        self._cleanup_sec: float | None = None
+        # P8.1 item 3 (edit by voice): the selection read at the press (memory only), the spoken instruction, and
+        # `edit_verifier(selection, app) -> None | "terminal" | "moved"` — the GUI's check right before a paste.
+        self.selection = ""
+        self.selection_state = ""                 # "" · reading · found · empty · secure · too-long · unavailable
+        self._selection_ready = threading.Event()
+        self.instruction = ""
+        self.edit_verifier = None
+        self.edit_deadline: float | None = None   # tests: the client wait (None = EDIT_TIMEOUT_SEC + 2 s)
+        self.edit_request = None                  # tests: the HTTP half of /v1/text/edit
+        self._edit_call: EditCall | None = None
+        self._edit_client_timeout = False
+        self.last_edit: Result | None = None      # the finished edit (Original / Result buttons)
+        # P8.1 item 5: the take's preview streamer (never read by the upload, the clean-up or the paste).
+        self.preview: PreviewStreamer | None = None
+        self._app_ready = threading.Event()       # set once the press's app lookup is done (found or not)
 
     # -- introspection -----------------------------------------------------------
     @property
@@ -2552,7 +4513,9 @@ class TakeEngine:
 
     @property
     def cleanup_applies(self) -> bool:
-        """Does this take get a clean-up (its frozen CLEANUP and mode)?"""
+        """Does this take get a clean-up (its frozen CLEANUP and mode)? Never an edit or an assistant command."""
+        if self._last_mode in ("edit", "assistant"):
+            return False
         return cleanup_applies(self.config.cleanup, self._last_mode)
 
     @property
@@ -2563,7 +4526,10 @@ class TakeEngine:
             return True
         if self.state == "translate-failed":
             return bool(self.last_transcript)
-        if self.state in AUDIO_RETRY_OUTCOMES or self.state == "typing-failed":
+        if self.state in ("edit-timeout", "edit-failed"):
+            return bool(self.selection and self.instruction)
+        if self.state in AUDIO_RETRY_OUTCOMES or self.state == "typing-failed" or (
+                self._adopted and self.state == "idle"):
             return self._kept_audio and os.path.exists(failed_wav_path())
         return False
 
@@ -2616,7 +4582,7 @@ class TakeEngine:
     # -- recording ---------------------------------------------------------------
     def start(self, mode: str | None = None) -> Result | None:
         if mode:
-            self.mode = "translate" if mode == "translate" else "dictate"
+            self.mode = mode if mode in TAKE_MODES else "dictate"
         if self.state == "listening":
             return Result("busy", EXIT_OK, "already listening")
         self.history = []
@@ -2624,6 +4590,15 @@ class TakeEngine:
         self._frozen = 0.0
         self.target = self.config.translate_target
         self.last_transcript = ""
+        self.dictation_id = new_dictation_id()    # P8.1: one id per take, reused by every Retry of it
+        self._app_ready.clear()
+        self.answered_id = ""
+        self._adopted = False
+        self._as_spoken = self._cleanup_timeout = False
+        self._cleanup_sec = None
+        self.selection, self.instruction, self._edit_client_timeout = "", "", False
+        self.selection_state = "reading" if self.mode == "edit" else ""
+        self._selection_ready.clear()
         if not self._lock.acquire():
             self._transition("busy")
             self.notify("Already running")
@@ -2645,9 +4620,32 @@ class TakeEngine:
         self._transition("listening")
         return None
 
+    # -- P8.1 item 5: the streaming preview ------------------------------------------------------------------------
+    def start_preview(self, on_update=None, **streamer) -> bool:
+        """Stream this take's audio to the preview (PREVIEW on, a listening dictate / translate / edit take). The
+        words go to `on_update` only; nothing the take does later reads them."""
+        if (self.state != "listening" or not self.config.preview or self._last_mode not in PREVIEW_MODES
+                or self.preview is not None):
+            return False
+        target = self.target if self._last_mode == "translate" else None
+        streamer.setdefault("app_ready", self._app_ready)
+        self.preview = PreviewStreamer(self.config, self.dictation_id, mode=self._last_mode, wav=self.wav_path,
+                                       headers=lambda: audio_headers(self.dictation_id, self._last_mode, target,
+                                                                     self.app),
+                                       on_update=on_update, logger=self.log, **streamer)
+        return self.preview.start()
+
+    def stop_preview(self) -> None:
+        """Release, cancel, Escape: the preview stops at once (its close runs on its own thread)."""
+        streamer = self.preview
+        if streamer is not None:
+            streamer.stop()
+            self.log(f"preview: closed after {streamer.pushes} push(es)")
+
     def cancel(self) -> bool:
         if self.state != "listening":
             return False
+        self.stop_preview()
         self._stop_recorder()
         self._cleanup()
         self._release()
@@ -2665,9 +4663,15 @@ class TakeEngine:
     # -- finish / deliver --------------------------------------------------------
     def _complete(self, outcome: str, exit_code: int, message: str, *, keep: bool = False,
                   duration: float | None = None, post: PostResult | None = None) -> Result:
+        if keep and not (self._retrying_audio and os.path.abspath(self.wav_path) == os.path.abspath(
+                failed_wav_path())):
+            drop_failed_meta()                    # W3 order: the old id goes first, new audio, then the new id
         kept = keep_failed_audio(self.wav_path) if keep else None
         if keep and kept is None and self._retrying_audio and os.path.exists(failed_wav_path()):
             kept = failed_wav_path()              # a retry that failed again: its audio is still the kept take
+        if kept is not None:
+            save_failed_meta(self.dictation_id, self._last_mode,
+                             self.target if self._last_mode == "translate" else None)
         self._kept_audio = kept is not None
         self._retrying_audio = False
         if self.keeper is not None:
@@ -2686,6 +4690,8 @@ class TakeEngine:
         if limit:
             self._transition("limit-reached")
         duration = self.elapsed()
+        self._ended_at = time.monotonic()        # P8.1: the report's total_sec runs from here
+        self.stop_preview()                      # P8.1 item 5: closed before the upload, which never waits on it
         self._transition("transcribing")
         self._stop_recorder()
         self._frozen = duration
@@ -2703,6 +4709,10 @@ class TakeEngine:
             return self._complete("nothing-heard", EXIT_NOTHING,
                                   "that was too short — press the key, speak, then press it again",
                                   duration=duration)
+        if self._last_mode == "edit":
+            return self._send_edit(wav, duration)
+        if self._last_mode == "assistant":
+            return self._send_assistant(wav, duration)
         if self._last_mode == "translate" and self.target != DEFAULT_TRANSLATE_TARGET:
             return self._transcribe_and_translate(wav, duration)
         return self._send(wav, duration, self._last_mode)
@@ -2719,9 +4729,262 @@ class TakeEngine:
         return self._complete(outcome, EXIT_APP, post.message, keep=True, duration=duration,
                               post=post)
 
+    # -- P8.1 item 1: the take's headers and its outcome report -----------------------------------------------
+    def audio_headers(self) -> dict:
+        """`X-Dictation-*` for this take's audio upload (the same id on every Retry)."""
+        target = self.target if self._last_mode == "translate" else None
+        return audio_headers(self.dictation_id, self._last_mode, target, self.app)
+
+    def text_headers(self, with_app: bool = False) -> dict:
+        """`X-Dictation-Id` on the text calls (the id the app answered with, else ours), + the app labels."""
+        return text_headers(self.answered_id or self.dictation_id, self.app if with_app else None)
+
+    def _note_answer(self, post: PostResult) -> None:
+        """Use the app's id from here on (it may have replaced ours); no id in the answer = nothing to report."""
+        if post.dictation_id:
+            self.dictation_id = post.dictation_id
+        self.answered_id = post.dictation_id or ""
+
+    def delivered_kind(self, result: Result) -> str:
+        """What reached the cursor or the clipboard: cleaned · translated · spoken (the report's `delivered`)."""
+        translate = self._last_mode == "translate"
+        if result.fallback:
+            return "translated" if translate else "spoken"
+        if result.cleaned:
+            return "translated" if translate and self.target != DEFAULT_TRANSLATE_TARGET else "cleaned"
+        return "translated" if translate else "spoken"
+
+    def send_report(self, body: dict | None) -> bool:
+        """Fire and forget (2 s), only when the upload's answer carried an id. Never changes the take."""
+        if not body or not self.answered_id:
+            return False
+        try:
+            if self.reporter is not None:
+                self.reporter(self.config, self.answered_id, body)
+            else:
+                report_async(self.config, self.answered_id, body, logger=self.log)
+        except Exception as exc:                  # a report must never break a take
+            self.log(f"report: skipped ({exc.__class__.__name__})")
+            return False
+        return True
+
+    def _report_delivery(self, result: Result) -> None:
+        total = time.monotonic() - self._ended_at if self._ended_at else None
+        if result.edit:
+            reason = EDIT_COPY_REASONS.get(result.copy_reason or "access", "access")
+            kept = "kept-original" if result.outcome == "done-edit-copied" and reason != "access" else None
+            body = delivery_report(result.outcome, result.typed_via, delivered="edited", total_sec=total,
+                                   copy_reason=reason, edit_status=kept,
+                                   error="wtype, xdotool and the clipboard all failed"
+                                   if result.outcome == "typing-failed" else "")
+            if body is not None and EDIT_VIA:
+                body.setdefault("edit", {})["via"] = EDIT_VIA
+            self.send_report(body)
+            return
+        error = "wtype, xdotool and the clipboard all failed" if result.outcome == "typing-failed" else ""
+        self.send_report(delivery_report(
+            result.outcome, result.typed_via, delivered=self.delivered_kind(result), error=error,
+            as_spoken=self._as_spoken, cleanup_timeout=self._cleanup_timeout, cleanup_sec=self._cleanup_sec,
+            total_sec=total))
+
+    def set_app(self, app: "DictationApp | None") -> None:
+        """The press's app lookup is done (any thread): keep the first answer, and let the preview's open go."""
+        if self.app is None:
+            self.app = app
+        self._app_ready.set()
+
+    def adopt_failed_take(self, kept: dict | None = None) -> bool:
+        """A take that failed in an EARLIER run (failed.wav + failed.json): Retry Last Take re-sends it with the SAME
+        id. Only dictate/translate takes (an edit's selection or an assistant answer does not outlive the run)."""
+        kept = kept if kept is not None else load_failed_take()
+        if not kept or kept.get("mode") not in ("dictate", "translate"):
+            return False
+        self.dictation_id = kept["id"]
+        self.mode = self._last_mode = kept["mode"]
+        if kept.get("target") in TRANSLATE_TARGETS:
+            self.target = kept["target"]
+        self._kept_audio = self._adopted = True
+        self.log(f"retry: a failed {self._last_mode} take from an earlier run is kept for Retry Last Take")
+        return True
+
+    # -- P8.1 item 3: edit by voice ---------------------------------------------------------------------------
+    def set_selection(self, read: "SelectionRead") -> None:
+        """The primary selection read at the press (the GUI reads it off the GTK thread). Memory only."""
+        self.selection_state = read.kind
+        self.selection = read.text if read.kind == "found" else ""
+        self._selection_ready.set()
+
+    def abort_edit(self) -> Result | None:
+        """The selection was refused (none, a password manager's entry, too long, no tool): the recording stops,
+        nothing is sent, and the pill says why. None when this is not a listening edit take."""
+        outcome = EDIT_REFUSALS.get(self.selection_state)
+        if self.state != "listening" or self._last_mode != "edit" or outcome is None:
+            return None
+        self.stop_preview()
+        self._stop_recorder()
+        self._cleanup()
+        self._release()
+        self._transition(outcome)
+        self.log(f"edit: no usable selection ({self.selection_state}) — nothing recorded or sent")
+        return Result(outcome, EXIT_NOTHING, message=self.selection_state)
+
+    def _send_edit(self, wav: str, duration: float, *, delete_on_success: bool = False) -> Result:
+        """Transcribe the instruction (`X-Dictation-Mode: edit`), then rewrite the selection."""
+        if not self._selection_ready.wait(EDIT_SELECTION_TIMEOUT + 0.5) and not self.selection:
+            self.selection_state = self.selection_state if self.selection_state != "reading" else "unavailable"
+        refusal = EDIT_REFUSALS.get(self.selection_state) if not self.selection else None
+        if not self.selection:
+            refusal = refusal or "edit-no-selection"
+            self._cleanup()
+            self._release()
+            self._transition(refusal)
+            self.log(f"edit: no usable selection ({self.selection_state or 'none'}) — nothing sent")
+            return Result(refusal, EXIT_NOTHING, message=self.selection_state, duration=duration)
+        prompt = fetch_vocabulary_prompt(self.config)
+        post = post_audio(self.config, wav, "edit", prompt=prompt, headers=self.audio_headers())
+        self._note_answer(post)
+        code = post.code if post.code is not None else "000"
+        self.log(f"POST /v1/audio/transcriptions -> HTTP {code} ({duration:.1f}s, edit instruction)")
+        if post.status != "ok":
+            return self._post_failure(post, duration, wav=wav, delete_on_success=delete_on_success)
+        if delete_on_success:
+            with contextlib.suppress(OSError):
+                os.unlink(wav)
+            drop_failed_meta()
+        self.instruction = shorten_instruction(post.text)
+        if self.instruction != post.text:
+            self.log("edit: the instruction was shortened to 500 characters")
+        return self._run_edit(duration)
+
+    def _run_edit(self, duration: float) -> Result:
+        """`POST /v1/text/edit` on the kept selection + instruction, then the verdict (blocking: a worker thread)."""
+        self._transition("editing")
+        timeout = parse_edit_timeout(self.config.edit_timeout_sec)
+        call = EditCall(self.config, self.selection, self.instruction, timeout,
+                        headers=self.text_headers(with_app=True), deadline=self.edit_deadline,
+                        request=self.edit_request)
+        self._edit_call = call
+        try:
+            answer = call.wait()
+        finally:
+            self._edit_call = None
+        self.log(f"POST {EDIT_PATH} -> {answer.kind}{' ' + answer.reason if answer.reason else ''}"
+                 f"{' ' + answer.code if answer.code else ''} ({len(self.selection)} characters"
+                 f"{', op ' + answer.op if answer.op else ''})")
+        if answer.kind == "edited":
+            reason = ""
+            if self.edit_verifier is not None:
+                try:
+                    reason = self.edit_verifier(self.selection, self.app) or ""
+                except Exception as exc:          # an unverifiable paste is copied, never forced
+                    self.log(f"edit: the paste check failed ({exc.__class__.__name__}) — copying instead")
+                    reason = "moved"
+            elif self.app is not None and is_copy_only_app(self.app.id):
+                reason = "terminal"
+            self._transition("typing")
+            return Result("text", EXIT_OK, text=answer.text, transcript=self.selection, duration=duration,
+                          edit=True, copy_reason=reason, edit_op=answer.op, cleanup_model=answer.model)
+        self._edit_client_timeout = answer.kind == "too_slow" and not answer.answered
+        outcome = {"unchanged": "edit-unchanged", "not_an_edit": "edit-not-an-edit",
+                   "too_slow": "edit-timeout"}.get(answer.kind, "edit-failed")
+        message = (edit_reason_words(answer.reason, answer.op) if outcome == "edit-unchanged"
+                   else answer.detail or outcome)
+        self._cleanup()
+        self._release()
+        self._transition(outcome)
+        result = Result(outcome, EXIT_APP if outcome in ("edit-timeout", "edit-failed") else EXIT_OK,
+                        message=message, transcript=self.selection, duration=duration, edit=True,
+                        edit_op=answer.op, rejected=answer.rejected, code=answer.code)
+        result.fallback_reason = answer.reason
+        self.last_edit = result
+        if self._edit_client_timeout:
+            self.send_report(report_body(delivered="none", edit="client-timeout", edit_via=EDIT_VIA))
+        elif EDIT_VIA:
+            self.send_report(report_body(edit_via=EDIT_VIA))
+        return result
+
+    def cancel_edit(self) -> bool:
+        """× / Escape while editing: stop waiting (the late answer is ignored, nothing is pasted)."""
+        call = self._edit_call
+        return bool(call is not None and self.state == "editing" and call.stop())
+
+    def retry_edit(self, current: Config | None = None) -> Result | None:
+        """Retry on `Edit took too long` / `Couldn't edit`: the same selection and instruction, never re-recorded."""
+        if self.state not in ("edit-timeout", "edit-failed") or not (self.selection and self.instruction):
+            return None
+        if not self._lock.acquire():
+            return Result("busy", EXIT_OK, "another dictation is already running")
+        self.refresh_connection(current)
+        self.history = []
+        return self._run_edit(0.0)
+
+    def _edit_outcome(self, booked: Result) -> Result:
+        """An edit's delivery under its own names: pasted over the selection = `done-edited`, only on the clipboard =
+        `done-edit-copied` (no paste access)."""
+        names = {"done-typed": "done-edited", "done-pasted": "done-edited", "done-copied": "done-edit-copied"}
+        name = names.get(booked.outcome)
+        if name is None:
+            return booked
+        if self.history:
+            self.history[-1] = name
+        self.state = name
+        booked = dataclasses.replace(booked, outcome=name,
+                                     copy_reason="access" if name == "done-edit-copied" else "")
+        self.last_edit = booked
+        return booked
+
+    def complete_edit_copy(self, result: Result, copied: bool) -> Result:
+        """The result was verified as NOT pasteable (a terminal, the selection moved): it went on the clipboard
+        (`copied`), the document keeps the original. A clipboard that refused it is a failed paste."""
+        if result.outcome != "text" or not result.edit:
+            return result
+        self._cleanup()
+        self._release()
+        if not copied:
+            self.kept_text = result
+            self._transition("typing-failed")
+            booked = dataclasses.replace(result, outcome="typing-failed", exit_code=EXIT_APP,
+                                         message="the clipboard refused the edited text")
+        else:
+            self._transition("done-edit-copied")
+            booked = dataclasses.replace(result, outcome="done-edit-copied", typed_via="copied")
+            self.log(f"edit: copied {len(result.text)} characters ({result.copy_reason}) — the document is unchanged")
+        self.last_edit = booked
+        self._report_delivery(booked)
+        return booked
+
+    # -- P8.1 item 4: the assistant key --------------------------------------------------------------------------
+    def _send_assistant(self, wav: str, duration: float, *, delete_on_success: bool = False) -> Result:
+        """Transcribe the spoken command (`X-Dictation-Mode: assistant`, language auto, no clean-up). The question
+        itself runs in an `AssistantSession` the GUI owns; the take (and its lock) ends here."""
+        prompt = fetch_vocabulary_prompt(self.config)
+        config = dataclasses.replace(self.config, language="auto")
+        post = post_audio(config, wav, "assistant", prompt=prompt, headers=self.audio_headers())
+        self._note_answer(post)
+        code = post.code if post.code is not None else "000"
+        self.log(f"POST /v1/audio/transcriptions -> HTTP {code} ({duration:.1f}s, assistant command)")
+        if post.status != "ok":
+            return self._post_failure(post, duration, wav=wav, delete_on_success=delete_on_success)
+        if delete_on_success:
+            with contextlib.suppress(OSError):
+                os.unlink(wav)
+            drop_failed_meta()
+        self.instruction = assistant_command(post.text)
+        self._cleanup()
+        self._release()
+        self._transition("thinking")
+        return Result("assistant", EXIT_OK, text=self.instruction, duration=duration)
+
+    def report_assistant(self, outcome: str, *, answered: bool = True) -> bool:
+        """What the user did with the answer card (`assistant.outcome`; `delivered: answered` once one was shown)."""
+        if outcome not in ASSISTANT_OUTCOMES:
+            return False
+        return self.send_report(report_body(delivered="answered" if answered else None, assistant=outcome))
+
     def _send(self, wav: str, duration: float, mode: str, *, delete_on_success: bool = False) -> Result:
         prompt = fetch_vocabulary_prompt(self.config)
-        post = post_audio(self.config, wav, mode, prompt=prompt)
+        post = post_audio(self.config, wav, mode, prompt=prompt, headers=self.audio_headers())
+        self._note_answer(post)
         code = post.code if post.code is not None else "000"
         try:
             size = os.path.getsize(wav)
@@ -2733,6 +4996,7 @@ class TakeEngine:
             if delete_on_success:
                 with contextlib.suppress(OSError):
                     os.unlink(wav)
+                drop_failed_meta()
             # GS-6, always on (owner decision 12): a transcript that is only the dictionary list is never pasted.
             if is_vocabulary_echo(post.text, prompt):
                 return self._dictionary_echo(post.text, duration)
@@ -2767,10 +5031,12 @@ class TakeEngine:
         with self._stop_lock:
             self._cleanup_open, self._pending_stop, self._call = False, "", None
 
-    def _cleanup_call(self, text: str, language: str | None) -> CleanupCall:
-        call = CleanupCall(self.config, text, self.config.cleanup_style, language,
+    def _cleanup_call(self, text: str, language: str | None, style: str | None = None) -> CleanupCall:
+        style = style or self.config.cleanup_style
+        call = CleanupCall(self.config, text, style, language,
                            self.config.cleanup_timeout_sec, deadline=self.cleanup_deadline,
-                           request=self._cleanup_request)
+                           request=self._cleanup_request,
+                           headers=self.text_headers(with_app=style == "auto"))
         with self._stop_lock:
             self._call, pending, self._pending_stop = call, self._pending_stop, ""
         if pending:
@@ -2795,10 +5061,22 @@ class TakeEngine:
         self._open_cleanup()
         self._transition("cleaning-up")
         style = self.config.cleanup_style
+        call = None
         try:
-            answer = self._cleanup_call(text, language).wait()
+            call = self._cleanup_call(text, language)
+            answer = call.wait()
+            if style == "auto" and is_bad_style(answer.status, answer.code, answer.reason):
+                # P8.1 item 2: an app from before Per app refuses `auto` — once more with light, logged.
+                self.log("clean-up: this app has no Per app style yet — cleaning up with light")
+                self._close_cleanup()
+                self._open_cleanup()
+                style = "light"
+                call = self._cleanup_call(text, language, style)
+                answer = call.wait()
         finally:
             self._close_cleanup()
+        self._cleanup_timeout = bool(call.client_timeout or answer.code == "client-timeout")
+        self._cleanup_sec = max(0.0, time.monotonic() - call.started) if call.started else None
         if answer.kind == "cleaned":
             self.log(f"POST {CLEANUP_PATH} -> cleaned ({style}, {len(text)} → {len(answer.text)} characters)")
             self._transition("typing")
@@ -2812,6 +5090,7 @@ class TakeEngine:
             self.log(f"POST {CLEANUP_PATH} -> dictionary_echo — nothing pasted")
             return self._dictionary_echo(text, duration)
         if answer.kind in ("as-spoken", "dropped"):
+            self._as_spoken = answer.kind == "as-spoken"
             self.log("clean-up: paste as spoken (chosen) — the clean-up was dropped")
             self._transition("typing")
             return Result("text", EXIT_OK, text=text, transcript=text, duration=duration)
@@ -2830,7 +5109,8 @@ class TakeEngine:
                                   delete_on_success: bool = False) -> Result:
         """A non-English target: transcribe with the normal take's fields, then translate the text."""
         prompt = fetch_vocabulary_prompt(self.config)
-        post = post_audio(self.config, wav, "dictate", prompt=prompt)
+        post = post_audio(self.config, wav, "dictate", prompt=prompt, headers=self.audio_headers())
+        self._note_answer(post)
         code = post.code if post.code is not None else "000"
         self.log(f"POST /v1/audio/transcriptions -> HTTP {code} ({duration:.1f}s, target "
                  f"{self.target}, translate)")
@@ -2852,7 +5132,13 @@ class TakeEngine:
         source = None if self.config.language == "auto" else self.config.language
         # GS-6: the clean-up style rides on the translation (one model call, no extra state).
         style = self.config.cleanup_style if self.cleanup_applies else None
-        translated = translate_text(self.config, self.last_transcript, self.target, source, style=style)
+        translated = translate_text(self.config, self.last_transcript, self.target, source, style=style,
+                                    headers=self.text_headers(with_app=style == "auto"))
+        if style == "auto" and not translated.ok and is_bad_style(translated.code or 0, "", translated.error):
+            self.log("translate: this app has no Per app style yet — translating with light")
+            style = "light"
+            translated = translate_text(self.config, self.last_transcript, self.target, source, style=style,
+                                        headers=self.text_headers())
         code = translated.code if translated.code is not None else "000"
         self.log(f"POST {TEXT_TRANSLATE_PATH} -> HTTP {code} ({len(self.last_transcript)} chars, "
                  f"target {self.target}, source {source or 'auto'}{f', style {style}' if style else ''})")
@@ -2860,6 +5146,7 @@ class TakeEngine:
             if delete_on_success:
                 with contextlib.suppress(OSError):
                     os.unlink(wav or self.wav_path)
+                drop_failed_meta()
             if style and translated.skipped:
                 # Source == target: nothing was translated, so nothing was cleaned either (API contract). The
                 # text is in the target language, so the clean-up is told that one.
@@ -2888,6 +5175,15 @@ class TakeEngine:
                                                         logger=self.log, keeper=self.keeper))
 
     def complete_delivery(self, result: Result, via: str | None) -> Result:
+        """Book one delivery (`_book_delivery`), then report its outcome (P8.1 item 1, fire and forget)."""
+        booked = self._book_delivery(result, via)
+        if result.edit and booked is not result:
+            booked = self._edit_outcome(booked)
+        if booked is not result or booked.outcome == "typing-failed":
+            self._report_delivery(booked)
+        return booked
+
+    def _book_delivery(self, result: Result, via: str | None) -> Result:
         """Book one delivery: the state, the notification, the log, the cleanup and the lock.
 
         `via` is `typed`/`pasted`/`copied` from the chain, `portal-pasted` (the KDE portal pressed the
@@ -2983,6 +5279,10 @@ class TakeEngine:
         self._frozen = 0.0
         self.kept_raw = ""
         self._transition("transcribing")
+        if (mode or self._last_mode) == "edit":
+            return self._send_edit(wav, 0.0, delete_on_success=True)
+        if (mode or self._last_mode) == "assistant":
+            return self._send_assistant(wav, 0.0, delete_on_success=True)
         if (mode or self._last_mode) == "translate" and self.target != DEFAULT_TRANSLATE_TARGET:
             return self._transcribe_and_translate(wav, 0.0, delete_on_success=True)
         return self._send(wav, 0.0, mode or self._last_mode, delete_on_success=True)
@@ -3052,7 +5352,9 @@ class TakeEngine:
                  f"{len(result.text)} characters) — copied")
         self.kept_raw = ""
         self._transition("done-cleaned-copied")
-        return dataclasses.replace(result, outcome="done-cleaned-copied", typed_via="copied")
+        booked = dataclasses.replace(result, outcome="done-cleaned-copied", typed_via="copied")
+        self.send_report(delivery_report("done-cleaned-copied", "copied"))
+        return booked
 
     def cancel_retry_cleanup(self) -> bool:
         """A Retry clean-up only copies, so it must never hold dictation up: a new press (or the pill's ×) drops
@@ -3080,7 +5382,7 @@ def run_take(config: Config, *, mode: str = "dictate", clipboard=None, logger=lo
 
 
 # --------------------------------------------------------------------------- command socket
-VERBS = ("toggle", "translate", "cancel", "status", "settings", "quit")
+VERBS = ("toggle", "translate", "cancel", "status", "settings", "quit", "edit", "assistant")
 
 
 class SocketBusy(Exception):
@@ -3117,7 +5419,7 @@ def send_verb(verb: str, path: str | None = None, timeout: float = 2.0) -> str |
 def bind_command_socket(path: str | None = None, logger=log) -> tuple[socket.socket, str]:
     """Bind the 0600 command socket, taking over a stale one. Raises SocketBusy when live."""
     target = path or socket_path()
-    _ensure_dir(os.path.dirname(target))
+    private_dir(os.path.dirname(target))
     taken_over = False
     if os.path.lexists(target):
         try:

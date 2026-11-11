@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { getState, loadSettings, onResidency, pollResidency, setSettings, useStore } from "../api/store";
-import type { CustomAddInput, TextModelPatch, TextModelProbe, TextModelSource, TextModelState, TextModelTest } from "../api/types";
+import type { CustomAddInput, TextModelPatch, TextModelProbe, TextModelSource, TextModelState, TextModelTest, ThinkingLevel, ThinkingTask } from "../api/types";
 import { Icon } from "./Icons";
 import { ChangedElsewhere } from "./ChangedElsewhere";
 import { DEFER, useChange } from "../api/changes";
 import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
+import { useKeyCheck } from "../lib/keys";
+import { lmTokenRunner } from "../lib/keyCheck";
+import { KeyStatus } from "./KeyStatus";
 import { AddModelDialog } from "./AddModelDialog";
 import { GpuSharing } from "./GpuSharing";
 import { useTileReport } from "./SystemLayout";
@@ -16,6 +19,8 @@ import { useHostPlatform } from "../lib/platform";
 import {
   DOT_WORD,
   SOURCE_IDS,
+  THINKING_LEVELS,
+  THINKING_TASKS,
   contextLabel,
   cloudProvider,
   lmStudioTempHint,
@@ -685,6 +690,8 @@ export function TextModelCard() {
 
   /** #56n4: LM Studio answered 401/403 on the last probe — the token field goes red with its sentence. */
   const tokenBad = source === "lmstudio" && !!probeNow?.auth;
+  /** A65: the token being typed is judged at once (no spaces / address) and asked of LM Studio 800 ms after (local, free). */
+  const tokenCheck = useKeyCheck({ kind: "token", value: tokenDraft, enabled: source === "lmstudio", run: lmTokenRunner(tokenDraft) });
 
   const pillClass = pill ? (pill.tone === "ok" ? "ok" : pill.tone === "warn" ? "warn" : pill.tone === "bad" ? "bad" : "neutral") : "";
   // #71-9: the tile says what the header pill says (neutral = off), and which source is selected.
@@ -824,6 +831,7 @@ export function TextModelCard() {
                           aria-describedby={[
                             tokenErr ? "tm-token-save-err" : "",
                             tokenBad ? "tm-token-err" : "",
+                            tokenDraft ? "tm-token-live" : "",
                             state.lmstudio_token_set ? "tm-token-saved" : "",
                             "tm-token-hint",
                           ].filter(Boolean).join(" ")}
@@ -833,7 +841,7 @@ export function TextModelCard() {
                             setTokenErr("");
                           }}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter" && tokenDraft.trim()) {
+                            if (e.key === "Enter" && tokenDraft.trim() && tokenCheck.fmt.state !== "bad") {
                               e.preventDefault();
                               void saveToken(tokenDraft);
                             } else if (e.key === "Escape") {
@@ -846,7 +854,7 @@ export function TextModelCard() {
                         <button
                           type="button"
                           className="btn sm"
-                          disabled={!tokenDraft.trim() || tokenSaving || busy}
+                          disabled={!tokenDraft.trim() || tokenSaving || busy || tokenCheck.fmt.state === "bad"}
                           onClick={() => void saveToken(tokenDraft)}
                         >
                           {tokenSaving && tokenDraft ? "Saving…" : "Save"}
@@ -862,6 +870,7 @@ export function TextModelCard() {
                           </button>
                         )}
                       </span>
+                      <KeyStatus id="tm-token-live" fmt={tokenCheck.fmt} live={tokenCheck.live} />
                       {tokenErr && (
                         <span className="p56t-err" id="tm-token-save-err" role="alert">
                           <Icon name="alert" />
@@ -1040,6 +1049,48 @@ export function TextModelCard() {
               )}
             </>
           )}
+
+          {/* A64: how much the model thinks, per task. Auto = today's request, unchanged. */}
+          <div className="tmthink" role="group" aria-labelledby="tm-think-h">
+            <h3 id="tm-think-h" className="subh">Thinking</h3>
+            {state.thinking_support === "no" ? (
+              <p className="sub tmsub" id="tm-think-note">
+                {state.source === "builtin"
+                  ? "The built-in model doesn't think, so these levels have no effect on it."
+                  : "This model doesn't take a thinking level (the server refused it), so these levels are ignored."}
+              </p>
+            ) : (
+              <p className="sub tmsub" id="tm-think-note">
+                {state.thinking_support === "unknown"
+                  ? "Auto leaves the request as it is. A level is sent to models that support it; if this one doesn't, the app tries once and stops asking."
+                  : "Auto leaves the request as it is. Higher levels think longer: slower, and more output tokens on a cloud model."}
+                {" "}High gives a local model twice the token room.
+              </p>
+            )}
+            <dl className="kv tmthinkl">
+              {THINKING_TASKS.map((t) => (
+                <Fragment key={t.id}>
+                  <dt><label htmlFor={`tm-think-${t.id}`}>{t.label}</label></dt>
+                  <dd>
+                    <select
+                      id={`tm-think-${t.id}`}
+                      className="sel"
+                      value={state.thinking?.[t.id] ?? "auto"}
+                      disabled={state.thinking_support === "no" && state.source === "builtin"}
+                      aria-describedby="tm-think-note"
+                      onChange={(e) => {
+                        const level = e.target.value as ThinkingLevel;
+                        void save({ thinking: { [t.id]: level } }, { thinking: { ...(state.thinking as Record<ThinkingTask, ThinkingLevel>), [t.id]: level } });
+                      }}
+                    >
+                      {THINKING_LEVELS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+                    </select>
+                    <span className="sub">{t.hint}</span>
+                  </dd>
+                </Fragment>
+              ))}
+            </dl>
+          </div>
 
           {testConfirm && state && (
             <div className="confirm" role="alertdialog" aria-labelledby="tm-test-confirm">

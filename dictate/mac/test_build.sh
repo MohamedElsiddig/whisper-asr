@@ -9,7 +9,7 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/wd-build-test.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$T/mac" "$T/bin"
-cp "$HERE/build.sh" "$T/mac/"
+cp "$HERE/build.sh" "$HERE/zip.sh" "$HERE/Read-me-first.txt" "$T/mac/"
 cp -R "$HERE/Sources" "$T/mac/Sources"
 APP="$T/mac/build.noindex/app/Whisper Dictate.app"
 CALLS="$T/swiftc.calls"
@@ -104,6 +104,36 @@ ok "…within seconds, not forever" '[[ $(( $(date +%s) - start )) -lt 25 ]]'
 rm -f "$T/hang"
 ok "with the deadline set and an answering keychain the build signs normally" 'DICTATE_SIGN_DEADLINE_SEC=5 build && codesign --verify --strict "$APP"'
 ok "a bad DICTATE_SIGN_DEADLINE_SEC is refused" '! DICTATE_SIGN_DEADLINE_SEC=soon build --force && grep -q "must be a number of seconds" "$T/out"'
+
+# P8.1 item 6 S6: Info.plist and `make dictate-zip` (zip.sh). The stub swiftc/iconutil again; the real keychain is
+# never read or signed with (ad-hoc only, DICTATE_ALLOW_ADHOC=1 where a zip is wanted), so the signed-identity path
+# is covered by the refusal rule and the codesign checks below, not by a signature from "Whisper Dictate Local".
+echo "Info.plist + dictate-zip"
+VER="$(sed -n 's/^VERSION="\([0-9.]*\)".*/\1/p' "$HERE/build.sh")"
+build --force
+ok "Info.plist has NSLocalNetworkUsageDescription" '[[ "$(plutil -extract NSLocalNetworkUsageDescription raw "$APP/Contents/Info.plist")" == *"local network"* ]]'
+ok "Info.plist version is 0.2.0 (not the old 0.1.0), build = a timestamp" \
+  '[[ "$VER" == 0.2.0 && "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" == 0.2.0 && "$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")" =~ ^[0-9]{12}$ ]]'
+zip_run() {
+  : > "$CALLS"
+  STUB_CALLS="$CALLS" DICTATE_SWIFTC="$T/bin/swiftc" DICTATE_ICONUTIL="$T/bin/iconutil" DICTATE_SIGN_ID="${SIGN:--}" \
+    DICTATE_APPS_DIR="$T/Applications" DICTATE_DIST="$T/dist" bash "$T/mac/zip.sh" "$@" > "$T/out" 2>&1
+}
+ok "dictate-zip refuses an ad-hoc signature (DICTATE_SIGN_ID=-), builds nothing, writes no zip" \
+  '! zip_run && grep -q "refusing an ad-hoc signature" "$T/out" && [[ $(calls) -eq 0 ]] && ! ls "$T"/dist/*.zip 2>/dev/null'
+ok "…also when no identity exists and nothing is forced (the default pick)" \
+  '! SIGN= STUB_IDS=/dev/null DICTATE_SECURITY="$T/bin/security" zip_run && grep -q "refusing an ad-hoc signature" "$T/out"'
+ok "DICTATE_ALLOW_ADHOC=1 builds an ad-hoc zip with a warning" 'DICTATE_ALLOW_ADHOC=1 zip_run && grep -q "WARNING ad-hoc signed zip" "$T/out" && ls "$T"/dist/Whisper-Dictate-$VER-*.zip >/dev/null'
+Z="$(ls "$T"/dist/Whisper-Dictate-*.zip | head -n 1)"
+ok "the zip name carries version and build; .sha256 matches" '[[ "$Z" =~ Whisper-Dictate-0\.2\.0-[0-9]{12}\.zip$ ]] && (cd "$T/dist" && shasum -a 256 -c "$(basename "$Z").sha256" >/dev/null)'
+mkdir -p "$T/unz"; ditto -x -k "$Z" "$T/unz"
+UA="$(ls -d "$T"/unz/*/"Whisper Dictate.app")"
+ok "the unzipped app keeps its signature (codesign --verify --strict)" 'codesign --verify --strict "$UA"'
+ok "the zip holds only the app and Read me first.txt" '[[ "$(ls "$T"/unz/*/ | sort | tr "\n" "|")" == "Read me first.txt|Whisper Dictate.app|" ]] && grep -q "Open Anyway" "$T"/unz/*/"Read me first.txt"'
+ok "no dictate.conf, key, token or real URL inside" \
+  '! find "$T/unz" \( -name "*.conf" -o -name ".env" -o -name "*.p12" -o -name "*.pem" \) | grep -q . && ! grep -rIlE "https?://[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|sk-[A-Za-z0-9]{10}|Bearer |AUTH=" "$T/unz"'
+ok "the readme uses placeholder hosts only" '! grep -E "https?://" "$T"/unz/*/"Read me first.txt" | grep -v "gpu-laptop.local"'
+rm -rf "$T/dist"
 
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

@@ -100,7 +100,7 @@ async def h(make_harness):
 
 # ---------------------------------------------------------------- what is a topic
 @pytest.mark.parametrize("key,topic", [
-    ("gpu_share_policy", "gpu_share"), ("lm_proxy_enabled", "lm_proxy"), ("text_model_source", "textmodel"),
+    ("gpu_share_policy", "gpu_share"), ("lm_proxy_enabled", "lm_proxy"), ("text_model_source", "textmodel"), ("text_model_thinking", "textmodel"),
     ("builtin_model", "textmodel"), ("lmstudio_token", "textmodel"), ("unload_whisper", "textmodel"),
     ("worker_fallback", "workers"), ("wyoming_ar_switch", "wyoming"), ("access_password", "auth"),
     ("default_language", "settings"), ("filler_filter", "settings"), ("search_semantic", "settings"),

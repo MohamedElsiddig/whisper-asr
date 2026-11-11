@@ -16,6 +16,7 @@ import re
 import time
 from datetime import datetime, timezone
 
+from .auth import is_loopback
 from .ids import now_iso, ulid
 from .models import DISPLAY, MODELS, SIZES
 from .workers import LOCAL_CUDA_NAME, LOCAL_CUDA_URL
@@ -23,7 +24,12 @@ from .wyoming_network import PENDING_KEY as NETWORK_PENDING_KEY, params_view, pe
 
 log = logging.getLogger(__name__)
 
-ACTIONS = ("detect", "setup", "start", "stop", "uninstall", "start_gpu")     # POST /api/host/actions
+ACTIONS = ("detect", "setup", "start", "stop", "restart", "uninstall", "start_gpu",
+           "stop_gpu", "restart_gpu")                                          # POST /api/host/actions
+# A76: Restart / Stop. `stop_gpu` / `restart_gpu` are Linux (the CUDA container, worker/cuda), `restart` is the Mac's
+# native worker. All of them refuse while a job runs on that worker unless the request says `force`.
+GPU_ACTIONS = ("stop_gpu", "restart_gpu")
+STOPPING_ACTIONS = ("stop", "restart", "stop_gpu", "restart_gpu")
 # change 42i (P8 · dictation setup card): the host-side installer for Whisper Dictate. These are helper actions
 # too, but they are NOT exposed through POST /api/host/actions — the card talks to /api/dictate, and `info()`
 # keeps reporting the worker action only.
@@ -232,8 +238,9 @@ ACTIVE = ("queued", "running")
 TERMINAL = ("done", "failed", "cancelled")
 STEPS = {
     "setup": ("check_python", "create_env", "install", "start_worker"),
-    "start": ("start_worker",), "stop": ("stop_worker",), "uninstall": ("stop_worker", "remove_env"),
-    "detect": ("detect",), "start_gpu": ("start_gpu",),
+    "start": ("start_worker",), "stop": ("stop_worker",), "restart": ("stop_worker", "start_worker"),
+    "uninstall": ("stop_worker", "remove_env"),
+    "detect": ("detect",), "start_gpu": ("start_gpu",), "stop_gpu": ("stop_gpu",), "restart_gpu": ("stop_gpu", "start_gpu"),
     # change 42i: dictation setup card — keys and labels are what the card renders, verbatim
     "dictate_enable": ("packages", "permission", "app", "menu_entry", "shortcuts", "autostart", "start"),
     "dictate_turn_off": ("stop", "shortcuts", "autostart"),
@@ -256,7 +263,7 @@ MAC_STEPS = {
 }
 LABELS = {"check_python": "Checking Python", "create_env": "Creating environment", "install": "Installing mlx-whisper",
           "start_worker": "Starting worker", "stop_worker": "Stopping worker", "remove_env": "Removing environment",
-          "detect": "Detecting this machine", "start_gpu": "Starting GPU worker",
+          "detect": "Detecting this machine", "start_gpu": "Starting GPU worker", "stop_gpu": "Stopping GPU worker",
           "packages": "System packages", "permission": "Keyboard access",
           "app": "Whisper Dictate app", "menu_entry": "Application menu entry", "shortcuts": "Shortcuts",
           "autostart": "Autostart", "start": "Start", "stop": "Stop", "settings": "Settings",
@@ -338,10 +345,11 @@ class HostHelper:
         self._last_id: str | None = None
         self._hold_seen: dict[str, float] = {}       # network action id -> when the queue hold first saw it
         self._hold_released: set[str] = set()
+        self.sessions_on = None                      # A76: (worker_id) -> Live + dictation-preview sessions on it
         self.change_fn = None                        # #69: (topic) -> the console's change feed
         self._dictate_fp = None
         if runner is not None:                     # P10 MW3: no job starts while a network change is under way
-            runner.hold_fn = self.network_applying
+            runner.hold_fn = self.queue_held
 
     # --- helper files ---
     def last_seen(self) -> float | None:
@@ -362,6 +370,29 @@ class HostHelper:
         """The helper's platform word: "darwin", "linux", else "unknown" (no helper yet / an odd file)."""
         p = self.host_file().get("platform")
         return p if p in ("darwin", "linux") else "unknown"
+
+    def gpu_state(self) -> str | None:
+        """A76 (Linux): the helper's run/helper/gpu.state, `running | exited | absent` (None: no file / an odd value)."""
+        try:
+            with open(os.path.join(self.dir, "gpu.state"), encoding="utf-8") as f:
+                word = f.read().strip()
+        except OSError:
+            return None
+        return word if word in ("running", "exited", "absent") else None
+
+    def tls_proxy_running(self) -> bool:
+        """A76: the helper's run/helper/tls.state — the HTTPS proxy (app-tls) is published on every interface."""
+        try:
+            with open(os.path.join(self.dir, "tls.state"), encoding="utf-8") as f:
+                return f.read().strip() == "on"
+        except OSError:
+            return False
+
+    def app_published(self) -> str:
+        """A76: "network" when anyone on the LAN can reach the app (APP_BIND is not loopback, or the HTTPS proxy
+        runs), else "local". APP_BIND comes from the container env (`env_file: .env`); the proxy from the helper."""
+        bind = (os.environ.get("APP_BIND") or "127.0.0.1").strip()
+        return "local" if is_loopback(bind) and not self.tls_proxy_running() else "network"
 
     def worker_process(self) -> bool | None:
         """The helper's per-poll view of run/worker.pid (None when unknown)."""
@@ -437,6 +468,26 @@ class HostHelper:
         active = getattr(self.runner, "active", None) or {}
         return len(ids | set(active.values()))
 
+    def jobs_on(self, worker_id: str | None) -> int:
+        """Jobs a worker is transcribing right now (the Restart / Stop guard)."""
+        if not worker_id:
+            return 0
+        ids = {r["id"] for r in self.db.all("SELECT id FROM jobs WHERE status='running' AND worker_id=?", (worker_id,))}
+        active = getattr(self.runner, "active", None) or {}
+        if worker_id in active:
+            ids.add(active[worker_id])
+        # Live and dictation-preview sessions hold the worker too (A76): the sum only matters when it is not zero
+        extra = self.sessions_on(worker_id) if self.sessions_on is not None else 0
+        return len(ids) + extra
+
+    def _gpu_row(self):
+        return self.workers.db.one("SELECT * FROM workers WHERE kind='openai_compatible' AND url=?", (GPU_URL,))
+
+    def stop_target(self, action: str) -> str | None:
+        """The worker a Restart / Stop acts on: the local CUDA row (Linux) or the builtin This Mac row (Mac)."""
+        row = self._gpu_row() if action in GPU_ACTIONS else self.workers.db.one("SELECT * FROM workers WHERE builtin=1")
+        return row["id"] if row is not None else None
+
     def network_applying(self) -> bool:
         """A `wyoming_network` apply is queued or running (and the helper is alive to finish it): the queue holds
         new jobs back so none starts between the jobs-running check and the recreate. Never for longer than
@@ -452,6 +503,24 @@ class HostHelper:
                             a.get("status"), NETWORK_HOLD_MAX_SEC)
             return False
         return True
+
+    def worker_action_applying(self) -> bool:
+        """A Restart / Stop of the local worker is queued or running (and the helper is alive to finish it): the queue holds
+        new jobs back, so none starts between the `jobs_running` check and the stop (A76). Same cap as the network hold."""
+        a = next((x for x in self._all() if x.get("action") in STOPPING_ACTIONS and x.get("status") in ACTIVE), None)
+        if a is None or not self.online():
+            return False
+        first = self._hold_seen.setdefault(a["id"], time.monotonic())
+        if time.monotonic() - first > NETWORK_HOLD_MAX_SEC:
+            if a["id"] not in self._hold_released:
+                self._hold_released.add(a["id"])
+                log.warning("worker action %s still %s after %d s: the job queue is released", a["id"],
+                            a.get("status"), NETWORK_HOLD_MAX_SEC)
+            return False
+        return True
+
+    def queue_held(self) -> bool:
+        return self.network_applying() or self.worker_action_applying()
 
     def enabled_listener_ports(self) -> list[tuple[str, int]]:
         return [(r["id"], r["port"]) for r in self.db.all("SELECT id, port FROM wyoming_listeners WHERE enabled=1")]
@@ -486,7 +555,7 @@ class HostHelper:
             json.dump(body, f, separators=(",", ":"))
         os.replace(tmp, os.path.join(self.req_dir, f"{body['id']}.json"))
 
-    def start(self, action: str, reuse_env: bool = False) -> str:
+    def start(self, action: str, reuse_env: bool = False, force: bool = False) -> str:
         if action not in ACTIONS:
             raise HostError(422, f"action must be one of {', '.join(ACTIONS)}")
         if not self.online():
@@ -494,6 +563,11 @@ class HostHelper:
         running = self.busy()
         if running:
             raise HostError(409, f"another action is running ({running['action']})")
+        if (action in GPU_ACTIONS and self.platform() != "linux") or (action == "restart" and self.platform() != "darwin"):
+            raise HostError(422, "not available on this machine")
+        if action in STOPPING_ACTIONS and not force and self.jobs_on(self.stop_target(action)):
+            raise HostError(409, "a job is running on this worker; stopping it now would break the job",
+                            "jobs_running")
         aid = self._new_id()
         body = {"id": aid, "action": action}
         if action == "setup":
@@ -816,6 +890,32 @@ class HostHelper:
             return out("not_set_up", "worker not set up")
         return out("stopped", probe.get("error") or "worker not running")
 
+    def _worker_linux(self, g, probe: dict, act: dict | None) -> dict:
+        """A76: on Linux the worker is the local CUDA container (worker/cuda), not the Mac-only builtin row. The
+        container's state comes from the helper's gpu.state; the row's probe says whether it answers."""
+        def out(state, detail):
+            registered = state != "not_set_up" and g is not None and bool(g["enabled"])
+            return {"state": state, "detail": detail, "worker_id": g["id"] if registered else None}
+
+        if act and act["action"] in ("start_gpu", "restart_gpu", "stop_gpu") and act["status"] in ACTIVE:
+            return out("setting_up", {"start_gpu": "starting the GPU worker", "restart_gpu": "restarting the GPU worker",
+                                      "stop_gpu": "stopping the GPU worker"}[act["action"]])
+        st, gs = probe.get("status"), self.gpu_state()
+        if g is not None and g["enabled"] and st in ("ready", "busy", "model_missing"):
+            detail = {"ready": "ready", "busy": "busy", "model_missing": "model missing"}[st]
+            return out("ready", detail + (" · default" if g["is_default"] else ""))
+        if act and act["action"] in GPU_ACTIONS + ("start_gpu",) and act["status"] == "failed":
+            return out("error", act.get("error") or f"{act['action']} failed")
+        if gs == "running" and (g is None or not g["enabled"]):
+            return out("setting_up", "the worker is starting · registering it")      # the container is up, the row is not yet
+        if gs == "running":
+            return out("error", probe.get("error") or "the worker runs but doesn't answer")
+        if gs == "exited":
+            return out("stopped", "worker not running")
+        if gs is None and g is not None and g["enabled"]:        # no gpu.state yet (older helper): the row is all we know
+            return out("stopped", probe.get("error") or "worker not running")
+        return out("not_set_up", "no GPU worker on this machine")
+
     async def info(self) -> dict:
         h = self.host_file()
         online = self.online()
@@ -823,6 +923,11 @@ class HostHelper:
         probe = await self.pool.probe(b) if b is not None else {}
         act = self.latest()
         mode = self.mode()
+        if self.platform() == "linux":
+            g = self._gpu_row()
+            worker = self._worker_linux(g, await self.pool.probe(g) if g is not None else {}, act)
+        else:
+            worker = self._worker(b, probe, h, act, online, mode)
         bh = probe.get("health") or {}
         lms = h.get("lmstudio") if isinstance(h.get("lmstudio"), dict) else None
         if lms is None:
@@ -841,7 +946,7 @@ class HostHelper:
             "gpu": {"vendor": gpu.get("vendor"), "name": gpu.get("name"), "docker_gpu": bool(gpu.get("docker_gpu"))}
             if gpu else None,
             "mode": mode,
-            "worker": self._worker(b, probe, h, act, online, mode),
+            "worker": worker,
             "action": {"id": act["id"], "action": act["action"], "status": act["status"]} if act else None,
         }
 
@@ -866,7 +971,7 @@ class HostHelper:
         applied = list(self.db.get_setting(APPLIED_KEY, []) or [])
         changed = self._enforce_platform()
         for a in self._all():
-            if a.get("status") != "done" or a.get("action") not in ("setup", "uninstall", "start_gpu") or a["id"] in applied:
+            if a.get("status") != "done" or a.get("action") not in ("setup", "uninstall", "start_gpu", "restart_gpu") or a["id"] in applied:
                 continue
             try:
                 if a["action"] == "setup":

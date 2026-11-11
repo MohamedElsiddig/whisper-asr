@@ -17,6 +17,7 @@ import {
   codeWords,
   copyTextOf,
   defaultRetxModel,
+  deviceOf,
   dictationErrorText,
   editErrorText,
   errorCode,
@@ -416,7 +417,12 @@ export function DictationEntry({
 
   // #75: a question is often asked with no app in front — the meta line then starts at the client
   const app = isAsk && !d.app?.name?.trim() ? "" : appOf(d);
-  const meta = [app, clientName(d.client), modeOf(shown), secOf(d.audio_sec)].filter(Boolean);
+  // #77-4 A: a take sent with a key names its device (`Studio Mac`) where the client word (`Mac`) was; tooltip = the key's name
+  const dev = deviceOf(d.device);
+  const clientWord: React.ReactNode = dev ? (
+    <span className="dk-dev" title={dev.full}><Icon name="device" />{dev.short}</span>
+  ) : clientName(d.client);
+  const meta = [app, clientWord, modeOf(shown), secOf(d.audio_sec)].filter(Boolean);
   const noOriginal = isEdit && !d.text?.original;
   const noTextModel = (isEdit && d.steps?.edit?.code === "no_text_model") || (isAsk && d.steps?.assistant?.code === "no_text_model");
   const answer = answerOf(d);

@@ -365,3 +365,26 @@ async def test_legacy_api_key_still_accepted_on_openai_paths(settings, make_harn
             r = await client.post("/v1/audio/transcriptions", files={"file": ("a.wav", f, "audio/wav")},
                                   headers={"authorization": "Bearer wrong"})
         assert r.status_code == 401
+
+
+# ---------------- item 6: the pairing exemption is exact; bad pairing codes are not bad credentials
+def test_exempt_paths_are_exact():
+    ex = __import__("whisper_app.auth", fromlist=["AccessAuthMiddleware"]).AccessAuthMiddleware._exempt
+    for method, path in (("POST", "/v1/dictate/pair"), ("POST", "/openai/v1/dictate/pair"), ("POST", "/api/worker/pair"),
+                         ("GET", "/v1/models"), ("GET", "/api/worker/install.sh")):
+        assert ex(method, path), (method, path)
+    for method, path in (("POST", "/v1/dictate/pairx"), ("POST", "/V1/dictate/pair"), ("POST", "/v1/dictate/pair/"),
+                         ("GET", "/v1/dictate/pair"), ("DELETE", "/v1/dictate/pair"), ("POST", "/v1/dictate/state"),
+                         ("POST", "/api/dictate/pairings"), ("POST", "/openai/v1/dictate/pair/x")):
+        assert not ex(method, path), (method, path)
+
+
+async def test_pair_route_is_reachable_while_the_gate_is_closed_and_costs_no_lockout(gate):
+    h, client = gate
+    body = {"code": "AAAA-BBBB", "device": {"name": "Mac", "client": "mac/0.2.0"}}
+    for _ in range(h.svc.auth.max_failures + 3):
+        r = await client.post("/v1/dictate/pair", json=body)
+        assert r.status_code == 401 and r.json()["error"]["code"] == "bad_code"        # the route's answer, not the gate's
+    assert (await client.get("/api/health")).status_code == 401 and not h.svc.auth.locked("192.168.1.50")
+    r = await client.get("/api/health", headers={"authorization": _basic("me", PASSWORD)})
+    assert r.status_code == 200

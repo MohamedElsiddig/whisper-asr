@@ -1,0 +1,39 @@
+Whisper Dictate for Mac
+=======================
+
+Hold a shortcut, speak, let go: the text is typed where your cursor is. Your
+voice goes to YOUR Whisper ASR server (for example http://gpu-laptop.local:8010
+on your network). Nothing in this download points at a server: the first run
+asks.
+
+Requirements
+  - A Mac with Apple silicon (M1 or later)
+  - macOS 27 or later
+  - A running Whisper ASR server you can reach from this Mac
+
+Open it the first time (Gatekeeper)
+  This app is signed with its own certificate, not an Apple Developer ID, so
+  it is not notarized and macOS says it cannot verify it.
+  1. Drag "Whisper Dictate.app" to your Applications folder and open it.
+  2. macOS shows "Apple could not verify..." Click Done.
+  3. Open System Settings -> Privacy & Security, scroll down, click
+     "Open Anyway" next to Whisper Dictate, and enter an administrator
+     password.
+  4. Open the app again and choose Open.
+  This repeats for every downloaded update. A copy that arrived by USB disk
+  or scp usually has no quarantine flag and opens directly.
+
+First run
+  1. Server URL: the address of your Whisper ASR console, for example
+     http://gpu-laptop.local:8010
+  2. Pair code: in the console open API keys -> "Pair Whisper Dictate" and type
+     the code it shows (valid for a few minutes).
+  3. Compare the certificate fingerprint shown here with the one in the
+     console; continue only if they match (HTTPS servers).
+  4. Press Test. Then allow Microphone, Accessibility and Input Monitoring
+     when asked, and choose whether it starts at login.
+
+Updating
+  Quit the app, replace "Whisper Dictate.app" with the new one, open it.
+  Your settings, key and certificate pin stay. Permissions stay as long as
+  the new build is signed with the same certificate.

@@ -7,9 +7,13 @@ import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import { loadSettings, setAuthRequired, setSettings, useStore } from "../api/store";
 import { SaveButton } from "./Buttons";
+import { CopyButton } from "./ExportBar";
+import { Icon } from "./Icons";
+import { spellFingerprint } from "../lib/remoteServer";
 import { ChangedElsewhere, ElsewhereChip } from "./ChangedElsewhere";
 import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
 import { HistoryBlock } from "./HistoryBlock";
+import { NetworkBanner } from "./NetworkOpen";
 import { StatusChip } from "./StatusChip";
 import { SkeletonRows, SysError } from "./SysStates";
 import { Switch } from "./Switch";
@@ -17,7 +21,7 @@ import { useTileReport, type TileSummary } from "./SystemLayout";
 import { deletionSummary } from "../lib/format";
 import { fmtDb, QUIET_HINT, quietNumbers } from "../lib/quiet";
 import { hoursLabel, sizeLabel } from "../lib/link";
-import type { QuietMode, Settings } from "../api/types";
+import type { QuietMode, Settings, TlsInfo } from "../api/types";
 
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 const RET_ROWS: { key: RetKey; label: string; note?: string }[] = [
@@ -412,6 +416,45 @@ export function TranscriptionDefaultsCard() {
 // ------------------------------------------------------------------------------------------ Access password
 
 /**
+ * #77-5 (owner-approved 11 Nov): the HTTPS row — read-only; the fingerprint is the one a paired device compares
+ * (`make tls FORCE=1` keeps it, `ROTATE_KEY=1` changes it). Off when `make tls` never ran.
+ */
+export function HttpsRow({ tls }: { tls: TlsInfo | null }) {
+  if (!tls) {
+    return (
+      <>
+        <dt>HTTPS</dt>
+        <dd className="https-row">
+          <StatusChip tone="off" word="Off" />
+          <span className="sub">plain http on the network — run <code>make tls</code> on this machine to add HTTPS for paired devices and phones.</span>
+        </dd>
+      </>
+    );
+  }
+  const names = Array.isArray(tls.names) && tls.names.length ? `Issued to ${tls.names.join(" · ")}` : "";
+  return (
+    <>
+      <dt>HTTPS</dt>
+      <dd className="https-row">
+        <StatusChip tone="ok" word="On" />
+        <code className="https-url">{tls.url}</code>
+        <span className="sub" aria-hidden="true">·</span>
+        <span className="https-fp" title={names || undefined}>
+          <Icon name="lock" />
+          <span role="img" aria-label={`Certificate fingerprint ${spellFingerprint(tls.short)}`}>
+            <span aria-hidden="true">{tls.short}</span>
+          </span>
+        </span>
+        <CopyButton text={tls.short} label="Copy fingerprint" icon={false} />
+        <span className="sub https-note">
+          Paired devices check this fingerprint. <code>make tls FORCE=1</code> keeps it; <code>ROTATE_KEY=1</code> changes it and every paired device must approve it again.
+        </span>
+      </dd>
+    </>
+  );
+}
+
+/**
  * The optional HTTP Basic password for the whole app. Header: the On/Off chip and one button — Set password /
  * Change password (opens the fields) or Save while they are open. Remove password and Cancel stay in the body.
  * The secret only ever lives in this component's state.
@@ -428,6 +471,18 @@ export function AccessPasswordCard() {
   const [busy, setBusy] = useState(false);
   const on = s?.access_password_set === true;
   const settingsErr = useStore((x) => x.settingsError);
+  // #77-5: this machine's HTTPS certificate (`GET /api/tls`): undefined = reading, null = Off, "na" = an older app.
+  const [tls, setTls] = useState<TlsInfo | null | "na" | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    api.tls().then(
+      (r) => live && setTls(r && typeof r === "object" && "tls" in r ? (r.tls && typeof r.tls.short === "string" ? r.tls : null) : "na"),
+      () => live && setTls("na"),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
   useTileReport("access", !s ? pendingTile(settingsErr) : on ? { tone: "ok", word: "On", value: "console + API on the network" } : { tone: "off", word: "Off", value: "console + API on the network" });
 
   const clear = () => {
@@ -500,6 +555,7 @@ export function AccessPasswordCard() {
           </span>
         )}
       </div>
+      <NetworkBanner onSetPassword={startEditing} hidden={editing} />
       {!s ? (
         <SettingsPending rows={1} />
       ) : (
@@ -512,6 +568,7 @@ export function AccessPasswordCard() {
                 <button type="button" className="btn sm ghost danger" disabled={busy} onClick={() => { setConfirmRemove(true); setErr(""); setNotice(null); }}>Remove password</button>
               )}
             </dd>
+            {tls !== undefined && tls !== "na" && <HttpsRow tls={tls} />}
             {editing && (
               <>
                 <dt><label htmlFor="set-access-pw">Password</label></dt>

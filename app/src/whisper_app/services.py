@@ -209,6 +209,7 @@ class Services:
                                     publish=self.runner.publish, prompts=PromptStore(self.db),
                                     machine_label=self.health.machine_label,
                                     cleaned_segments=self.cleanup.segments)
+        self.docs.thinking_level = lambda: self.text_models.thinking_level("documents")     # A64
         self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health, vocabulary=self.vocabulary,
                                 gpu_share=self.gpu_share)     # BUG-7: the speech-side decision for Live too
         # P8.1 item 5: the dictation streaming preview rides Live's engine at the lowest priority
@@ -225,6 +226,7 @@ class Services:
         self.host = HostHelper(settings.helper_dir, settings.helper_requests_dir, db=self.db, workers=self.workers,
                                pool=self.pool, health=self.health, broker=self.broker, runner=self.runner,
                                setup_mode=settings.setup_mode, worker_token=settings.worker_token)
+        self.host.sessions_on = lambda wid: int(self.live.active_on(wid)) + self.dictation_preview.active_on(wid)   # A76: truthy = any session holds it
         self.health.mode_fn = self.host.mode_hint
         # Live sessions hold the default worker's model warm (idle unload floor) while they are open.
         self.health.live_delay_fn = self.live.live_delay_sec
@@ -595,7 +597,8 @@ class Services:
                    job_default_worker=self.db.get_setting("job_default_worker"),
                    dictation_history=bool(self.db.get_setting("dictation_history", True)),
                    dictation_live_preview=bool(self.db.get_setting("dictation_live_preview", True)),
-                   access_password_set=self.auth.password_set)
+                   access_password_set=self.auth.password_set,
+                   app_published=self.host.app_published())        # A76: "local" | "network" (read-only)
         return out
 
     # --- built-in text model (#44: decided by the card the worker runs on, never by the platform) ---

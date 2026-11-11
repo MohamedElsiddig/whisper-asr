@@ -11,7 +11,8 @@
 #   --code CODE        the one-time code the app printed (single use, 30 minutes)
 #   --app URL          the app's own URL (the address the app printed in the command)
 #   --repo DIR         the checkout to install from (default: $PWD, then WHISPER_REPO, then ~/.whisper-asr)
-#   --port N           host port for the worker (default 9000)
+#   --port N           host port for the worker (default 9000 on Linux; on a Mac 9002, the LAN port: 9000 is the
+#                      Mac app's own port and is never used)
 #   --image IMAGE      run a *published* worker image instead of the local one (`--image ghcr.io/you/
 #                      whisper-asr-api:1.0`; env WORKER_IMAGE). It is written to the worker's `.env` as
 #                      WORKER_IMAGE, pulled, and the container is started with --no-build. Required on a machine
@@ -22,6 +23,8 @@
 #                      carries sm_89 kernels only — a non-Ada machine that builds its own image gets kernels
 #                      that fit. It is written to the worker's `.env` as CUDA_ARCHS so a later rebuild here
 #                      keeps the right one.
+#   --allow-from IP[,IP]  a Mac: also accept this app's token from these address(es), besides the address the app's
+#                      host name resolves to (when the app connects to the Mac from another address)
 #   --allow-packages   let this script install its own missing system packages; without it the exact
 #                      commands are printed and nothing outside the worker's folder is touched (50b)
 #   --uninstall        stop and remove what this script created; models, data and transcripts are kept
@@ -29,8 +32,19 @@
 #   --dry-run          print the commands instead of running them (it still pairs; it writes and starts nothing)
 #   -h | --help
 #
+# On a Mac (#50 S2): this Mac's own worker is never replaced, restarted or given a second copy. When it is already
+# running, the agent PAIRS with it: it adds a per-app token (only its SHA-256 is stored, worker/paired_tokens.py) and
+# the worker opens a second listener on the LAN port (9002) for paired apps only. 9001 and WORKER_TOKEN stay as
+# they are; `--uninstall --app <url>` removes just that app's pairing.
+#
+# A Mac with NO worker (#50 S3): no repository and no GitHub are needed. The app serves a small bundle
+# (GET /api/worker/bundle.tar.gz: worker.py, its helpers, the supervisor; only with the token this setup was issued).
+# It is installed into ~/.whisper-asr with its own Python environment and run by a LaunchAgent
+# (local.whisper-asr.worker: starts at login, restarts when it exits), then paired the same way. The worker listens
+# on loopback only; the paired port (9002) is the only port open to the network.
+#
 # What it does, in the app's six steps: checks the machine (Docker, compose plugin, NVIDIA driver >= 525, the
-# container toolkit, disk, port on Linux; Python >= 3.9, disk, port on macOS), writes the issued token into the
+# container toolkit, disk, port on Linux; an arm64 Python >= 3.10, disk, port on macOS), writes the issued token into the
 # worker's config (mode 600), starts the worker, waits for it to answer /health with that token, asks it to
 # download its model, probes it once more and reports `ready` with the address the app should use. Every phase
 # and its last log lines go to POST <app>/api/worker/pair so the console shows live progress.
@@ -49,8 +63,10 @@
 #     works where one of the two local images already exists, and says so instead of failing halfway.
 #   * Docker itself is never installed here (it is a daemon, not a package to slip in): the command is printed
 #     and the run stops.
-#   * macOS runs the native MLX worker on the CPU when there is no NVIDIA GPU: about 1x realtime, not
-#     accelerator speed. This script does not pretend otherwise.
+#   * macOS: an Apple Silicon Mac (also under Rosetta) runs the native MLX worker on its GPU (Metal). An Intel Mac
+#     cannot run it at all (MLX ships no Intel build), and the run says so instead of starting something slow.
+#   * The bundle's SHA-256 header only detects a truncated or damaged download: it travels over the same plain HTTP
+#     as the script itself (the same trust as `curl | sh`). Use the app's HTTPS address when that matters.
 #   * The issued token is passed to curl as one header argument (`X-Worker-Token: …`), so `ps` on this machine can
 #     see it for the length of that request. It is that machine's own token (never the app's WORKER_TOKEN), the
 #     app never logs it, and `curl -K -` is the drop-in fix if a shared box makes that matter.
@@ -58,6 +74,15 @@
 # Test hooks (used by worker/test_agent_install.sh; no user needs them):
 #   AGENT_DRY_RUN=1                same as --dry-run
 #   AGENT_UNAME_S / AGENT_UNAME_M  override `uname -s` / `uname -m`
+#   AGENT_SYSCTL_ARM64             override `sysctl -n hw.optional.arm64` (1 = Apple Silicon under Rosetta)
+#   AGENT_CPU_BRAND                override `sysctl -n machdep.cpu.brand_string` (the chip name the console shows)
+#   AGENT_PS / AGENT_LSOF          the `ps` / `lsof` to ask about the worker process on 9001 (stubs)
+#   AGENT_WORKER_PORT              the Mac worker's own port to look for (default 9001; never touched)
+#   AGENT_WORKER_DATA_DIR          where paired-apps.json lives (default: the worker's own, from its .env)
+#   AGENT_HOME_LAUNCHAGENTS        the LaunchAgents folder to read the helper's checkout from (default ~/Library/LaunchAgents)
+#   AGENT_DSCACHEUTIL              the `dscacheutil` that resolves the app's host name to an address (a stub)
+#   AGENT_SOCKETFILTERFW           the macOS firewall tool (a stub)
+#   AGENT_LAUNCHCTL                the `launchctl` that loads the worker's LaunchAgent (a recorder stub)
 #   AGENT_DF                       the `df` to ask for free space (a stub)
 #   AGENT_PKG_CMD                  run this instead of the real package command (a recorder stub)
 #   AGENT_ADVERTISE_URL            the URL reported to the app (default: this machine's LAN address)
@@ -65,7 +90,8 @@
 set -eu
 LC_ALL=C   # this script only (parsing `docker info` / `df` / JSON; the worker keeps its own locale)
 
-DEFAULT_PORT=9000
+DEFAULT_PORT=9000          # Linux; a Mac's default is MAC_LAN_PORT (resolved once the OS is known)
+MAC_LAN_PORT=9002          # a Mac: the app's own port is 9000 and its worker's is 9001, neither is ever used here
 DEFAULT_WORKER_NAME=whisper-asr-api     # container_name / compose project of the worker in worker/cuda
 MIN_DRIVER=525
 MIN_DISK_MB=6144           # ~6 GB free: the worker image plus a model
@@ -73,6 +99,22 @@ HEALTH_TRIES=${AGENT_HEALTH_TRIES:-120}
 DOWNLOAD_TRIES=${AGENT_DOWNLOAD_TRIES:-900}
 SLEEP_SEC=${AGENT_SLEEP:-1}
 PAIR_MAX_TIME=25           # seconds for one callback; `ready` gets 60 (the app verifies the worker first, W2)
+WPORT=${AGENT_WORKER_PORT:-9001}   # a Mac: the app's own native worker (looked at, never changed)
+BPORT=${AGENT_BUNDLE_PORT:-9011}   # a Mac: the loopback port of a worker THIS agent installs (never the owner's 9001)
+NW_PORT=""                 # the loopback port the running worker was found on (WPORT or BPORT)
+ALLOW_EXTRA=""             # --allow-from
+NW_STATE=none              # none | worker | other, from find_native_worker
+NW_REPO=""                 # the checkout the running Mac worker was started from
+MAC_MODE=""                # pair (a worker is running here)
+PT_SCRIPT=""               # worker/paired_tokens.py of that checkout
+PT_DIR=""                  # its data folder when it is not the default
+PT_LABEL=""
+PAIR_ADDED=0
+BUNDLE_DIR=""              # a Mac without a worker: where the bundle is installed (~/.whisper-asr)
+BUNDLE_NEW_VERSION=""
+BUNDLE_REFRESH=0           # 1 when the running worker is one this agent installed (re-run: update it if the app has newer files)
+PLIST_LABEL=local.whisper-asr.worker
+PAIR_TRIES=${AGENT_PAIR_TRIES:-20}   # the worker syncs its LAN listener every 5 s: about 20 s is enough
 UNINSTALL=0
 PURGE=0
 ALLOW_PACKAGES=0
@@ -81,7 +123,7 @@ CODE=""
 APP=""
 REPO=""
 REPO_ARG=""
-PORT="$DEFAULT_PORT"
+PORT=""                    # default resolved after the OS is known
 DEFAULT_PUBLISHED_IMAGE=mohamedelsiddig/whisper-asr-cuda-worker:latest
 IMAGE=${WORKER_IMAGE:-}    # #50 S3: a *published* worker image (empty = the local whisper-asr-api:local)
 CUDA_ARCHS=""              # #50 S5: --cuda-archs only (never the ambient env, which a CUDA shell exports)
@@ -107,8 +149,8 @@ published image — there is nothing to build there:
 Flags:
   --code CODE        the one-time code the app printed (single use, 30 minutes)
   --app URL          the app's own URL (the address the app printed in the command)
-  --port N           host port for the worker (default 9000). Any other port also gets its own container and
-                     compose project (whisper-asr-api-<port> / whisper-asr-<port>), so a worker already running
+  --port N           host port for the worker (default 9000 on Linux, 9002 on a Mac). On Linux any other port
+                     also gets its own container and compose project (whisper-asr-api-<port> / whisper-asr-<port>), so a worker already running
                      at :9000 is never adopted or replaced.
   --image IMAGE      run a published worker image instead of the local one, e.g.
                        --image ghcr.io/you/whisper-asr-api:1.0
@@ -118,10 +160,14 @@ Flags:
                      omitted — the environment is deliberately not consulted.
                      A machine that has neither whisper-asr-api:local nor whisper-asr:cuda needs this: it
                      cannot build the local image. Also read from WORKER_IMAGE.
-  --repo DIR         the checkout to install from (default: $PWD, WHISPER_REPO, then ~/.whisper-asr)
+  --repo DIR         the checkout to install from, or on a Mac the checkout of the worker to pair with (default: the
+                     running worker's, the helper's, $PWD, WHISPER_REPO, then ~/.whisper-asr)
+  --allow-from IP[,IP]  on a Mac: also accept the app's paired token from these addresses (the pairing is locked to
+                     the app's own address; use this when the app connects from another one)
   --allow-packages   install this script's own missing system packages (off by default: the exact commands are
                      printed and nothing outside the worker's folder is touched)
-  --uninstall        stop and remove what this script created; models, data and transcripts are kept
+  --uninstall        stop and remove what this script created; models, data and transcripts are kept. On a Mac with
+                     its own worker: only removes this app's pairing (needs --app); lists the paired apps without it
   --purge            with --uninstall: also delete the worker's model cache / job data / Python environment
   --dry-run          print the commands instead of running them (it still pairs; it writes and starts nothing)
   -h | --help
@@ -138,6 +184,7 @@ err() { printf 'ERROR %s\n' "$*" >&2; }
 die() { err "$*"; exit 1; }          # no report: the pairing call itself failed
 fail() {                             # report the failure (best effort), then exit non-zero
   f_msg=$1
+  pair_rollback
   if [ "$STARTED" = 1 ] && [ "$REPORTING" = 0 ]; then
     REPORTING=1
     REPORT_URL=""
@@ -174,6 +221,7 @@ while [ $# -gt 0 ]; do
     --port) [ $# -ge 2 ] || die "--port needs a value"; PORT=$2; shift 2 ;;
     --image) [ $# -ge 2 ] || die "--image needs a value"; IMAGE=$2; shift 2 ;;
     --cuda-archs) [ $# -ge 2 ] || die "--cuda-archs needs a value"; CUDA_ARCHS=$2; shift 2 ;;
+    --allow-from) [ $# -ge 2 ] || die "--allow-from needs a value"; ALLOW_EXTRA=$2; shift 2 ;;
     --allow-packages) ALLOW_PACKAGES=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
@@ -182,7 +230,8 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument: $1 (try --help)" ;;
   esac
 done
-case "$PORT" in ''|*[!0-9]*) die "--port must be a number, not '$PORT'" ;; esac
+case "$PORT" in *[!0-9]*) die "--port must be a number, not '$PORT'" ;; esac
+case "$ALLOW_EXTRA" in *[!0-9.,]*) die "--allow-from takes IPv4 addresses separated by commas, not '$ALLOW_EXTRA'" ;; esac
 # #50 S3: --image lands in the worker's `.env` (one KEY=value line) and on a compose command line, so it is
 # validated here: registry/name/tag characters only, no quoting, no newline, no shell metacharacter. A bad value
 # is echoed back with anything but those characters removed.
@@ -205,10 +254,14 @@ esac
 # --- the machine ----------------------------------------------------------------------------------------------
 OS=${AGENT_UNAME_S:-$(uname -s 2>/dev/null || echo unknown)}
 ARCH=${AGENT_UNAME_M:-$(uname -m 2>/dev/null || echo unknown)}
+if [ -z "$PORT" ]; then
+  if [ "$OS" = Darwin ]; then PORT=$MAC_LAN_PORT; else PORT=$DEFAULT_PORT; fi
+fi
 M_HOST=$( (hostname 2>/dev/null || uname -n 2>/dev/null || echo unknown) | head -n 1 | tr -cd 'A-Za-z0-9._-')
 M_GPU=""
 M_DOCKER=""
 M_PY=""
+M_PY_ARCH=""
 MACHINE_JSON=""
 LOGBUF=""
 REPORT_URL=""
@@ -220,11 +273,21 @@ resume_token=""
 
 has() { command -v "$1" >/dev/null 2>&1; }
 
+mac_kind() {  # apple | intel. An Apple Silicon Mac whose shell runs under Rosetta reports x86_64 to `uname -m`.
+  if [ "$ARCH" = arm64 ]; then echo apple; return 0; fi
+  a64=${AGENT_SYSCTL_ARM64:-$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)}
+  if [ "$a64" = 1 ]; then echo apple; else echo intel; fi
+}
+
 detect_machine() {
   if has docker; then M_DOCKER=$(docker --version 2>/dev/null | head -n 1 || true); fi
   if has python3; then M_PY=$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || true); fi
-  if has nvidia-smi; then
+  if has python3; then M_PY_ARCH=$(python3 -c 'import platform; print(platform.machine())' 2>/dev/null | head -n 1 || true); fi
+  if [ "$OS" != Darwin ] && has nvidia-smi; then
     M_GPU=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n 1 || true)
+  elif [ "$OS" = Darwin ] && [ "$(mac_kind)" = apple ]; then
+    chip=${AGENT_CPU_BRAND:-$(sysctl -n machdep.cpu.brand_string 2>/dev/null | head -n 1 || true)}
+    M_GPU="${chip:-Apple Silicon} (Metal)"
   fi
   MACHINE_JSON=$(printf '{"hostname":"%s","os":"%s","arch":"%s","gpu":"%s","docker":"%s","python":"%s"}' \
     "$(esc "$M_HOST")" "$(esc "$OS")" "$(esc "$ARCH")" "$(esc "$M_GPU")" "$(esc "$M_DOCKER")" "$(esc "$M_PY")")
@@ -400,8 +463,13 @@ require_port() {  # port
   note "Port $1 is free"
 }
 
+helper_repo() {  # a Mac: the checkout the host helper's LaunchAgent was started with (works with the worker stopped)
+  plist="${AGENT_HOME_LAUNCHAGENTS:-$HOME/Library/LaunchAgents}/local.whisper-asr.helper.plist"
+  if [ -f "$plist" ] && has plutil; then plutil -extract ProgramArguments.1 raw -o - "$plist" 2>/dev/null || true; fi
+}
+
 detect_repo() {  # sets $REPO to a checkout that has the worker source; returns 1 when there is none
-  for cand in "$REPO_ARG" "${WHISPER_REPO:-}" "$PWD" "$HOME/.whisper-asr"; do
+  for cand in "$REPO_ARG" "${WHISPER_REPO:-}" "$NW_REPO" "$(helper_repo)" "$PWD" "$HOME/.whisper-asr"; do
     [ -n "$cand" ] || continue
     if [ -f "$cand/worker/cuda/docker-compose.yaml" ] || [ -f "$cand/worker/worker.py" ]; then
       REPO=$(cd "$cand" && pwd) || continue
@@ -527,31 +595,367 @@ check_linux() {
 
 # --- macOS / native MLX ---------------------------------------------------------------------------------------
 check_mac() {
-  py="${M_PY:-}"
-  if [ -z "$py" ]; then
-    install_packages "brew install python@3.11"
-    fail "Python 3 isn't installed on that Mac — the worker needs Python 3.9 or newer: install it (brew install python@3.11), then run the command again."
+  if [ "$(mac_kind)" != apple ]; then
+    fail "Intel Macs can't run the MLX worker — use an Apple Silicon Mac or a PC with an NVIDIA GPU."
   fi
-  major=$(printf '%s' "$py" | cut -d. -f1)
-  minor=$(printf '%s' "$py" | cut -d. -f2)
-  if [ "$major" != 3 ] || [ -z "$minor" ] || [ "$minor" -lt 9 ]; then
-    install_packages "brew install python@3.11"
-    fail "That Mac has Python $py — the worker needs 3.9 or newer: install 3.11 with brew install python@3.11, then run the command again."
+  note "This Mac runs the worker on its GPU (Apple Silicon, MLX)."
+  if [ "$PORT" = 9000 ]; then
+    fail "Port 9000 is the Whisper ASR app's own port on a Mac — run the command again without --port (the default is $MAC_LAN_PORT) or pick another port."
   fi
-  note "Python $py"
-  note "This Mac has no NVIDIA GPU: the worker runs on the CPU and is much slower (about 1x realtime)."
+  if [ "$PORT" = "$WPORT" ] || [ "$PORT" = "$BPORT" ]; then
+    fail "Port $PORT is a worker's own loopback port — run the command again without --port (the default is $MAC_LAN_PORT) or pick another port."
+  fi
   if [ -n "$IMAGE" ]; then
-    note "--image is ignored on this Mac: the native worker runs from the checkout, not from an image"
+    note "--image is ignored on this Mac: the native worker runs from its own folder, not from an image"
   fi
   if [ -n "$CUDA_ARCHS" ]; then
     note "--cuda-archs is ignored on this Mac: the native worker uses Metal, not CUDA"
   fi
-  if ! detect_repo; then
-    fail "No worker checkout found here — this stage needs one: clone or copy the repository onto that Mac, then run the command again (or pass --repo DIR)."
+  find_native_worker
+  case "$NW_STATE" in
+    worker) check_mac_pair ;;
+    other) fail "Port $NW_PORT is used by something that isn't a Whisper ASR worker — stop it, then run the command again." ;;
+    *) check_mac_standalone ;;
+  esac
+}
+
+find_other_checkout() {  # a checkout (or its worker .env) in an obvious place: pair with that worker instead of installing one
+  for d in "$HOME"/Documents/*/ "$HOME"/Developer/*/ "$HOME"/Projects/*/ "$HOME"/Code/*/ "$HOME"/src/*/ "$HOME"/*/; do
+    [ -d "$d" ] || continue
+    d=${d%/}
+    if app_checkout "$d"; then printf '%s' "$d"; return 0; fi
+    if [ -f "$d/worker/worker.py" ] && [ ! -f "$d/.agent-installed" ] && grep -q '^WORKER_TOKEN=' "$d/.env" 2>/dev/null; then
+      printf '%s' "$d"
+      return 0
+    fi
+  done
+  return 0
+}
+
+app_checkout() {  # dir: is it a Whisper ASR checkout (not the agent's own bundle)?
+  [ -f "$1/Makefile" ] && [ -f "$1/worker/setup.sh" ] && [ -f "$1/worker/worker.py" ] && [ ! -f "$1/.agent-installed" ]
+}
+
+check_mac_standalone() {  # no worker answers on 9001
+  if detect_repo && app_checkout "$REPO"; then
+    fail "This Mac's own worker isn't running — start it with make worker-start in $REPO, then run the command again."
   fi
-  note "Checkout: $REPO"
-  require_disk "$REPO"
-  require_port "$PORT"
+  other=$(find_other_checkout)
+  if [ -n "$other" ]; then
+    fail "Found a Whisper ASR checkout at $other whose worker isn't running — start it with make worker-start there, then run the command again to pair with it (this installer won't add a second worker next to it)."
+  fi
+  check_mac_python 10 arm64
+  MAC_MODE=bundle
+  BUNDLE_DIR="$HOME/.whisper-asr"
+  if [ -e "$BUNDLE_DIR" ] && [ ! -f "$BUNDLE_DIR/.agent-installed" ] && [ -n "$(ls -A "$BUNDLE_DIR" 2>/dev/null)" ]; then
+    fail "$BUNDLE_DIR already exists and wasn't created by this installer — move it away, then run the command again."
+  fi
+  require_disk "$HOME"
+  case "$(lan_port_state)" in
+    free) note "Port $PORT is free" ;;
+    *) fail "Port $PORT is in use on this Mac — stop what is using it, or run the command again with --port <free port>." ;;
+  esac
+  PT_SCRIPT="$BUNDLE_DIR/worker/paired_tokens.py"
+  PT_DIR="$BUNDLE_DIR/data"
+  pairing_target
+  note "No worker on this Mac: installing one into $BUNDLE_DIR (a LaunchAgent runs it; no repository needed)"
+}
+
+pairing_target() {  # the app's address (the pairing is locked to it) and the entry's label
+  APP_IP=$(resolve_app_ip)
+  if [ -z "$APP_IP" ] && [ -z "$ALLOW_EXTRA" ]; then
+    fail "Couldn't work out the address of the app at $APP to lock the pairing to — use the app's IP address in the command (http://192.168.1.50:8010)."
+  fi
+  PT_LABEL="$(app_host) ($APP)"
+}
+
+sha256_of() {  # file
+  if has shasum; then shasum -a 256 "$1" | cut -d' ' -f1
+  elif has sha256sum; then sha256sum "$1" | cut -d' ' -f1
+  else openssl dgst -sha256 "$1" | sed 's/.*= *//'; fi
+}
+
+# Downloads the app's bundle into $TMPD/bundle (checked: hash, member paths and types). Nothing outside $TMPD changes.
+fetch_bundle() {
+  tgz="$TMPD/bundle.tgz"
+  hdr="$TMPD/bundle.h"
+  b_code=$(curl -sS --max-time 300 -o "$tgz" -D "$hdr" -w '%{http_code}' -H "X-Worker-Token: $token" \
+    "$APP/api/worker/bundle.tar.gz" 2>"$ERRF") || b_code=000
+  case "$b_code" in
+    200) ;;
+    000) fail "Couldn't download the worker files from $APP — is the app still reachable from this Mac? Then run the command again." ;;
+    503) fail "This app build has no worker files to hand out — update the app, then print a new command." ;;
+    *) fail "The app wouldn't hand out the worker files (HTTP $b_code) — print a new command in the app." ;;
+  esac
+  want=$(sed -n 's/^[Xx]-[Bb]undle-[Ss]ha256: *\([0-9a-f]*\).*/\1/p' "$hdr" | head -n 1)
+  got=$(sha256_of "$tgz")
+  # This only catches a truncated or damaged download (a LAN attacker could change both): see the header's HTTP note.
+  if [ -z "$want" ] || [ "$want" != "$got" ]; then
+    fail "The worker files didn't download completely (checksum mismatch) — run the command again."
+  fi
+  if tar -tzf "$tgz" 2>/dev/null | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+    fail "The downloaded worker files hold an unsafe path — nothing was installed; print a new command in the app."
+  fi
+  if tar -tvzf "$tgz" 2>/dev/null | cut -c1 | grep -qv '^[-d]'; then
+    fail "The downloaded worker files hold something other than plain files — nothing was installed; print a new command in the app."
+  fi
+  mkdir -p "$TMPD/bundle"
+  tar -xzf "$tgz" -C "$TMPD/bundle" 2>/dev/null || fail "Couldn't unpack the downloaded worker files — run the command again."
+  if [ ! -f "$TMPD/bundle/worker/worker.py" ] || [ ! -f "$TMPD/bundle/worker/paired_tokens.py" ] || [ ! -f "$TMPD/bundle/BUNDLE_VERSION" ]; then
+    fail "The downloaded worker files are incomplete — print a new command in the app."
+  fi
+  BUNDLE_NEW_VERSION=$(head -n 1 "$TMPD/bundle/BUNDLE_VERSION" | tr -cd '0-9a-f')
+}
+
+install_bundle_files() {  # $TMPD/bundle -> $BUNDLE_DIR (the worker's Python environment, .env and data are kept)
+  if [ "$DRY" = 1 ]; then
+    say "+ install the bundle into $BUNDLE_DIR (worker/, BUNDLE_VERSION; the .worker-env, .env and data stay)"
+    return 0
+  fi
+  mkdir -p "$BUNDLE_DIR/run"
+  rm -rf "$BUNDLE_DIR/worker"
+  cp -R "$TMPD/bundle/worker" "$BUNDLE_DIR/worker"
+  cp "$TMPD/bundle/BUNDLE_VERSION" "$BUNDLE_DIR/BUNDLE_VERSION"
+  chmod +x "$BUNDLE_DIR"/worker/*.sh
+  printf 'Installed by the Whisper ASR worker agent on %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$BUNDLE_DIR/.agent-installed"
+  note "Installed the worker files (version $(printf '%s' "$BUNDLE_NEW_VERSION" | cut -c1-12)) into $BUNDLE_DIR"
+}
+
+write_bundle_env() {  # only when absent: a re-run keeps the worker's own local token
+  env_file="$BUNDLE_DIR/.env"
+  if [ -f "$env_file" ]; then return 0; fi
+  if [ "$DRY" = 1 ]; then say "+ write $env_file (mode 600: a local WORKER_TOKEN, WORKER_PORT=$BPORT, WORKER_HOST=127.0.0.1)"; return 0; fi
+  local_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  # The local token is the supervisor's own /health check; it is never sent anywhere and is not the issued one.
+  ( umask 077
+    printf '# Written by the Whisper ASR worker agent. Keep it mode 600. Plain KEY=value lines, read by sed (never sourced: a path with a space is fine).\nWORKER_TOKEN=%s\nWORKER_PORT=%s\nWORKER_HOST=127.0.0.1\nWORKER_DATA_DIR=%s\n' \
+      "$local_token" "$BPORT" "$BUNDLE_DIR/data" > "$env_file" )
+  chmod 600 "$env_file" 2>/dev/null || true
+  note "Wrote $env_file (mode 600)"
+}
+
+ensure_bundle_env() {  # the worker's own virtualenv; only --allow-packages creates it
+  venv="$BUNDLE_DIR/.worker-env"
+  if [ "$DRY" != 1 ] && [ -x "$venv/bin/python" ] \
+      && "$venv/bin/python" -c 'import mlx.core, mlx_whisper, huggingface_hub, numpy' >/dev/null 2>&1; then
+    note "Python environment: $venv"
+    return 0
+  fi
+  setup_cmd="WORKER_ENV_DIR=$venv ENV_FILE=$BUNDLE_DIR/.env SETUP_UNAME_M=arm64 SETUP_INTERACTIVE=0 sh $BUNDLE_DIR/worker/setup.sh setup"
+  if [ "$ALLOW_PACKAGES" != 1 ]; then
+    say "Not creating a Python environment. Add --allow-packages to let this script do it, or run:"
+    say "    $setup_cmd"
+    fail "The worker's Python environment isn't set up on that Mac yet — run the command above (about 2 minutes), then run the command again."
+  fi
+  note "Creating the worker's Python environment (about 2 minutes: mlx-whisper)"
+  if [ "$DRY" = 1 ]; then say "+ $setup_cmd"; return 0; fi
+  # SETUP_UNAME_M=arm64: a Rosetta shell reports x86_64 to `uname -m`, but this Mac was already found to be arm64.
+  if ! ( WORKER_ENV_DIR="$venv"; ENV_FILE="$BUNDLE_DIR/.env"; SETUP_UNAME_M=arm64; SETUP_INTERACTIVE=0
+         export WORKER_ENV_DIR ENV_FILE SETUP_UNAME_M SETUP_INTERACTIVE
+         sh "$BUNDLE_DIR/worker/setup.sh" setup ) >"$TMPD/setup.out" 2>&1; then
+    fail "Setting up the worker's Python environment failed ($(tail -n 1 "$TMPD/setup.out" | tr -d '\r')) — see $BUNDLE_DIR/run/ and run the command again."
+  fi
+  note "Python environment ready: $venv"
+}
+
+plist_path() { printf '%s/%s.plist' "${AGENT_HOME_LAUNCHAGENTS:-$HOME/Library/LaunchAgents}" "$PLIST_LABEL"; }
+
+xml_esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+write_launch_agent() {
+  plist=$(plist_path)
+  if [ "$DRY" = 1 ]; then say "+ write $plist and launchctl bootstrap gui/$(id -u)"; return 0; fi
+  mkdir -p "$(dirname "$plist")"
+  # No token in the plist: the worker reads its own .env (mode 600) through run-worker.sh.
+  cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$PLIST_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>$(xml_esc "$BUNDLE_DIR")/worker/run-worker.sh</string>
+  </array>
+  <key>WorkingDirectory</key><string>$(xml_esc "$BUNDLE_DIR")</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$(xml_esc "$BUNDLE_DIR")/run/worker.log</string>
+  <key>StandardErrorPath</key><string>$(xml_esc "$BUNDLE_DIR")/run/worker.log</string>
+</dict>
+</plist>
+PLIST
+  chmod 644 "$plist"
+  lc=${AGENT_LAUNCHCTL:-launchctl}
+  "$lc" bootout "gui/$(id -u)/$PLIST_LABEL" >/dev/null 2>&1 || true      # a re-run: unload the old one first
+  if ! "$lc" bootstrap "gui/$(id -u)" "$plist" >"$TMPD/launchctl.out" 2>&1; then
+    fail "launchd refused to load the worker ($(tail -n 1 "$TMPD/launchctl.out" | tr -d '\r')) — log in to this Mac's desktop session and run the command again."
+  fi
+  note "Worker started under launchd ($PLIST_LABEL; log: $BUNDLE_DIR/run/worker.log); it restarts after a reboot"
+}
+
+# A re-run on a Mac whose worker this agent installed: take the app's newer files if there are any, then pair.
+bundle_refresh() {
+  fetch_bundle
+  cur=$(head -n 1 "$NW_REPO/BUNDLE_VERSION" 2>/dev/null | tr -cd '0-9a-f')
+  if [ "$cur" = "$BUNDLE_NEW_VERSION" ]; then
+    note "The worker files are up to date"
+    return 0
+  fi
+  BUNDLE_DIR=$NW_REPO
+  install_bundle_files
+  if [ "$DRY" != 1 ]; then
+    "${AGENT_LAUNCHCTL:-launchctl}" kickstart -k "gui/$(id -u)/$PLIST_LABEL" >/dev/null 2>&1 \
+      || fail "Couldn't restart the worker after updating its files — run: launchctl kickstart -k gui/$(id -u)/$PLIST_LABEL, then run the command again."
+    n=0
+    while [ "$n" -lt "$HEALTH_TRIES" ]; do
+      probe_unauth "$NW_PORT"
+      if is_worker_401; then break; fi
+      n=$((n + 1))
+      sleep "$SLEEP_SEC"
+    done
+  fi
+  note "Updated the worker files and restarted the worker"
+}
+
+# Looks only: is a worker listening on this Mac's worker port, and which checkout runs it? An unauthenticated
+# /health answers 401 with worker.py's own sentence, so a stranger's service on the port is not taken for one.
+probe_unauth() {  # port -> $P_CODE (the body is in $TMPD/probe.json)
+  P_CODE=$(curl -sS --max-time 3 -o "$TMPD/probe.json" -w '%{http_code}' "http://127.0.0.1:$1/health" 2>/dev/null) || P_CODE=000
+}
+
+is_worker_401() {
+  [ "$P_CODE" = 401 ] && grep -q 'missing or invalid X-Worker-Token' "$TMPD/probe.json" 2>/dev/null
+}
+
+find_native_worker() {  # sets NW_STATE (none|worker|other), NW_PORT and NW_REPO
+  NW_STATE=none
+  NW_REPO=""
+  NW_PORT=""
+  for try_port in "$WPORT" "$BPORT"; do
+    probe_unauth "$try_port"
+    if [ "$P_CODE" = 000 ]; then continue; fi
+    NW_PORT=$try_port
+    if ! is_worker_401; then NW_STATE=other; return 0; fi
+    NW_STATE=worker
+    break
+  done
+  if [ "$NW_STATE" != worker ]; then return 0; fi
+  lsof_cmd=${AGENT_LSOF:-lsof}
+  w_pid=$("$lsof_cmd" -nP -iTCP:"$NW_PORT" -sTCP:LISTEN -t 2>/dev/null | head -n 1 || true)
+  cand=""
+  if [ -n "$w_pid" ]; then
+    w_cwd=$("$lsof_cmd" -a -p "$w_pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1 || true)
+    w_cmd=$("${AGENT_PS:-ps}" -o command= -p "$w_pid" 2>/dev/null | head -n 1 || true)
+    w_script=$(printf '%s' "$w_cmd" | sed -n 's#.* \([^ ]*worker\.py\)[[:space:]]*$#\1#p')
+    case "$w_script" in
+      /*) cand=${w_script%/worker/worker.py} ;;       # an absolute path names the checkout
+      *) cand=$w_cwd ;;                              # `worker/worker.py` is relative to the checkout it runs in
+    esac
+  fi
+  if [ -z "$cand" ] || [ ! -f "$cand/worker/worker.py" ]; then cand=$REPO_ARG; fi
+  if [ -n "$cand" ] && [ -f "$cand/worker/worker.py" ]; then NW_REPO=$(cd "$cand" && pwd); fi
+}
+
+lan_port_state() {  # free | ours (a worker's paired listener already there) | other
+  probe_unauth "$PORT"
+  if [ "$P_CODE" = 000 ]; then echo free; elif is_worker_401; then echo ours; else echo other; fi
+}
+
+check_mac_pair() {  # a worker runs here: pair with it, never touch it
+  MAC_MODE=pair
+  if [ -z "$NW_REPO" ]; then
+    fail "A Whisper ASR worker runs on this Mac (port $NW_PORT), but I can't tell which folder it was started from — run the command again with --repo <that folder>."
+  fi
+  note "Found this Mac's worker (checkout: $NW_REPO)"
+  PT_SCRIPT="$NW_REPO/worker/paired_tokens.py"
+  if ! grep -q PAIRED_TOKENS_VERSION "$NW_REPO/worker/worker.py" 2>/dev/null || [ ! -f "$PT_SCRIPT" ]; then
+    fail "This Mac's worker is older than Mac pairing — update it (git pull, then make worker-stop worker-start in $NW_REPO), then run the command again."
+  fi
+  if [ -f "$NW_REPO/.agent-installed" ]; then BUNDLE_REFRESH=1; fi
+  check_mac_python 9 any
+  PT_DIR=${AGENT_WORKER_DATA_DIR:-$(sed -n 's/^WORKER_DATA_DIR=//p' "$NW_REPO/.env" 2>/dev/null | tail -n 1 | tr -d '"' || true)}
+  case "$(lan_port_state)" in
+    other) fail "Port $PORT is in use on this Mac by something that isn't this worker — stop it, or run the command again with --port <free port>." ;;
+    ours) note "Port $PORT already answers as this worker's paired port" ;;
+    *) note "Port $PORT is free" ;;
+  esac
+  pairing_target
+  note "Pairing with the app at $APP_IP (this Mac's own app, token and port $NW_PORT stay untouched)"
+}
+
+check_mac_python() {  # min-minor (9 | 10) [arm64]: MLX needs a native arm64 Python 3.10+; the pairing helper only 3.9+
+  need=$1
+  py="${M_PY:-}"
+  if [ -z "$py" ]; then
+    install_packages "brew install python@3.12"
+    fail "Python 3 isn't installed on that Mac — it needs Python 3.$need or newer: install it (brew install python@3.12), then run the command again."
+  fi
+  major=$(printf '%s' "$py" | cut -d. -f1)
+  minor=$(printf '%s' "$py" | cut -d. -f2)
+  if [ "$major" != 3 ] || [ -z "$minor" ] || [ "$minor" -lt "$need" ]; then
+    install_packages "brew install python@3.12"
+    fail "That Mac has Python $py — it needs 3.$need or newer: install 3.12 with brew install python@3.12, then run the command again."
+  fi
+  if [ "${2:-}" = arm64 ] && [ "$M_PY_ARCH" != arm64 ]; then
+    fail "That Python is an Intel (Rosetta) build (${M_PY_ARCH:-unknown}) — MLX needs a native arm64 Python 3.10+: install one with brew install python@3.12, then run the command again."
+  fi
+  note "Python $py"
+}
+
+app_host() {  # the host part of --app
+  printf '%s' "$APP" | sed -e 's#^[a-z]*://##' -e 's#[:/].*##'
+}
+
+resolve_app_ip() {  # the app's IPv4 address (the pairing is locked to it), or nothing
+  a_host=$(app_host)
+  case "$a_host" in
+    [0-9]*.[0-9]*.[0-9]*.[0-9]*) printf '%s' "$a_host"; return 0 ;;
+  esac
+  a_ip=$("${AGENT_DSCACHEUTIL:-dscacheutil}" -q host -a name "$a_host" 2>/dev/null | sed -n 's/^ip_address: *//p' | head -n 1 || true)
+  if [ -z "$a_ip" ]; then
+    a_ip=$(curl -sS --max-time 5 -o /dev/null -w '%{remote_ip}' "$APP/api/worker/install.sh" 2>/dev/null || true)
+  fi
+  case "$a_ip" in
+    [0-9]*.[0-9]*.[0-9]*.[0-9]*) printf '%s' "$a_ip" ;;
+  esac
+}
+
+pt_run() {  # args...: the pairing helper of the Mac worker's checkout (stdlib only, isolated mode)
+  if [ -n "$PT_DIR" ]; then
+    python3 -I "$PT_SCRIPT" --data-dir "$PT_DIR" "$@"
+  else
+    python3 -I "$PT_SCRIPT" "$@"
+  fi
+}
+
+pair_add() {
+  if [ "$DRY" = 1 ]; then
+    say "+ python3 -I $PT_SCRIPT add --label '$PT_LABEL' --allow-from $APP_IP${ALLOW_EXTRA:+,$ALLOW_EXTRA} --port $PORT   (token on stdin)"
+    return 0
+  fi
+  set -- add --label "$PT_LABEL" --port "$PORT"
+  for a_ip in $APP_IP $(printf '%s' "$ALLOW_EXTRA" | tr ',' ' '); do set -- "$@" --allow-from "$a_ip"; done
+  # The issued token goes in on stdin: never in argv, so `ps` cannot show it.
+  if ! printf '%s\n' "$token" | pt_run "$@" >"$TMPD/pt.out" 2>&1; then
+    fail "Couldn't record the pairing on this Mac ($(tail -n 1 "$TMPD/pt.out" | tr -d '\r')) — nothing was changed."
+  fi
+  PAIR_ADDED=1
+  note "Paired: only this app's token opens port $PORT (revoke it with: python3 $PT_SCRIPT revoke '$PT_LABEL')"
+  fw=${AGENT_SOCKETFILTERFW:-/usr/libexec/ApplicationFirewall/socketfilterfw}
+  if "$fw" --getglobalstate 2>/dev/null | grep -qi 'enabled'; then
+    note "The macOS firewall is on: if macOS asks to allow incoming connections for Python, click Allow."
+  fi
+}
+
+pair_rollback() {  # a failed run leaves no pairing behind (best effort)
+  if [ "$PAIR_ADDED" = 1 ]; then
+    PAIR_ADDED=0
+    pt_run revoke "$PT_LABEL" >/dev/null 2>&1 || true
+  fi
 }
 
 # --- install / start ------------------------------------------------------------------------------------------
@@ -622,19 +1026,6 @@ CUDA_ARCHS=$ARCHS"
   note "Wrote $env_file (mode 600, container $env_name)"
 }
 
-ensure_mac_env() {  # the native worker's virtualenv; only --allow-packages creates it
-  venv="$REPO/.worker-env"
-  if [ -x "$venv/bin/python" ]; then note "Python environment: $venv"; return 0; fi
-  if [ "$ALLOW_PACKAGES" != 1 ]; then
-    say "Not creating a Python environment. Add --allow-packages to let this script do it, or run:"
-    say "    python3 -m venv $venv && $venv/bin/pip install mlx-whisper huggingface_hub"
-    fail "The worker's Python environment isn't set up on that Mac yet — run the two commands above, then run the command again."
-  fi
-  run python3 -m venv "$venv"
-  run "$venv/bin/pip" install --quiet mlx-whisper huggingface_hub
-  note "Python environment: $venv"
-}
-
 worker_base() { printf 'http://127.0.0.1:%s' "$PORT"; }
 
 health_ok() {  # the worker answers /health *with* the issued token
@@ -679,21 +1070,6 @@ start_linux() {
   note "Container started"
 }
 
-start_mac() {
-  venv="$REPO/.worker-env"
-  log="$REPO/run/worker.log"
-  if [ "$DRY" = 1 ]; then
-    say "+ (background) WORKER_TOKEN=<issued> PORT=$PORT $venv/bin/python $REPO/worker/worker.py >> $log"
-    return 0
-  fi
-  mkdir -p "$REPO/run"
-  # The native worker checks X-Worker-Token on every route (worker/worker.py). The token is in its environment,
-  # never in argv, so it cannot show up in `ps`.
-  WORKER_TOKEN="$token" PORT="$PORT" nohup "$venv/bin/python" "$REPO/worker/worker.py" >> "$log" 2>&1 &
-  echo $! > "$REPO/run/worker.pid"
-  note "Worker started (log: $log)"
-}
-
 scan_addresses() {  # the address the app should use, best candidate first
   if [ -n "${AGENT_ADVERTISE_URL:-}" ]; then printf '%s\n' "${AGENT_ADVERTISE_URL%/}"; return 0; fi
   if [ -n "$APP" ] && has ip; then
@@ -702,6 +1078,16 @@ scan_addresses() {  # the address the app should use, best candidate first
     if [ -n "$src" ]; then printf 'http://%s:%s\n' "$src" "$PORT"; return 0; fi
   fi
   if [ "$OS" = Darwin ]; then
+    # The interface that faces the app (`route -n get <app>`), not the first of en0..en2: Wi-Fi may be up while
+    # Ethernet is the one that reaches the app.
+    if [ -n "$APP" ] && has route; then
+      app_host=$(printf '%s' "$APP" | sed -e 's#^[a-z]*://##' -e 's#[:/].*##')
+      ifc=$(route -n get "$app_host" 2>/dev/null | sed -n 's/^ *interface: *//p' | head -n 1)
+      if [ -n "$ifc" ]; then
+        addr=$(ipconfig getifaddr "$ifc" 2>/dev/null || true)
+        if [ -n "$addr" ]; then printf 'http://%s:%s\n' "$addr" "$PORT"; return 0; fi
+      fi
+    fi
     for ifc in en0 en1 en2; do
       addr=$(ipconfig getifaddr "$ifc" 2>/dev/null || true)
       if [ -n "$addr" ]; then printf 'http://%s:%s\n' "$addr" "$PORT"; return 0; fi
@@ -718,13 +1104,21 @@ scan_addresses() {  # the address the app should use, best candidate first
 }
 
 wait_health() {
+  limit=$HEALTH_TRIES
+  if [ "$MAC_MODE" = pair ] && [ "$PAIR_TRIES" -lt "$limit" ]; then limit=$PAIR_TRIES; fi
   n=0
-  while [ "$n" -lt "$HEALTH_TRIES" ]; do
+  while [ "$n" -lt "$limit" ]; do
     if health_ok; then note "The worker answers /health with the issued token"; return 0; fi
     n=$((n + 1))
     if [ "$n" = 10 ]; then note "Still waiting for the worker to start (a fresh image pulls about 1.2 GB)"; fi
     sleep "$SLEEP_SEC"
   done
+  if [ "$MAC_MODE" = bundle ]; then
+    fail "The worker was installed but never answered on port $PORT — read $BUNDLE_DIR/run/worker.log on that Mac to see why."
+  fi
+  if [ "$OS" = Darwin ]; then
+    fail "This Mac's worker never opened the paired port $PORT — if it was started before it was updated, restart it (make worker-stop worker-start in $NW_REPO); macOS may also be waiting for you to allow incoming connections for Python. Then print a new command in the app."
+  fi
   fail "The worker was started, but it never answered on port $PORT — run 'docker compose -f $REPO/worker/cuda/docker-compose.yaml logs' on that machine to see why."
 }
 
@@ -777,6 +1171,14 @@ download_model() {
 }
 
 test_connection() {
+  if [ "$OS" = Darwin ]; then
+    # The native worker has no /v1/models: its /health with the issued token is the probe.
+    if ! health_ok; then
+      fail "The worker is up but refused the paired token on port $PORT — something else may be answering there: stop it, or run the command again with --port <free port>."
+    fi
+    note "The worker answers /health with the paired token"
+    return 0
+  fi
   t_code=$(curl -sS --max-time 10 -o "$TMPD/models.json" -w '%{http_code}' -H "X-Worker-Token: $token" \
     "$(worker_base)/v1/models" 2>/dev/null) || t_code=000
   if [ "$t_code" != 200 ]; then
@@ -812,13 +1214,30 @@ do_install() {
     report installing "Writing the worker's settings"
     write_linux_env
   else
-    report installing "Preparing the Python environment"
-    ensure_mac_env
+    if [ "$MAC_MODE" = bundle ]; then
+      report installing "Installing the worker files into $BUNDLE_DIR"
+      fetch_bundle
+      install_bundle_files
+      write_bundle_env
+      ensure_bundle_env
+    else
+      report installing "Pairing with this Mac's worker"
+      if [ "$BUNDLE_REFRESH" = 1 ]; then bundle_refresh; fi
+    fi
+    pair_add
   fi
 
   step "Starting the worker"
-  report starting "Starting the worker on port $PORT"
-  if [ "$OS" = Linux ]; then start_linux; else start_mac; fi
+  if [ "$OS" = Linux ]; then
+    report starting "Starting the worker on port $PORT"
+    start_linux
+  elif [ "$MAC_MODE" = bundle ]; then
+    report starting "Starting the worker under launchd"
+    write_launch_agent
+  else
+    report starting "Opening the paired port $PORT on this Mac's worker"
+    note "Nothing to start: this Mac's own worker opens port $PORT for paired apps by itself (within 5 seconds)"
+  fi
 
   step "Reaching it from this machine"
   report registering "Waiting for the worker to answer on port $PORT"
@@ -846,15 +1265,88 @@ do_install() {
   report ready "Online at $url"
   # The app probes the worker from its own side; `verified: false` means it could not reach it.
   if grep -q '"verified"[[:space:]]*:[[:space:]]*false' "$RESP" 2>/dev/null; then
+    if [ "$OS" = Darwin ]; then
+      fail "The app can't reach this worker at $url — the pairing is locked to ${APP_IP:-the app}${ALLOW_EXTRA:+,$ALLOW_EXTRA}, so if the app connects to this Mac from another address, run the command again with --allow-from <that address>; otherwise open port $PORT in this Mac's firewall and check both machines are on the same network."
+    fi
     fail "$(app_msg "The app can't reach this worker at $url — open port $PORT on this machine's firewall, or check that both machines are on the same network.")"
   fi
   say ""
   say "Worker ready: $url"
-  say "It is in the app's list now. Keep $REPO/worker/cuda — it holds the token and the model cache."
+  if [ "$MAC_MODE" = bundle ]; then
+    say "It is in the app's list now. The worker lives in $BUNDLE_DIR and starts at every login."
+    say "Remove it any time: run this script with --uninstall --app $APP"
+  elif [ "$OS" = Darwin ]; then
+    say "It is in the app's list now. This Mac's own app and worker were not changed."
+    say "Remove this pairing any time: python3 $PT_SCRIPT revoke '$PT_LABEL'   (or run this script with --uninstall --app $APP)"
+  else
+    say "It is in the app's list now. Keep $REPO/worker/cuda — it holds the token and the model cache."
+  fi
 }
 
 # --- uninstall ------------------------------------------------------------------------------------------------
+uninstall_pairing() {  # a Mac: list the paired apps, or remove this app's entry
+  PT_SCRIPT="${NW_REPO:-$REPO}/worker/paired_tokens.py"
+  if [ ! -f "$PT_SCRIPT" ] || ! has python3; then
+    say "No pairing helper found in ${NW_REPO:-$REPO}/worker — no paired apps to remove."
+    return 0
+  fi
+  PT_DIR=${AGENT_WORKER_DATA_DIR:-$(sed -n 's/^WORKER_DATA_DIR=//p' "${NW_REPO:-$REPO}/.env" 2>/dev/null | tail -n 1 | tr -d '"' || true)}
+  if [ -z "$APP" ]; then
+    say "Paired apps on this Mac (add --app <the app's URL> to remove one):"
+    pt_run list || true
+    return 0
+  fi
+  PT_LABEL="$(app_host) ($APP)"
+  if pt_run revoke "$PT_LABEL"; then say "Removed this app's pairing. The Mac's own worker was not stopped."; else say "That app wasn't paired here."; fi
+}
+
+uninstall_bundle() {  # the worker this agent installed into ~/.whisper-asr
+  BUNDLE_DIR="$HOME/.whisper-asr"
+  PT_SCRIPT="$BUNDLE_DIR/worker/paired_tokens.py"
+  PT_DIR="$BUNDLE_DIR/data"
+  if [ -z "$APP" ]; then
+    say "Paired apps on this Mac (add --app <the app's URL> to remove one):"
+    if has python3 && [ -f "$PT_SCRIPT" ]; then pt_run list || true; fi
+    say "Nothing was removed."
+    return 0
+  fi
+  PT_LABEL="$(app_host) ($APP)"
+  if ! has python3 || [ ! -f "$PT_SCRIPT" ]; then
+    say "Python 3 or the pairing helper is missing, so I can't tell which apps are paired. Nothing was removed."
+    return 0
+  fi
+  if ! pt_run revoke "$PT_LABEL" >/dev/null 2>&1; then
+    say "That app isn't paired here. Nothing was removed (the worker keeps running)."
+    return 0
+  fi
+  say "Removed this app's pairing."
+  left=$(pt_run list 2>/dev/null | sed -n 's/^\([0-9][0-9]*\) paired app.*/\1/p' | head -n 1)
+  case "$left" in ''|*[!0-9]*) left=0 ;; esac
+  if [ "$left" -gt 0 ]; then
+    say "$left other app(s) are still paired, so the worker stays installed and running."
+    return 0
+  fi
+  plist=$(plist_path)
+  "${AGENT_LAUNCHCTL:-launchctl}" bootout "gui/$(id -u)/$PLIST_LABEL" >/dev/null 2>&1 || true
+  rm -f "$plist"
+  say "Stopped the worker and removed its LaunchAgent."
+  rm -rf "$BUNDLE_DIR/worker" "$BUNDLE_DIR/.env" "$BUNDLE_DIR/BUNDLE_VERSION" "$BUNDLE_DIR/.agent-installed" "$BUNDLE_DIR/run"
+  if [ "$PURGE" = 1 ]; then
+    rm -rf "$BUNDLE_DIR/.worker-env" "$BUNDLE_DIR/data"
+    say "Deleted the worker's Python environment and data folder (--purge). Models in ~/.lmstudio / ~/Library stay."
+  else
+    say "Kept the Python environment ($BUNDLE_DIR/.worker-env) and the data folder (add --purge to delete them). Models stay."
+  fi
+  rmdir "$BUNDLE_DIR" 2>/dev/null || true
+  say "Done. Nothing else on this machine was changed."
+}
+
 do_uninstall() {
+  if [ "$OS" = Darwin ] && [ -f "$HOME/.whisper-asr/.agent-installed" ]; then
+    uninstall_bundle
+    return 0
+  fi
+  if [ "$OS" = Darwin ]; then find_native_worker; fi
   if ! detect_repo; then
     say "No worker checkout found in $PWD or ~/.whisper-asr — nothing to remove."
     return 0
@@ -881,17 +1373,23 @@ do_uninstall() {
       say "Kept the model cache and job data in $REPO/worker/cuda (add --purge to delete them)."
     fi
   else
-    if [ -f "$REPO/run/worker.pid" ]; then
-      w_pid=$(cat "$REPO/run/worker.pid" 2>/dev/null || true)
-      if [ -n "$w_pid" ] && kill -0 "$w_pid" 2>/dev/null; then kill "$w_pid" 2>/dev/null || true; fi
-      rm -f "$REPO/run/worker.pid"
-      say "Stopped the worker process."
-    fi
-    if [ "$PURGE" = 1 ]; then
-      rm -rf "$REPO/.worker-env"
-      say "Deleted the worker's Python environment (--purge). Models in ~/Library stay."
+    # Pairing: remove only this app's entry (never stops or changes the Mac's own worker).
+    uninstall_pairing
+    # Only a worker THIS agent started (run/agent-worker.pid) is ever stopped. run/worker.pid is the Mac app's own
+    # supervised worker: never read, never killed here.
+    pidf="$REPO/run/agent-worker.pid"
+    if [ -f "$pidf" ]; then
+      w_pid=$(cat "$pidf" 2>/dev/null || true)
+      case "$w_pid" in ''|*[!0-9]*) w_pid="" ;; esac
+      w_cmd=""
+      if [ -n "$w_pid" ]; then w_cmd=$("${AGENT_PS:-ps}" -o command= -p "$w_pid" 2>/dev/null || true); fi
+      case "$w_cmd" in
+        *worker.py*) kill "$w_pid" 2>/dev/null || true; say "Stopped the worker process this agent started." ;;
+        *) say "The worker this agent started is no longer running." ;;
+      esac
+      rm -f "$pidf"
     else
-      say "Kept the Python environment at $REPO/.worker-env (add --purge to delete it). Models in ~/Library stay."
+      say "No worker started by this agent was found, so nothing was stopped (the Mac app's own worker is never touched)."
     fi
   fi
   say "Done. Nothing else on this machine was changed."
@@ -906,7 +1404,7 @@ fi
 
 [ -n "$CODE" ] || die "--code is required (the code the app printed next to the command)"
 resume_token=""
-if detect_repo; then
+if [ "$OS" = Linux ] && detect_repo; then
   resume_token=$(sed -n 's/^WORKER_TOKEN=//p' "$REPO/worker/cuda/.env" 2>/dev/null | tail -n 1 | tr -d '"' || true)
 fi
 REPO=""

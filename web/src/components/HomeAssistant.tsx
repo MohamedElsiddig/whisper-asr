@@ -11,6 +11,7 @@ import { DEFER, useChange } from "../api/changes";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, ApiError } from "../api/client";
+import { Switch } from "./Switch";
 import { loadWorkers, pollResidency, useStore } from "../api/store";
 import type { VoiceModels, WyListener, WyNetwork, WyOverview, WyRecentStt, WyRecentTts, WyTest } from "../api/types";
 import { CopyButton } from "./ExportBar";
@@ -441,6 +442,9 @@ export function HomeAssistantCard({ active = true, proxySlot }: { active?: boole
             <span><b>The saved port range isn't valid,</b> so the app uses {ov.ports.from}–{ov.ports.to}. Apply Network access again to fix it.</span>
           </div>
         )}
+        {ov.farfield && ls.some((l) => l.type === "stt") && (
+          <FarfieldRow enhance={ov.farfield.enhance} onChanged={(v) => setOv((o) => (o ? { ...o, farfield: { enhance: v, from: "saved" } } : o))} />
+        )}
         <div style={{ marginTop: 12 }}>
           {ls.length === 0 ? (
             <>
@@ -861,9 +865,48 @@ const dbNum = (v: number | null | undefined) => (v == null ? null : Math.round(v
 const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `\u2212${-n}` : "0");
 const minus = (n: number) => (n < 0 ? `\u2212${-n}` : `${n}`);
 
+/**
+ * Clean-up batch (#70): the one global switch for the far-field boost. Applies to the next utterance, no restart. A write
+ * that fails puts the switch back and says why. Off brings back the old fixed gate: quiet commands from across the room
+ * can be thrown away, so the hint says so.
+ */
+function FarfieldRow({ enhance, onChanged }: { enhance: boolean; onChanged: (v: boolean) => void }) {
+  const uid = useId();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const flip = async (next: boolean) => {
+    setBusy(true);
+    setErr(null);
+    onChanged(next);
+    try {
+      await api.saveSettings({ wyoming_enhance: next });
+    } catch (e) {
+      onChanged(!next);
+      setErr(`Couldn't change it: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="ha-ff" role="group" aria-labelledby={`${uid}-l`}>
+      <div className="ha-ffl">
+        <b id={`${uid}-l`}>Hear quiet commands from across the room</b>
+        <span id={`${uid}-d`} className="muted">
+          {enhance
+            ? "Quiet speech is boosted before it is transcribed. Applies to every speech-to-text listener, from the next request."
+            : "Boost is off: quiet commands from across the room may be thrown away (about 3 in 10 in testing). Applies to every speech-to-text listener."}
+        </span>
+      </div>
+      <Switch checked={enhance} disabled={busy} describedBy={`${uid}-d`} labelledBy={`${uid}-l`} onChange={(v) => void flip(v)} />
+      {err && <span className="err" role="alert">{err}</span>}
+    </div>
+  );
+}
+
 /** #70: the short label for a Recent row's audio level, null for no tag. */
 export function levelLabel(lv: WyRecentStt["level"]): string | null {
-  if (!lv || !lv.reason || lv.reason === "off") return null;
+  if (!lv || !lv.reason) return null;
+  if (lv.reason === "off") return "boost off";      // clean-up batch: say so while the switch is off (muted tag)
   let t: string;
   if (lv.dropped === "no_speech") return "no speech heard";      // Whisper itself judged the boosted audio not to be speech
   if (lv.reason === "too_quiet") t = "too quiet to hear";
@@ -896,6 +939,6 @@ function LevelTag({ level }: { level: WyRecentStt["level"] }) {
   if (!label) return null;
   const detail = levelDetail(level);
   return (
-    <span className="ha-fb ha-lv" title={detail || undefined}>{label}</span>
+    <span className={`ha-fb ha-lv${level?.reason === "off" ? " ha-lv-off" : ""}`} title={detail || undefined}>{label}</span>
   );
 }

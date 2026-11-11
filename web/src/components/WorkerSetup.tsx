@@ -513,10 +513,13 @@ export function WorkerSetup({ onClose }: WorkerSetupProps) {
                     </li>
                     <li>The progress is followed in System → This machine; this window can be closed.</li>
                   </ul>
-                  {mac && !machineStarted && (
-                    <p className="w50-note amber">
-                      This Mac has no NVIDIA GPU: the worker runs on the CPU and is much slower (about 1× realtime). For speed, set up a PC with a GPU instead.
-                    </p>
+                  {/* #50 wording (clean-up batch): Apple Silicon runs the MLX worker on its GPU; an Intel Mac can't. Only said
+                      when the host helper reported the chip. */}
+                  {mac && !machineStarted && /apple/i.test(host?.chip ?? "") && (
+                    <p className="w50-note">This Mac runs the worker on its GPU (Apple Silicon, MLX).</p>
+                  )}
+                  {mac && !machineStarted && /intel/i.test(host?.chip ?? "") && (
+                    <p className="w50-note amber">Intel Macs can't run the MLX worker — use an Apple Silicon Mac or a PC with an NVIDIA GPU.</p>
                   )}
                   {platform === "linux" && !linuxGpuOk && (
                     <p className="w50-note amber">

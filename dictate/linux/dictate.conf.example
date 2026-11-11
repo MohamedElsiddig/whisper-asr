@@ -56,9 +56,22 @@ PASTE_CHORD=ctrl+v
 
 # Clean up the dictated text with the app's text model (System → Wording) before it is pasted.
 # off (default) · on (both keys) · translate-only (only the translate key). Style: light (punctuation,
-# fillers, stutters), standard (also false starts and repeats) or formal. If the text model takes longer
+# fillers, stutters), standard (also false starts and repeats), formal, casual, plain (removes um/uh and
+# repeated words only, no text model) or auto = Per app (P8.1: the console's Tone per app rules pick the tone
+# for the window you dictate into — KDE Wayland via a KWin script, X11 via xprop; GNOME Wayland gets the
+# default tone. Only the app's id, name, .desktop Categories and, for a browser, a fixed site key such as
+# `gmail` are sent — never a window title). If the text model takes longer
 # than CLEANUP_TIMEOUT_SEC (3–120 s), the words are pasted as spoken and the pill says why; Retry copies
 # the cleaned text later. A take that is only your dictionary list is never pasted, even with this off.
 CLEANUP=off
 CLEANUP_STYLE=light
 CLEANUP_TIMEOUT_SEC=15
+
+# P8.1 item 3 — Edit selection by voice (Meta+Alt+E): how long the text model may take to rewrite the selection
+# (3–120 s, default 30; the app waits 2 s more). dictate.conf only, no Settings row (like the Mac).
+EDIT_TIMEOUT_SEC=30
+
+# P8.1 item 5 — show the words in the pill while you speak (on/off, default on). Settings → Recording → Show words
+# while speaking writes this line. The pasted text is still the full take, checked as before; the console's own
+# switch (System → Dictation → Live preview) turns it off for every client.
+PREVIEW=on

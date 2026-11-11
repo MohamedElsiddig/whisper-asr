@@ -584,6 +584,48 @@ dialog granted keyboard only (no screen), `--restore` opened **no** dialog, and 
 marker. **Not verified yet:** the in-app paste after a real take (the paste happens on the installed app,
 which only the owner can drive).
 
+## P8.1 — history, tone per app, edit by voice, the assistant key, the live preview
+
+Built on the Mac (11 Nov) from the approved Mac designs (#72–#76) adapted to this pill and tray; **LAPTOP-B tests it on
+KDE** — the step-by-step list is `docs/LINUX-P8.1-HANDOFF.md`. All of it lives in `dictate_core.py` (rules, calls,
+engine) and `whisper-dictate` (pill, tray, card, desktop pieces); tests in `test_p81.py` (run by
+`make dictate-linux-test`).
+
+- **Dictation history (item 1).** Every take carries `X-Dictation-Id` (a UUID v4, reused by Retry) +
+  `X-Dictation-Client: linux/<version>` / `-Mode` / `-Target`; the id the app answers with is used for every later
+  call and for the outcome report (`POST /v1/dictations/{id}/report`, 2 s, fire and forget: typed · ctrl-v · portal ·
+  denied · copied + reason · failed, `delivered`, `total_sec`, clean-up `client-timeout` / `as-spoken`). No id in the
+  answer (history off, an older app) = no report. One failed take is kept as `failed.wav` + `failed.json` (`{id,
+  mode, target}`, 0600) in `~/.local/state/whisper-asr/`, so **Retry Last Take** after a restart re-sends the same id.
+  Tray: **Recent Dictations** (last 5; a click copies, never pastes; the pill says `Copied · App HH:MM`) and **Open
+  Dictation History…**. The rows show time · app · Copy, never the words (W5: the tray menu is readable by every
+  process in the session).
+- **Tone per app (item 2).** `CLEANUP_STYLE` gains `casual`, `plain` and `auto` (**Per app**; a new install starts
+  there, an existing file keeps `light`); Settings → Clean up → Style is a six-item menu plus **Edit Tone per app ↗**.
+  The app a take goes into: **KDE Wayland** — a one-shot KWin script loaded over D-Bus calls back this app's own
+  D-Bus object (`/com/whisperasr/Dictate/ActiveWindow`); **X11** — `xprop`; **GNOME Wayland** — none (default tone).
+  The window's `.desktop` file gives the name and `Categories=`. For a known browser the window caption is matched
+  locally against the fixed site list (`gmail`, `slack`, …) and only the key is sent — never the caption.
+- **Edit selection by voice (item 3, Meta+Alt+E).** Select text, press, say how to change it, press again. The
+  selection is the **primary selection** (`wl-paste --primary`, X11 `xclip -selection primary -o`; no Ctrl+C
+  fallback); a password manager's entry is refused unread. The rewrite (`POST /v1/text/edit`, `EDIT_TIMEOUT_SEC`,
+  default 30) is pasted over the selection only when the same text is still selected in the same app and the app is
+  not a terminal (`dictate/testdata/edit.json`); otherwise it is copied. Pill: `Replaced · Ctrl+Z to undo [Original]
+  [Result]` (both copy), `Edited text copied`, `Not changed [Result]`, `Edit took too long [Retry]`, …
+- **Ask assistant (item 4, Meta+Alt+A).** Press, ask about your recordings, press again. The answer opens in a 360 px
+  card (Escape closes, Return copies, 1–3 picks, Ctrl+Return for a documents/cloud Go): Copy · Open (only console
+  `/#/` pages under APP_URL) · Read aloud (`/v1/audio/speech` → `pw-play`/`paplay`). Nothing is ever pasted. Tray:
+  **Ask Assistant**, **Show Last Answer…**.
+- **Live preview (item 5).** While a take listens, the new samples of `rec.wav` stream to the preview every ~0.4 s
+  on a worker thread; the pill grows upward with the words so far (changing words dimmed, Arabic right to left).
+  The final upload is byte-identical either way. `PREVIEW=on|off` (Settings → Recording → **Show words while
+  speaking**, greyed when the console's Live preview switch is off).
+- **The two new keys in Press mode:** the installer binds Dictate and Translate only, so run
+  `whisper-dictate --register-keys` once (hidden `whisper-dictate-edit.desktop` / `-assistant.desktop`, KDE binds
+  them at the next sign-in; `--unregister-keys` removes them). In Hold mode the app's own key listener holds
+  Meta+Alt+E / Meta+Alt+A (shortcuts.json `chords.edit` / `chords.assistant` when set). `--edit` / `--assistant` work
+  as commands for any desktop's own shortcut settings.
+
 ## Setup (4 steps)
 
 1. **Dependencies:** `pw-record` (PipeWire), `curl`, `python3`, `wtype` (already installed), and

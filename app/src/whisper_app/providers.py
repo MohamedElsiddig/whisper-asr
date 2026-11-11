@@ -3,6 +3,7 @@
 anthropic        -> official `anthropic` SDK (beta streaming, adaptive thinking, server-side fallback, cached system)
 openai, opencode_zen, opencode_go, openai_compatible -> official `openai` SDK, streaming Chat Completions
 """
+import asyncio
 import hashlib
 import logging
 import re
@@ -38,6 +39,11 @@ ANTHROPIC_BUILTIN = [
     {"id": "claude-sonnet-5", "display_name": "Claude Sonnet 5", "context_tokens": 1_000_000, "recommended": False},
 ]
 KEY_REJECTED = "key rejected — check the key"
+# Thinking level (A64): `auto` = the request exactly as before; the rest ask the provider for that much reasoning.
+EFFORT_LEVELS = ("auto", "off", "low", "medium", "high")
+EFFORT_REFUSED_STATUS = (400, 404, 415, 422)     # a provider that refuses the field: one retry without it
+CHECK_TIMEOUT_SEC = 10.0            # POST /api/providers/check (a free model-list call, never a completion)
+CHECK_PER_MINUTE = 10               # ... and at most this many per client per minute
 OPENCODE_KINDS = ("opencode_zen", "opencode_go")
 
 
@@ -85,6 +91,52 @@ def to_public(r) -> dict:
         "last_test": None if r["last_test_at"] is None else
         {"ok": bool(r["last_test_ok"]), "at": r["last_test_at"], "error": r["last_test_error"]},
     }
+
+
+BLOCKED_HOSTS = ("metadata.google.internal", "metadata", "instance-data")
+
+
+def _blocked_address(ip) -> bool:
+    """Link-local (169.254.0.0/16 incl. the cloud metadata address, fe80::/10), the AWS IPv6 metadata range
+    (fd00::/8) and unspecified addresses. Loopback and private LAN addresses stay allowed: LM Studio-like local servers."""
+    import ipaddress
+    a = ipaddress.ip_address(ip)
+    if getattr(a, "ipv4_mapped", None):
+        a = a.ipv4_mapped
+    if a.version == 6 and a in ipaddress.ip_network("64:ff9b::/96"):          # NAT64: embeds an IPv4 address, e.g. 169.254.169.254
+        return True
+    if a.version == 4 and str(a) == "100.100.100.200":                        # Alibaba Cloud metadata
+        return True
+    return a.is_link_local or a.is_unspecified or a.is_multicast or (a.version == 6 and a in ipaddress.ip_network("fd00::/8"))
+
+
+def check_probe_url(url: str) -> str:
+    """A typed base URL for the key check of an unsaved provider (A65): http(s) only, no credentials, and never a
+    link-local / metadata address (literal or what the name resolves to). Raises ProviderInvalid."""
+    import socket
+    url = _check_url(url)
+    u = urlparse(url)
+    if u.username or u.password:
+        raise ProviderInvalid("base_url must not contain credentials")
+    host = (u.hostname or "").lower()
+    if not host or host in BLOCKED_HOSTS:
+        raise ProviderInvalid("that address can't be checked")
+    try:
+        addrs = {host} if _is_ip(host) else {i[4][0] for i in socket.getaddrinfo(host, u.port or 80, type=socket.SOCK_STREAM)}
+    except OSError:
+        return url                        # unresolvable here: the check itself answers "unreachable"
+    if any(_blocked_address(a.split("%")[0]) for a in addrs):
+        raise ProviderInvalid("that address can't be checked")
+    return url
+
+
+def _is_ip(host: str) -> bool:
+    import ipaddress
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
 
 
 def _check_url(url: str) -> str:
@@ -252,34 +304,92 @@ def _msg(e) -> str:
     return str(getattr(e, "message", e))[:300]
 
 
+class CheckLimiter:
+    """A sliding one-minute window per client for the key check (typed keys are checked as you type)."""
+
+    def __init__(self, per_minute: int = CHECK_PER_MINUTE, clock=time.monotonic):
+        self.per_minute, self.clock = per_minute, clock
+        self._hits: dict[str, list[float]] = {}
+
+    def allow(self, who: str) -> bool:
+        now = self.clock()
+        if len(self._hits) > 256:                                   # bounded: forget idle clients
+            self._hits = {k: v for k, v in self._hits.items() if v and now - v[-1] < 60}
+        hits = [t for t in self._hits.get(who, []) if now - t < 60]
+        if len(hits) >= self.per_minute:
+            self._hits[who] = hits
+            return False
+        hits.append(now)
+        self._hits[who] = hits
+        return True
+
+
+class _EffortRefused(Exception):
+    """The provider answered 4xx to the thinking-level field: generate() retries once without it."""
+
+
 class ProviderClients:
     """Creates SDK clients; tests replace the factories with mocks."""
 
     def __init__(self, anthropic_factory=None, openai_factory=None, http_transport=None):
         self.http_transport = http_transport  # httpx transport for plain-HTTP model lists (tests mock it)
         self._model_cache: dict[tuple, tuple[float, dict]] = {}
+        self.check_limiter = CheckLimiter()
+        self.resolve_limiter = CheckLimiter(per_minute=60)        # DNS lookups for typed URLs, charged before resolving
+        self._effort_refused: set[tuple[str, str]] = set()       # (provider id, model) that refused a level (until restart)
         self.anthropic_factory = anthropic_factory or (lambda key: anthropic.AsyncAnthropic(api_key=key))
         self.openai_factory = openai_factory or (
             lambda key, base_url: openai.AsyncOpenAI(api_key=key, base_url=base_url))
 
     # --- generation: returns the text output ---
-    async def generate(self, p, system: str, user: str, session: str | None = None) -> str:
-        """`session`: a stable id per generation run (all parts of a long translation share it)."""
-        if p["kind"] == "anthropic":
-            return await self._anthropic_generate(p, system, user)
-        return await self._openai_generate(p, system, user, session)
+    @staticmethod
+    def _effort_key(p) -> tuple[str, str]:
+        return (str(p["id"]) if "id" in p.keys() else str(p["kind"]), str(p["model"]))
 
-    async def _anthropic_generate(self, p, system: str, user: str) -> str:
+    def effort_refused(self, p) -> bool:
+        """True once this provider + model answered 4xx to a thinking level (until the app restarts)."""
+        return self._effort_key(p) in self._effort_refused
+
+    async def generate(self, p, system: str, user: str, session: str | None = None, effort: str = "auto") -> str:
+        """`session`: a stable id per generation run (all parts of a long translation share it).
+        `effort` (A64): the thinking level; `auto` sends today's request unchanged. A provider that answers 4xx to the
+        level gets **one** retry without it (a failed request, normally not billed), and the pair is remembered as
+        unsupported until the app restarts."""
+        level = effort if effort in EFFORT_LEVELS and not self.effort_refused(p) else "auto"
+        try:
+            return await self._generate(p, system, user, session, level)
+        except _EffortRefused:
+            log.info("provider %s: %s answered 4xx to the thinking level; retrying without it", p["kind"], p["model"])
+            text = await self._generate(p, system, user, session, "auto")     # a genuine 400 fails here too: nothing is marked
+            self._effort_refused.add(self._effort_key(p))                     # only now: the request worked without it
+            return text
+
+    async def _generate(self, p, system: str, user: str, session: str | None, effort: str) -> str:
+        if p["kind"] == "anthropic":
+            return await self._anthropic_generate(p, system, user, effort)
+        return await self._openai_generate(p, system, user, session, effort)
+
+    @staticmethod
+    def _claude_thinking(effort: str) -> dict:
+        """Claude's two fields for a level: `auto` = adaptive thinking at effort high (as before), `off` = thinking
+        disabled, low / medium / high = adaptive thinking at that effort."""
+        if effort == "off":
+            return {"thinking": {"type": "disabled"}}
+        return {"thinking": {"type": "adaptive"}, "output_config": {"effort": "high" if effort == "auto" else effort}}
+
+    async def _anthropic_generate(self, p, system: str, user: str, effort: str = "auto") -> str:
         client = self.anthropic_factory(p["api_key"])
         try:
             async with client.beta.messages.stream(
                 model=p["model"], max_tokens=MAX_TOKENS, betas=ANTHROPIC_BETAS, fallbacks="default",
-                thinking={"type": "adaptive"}, output_config={"effort": "high"},
+                **self._claude_thinking(effort),
                 system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
                 messages=[{"role": "user", "content": user}],
             ) as s:
                 msg = await s.get_final_message()
         except anthropic.APIError as e:
+            if effort != "auto" and getattr(e, "status_code", None) in EFFORT_REFUSED_STATUS:
+                raise _EffortRefused from e
             raise _map_error(e, anthropic) from e
         if msg.stop_reason == "refusal":
             d = msg.stop_details
@@ -297,7 +407,7 @@ class ProviderClients:
             raise ProviderError("the model returned no text")
         return text
 
-    async def _openai_generate(self, p, system: str, user: str, session: str | None = None) -> str:
+    async def _openai_generate(self, p, system: str, user: str, session: str | None = None, effort: str = "auto") -> str:
         client = self.openai_factory(p["api_key"], p["base_url"])
         parts, refusal, finish = [], [], None
         extra = opencode_headers(p, session)
@@ -305,6 +415,7 @@ class ProviderClients:
             stream = await client.chat.completions.create(
                 model=p["model"], stream=True,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                **({"reasoning_effort": "none" if effort == "off" else effort} if effort != "auto" else {}),
                 **({"extra_headers": extra} if extra else {}))
             async for chunk in stream:
                 for ch in chunk.choices or []:
@@ -317,6 +428,8 @@ class ProviderClients:
                     if ch.finish_reason:
                         finish = ch.finish_reason
         except openai.APIError as e:
+            if effort != "auto" and getattr(e, "status_code", None) in EFFORT_REFUSED_STATUS:
+                raise _EffortRefused from e
             raise _map_error(e, openai) from e
         if refusal or finish == "content_filter":
             raise ProviderError("the model declined to write this document" +
@@ -349,6 +462,28 @@ class ProviderClients:
             raise _map_error(e, anthropic) from e
         except openai.APIError as e:
             raise _map_error(e, openai) from e
+
+    # --- key check while typing (POST /api/providers/check, A65) ---
+    async def check_key(self, kind: str, api_key: str, base_url: str | None) -> dict:
+        """Does this key work? Lists models with the typed key — **never a completion** (never a paid call) — and
+        stores nothing: no providers row, no model-cache entry. The answer is coarse on purpose (a probe must not
+        learn what a server holds): `{ok: true}`, `{ok: false, code: "key_rejected" | "unreachable", message}` or
+        `{ok: null, code: "not_checkable", message}`. A redirect, a non-JSON body, a 5xx and a parse error are all
+        "unreachable" with one sentence. Messages are fixed: the key never reaches the answer or the log."""
+        if kind in PUBLIC_MODEL_LISTS:
+            return {"ok": None, "code": "not_checkable",
+                    "message": "OpenCode's model list is public, so a key can't be checked without a paid request — press Test."}
+        p = {"id": "check", "kind": kind, "api_key": api_key, "base_url": base_url, "model": ""}
+        lister = (self._anthropic_models if kind == "anthropic" else
+                  self._openai_models if kind == "openai" else self._http_models)
+        try:
+            await asyncio.wait_for(lister(p), CHECK_TIMEOUT_SEC)
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError,
+                openai.AuthenticationError, openai.PermissionDeniedError, ProviderKeyRejected):
+            return {"ok": False, "code": "key_rejected", "message": KEY_REJECTED}
+        except (anthropic.APIError, openai.APIError, ProviderError, asyncio.TimeoutError):
+            return {"ok": False, "code": "unreachable", "message": "could not get a model list from the provider"}
+        return {"ok": True}
 
     # --- model catalog (GET /api/providers/{id}/models) ---
     def invalidate_models(self, pid: str) -> None:
@@ -413,7 +548,7 @@ class ProviderClients:
         """OpenAI-format GET {base_url}/models (public for OpenCode Zen/Go, so no key is required)."""
         headers = {"Authorization": f"Bearer {p['api_key']}"} if p["api_key"] else {}
         try:
-            async with httpx.AsyncClient(transport=self.http_transport, timeout=15.0) as c:
+            async with httpx.AsyncClient(transport=self.http_transport, timeout=15.0, follow_redirects=False) as c:
                 r = await c.get(p["base_url"].rstrip("/") + "/models", headers=headers)
         except httpx.HTTPError as e:
             raise ProviderError(f"could not reach {p['base_url']}: {type(e).__name__}") from e
@@ -421,7 +556,7 @@ class ProviderClients:
             if p["api_key"]:
                 raise ProviderKeyRejected(KEY_REJECTED)
             raise ProviderNeedsKey("this provider needs a key to list models")
-        if r.status_code >= 400:
+        if r.status_code >= 300:                  # an error, and a redirect (never followed) is not a model list either
             raise ProviderError(f"models endpoint returned {r.status_code}")
         try:
             data = r.json()

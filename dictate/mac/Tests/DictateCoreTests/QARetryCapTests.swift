@@ -13,6 +13,7 @@ struct QARetryTests {
         let routes = healthyRoutes()
         // The vocabulary answers any password (so it is cached); audio needs `good`.
         let transport = FakeTransport { req throws(TransportError) in
+            if req.url.path == "/v1/dictate/state" { return json(404, #"{"detail": "Not Found"}"#) }     // an older app
             if req.url.path != "/api/vocabulary", req.headers["Authorization"] != "Bearer good" {
                 return json(401, #"{"detail": "password"}"#)
             }

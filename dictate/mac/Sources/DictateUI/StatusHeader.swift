@@ -50,6 +50,8 @@ public struct StatusHeader: Equatable, Sendable {
         public var phase: TakePhase = .idle
         public var connection: ConnectionState = .unknown
         public var appURL = DictateConfig.defaultAppURL
+        /// P8.1 item 6: what signs in (a refused key is "Sign-in refused", a refused password "Wrong password").
+        public var credential: CredentialKind = .password
         public var permissions = PermissionSnapshot(microphone: .granted, accessibility: true, postEvent: true)
         public var needsRestart = false
         public var dictate = "⌃⌥D"
@@ -85,19 +87,24 @@ public struct StatusHeader: Equatable, Sendable {
 
     public static func make(_ i: Input) -> StatusHeader {
         let conn: StatusChip
+        let server = ServerContext(appURL: i.appURL, credential: i.credential)
         switch i.connection {
         case let .connected(model, ms):
-            conn = StatusChip(id: "conn", text: "Connected · \(model) · \(ms) ms", tone: .ok, symbol: .dot, page: .general)
-        case .wrongPassword:
-            conn = StatusChip(id: "conn", text: "Wrong password", tone: .error, symbol: .warning, page: .general)
+            conn = StatusChip(id: "conn", text: ServerStatusText.connectedChip(model: model, milliseconds: ms, server: server),
+                              tone: .ok, symbol: .dot, page: .server)
+        case .signInRefused, .certificateChanged, .approveCertificate, .passwordBlocked:
+            let c = ServerStatusText.chip(i.connection, server: server) ?? ("Wrong password", .error)
+            conn = StatusChip(id: "conn", text: c.text, tone: c.tone == .ok ? .ok : c.tone == .warn ? .warn : .error,
+                              symbol: .warning, page: .server)
         case .unreachable:
-            conn = StatusChip(id: "conn", text: "Can't reach \(UIText.hostPort(i.appURL))", tone: .error, symbol: .warning,
-                              page: .general)
+            conn = StatusChip(id: "conn", text: "Can't reach \(server.isRemote ? server.host : UIText.hostPort(i.appURL))",
+                              tone: .error, symbol: .warning,
+                              page: .server)
         case let .http(why):
-            conn = StatusChip(id: "conn", text: UIText.oneLine(why), tone: .warn, symbol: .warning, page: .general)
+            conn = StatusChip(id: "conn", text: UIText.oneLine(why), tone: .warn, symbol: .warning, page: .server)
         case .checking, .unknown:
             conn = StatusChip(id: "conn", text: "Checking \(UIText.hostPort(i.appURL))…", tone: .neutral, symbol: .none,
-                              page: .general)
+                              page: .server)
         }
         let mic: StatusChip
         switch i.permissions.microphone {
@@ -145,7 +152,8 @@ public struct StatusHeader: Equatable, Sendable {
             default:
                 if i.permissions.microphone != .granted { (state, tone) = ("Needs the microphone", .error) }
                 else if i.connection.isUnreachable { (state, tone) = ("Can't reach the app", .error) }
-                else if i.connection == .wrongPassword { (state, tone) = ("Wrong password", .error) }
+                else if i.connection == .signInRefused { (state, tone) = (server.refusedNeedsPairing ? "Sign-in refused" : "Wrong password", .error) }
+                else if i.connection.blocksSending { (state, tone) = ("Certificate changed", .error) }
                 else if i.cleanup != .off && i.cleanupNoModel { (state, tone) = ("Ready · no text model", .warn) }
                 else { (state, tone) = ("Ready", .ok) }
             }
@@ -288,6 +296,8 @@ public struct PermissionsContent: Equatable, Sendable {
         /// #59d: the single key in use (Dictate's, else Translate's); nil = chords only → `Not needed`.
         public var singleKey: SingleKey? = nil
         public var bubble = true
+        /// #77-11: `Step 2 of 2` leads the subtitle when the first run came through the Connect step.
+        public var step: String? = nil
         public init() {}
     }
 
@@ -358,7 +368,8 @@ public struct PermissionsContent: Equatable, Sendable {
         }
         return PermissionsContent(
             title: done ? "You're set" : "Two permissions, then you're set",
-            subtitle: done ? hint : "Each one is asked once. Change them later in System Settings → Privacy & Security.",
+            subtitle: (i.step.map { "\($0) · " } ?? "")
+                + (done ? hint : "Each one is asked once. Change them later in System Settings → Privacy & Security."),
             rows: [mic, ax, im], done: done, doneEnabled: p.microphone == .granted, showLater: !done)
     }
 

@@ -512,6 +512,9 @@ export interface TextModelState {
    * a backend older than #54 answers only the Built-in's own `builtin.unload_whisper`.
    */
   unload_whisper?: boolean | null;
+  /** A64: the thinking level per task; `thinking_support` says whether the saved source takes one. */
+  thinking?: Record<ThinkingTask, ThinkingLevel>;
+  thinking_support?: ThinkingSupport;
   /** #56n4: an LM Studio token is saved (the value itself is never answered). */
   lmstudio_token_set?: boolean;
   /** Review W3: the `host:port` the token is bound to (it is only ever sent there), and whether that is the current LM Studio Base URL. */
@@ -570,7 +573,14 @@ export interface TextModelProbe {
   provider_label?: string;
 }
 /** The write side of PUT /api/textmodel — every field optional, saved on change. */
+/** A64 (clean-up batch): how much a text model "thinks", per task. `auto` = the request exactly as before. */
+export type ThinkingTask = "cleanup" | "translate" | "edit" | "assistant" | "summaries" | "documents";
+export type ThinkingLevel = "auto" | "off" | "low" | "medium" | "high";
+export type ThinkingSupport = "yes" | "no" | "unknown";
+
 export interface TextModelPatch {
+  /** A64: a partial `{task: level}` (one task at a time). */
+  thinking?: Partial<Record<ThinkingTask, ThinkingLevel>>;
   source?: TextModelSource;
   base_url?: string;
   model?: string;
@@ -651,6 +661,8 @@ export interface Settings {
   quiet_min_snr_db?: number;
   /** Read-only: an app-wide access password is set. The secret is never returned. */
   access_password_set?: boolean;
+  /** Read-only (A76): `network` when anyone on the LAN can reach the app (APP_BIND not loopback, or the HTTPS proxy runs). */
+  app_published?: "local" | "network";
   /** P3.8 · S4 (change 36): "From a link" import with yt-dlp inside the app. Off hides the entry. */
   import_enabled?: boolean;
   /** Caps for a link import (minutes / megabytes); the backend enforces them too. */
@@ -692,6 +704,8 @@ export type SettingsWrite = Partial<Omit<Settings, "access_password_set">> & {
   access_password?: string;
   /** `true` removes the password (the app is open on the LAN again). Not both fields in one request. */
   access_password_clear?: true;
+  /** Far-field boost (#70): the Home Assistant card's switch. */
+  wyoming_enhance?: boolean;
 };
 export interface RetentionDryRun {
   would_delete: { audio: number; transcripts: number; documents: number };
@@ -839,6 +853,13 @@ export interface ProviderInput {
   model?: string;
   api_key?: string;
   is_default?: boolean;
+}
+
+/** `POST /api/providers/check` and `POST /api/textmodel/lmstudio-token/check` (A65): a typed key, checked, never saved. */
+export interface KeyCheck {
+  ok: boolean | null;
+  code?: "key_rejected" | "unreachable" | "unexpected" | "not_checkable" | "accepted" | "refused";
+  message?: string;
 }
 
 export interface ProviderModel {
@@ -1041,7 +1062,7 @@ export interface WorkerSetupProgress {
 
 // ---- Change 27a (decision 29): host helper + "This machine" card. GET /api/host, POST /api/host/actions.
 export type HostWorkerState = "ready" | "not_set_up" | "setting_up" | "stopped" | "error";
-export type HostActionKind = "detect" | "setup" | "start" | "stop" | "uninstall" | "start_gpu";
+export type HostActionKind = "detect" | "setup" | "start" | "stop" | "restart" | "uninstall" | "start_gpu" | "stop_gpu" | "restart_gpu";
 export type HostActionStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 export interface HostActionRef {
   id: string;
@@ -1286,6 +1307,12 @@ export interface DictateInfo {
    * Absent on an older backend (the card hides its Live preview row).
    */
   preview?: { master: boolean; enabled: boolean | null } | null;
+  /**
+   * P8.1 item 6 (#77-3): published by the app only while its APP_URL is another server — present and non-null = the
+   * remote card; absent (an older app) or null = this machine. `reachable` null = unknown (no chip); `auth: "key"` =
+   * it signs in with a (paired) key.
+   */
+  remote?: { reachable: boolean | null; auth?: "key" | "password" | "open" | null } | null;
   action: DictateAction | null;
 }
 export type DictatePermission = "granted" | "denied" | "not_determined" | "not_needed" | "unknown";
@@ -1556,6 +1583,8 @@ export interface WyOverview {
   presets: WyPreset[];
   listeners: WyListener[];
   engines?: { tts?: WyTtsEngines };
+  /** Clean-up batch (#70): the far-field boost the STT listeners use now (global); `from: "default"` = the env default. */
+  farfield?: { enhance: boolean; from: "default" | "saved" };
   /** #68: the one-time Large-v3 -> Turbo · Arabic dialects switch, or null when it never ran. */
   ar_switch?: WyArSwitch | null;
 }
@@ -1849,6 +1878,15 @@ export interface ApiKey {
   uses_24h: number;
   /** Uses in the last 7 UTC days. */
   uses_7d: number;
+  /**
+   * P8.1 item 6 (#77-2): set when the key was made by pairing Whisper Dictate (`POST /v1/dictate/pair`); `client` is
+   * the app's `mac/0.2.0` / `linux/0.2.0`. Absent or null = a key made on the card (or an older app).
+   */
+  paired?: ApiKeyPaired | null;
+}
+export interface ApiKeyPaired {
+  device: string;
+  client: string;
 }
 export interface ApiKeyRequire {
   on: boolean;
@@ -2017,6 +2055,11 @@ export interface Dictation {
   attempts: number;
   /** #75: the answer's sources / open target, console paths (`/#/job/<id>?t=812`). Assistant entries only. */
   links?: { path: string; label: string }[];
+  /**
+   * P8.1 item 6 (#77-4): the API key's name when the take was sent with a key (`Whisper Dictate — Studio Mac`); null
+   * for the password / loopback / an open server, absent on an older backend.
+   */
+  device?: string | null;
 }
 export interface DictationList {
   items: Dictation[];
@@ -2158,4 +2201,39 @@ export interface AssistantView {
 export interface AskAgainResult {
   dictation: Dictation | null;
   reply: AssistantReply | null;
+}
+
+// ---- P8.1 item 6 (#77): Whisper Dictate against a remote server. docs/P8.1-PLAN.md "Item 6 — plan" §3.
+/** The certificate's public-key pin: `spki_sha256` = `sha256/<base64>`; `short` = the 8 × 4 hex groups people compare. */
+export interface PairingTls {
+  spki_sha256: string;
+  short: string;
+}
+/** POST /api/dictate/pairings → 201. The code is shown once, only in the panel's state (never stored). */
+export interface DictatePairing {
+  id: string;
+  code: string;
+  expires_at: string;
+  expires_in_s: number;
+  /** The address the page was opened at — what the other computer types in. */
+  app_url: string;
+  plain_http: boolean;
+  tls: PairingTls | null;
+  note?: string | null;
+}
+export type DictatePairingState = "waiting" | "paired" | "expired" | "cancelled";
+/** GET /api/dictate/pairings/{id}: never the code, never a key. */
+export interface DictatePairingStatus {
+  id: string;
+  status: DictatePairingState;
+  expires_at: string;
+  device: { name: string; key_id: string } | null;
+}
+/** GET /api/tls → `{tls}`; null = `make tls` was never run (plain http on the network). */
+export interface TlsInfo {
+  url: string;
+  spki_sha256: string;
+  short: string;
+  names: string[];
+  not_after: string | null;
 }

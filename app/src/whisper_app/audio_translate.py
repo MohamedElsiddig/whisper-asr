@@ -49,7 +49,7 @@ from .dictation_cleanup import CANCEL_GRACE_SEC, _PENDING, _forget, strip_preamb
 from .exports import to_flat_text
 from .gpu_share import load_failed, load_reason, memory_failure
 from .models import DISPLAY
-from .text_models import TextModelError
+from .text_models import TextModelError, thinking_task
 from .translate import _engine, _model, _reason, _terms, max_tokens_for, system_prompt
 
 log = logging.getLogger(__name__)
@@ -249,7 +249,8 @@ async def by_text_model(svc, text: str, timeout: float | None = None) -> tuple[s
 
     async def run() -> str:
         async with svc.gpu_share.for_text(config, task="translate"):
-            return await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=timeout)
+            with thinking_task("translate"):
+                return await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=timeout)
 
     async def work() -> str:
         try:

@@ -109,6 +109,7 @@ class DocumentService:
         # P3.8 S5: job_id -> cleaned segments, when the job's view switch is on Cleaned (owner decision D9).
         self.cleaned_segments = cleaned_segments
         self.tasks: dict[str, asyncio.Task] = {}
+        self.thinking_level = None      # A64: () -> the `documents` thinking level (set by Services; None = auto)
 
     # --- helpers ---
     def _done_job(self, job_id: str):
@@ -187,6 +188,11 @@ class DocumentService:
             await asyncio.shield(task)
         return self.store.public(job_id)
 
+    def _effort(self) -> dict:
+        """A64: the `documents` thinking level, only when it is not `auto` (so `auto` is today's call, unchanged)."""
+        level = self.thinking_level() if self.thinking_level is not None else "auto"
+        return {} if level == "auto" else {"effort": level}
+
     async def _one(self, job_id: str, p: dict, kind: str, cleaned: bool | None = None) -> None:
         r = self.store.row(job_id)
         system = self.prompts.system(kind)   # same text for every call (and part) of this run
@@ -195,7 +201,7 @@ class DocumentService:
         if len(plan) == 1:
             text = await self.clients.generate(p, system,
                                                self.user_message(r, kind, segs, cleaned=cleaned),
-                                               session=f"wa-{job_id}-{kind}")
+                                               session=f"wa-{job_id}-{kind}", **self._effort())
             await self.save(job_id, kind, text)
             return
         # Long translation: sequential parts (each continues the previous numbering), joined, rendered once.
@@ -207,7 +213,7 @@ class DocumentService:
             raw = await self.clients.generate(p, system, self.user_message(r, kind, part, note,
                                                                            marks=self.part_marks(marks, segs, plan, k),
                                                                            cleaned=cleaned),
-                                              session=f"wa-{job_id}-{kind}")   # same id for every part
+                                              session=f"wa-{job_id}-{kind}", **self._effort())   # same id for every part
             t, body = extract_body(raw)
             title = title or t
             bodies.append(_trim_part(body, first=k == 1, last=k == len(plan)))

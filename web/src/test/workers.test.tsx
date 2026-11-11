@@ -92,6 +92,16 @@ describe("workers", () => {
     fireEvent.click(screen.getByRole("radio", { name: "wait" }));
     await waitFor(() => expect(route).toHaveBeenCalledWith({ fallback: "wait" }));
   });
+  it("A76: the footer says the app is open on the network when it is published there", () => {
+    act(() => setStateForTests({ workers: list, health: health({ model_present: true }), settings: { app_published: "network", access_password_set: false } as never }));
+    const { unmount } = render(<WorkersCard />);
+    expect(screen.getByText(/This app is open on the network with no password/)).toBeInTheDocument();
+    expect(screen.queryByText(/stays on localhost/)).toBeNull();
+    unmount();
+    act(() => setStateForTests({ settings: { app_published: "local", access_password_set: false } as never }));
+    render(<WorkersCard />);
+    expect(screen.getByText(/The app stays on localhost/)).toBeInTheDocument();
+  });
   it("hides the builtin This Mac row on Linux (no native MLX worker there)", () => {
     act(() => setStateForTests({ workers: list, routing: { fallback: "next_ready" }, health: health({ model_present: true }), host: linuxHost, hostStatus: "ok" }));
     render(<WorkersCard />);

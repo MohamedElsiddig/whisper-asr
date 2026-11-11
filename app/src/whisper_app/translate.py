@@ -44,7 +44,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
-from .text_models import TextModelError
+from .text_models import TextModelError, thinking_task
 
 log = logging.getLogger(__name__)
 
@@ -262,7 +262,8 @@ async def translate(request: Request, body: TranslateRequest, entry=None):
     token = None
     try:
         token = await text_models.begin_run(config, task="translate")
-        reply = await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=TIMEOUT_SEC)
+        with thinking_task("translate"):
+            reply = await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=TIMEOUT_SEC)
     except TextModelError as e:
         why = _reason(e)
         log.warning("text translation into %s failed (%s): %s", target, e.status, why)

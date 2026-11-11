@@ -283,6 +283,24 @@ async def test_recent_level_is_returned_by_the_overview_and_the_listener_route(w
     assert off["reason"] == "off" and off["ms"] is None
 
 
+async def test_overview_carries_the_farfield_switch(wy, monkeypatch):
+    """Clean-up batch: GET /api/wyoming says what the listeners use now and where it came from."""
+    ov = (await wy.client.get("/api/wyoming")).json()
+    assert ov["farfield"] == {"enhance": True, "from": "default"}                    # env default on
+    assert (await wy.client.put("/api/settings", json={"wyoming_enhance": False})).status_code == 200
+    assert (await wy.client.get("/api/wyoming")).json()["farfield"] == {"enhance": False, "from": "saved"}
+    assert (await wy.client.put("/api/settings", json={"wyoming_enhance": True})).status_code == 200
+    assert (await wy.client.get("/api/wyoming")).json()["farfield"] == {"enhance": True, "from": "saved"}
+
+
+async def test_farfield_env_off_shows_off_from_default_and_can_be_turned_on(wy):
+    wy.svc.settings.wyoming_enhance = False
+    wy.svc._farfield = None
+    assert (await wy.client.get("/api/wyoming")).json()["farfield"] == {"enhance": False, "from": "default"}
+    await wy.client.put("/api/settings", json={"wyoming_enhance": True})
+    assert (await wy.client.get("/api/wyoming")).json()["farfield"] == {"enhance": True, "from": "saved"}
+
+
 # ---------------------------------------------------------------- History
 async def test_keep_in_history_creates_a_finished_job(wy, monkeypatch):
     await wy.client.put("/api/textmodel", json={"cleanup_auto": True})

@@ -21,6 +21,8 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
+from .client_ip import request_client_ip
+from .host_api import check_origin
 from .services import Services
 from .text_models import (CUSTOM_FILE_CHARS, CUSTOM_REPO_CHARS, CUSTOM_REVISION_CHARS, MAX_BASE_URL_CHARS,
                           MAX_MODEL_CHARS, MODEL_KEY_CHARS, TextModelError)
@@ -49,6 +51,14 @@ class TextModelPatch(BaseModel):
     # #56n4: write-only. `""`/null clears it. Typed `Any` and unbounded on purpose: any shape reaches the service,
     # whose `_check_token` refuses it with a fixed sentence — a pydantic 422 would carry the value back.
     lmstudio_token: Any = None
+    # A64: a partial `{task: level}`; typed `Any` for the same reason (the service's fixed 422 sentence, no echo).
+    thinking: Any = None
+
+
+class TokenCheck(BaseModel):
+    """`POST /api/textmodel/lmstudio-token/check`: typed `Any` like `lmstudio_token`, so a malformed token reaches
+    `_check_token` (a fixed sentence) instead of a pydantic 422 that would carry the value back."""
+    token: Any = None
 
 
 class TextModelTest(BaseModel):
@@ -121,6 +131,22 @@ def build_router() -> APIRouter:
         built-in: the default worker's last /health; cloud: the provider's model list, which needs its key)."""
         try:
             return await _svc(request).text_models.probe(source, refresh=bool(refresh))
+        except TextModelError as e:
+            return _err(e.status, str(e), e.payload)
+
+    @r.post("/lmstudio-token/check")
+    async def check_lmstudio_token(request: Request, body: TokenCheck):
+        """A65: the LM Studio token being typed, checked against the saved LM Studio URL (free, local, nothing
+        saved). 10 per minute per client, then 429. 422 for a malformed token (never echoed)."""
+        check_origin(request)
+        try:
+            _svc(request).text_models._check_token(body.token)        # a malformed token is a 422 and costs no check
+        except TextModelError as e:
+            return _err(e.status, str(e), e.payload)
+        if not _svc(request).docs.clients.check_limiter.allow("lms:" + request_client_ip(request)):
+            return _err(429, "too many token checks — wait a minute")
+        try:
+            return await _svc(request).text_models.check_lmstudio_token(body.token)
         except TextModelError as e:
             return _err(e.status, str(e), e.payload)
 

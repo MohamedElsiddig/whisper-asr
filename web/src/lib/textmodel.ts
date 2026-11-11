@@ -7,7 +7,7 @@
  *                             or the provider's model list) — never called for the cloud on page load
  * This module normalises both, so the card never guesses a shape.
  */
-import type { Provider, ProviderModel, Settings, TextModelProbe, TextModelResidency, TextModelSource, TextModelState, TextModelSourceInfo, TextModelTest } from "../api/types";
+import type { Provider, ProviderModel, Settings, TextModelProbe, TextModelResidency, TextModelSource, TextModelState, TextModelSourceInfo, TextModelTest, ThinkingLevel, ThinkingTask } from "../api/types";
 import type { HostPlatform } from "./platform";
 import { downloadPercent, downloadPhase, isResident, isVramShort, normaliseBuiltin, primaryModel, type BuiltinState } from "./vram";
 
@@ -38,6 +38,26 @@ const bool = (v: unknown): boolean => v === true;
 const num = (v: unknown): number | null => (typeof v === "number" && isFinite(v) ? v : null);
 export const isTextSource = (v: unknown): v is TextModelSource =>
   typeof v === "string" && (SOURCE_IDS as string[]).includes(v);
+
+export const THINKING_TASKS: { id: ThinkingTask; label: string; hint: string }[] = [
+  { id: "cleanup", label: "Clean up", hint: "transcripts and dictation" },
+  { id: "translate", label: "Translate", hint: "text and audio" },
+  { id: "edit", label: "Edit by voice", hint: "dictation edits" },
+  { id: "assistant", label: "Assistant", hint: "routing and answers" },
+  { id: "summaries", label: "Summaries", hint: "the assistant's summaries" },
+  { id: "documents", label: "Documents", hint: "requirements and translation files" },
+];
+export const THINKING_LEVELS: { id: ThinkingLevel; label: string }[] = [
+  { id: "auto", label: "Auto" }, { id: "off", label: "No thinking" }, { id: "low", label: "Low" }, { id: "medium", label: "Medium" }, { id: "high", label: "High" },
+];
+
+/** Every task, a missing or unknown value reading as `auto`. */
+export function normaliseThinking(raw: unknown): Record<ThinkingTask, ThinkingLevel> {
+  const r = isObj(raw) ? raw : {};
+  const out = {} as Record<ThinkingTask, ThinkingLevel>;
+  for (const t of THINKING_TASKS) out[t.id] = THINKING_LEVELS.some((l) => l.id === r[t.id]) ? (r[t.id] as ThinkingLevel) : "auto";
+  return out;
+}
 
 /** `GET /api/textmodel`, with Settings (`text_model_*`) as the fallback for an older backend. */
 export function normaliseState(raw: unknown, settings?: Settings | null, platform: HostPlatform = "unknown"): TextModelFull {
@@ -85,6 +105,9 @@ export function normaliseState(raw: unknown, settings?: Settings | null, platfor
     unload_whisper: "unload_whisper" in r
       ? r.unload_whisper === true
       : (builtin?.unloadWhisper ?? builtin?.unloadDefault ?? null),
+    // A64: an older backend sends none: every task reads `auto`, and support is not known
+    thinking: normaliseThinking(r.thinking),
+    thinking_support: r.thinking_support === "yes" || r.thinking_support === "no" ? r.thinking_support : "unknown",
     lmstudio_token_set: r.lmstudio_token_set === true,
     lmstudio_token_host: str(r.lmstudio_token_host),
     // an older backend (before W3) does not say: a saved token then applies, as it did

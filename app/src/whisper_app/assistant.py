@@ -34,7 +34,7 @@ from .dictations import MAX_TEXT, cap_text
 from .docs_gen.service import DocsConflict, DocsNotFound
 from .exports import to_text
 from .ids import parse_iso, ulid
-from .text_models import LABELS, TextModelError
+from .text_models import LABELS, TextModelError, thinking_task
 from .translate import MAX_TEXT_CHARS, NAMES, _engine, _model, _terms, clean_reply
 from .translate import system_prompt as translate_prompt
 from .voice_models import PARADEE_ID, SUPERTONIC_ID
@@ -480,11 +480,13 @@ class Assistant:
         return config
 
     async def _call(self, task: Task, config: dict, system: str, user: str, max_tokens: int, *,
-                    response_format: dict | None = None, call_timeout: float | None = None) -> str:
+                    response_format: dict | None = None, call_timeout: float | None = None,
+                    thinking: str = "assistant") -> str:
         remaining = max(1.0, task.timeout - (self.clock() - task.started))
         timeout = min(call_timeout or PER_CALL_MAX_SEC, remaining)
         kw = {"response_format": response_format} if response_format and config["source"] in ("lmstudio", "ollama") else {}
-        return await self.svc.text_models.generate(system, user, max_tokens=max_tokens, timeout=timeout, **kw)
+        with thinking_task(thinking):
+            return await self.svc.text_models.generate(system, user, max_tokens=max_tokens, timeout=timeout, **kw)
 
     async def _route(self, task: Task) -> ai.Intent:
         """The Text model fills the fixed schema. Only the spoken command is sent."""
@@ -681,7 +683,7 @@ class Assistant:
                 task.gpu = self.svc.gpu_share.summary(event)
 
                 async def gen(system, user, max_tokens):
-                    return await self._call(task, config, system, user, max_tokens)
+                    return await self._call(task, config, system, user, max_tokens, thinking="summaries")
 
                 def progress(step, done, total):
                     task.progress = {"step": step, "done": done, "total": total}
@@ -853,7 +855,8 @@ class Assistant:
         terms = _terms(self.svc.vocabulary)
         async with self.svc.gpu_share.for_text(config, task="assistant-translate") as event:
             task.gpu = self.svc.gpu_share.summary(event)
-            raw = await self._call(task, config, translate_prompt(target, terms), text.strip(), min(8192, 512 + len(text)))
+            raw = await self._call(task, config, translate_prompt(target, terms), text.strip(), min(8192, 512 + len(text)),
+                                   thinking="translate")
         out = clean_reply(raw)[:MAX_COPY_CHARS]
         if not out or not _language_ok(text, out, "translate", target):
             task.status, task.error = "failed", {"code": "bad_summary", "detail": t("summary_bad", task.lang)}

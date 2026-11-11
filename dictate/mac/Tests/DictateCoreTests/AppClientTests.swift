@@ -125,7 +125,8 @@ struct AppClientTests {
     @Test func vocabularyPrompt() async {
         let t = FakeTransport(routes: healthyRoutes())
         #expect(await client(t, password: "pw").vocabularyPrompt() == "Names and terms: SABIC, Nawaf")
-        #expect(t.requests[0].method == "GET" && t.requests[0].timeout == 10 && t.requests[0].headers["Authorization"] == "Bearer pw")
+        let v = t.requests("/api/vocabulary")
+        #expect(v[0].method == "GET" && v[0].timeout == 10 && v[0].headers["Authorization"] == "Bearer pw")
         func p(_ s: String) -> String { AppClient.vocabularyPrompt(from: try! JSONSerialization.jsonObject(with: Data(s.utf8)) as! [String: Any]) }
         #expect(p(#"{"on": false, "terms": [{"term": "A"}]}"#) == "")
         #expect(p(#"{"terms": [{"term": " A  B "}, {"term": "off", "enabled": false}, {"term": ""}, "junk", {"term": "C"}]}"#) == "Names and terms: A B, C")
@@ -143,18 +144,18 @@ struct AppClientTests {
         let failing = LockedFlag()
         let t = FakeTransport { req throws(TransportError) in
             if failing.value { throw TransportError("down") }
-            return healthyRoutes()[req.url.path]!
+            return healthyRoutes()[req.url.path] ?? json(404, #"{"detail":"Not Found"}"#)
         }
         let cache = VocabularyCache(maxAge: 30, clock: clock)
         let c = client(t)
         #expect(await cache.current(c) == "Names and terms: SABIC, Nawaf")
         #expect(await cache.current(c) == "Names and terms: SABIC, Nawaf")
         let fetches = await cache.fetches
-        #expect(t.requests.count == 1 && fetches == 1)
+        #expect(t.requests("/api/vocabulary").count == 1 && fetches == 1)
         clock.advance(31)
         failing.value = true
         #expect(await cache.current(c) == "Names and terms: SABIC, Nawaf", "stale beats none")
-        #expect(t.requests.count == 2)
+        #expect(t.requests("/api/vocabulary").count == 2)
         let empty = VocabularyCache(clock: clock)
         #expect(await empty.current(c) == "", "never fetched and down: no prompt")
     }

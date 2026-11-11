@@ -431,6 +431,19 @@ async def test_report_edit_via_after_the_servers_answer(h, wav, monkeypatch):
     assert e["steps"]["edit"]["via"] == "ax" and e["steps"]["edit"]["kept_original"] is True
 
 
+async def test_edit_via_primary_is_stored_and_unknown_via_is_ignored(h, wav, monkeypatch):
+    await take(h, wav)
+    await configure(h, monkeypatch, FORMAL)
+    await edit(h)
+    e = (await report(h, edit={"via": "primary"})).json()
+    assert e["steps"]["edit"]["via"] == "primary" and e["steps"]["edit"]["status"] == "ok"
+    r = await report(h, edit={"via": "clipboard"})                   # unknown: ignored, never a 422
+    assert r.status_code == 200 and r.json()["steps"]["edit"]["via"] == "primary"
+    r = await report(h, edit={"via": "wat", "status": "kept-original"}, delivered="edited")
+    assert r.status_code == 200 and r.json()["steps"]["edit"]["kept_original"] is True
+    assert r.json()["steps"]["edit"]["via"] == "primary"
+
+
 async def test_edit_via_reported_before_the_edit_call_survives_it(h, wav, monkeypatch):
     await take(h, wav)
     e = (await report(h, edit={"via": "ax"})).json()
@@ -445,7 +458,7 @@ async def test_edit_via_reported_before_the_edit_call_survives_it(h, wav, monkey
 
 @pytest.mark.parametrize("body", [{"paste": {"status": "copied", "reason": "other"}},
                                   {"paste": {"status": "copied", "reason": 1}},
-                                  {"edit": {"via": "clipboard"}}, {"edit": {}}, {"edit": {"via": None}}])
+                                  {"edit": {"via": 5}}, {"edit": {}}, {"edit": {"via": None}}])
 async def test_report_refuses_unknown_reason_and_via(h, wav, body):
     await take(h, wav)
     r = await report(h, **body)

@@ -505,3 +505,186 @@ async def test_fresh_linux_db_starts_with_no_worker(make_harness, settings):
     assert not await h2.svc.health.refresh()
     assert await h2.svc.pool.ready_count() == 0
     assert await h2.svc.pool.pick(None, set()) is None
+
+
+# ------------------------------------------------------------------ A76: Restart / Stop + Linux state + network
+def _gpu_state(helper, word):
+    with open(os.path.join(helper.dir, "gpu.state"), "w") as f:
+        f.write(word)
+
+
+def _tls_state(helper, word):
+    with open(os.path.join(helper.dir, "tls.state"), "w") as f:
+        f.write(word)
+
+
+async def _linux_with_gpu_row(hg, helper, state="running"):
+    helper.alive()
+    helper.host(platform="linux", os="Ubuntu 24.04.1 LTS", chip="AMD Ryzen 9", lmstudio={"found": False, "path": None})
+    helper.status("01gggggggggggggggggggggggg", "start_gpu", "done")
+    await hg.svc.host.apply_outcomes()
+    _gpu_state(helper, state)
+    row = hg.svc.host._gpu_row()
+    hg.svc.pool.forget_probe(row["id"])
+    return row
+
+
+async def test_linux_state_comes_from_the_cuda_row_not_the_builtin(hg, helper):
+    row = await _linux_with_gpu_row(hg, helper)
+    info = (await hg.client.get("/api/host")).json()
+    assert info["worker"] == {"state": "ready", "detail": "ready · default", "worker_id": row["id"]}
+
+
+async def test_linux_state_matrix(hg, helper):
+    row = await _linux_with_gpu_row(hg, helper)
+    orig = hg.svc.pool.probe
+
+    async def down(r, force=False):
+        return {"status": "offline", "error": "connection refused"} if r["id"] == row["id"] else await orig(r, force=force)
+
+    hg.svc.pool.probe = down
+    w = (await hg.client.get("/api/host")).json()["worker"]              # the container runs, the row does not answer
+    assert (w["state"], w["detail"]) == ("error", "connection refused") and w["worker_id"] == row["id"]
+    _gpu_state(helper, "exited")
+    w = (await hg.client.get("/api/host")).json()["worker"]
+    assert (w["state"], w["detail"]) == ("stopped", "worker not running") and w["worker_id"] == row["id"]
+    _gpu_state(helper, "absent")
+    w = (await hg.client.get("/api/host")).json()["worker"]
+    assert w == {"state": "not_set_up", "detail": "no GPU worker on this machine", "worker_id": None}
+    helper.status("01zzzzzzzzzzzzzzzzzzzzzzzz", "restart_gpu", "running")
+    w = (await hg.client.get("/api/host")).json()["worker"]
+    assert (w["state"], w["detail"]) == ("setting_up", "restarting the GPU worker")
+    helper.status("01zzzzzzzzzzzzzzzzzzzzzzzz", "restart_gpu", "failed", error="Starting GPU worker failed: boom")
+    w = (await hg.client.get("/api/host")).json()["worker"]
+    assert (w["state"], w["detail"]) == ("error", "Starting GPU worker failed: boom")
+
+
+async def test_linux_with_no_row_and_no_container_is_not_set_up(h, helper):
+    helper.alive()
+    helper.host(platform="linux", lmstudio={"found": False, "path": None})
+    _gpu_state(helper, "absent")
+    w = (await h.client.get("/api/host")).json()["worker"]
+    assert w == {"state": "not_set_up", "detail": "no GPU worker on this machine", "worker_id": None}
+
+
+@pytest.mark.parametrize("action", ["stop_gpu", "restart_gpu"])
+async def test_stop_and_restart_gpu_go_to_the_helper_on_linux(hg, helper, action):
+    await _linux_with_gpu_row(hg, helper)
+    r = await hg.client.post("/api/host/actions", json={"action": action})
+    assert r.status_code == 202, r.text
+    assert helper.request(r.json()["id"]) == {"id": r.json()["id"], "action": action}
+
+
+async def test_stop_gpu_restart_and_force_are_refused_where_they_do_not_apply(h, helper):
+    helper.alive()
+    helper.host()                                                                  # a Mac
+    for action in ("stop_gpu", "restart_gpu"):
+        r = await h.client.post("/api/host/actions", json={"action": action})
+        assert r.status_code == 422 and r.json()["error"] == "not available on this machine"
+    helper.host(platform="linux")
+    r = await h.client.post("/api/host/actions", json={"action": "restart"})
+    assert r.status_code == 422 and r.json()["error"] == "not available on this machine"
+    r = await h.client.post("/api/host/actions", json={"action": "start_gpu", "force": True})
+    assert r.status_code == 422 and "force" in r.json()["error"]
+    assert helper.requests() == []
+
+
+async def test_mac_restart_goes_to_the_helper(h, helper):
+    helper.alive()
+    helper.host()
+    r = await h.client.post("/api/host/actions", json={"action": "restart"})
+    assert r.status_code == 202
+    assert helper.request(r.json()["id"]) == {"id": r.json()["id"], "action": "restart"}
+
+
+async def test_stop_is_refused_while_a_job_runs_on_that_worker_unless_forced(h, helper):
+    helper.alive()
+    helper.host()
+    wid = h.svc.workers.default()["id"]
+    h.svc.runner.active[wid] = "01jobjobjobjobjobjobjobjob"
+    for action in ("stop", "restart"):
+        r = await h.client.post("/api/host/actions", json={"action": action})
+        assert r.status_code == 409 and r.json()["code"] == "jobs_running", r.text
+    assert helper.requests() == []
+    r = await h.client.post("/api/host/actions", json={"action": "restart", "force": True})
+    assert r.status_code == 202
+    h.svc.runner.active.clear()
+
+
+async def test_stop_is_not_blocked_by_a_job_on_another_worker(h, helper):
+    helper.alive()
+    helper.host()
+    h.svc.runner.active["some-other-worker"] = "01jobjobjobjobjobjobjobjob"
+    r = await h.client.post("/api/host/actions", json={"action": "stop"})
+    assert r.status_code == 202
+    h.svc.runner.active.clear()
+
+
+async def test_restart_gpu_done_registers_like_start_gpu(hg, helper):
+    from whisper_app.host import GPU_URL
+
+    helper.alive()
+    helper.status("01rrrrrrrrrrrrrrrrrrrrrrrr", "restart_gpu", "done")
+    assert await hg.svc.host.apply_outcomes() is True
+    assert len([r for r in hg.svc.workers.rows() if r["url"] == GPU_URL]) == 1
+
+
+@pytest.mark.parametrize("bind,tls,want", [(None, False, "local"), ("127.0.0.1", False, "local"),
+                                           ("::1", False, "local"), ("0.0.0.0", False, "network"),
+                                           ("::", False, "network"), ("192.168.1.50", False, "network"),
+                                           (None, True, "network"), ("127.0.0.1", True, "network")])
+async def test_app_published_in_settings(h, helper, monkeypatch, bind, tls, want):
+    if bind is None:
+        monkeypatch.delenv("APP_BIND", raising=False)
+    else:
+        monkeypatch.setenv("APP_BIND", bind)
+    if tls:
+        _tls_state(helper, "on")
+    body = (await h.client.get("/api/settings")).json()
+    assert body["app_published"] == want
+
+
+# ------------------------------------------------------------------ A76 review: the stop/restart race, sessions, registering
+async def test_the_queue_is_held_while_a_stop_or_restart_runs(h, helper):
+    helper.alive()
+    helper.host()
+    assert h.svc.host.queue_held() is False
+    helper.status("01hhhhhhhhhhhhhhhhhhhhhhhh", "restart", "running")
+    assert h.svc.host.queue_held() is True and h.svc.runner.hold_fn() is True
+    helper.status("01hhhhhhhhhhhhhhhhhhhhhhhh", "restart", "done")
+    assert h.svc.host.queue_held() is False
+    helper.status("01iiiiiiiiiiiiiiiiiiiiiiii", "start", "running")             # a start is not a stop: no hold
+    assert h.svc.host.queue_held() is False
+
+
+async def test_the_hold_is_released_after_the_cap(h, helper, monkeypatch):
+    from whisper_app import host as hostmod
+    helper.alive()
+    helper.host()
+    helper.status("01jjjjjjjjjjjjjjjjjjjjjjjj", "stop", "running")
+    assert h.svc.host.queue_held() is True
+    monkeypatch.setattr(hostmod, "NETWORK_HOLD_MAX_SEC", -1)
+    assert h.svc.host.queue_held() is False                                      # a stuck status can't starve the queue
+
+
+async def test_live_and_preview_sessions_block_a_stop_unless_forced(h, helper):
+    helper.alive()
+    helper.host()
+    wid = h.svc.workers.default()["id"]
+    h.svc.host.sessions_on = lambda w: 1 if w == wid else 0
+    r = await h.client.post("/api/host/actions", json={"action": "stop"})
+    assert r.status_code == 409 and r.json()["code"] == "jobs_running"
+    assert (await h.client.post("/api/host/actions", json={"action": "stop", "force": True})).status_code == 202
+
+
+def test_services_wires_live_and_preview_into_the_guard(h):
+    assert h.svc.host.sessions_on is not None
+    assert h.svc.host.sessions_on("nobody") == 0
+
+
+async def test_a_running_container_without_a_registered_row_reads_as_registering_not_error(h, helper):
+    helper.alive()
+    helper.host(platform="linux", lmstudio={"found": False, "path": None})
+    _gpu_state(helper, "running")
+    w = (await h.client.get("/api/host")).json()["worker"]
+    assert w["state"] == "setting_up" and "registering" in w["detail"] and w["worker_id"] is None

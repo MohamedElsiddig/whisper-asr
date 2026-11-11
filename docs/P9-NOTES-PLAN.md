@@ -2,6 +2,8 @@
 
 > **Owner answers (10 Nov): "agreed on all"** — all 14 recommendations: 1 auto note per finished console recording (Settings switch, no backfill); 2 notes without audio; 3 note page = transcript page + two tabs (designer shows both); 4 last 20 versions; 5 cloud note enough; 6 summary in the recording's language + English switch; 7 notes/summaries/Q&A survive recording deletion, never expire; 8 Share = export (HTML/PDF/Markdown) in v1, LAN links later opt-in; 9 email Copy / mail app / Gmail link now, draft APIs later with P5 sign-in; 10 word search now, meaning later; 11 one Inbox note from the Mac; 12 Templates & Actions + connectors → P9.2; 13 resume a recording into the same note as the last stage; 14 consent notice for console call recording + Live now, mini app in P5, never for dictation (wording approved in the design step). Design number: #79 (after #77 item 6, #78 P4).
 
+> **Owner addition (11 Nov): Chat with your notes** — (1) on the note page, "Ask your note" becomes a real conversation (follow-ups keep context; the thread is saved with the note); (2) across notes: a "Chat" box on the Notes page over all notes or the selected folder, answers cite each note + [MM:SS]; (3) the assistant key can "ask my notes …". Same rules: answers only from the notes, every claim cited, "I couldn't find that" instead of guessing; configured Text model (local or cloud, privacy note). Designed as #79-16.
+
 > Plan only (architect, 2026-11-10). No code, no mockup, nothing approved. P9 starts after **P4 Speakers** (owner,
 > 29 Oct: order P8 → P8.1 → P4 → P9 → P5 → P6). Every stage follows the mandatory pipeline: architect → ui-ux-designer
 > (mockup + owner yes) → backend-dev / frontend-dev → qa-engineer → code-reviewer → commit → redeploy → tracker.

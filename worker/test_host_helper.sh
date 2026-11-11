@@ -43,7 +43,7 @@ case "$1" in
         echo "mode=full"; echo "worker_running=0"; echo "apple_silicon=1" ;;
   create-env) mkdir -p "$APP_ENV/bin" ;;
   uninstall) rm -rf "$APP_ENV"; echo "removed $APP_ENV" ;;
-  gpu-start) exec sh "$REAL_SETUP" gpu-start ;;
+  gpu-start|gpu-stop|gpu-restart) exec sh "$REAL_SETUP" "$1" ;;
 esac
 exit 0
 EOF
@@ -125,12 +125,14 @@ case "$*" in
   "compose version") echo "Docker Compose version v2.29.0" ;;
   "compose -f "*" up -d") echo " Container whisper-asr-api  Started" ;;
   "compose -f "*" ps") echo "whisper-asr-api  whisper-asr-api:local  Up 2 seconds  0.0.0.0:9000->9000/tcp" ;;
+  "inspect -f "*) cat "$FAKE_DOCKER_INSPECT" 2>/dev/null || exit 1 ;;
+  "ps -q "*) cat "$FAKE_DOCKER_PS" 2>/dev/null ;;
 esac
 exit 0
 EOF
 chmod +x "$T/bin/docker"
 : > "$T/docker.calls"
-export FAKE_DOCKER_CALLS="$T/docker.calls"
+export FAKE_DOCKER_CALLS="$T/docker.calls" FAKE_DOCKER_INSPECT="$T/docker.inspect" FAKE_DOCKER_PS="$T/docker.ps"
 helper stop >/dev/null
 PATH="$T/bin:$PATH" helper start >/dev/null
 request gpu-00001 '{"id":"gpu-00001","action":"start_gpu"}'
@@ -145,6 +147,40 @@ request gpu-00002 '{"id":"gpu-00002","action":"start_gpu"}'
 wait_for 10 done_any gpu-00002
 check "start_gpu failure uses the generic error path" 'status_is gpu-00002 failed && has "$H/status/gpu-00002.json" "Starting GPU worker failed: stub gpu-start broke"' "$(cat "$H/status/gpu-00002.json" 2>/dev/null)"
 rm -f "$T/repo/stub.fail"
+
+# --- A76: stop_gpu / restart_gpu (compose stop, never down; restart = stop + up -d --force-recreate) ---
+: > "$T/docker.calls"
+request gpu-00003 '{"id":"gpu-00003","action":"stop_gpu"}'
+wait_for 10 done_any gpu-00003
+check "stop_gpu succeeds" 'status_is gpu-00003 done' "$(cat "$H/status/gpu-00003.json" 2>/dev/null)"
+check "stop_gpu has the one step and its label" 'has "$H/status/gpu-00003.json" "\"key\": \"stop_gpu\", \"label\": \"Stopping GPU worker\", \"status\": \"done\""'
+check "stop_gpu runs docker compose stop of worker/cuda only" 'grep -q "^compose -f .*worker/cuda/docker-compose.yaml stop$" "$T/docker.calls"' "$(cat "$T/docker.calls")"
+check "stop_gpu never runs down, rm or -v" '! grep -Eq " down| rm |-v|--volumes" "$T/docker.calls"' "$(cat "$T/docker.calls")"
+: > "$T/docker.calls"
+request gpu-00004 '{"id":"gpu-00004","action":"restart_gpu"}'
+wait_for 15 done_any gpu-00004
+check "restart_gpu succeeds" 'status_is gpu-00004 done' "$(cat "$H/status/gpu-00004.json" 2>/dev/null)"
+check "restart_gpu steps are stop_gpu then start_gpu" 'has "$H/status/gpu-00004.json" "\"key\": \"stop_gpu\".*\"key\": \"start_gpu\""'
+check "restart_gpu stops, then recreates" 'grep -q "stop$" "$T/docker.calls" && grep -q "up -d --force-recreate$" "$T/docker.calls"' "$(cat "$T/docker.calls")"
+check "restart_gpu never runs down, rm or -v" '! grep -Eq " down| rm |-v|--volumes" "$T/docker.calls"' "$(cat "$T/docker.calls")"
+: > "$T/docker.calls"
+request gpu-00005 '{"id":"gpu-00005","action":"start_gpu"}'
+wait_for 10 done_any gpu-00005
+check "a plain start_gpu is still not forced" '! grep -q "force-recreate" "$T/docker.calls"' "$(cat "$T/docker.calls")"
+request mac-00001 '{"id":"mac-00001","action":"restart"}'
+wait_for 10 done_any mac-00001
+check "restart (the Mac's) is refused by a Linux helper" 'status_is mac-00001 failed && has "$H/status/mac-00001.json" "rejected: unknown action"' "$(cat "$H/status/mac-00001.json" 2>/dev/null)"
+
+# --- A76: gpu.state (docker inspect, Linux) and tls.state (the HTTPS proxy), refreshed by the heartbeat ---
+echo running > "$T/docker.inspect"; : > "$T/docker.ps"
+rm -f "$H/gpu.state" "$H/tls.state"
+check "gpu.state says running" 'wait_for 8 has "$H/gpu.state" running' "$(cat "$H/gpu.state" 2>/dev/null)"
+check "tls.state says off with no proxy" 'has "$H/tls.state" off' "$(cat "$H/tls.state" 2>/dev/null)"
+echo exited > "$T/docker.inspect"; echo abc123 > "$T/docker.ps"
+check "gpu.state follows the container (exited)" 'wait_for 12 has "$H/gpu.state" exited' "$(cat "$H/gpu.state" 2>/dev/null)"
+check "tls.state says on while the proxy runs" 'has "$H/tls.state" on' "$(cat "$H/tls.state" 2>/dev/null)"
+rm -f "$T/docker.inspect"
+check "gpu.state says absent when docker inspect finds nothing" 'wait_for 12 has "$H/gpu.state" absent' "$(cat "$H/gpu.state" 2>/dev/null)"
 
 # --- a failing step ---
 echo install > "$T/repo/stub.fail"

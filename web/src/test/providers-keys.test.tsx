@@ -43,7 +43,7 @@ describe("keys → models", () => {
     render(<ProvidersCard />);
     const row = rowOf("OpenAI");
     fireEvent.click(within(row).getByRole("button", { name: "Add key" }));
-    fireEvent.change(within(row).getByLabelText("OpenAI API key"), { target: { value: "sk-test-9f2c" } });
+    fireEvent.change(within(row).getByLabelText("OpenAI API key"), { target: { value: "sk-test-9f2c-0123456789" } });
     fireEvent.click(within(row).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(models).toHaveBeenCalledWith("prv_oa1", true));
   });
@@ -64,7 +64,7 @@ describe("keys → models", () => {
     render(<ProvidersCard />);
     const row = rowOf("OpenAI");
     fireEvent.click(within(row).getByRole("button", { name: "Add key" }));
-    fireEvent.change(within(row).getByLabelText("OpenAI API key"), { target: { value: "sk-dead" } });
+    fireEvent.change(within(row).getByLabelText("OpenAI API key"), { target: { value: "sk-dead-0123456789abcdef" } });
     fireEvent.click(within(row).getByRole("button", { name: "Save" }));
     expect(await within(row).findByText("✗ key rejected")).toBeInTheDocument();
     fireEvent.click(within(row).getByRole("button", { name: /OpenAI model/ }));
@@ -98,10 +98,10 @@ describe("#69 live updates: providers", () => {
     act(() => setStateForTests({ providers: [keyed] }));
     render(<ProvidersCard />);
     fireEvent.click(within(rowOf("OpenAI")).getByRole("button", { name: "Edit" }));
-    fireEvent.change(within(rowOf("OpenAI")).getByLabelText("OpenAI API key"), { target: { value: "sk-mine" } });
+    fireEvent.change(within(rowOf("OpenAI")).getByLabelText("OpenAI API key"), { target: { value: "sk-mine-0123456789abcdef" } });
     act(() => setStateForTests({ providers: [{ ...keyed, key_hint: "••••2222" }] }));
     expect(await within(rowOf("OpenAI")).findByText(/API key has a new value\. Save keeps your API key; Reload shows theirs\./)).toBeInTheDocument();
-    expect(within(rowOf("OpenAI")).getByLabelText("OpenAI API key")).toHaveValue("sk-mine");
+    expect(within(rowOf("OpenAI")).getByLabelText("OpenAI API key")).toHaveValue("sk-mine-0123456789abcdef");
     fireEvent.click(within(rowOf("OpenAI")).getByRole("button", { name: /^Reload OpenAI/ }));
     await waitFor(() => expect(within(rowOf("OpenAI")).getByLabelText("OpenAI API key")).toHaveValue(""));
     expect(within(rowOf("OpenAI")).getByText("Reloaded · new values shown")).toBeInTheDocument();
@@ -112,7 +112,7 @@ describe("#69 live updates: providers", () => {
     act(() => setStateForTests({ providers: [keyed] }));
     render(<ProvidersCard />);
     fireEvent.click(within(rowOf("OpenAI")).getByRole("button", { name: "Edit" }));
-    fireEvent.change(within(rowOf("OpenAI")).getByLabelText("OpenAI API key"), { target: { value: "sk-mine" } });
+    fireEvent.change(within(rowOf("OpenAI")).getByLabelText("OpenAI API key"), { target: { value: "sk-mine-0123456789abcdef" } });
     act(() => setStateForTests({ providers: [] }));
     expect(await within(rowOf("OpenAI")).findByText(/OpenAI was removed, so its key can't be saved\./)).toBeInTheDocument();
     expect(within(rowOf("OpenAI")).getByRole("button", { name: "Save" })).toBeDisabled();

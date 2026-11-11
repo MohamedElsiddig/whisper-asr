@@ -4,6 +4,7 @@ run/
 **/.pytest_cache/
 web/node_modules/
 web/dist/
+/dist/
 .DS_Store
 qa/
 design/whisper-ui/review-out/
@@ -24,3 +25,5 @@ dictate/mac/build.noindex/
 # P10 MW3: the network switch backs up .env here before it edits it (owner-only, 600), and its temp files
 .env.wyoming-backup*
 .env.wn.*
+.env.bak*
+.claude/worktrees/

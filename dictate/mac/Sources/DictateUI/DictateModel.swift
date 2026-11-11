@@ -16,6 +16,10 @@ import Observation
     public var startAssistant: () -> Void = {}
     public var cancel: () -> Void = {}
     public var testConnection: () -> Void = {}
+    /// #77-6: the header's `Test…` — opens Settings → Server and runs its Test.
+    public var testServer: () -> Void = {}
+    /// #77-9: the certificate window for the current server (Review… on the row, a Test line, the menu, the pill).
+    public var reviewCertificate: () -> Void = {}
     public var openSettings: (SettingsPage) -> Void = { _ in }
     public var openConsole: () -> Void = {}
     public var showSettingsFile: () -> Void = {}
@@ -96,6 +100,26 @@ import Observation
     /// P8.1 item 4: the console's Assistant switch (`GET /api/dictation/assistant` → `settings.enabled`, or a `409
     /// assistant_off`); nil = unknown (shown). Off hides the Ask assistant row, chip and menu item.
     public var assistantEnabled: Bool? = nil
+
+    /// P8.1 item 6: what signs in to the server (a `wak_` key, the console password, none). The app sets it from
+    /// the stored secret (`CredentialKind.of(secret:)`); it decides the wording of a refused sign-in.
+    public var credential: CredentialKind = .password
+    /// P8.1 item 6: the last `GET /v1/dictate/state` (the connection monitor's poll); nil = an older app or not read.
+    public var serverState: ServerState? = nil
+    /// P8.1 item 6 (#77-13): false when this Mac signs in with a key — Settings → Clean up shows the text model and
+    /// GPU sharing read-only, and the text model list is never fetched. Set by the Clean up read (`TextModelLoader`).
+    public var canChangeSettings = true
+    /// Plan §2.6: Launch at login is a Login Item waiting for the owner's approval in System Settings.
+    public var loginItemNeedsApproval = false
+    /// #77-11: `Step 2 of 2` in the permissions window's lead line after the first-run Connect step (nil = today).
+    public var firstRunStep: String? = nil
+    /// The server this window talks about (address + what signs in).
+    public var server: ServerContext { ServerContext(appURL: config.appURL, credential: credential) }
+
+    /// P8.1 item 6: Settings → Server's model and its Test (the app and `--render-p77` set them; nil = no Server page
+    /// content, e.g. older render modes).
+    @ObservationIgnored public var serverSettings: ServerSettings? = nil
+    @ObservationIgnored public var serverTest: ServerTestRunner? = nil
 
     @ObservationIgnored public var actions = DictateActions()
     @ObservationIgnored public let settings: SettingsModel
@@ -182,6 +206,7 @@ import Observation
         i.phase = phase
         i.connection = connection
         i.appURL = config.appURL
+        i.credential = credential
         i.permissions = permissions
         i.needsRestart = needsRestart
         i.dictate = dictateShortcut.display
@@ -222,6 +247,7 @@ import Observation
         i.mode = shortcuts.mode
         i.singleKey = singleKey
         i.bubble = config.showMicBubble
+        i.step = firstRunStep
         return PermissionsContent.make(i)
     }
 
@@ -234,7 +260,10 @@ import Observation
         let hp = UIText.hostPort(config.appURL)
         switch connection {
         case .connected: return ("App: \(hp) · connected", true)
-        case .wrongPassword: return ("App: \(hp) · wrong password", false)
+        case .signInRefused: return ("App: \(hp) · \(server.refusedNeedsPairing ? "sign-in refused" : "wrong password")", false)
+        case .certificateChanged: return ("App: \(hp) · certificate changed", false)
+        case .approveCertificate: return ("App: \(hp) · certificate not approved", false)
+        case .passwordBlocked: return ("App: \(hp) · password not sent", false)
         case .unreachable: return ("App: \(hp) · not answering", false)
         case .http: return ("App: \(hp) · error", false)
         case .checking, .unknown: return ("App: \(hp) · checking…", false)
@@ -300,7 +329,7 @@ public enum CleanupInfoRefresh {
         finished = id
         switch answer {
         case let .set(p): return .show(p)
-        case .wrongPassword: return .failed("Couldn't change it — wrong password (Settings → General).", reread: true)
+        case .wrongPassword: return .failed("Couldn't change it — wrong password (Settings → Server).", reread: true)
         case .failed: return .failed("Couldn't change it — Whisper ASR didn't accept the change.", reread: true)
         }
     }
@@ -418,8 +447,17 @@ public enum CleanupInfoRefresh {
         return Task { [weak self] in
             async let status = client.textModelInfo()
             async let policy = client.gpuPolicy()
-            let (t, p) = await (status, policy)
+            async let stateRead = client.dictateState()
+            let (t, p, st) = await (status, policy, stateRead)
             guard let self, let model = self.model else { return }
+            // #77-13: a key can read the text model and GPU policy but never change them; an older app (no state route)
+            // is judged by its own answers to the writes, as before.
+            if let s = st.state {
+                if model.canChangeSettings != s.canChangeSettings { model.canChangeSettings = s.canChangeSettings }
+                if model.serverState != s { model.serverState = s }
+            } else if case .notSupported = st, !model.canChangeSettings {
+                model.canChangeSettings = true
+            }
             // #61a: a pick started meanwhile (or is pending): its answer wins over this older read.
             let keep: Bool = { if keepOnFailure, case .unknown = t { return true } else { return false } }()
             if !keep, self.textSync.accept(read: textToken) { self.apply(t) }
@@ -452,6 +490,8 @@ public enum CleanupInfoRefresh {
     /// is still running (review W2 / delta W-c).
     public func list(_ source: String, refresh: Bool = false, showLoading: Bool = false) -> Task<Void, Never>? {
         guard let model, let client = client() else { return nil }
+        // #77-13: with a key the model list (`/api/textmodel/models`) is not fetched at all.
+        guard model.canChangeSettings else { return nil }
         let plain = !refresh && !showLoading
         if plain, listRunning[source] != nil { return nil }
         let gen = (listGen[source] ?? 0) + 1

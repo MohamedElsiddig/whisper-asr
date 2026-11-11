@@ -144,13 +144,37 @@ public struct AccessWatch: Equatable, Sendable {
     }
 }
 
+/// P8.1 item 6 (console 77-3): when APP_URL is another machine, the console's Dictation card shows whether this Mac
+/// reaches it and how it signs in. permissions.json carries it as `remote: {reachable, auth}` (the helper publishes it
+/// as dictate.json's `remote`). `reachable`: true / false / nil (not known yet); `auth`: "key" | "password" | "open" | nil.
+public struct RemoteReport: Equatable, Sendable {
+    public var reachable: Bool?
+    public var auth: String?
+
+    public init(reachable: Bool?, auth: String?) {
+        self.reachable = reachable
+        self.auth = auth
+    }
+
+    public var json: [String: Any] {
+        ["reachable": reachable.map { $0 as Any } ?? NSNull(), "auth": auth.map { $0 as Any } ?? NSNull()]
+    }
+}
+
 /// ~/.local/state/whisper-asr/permissions.json — `{accessibility, at, input_monitoring, microphone, pid, post_event,
-/// restart_needed}`. `input_monitoring`: granted | denied | not_determined | unknown (a non-prompting check).
+/// restart_needed}` (+ `remote` while APP_URL is another machine). `input_monitoring`: granted | denied | not_determined | unknown (a non-prompting check).
 /// `microphone`: granted | denied | not_determined. `accessibility`: granted only when paste works (AX trusted
 /// AND post-event access), else denied; `post_event` and `restart_needed` say why. `at`: Unix seconds (like
 /// shortcuts.json `written_at`). The helper trusts it only while `pid` is the running app.
 public enum PermissionsFile {
-    public static func payload(_ s: PermissionSnapshot, restartNeeded: Bool, pid: Int32, at: Double) -> [String: Any] {
+    public static func payload(_ s: PermissionSnapshot, restartNeeded: Bool, pid: Int32, at: Double,
+                               remote: RemoteReport? = nil) -> [String: Any] {
+        var p = base(s, restartNeeded: restartNeeded, pid: pid, at: at)
+        if let remote { p["remote"] = remote.json }
+        return p
+    }
+
+    static func base(_ s: PermissionSnapshot, restartNeeded: Bool, pid: Int32, at: Double) -> [String: Any] {
         ["microphone": s.microphone.rawValue,
          "accessibility": s.canPaste ? "granted" : "denied",
          "post_event": s.postEvent ? "granted" : "denied",
@@ -160,8 +184,9 @@ public enum PermissionsFile {
          "pid": Int(pid)]
     }
 
-    public static func encode(_ s: PermissionSnapshot, restartNeeded: Bool, pid: Int32, at: Double) -> Data {
-        let obj = payload(s, restartNeeded: restartNeeded, pid: pid, at: at)
+    public static func encode(_ s: PermissionSnapshot, restartNeeded: Bool, pid: Int32, at: Double,
+                              remote: RemoteReport? = nil) -> Data {
+        let obj = payload(s, restartNeeded: restartNeeded, pid: pid, at: at, remote: remote)
         var d = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data("{}".utf8)
         d.append(0x0A)
         return d
@@ -170,8 +195,8 @@ public enum PermissionsFile {
     /// Atomic: temp file 0600 in the same directory, fsync, rename (readers never see half a file).
     public static func write(_ s: PermissionSnapshot, restartNeeded: Bool, path: String = DictatePaths.permissions,
                              pid: Int32 = ProcessInfo.processInfo.processIdentifier,
-                             at: Double = Date().timeIntervalSince1970) throws(FileError) {
-        try AtomicFile.write(encode(s, restartNeeded: restartNeeded, pid: pid, at: at), to: path)
+                             at: Double = Date().timeIntervalSince1970, remote: RemoteReport? = nil) throws(FileError) {
+        try AtomicFile.write(encode(s, restartNeeded: restartNeeded, pid: pid, at: at, remote: remote), to: path)
     }
 }
 
@@ -205,7 +230,11 @@ public enum PermissionsFile {
     private let interval: Double
     private let log: @Sendable (String) -> Void
     private var timer: (any DispatchSourceTimer)? = nil
-    private var written: (PermissionSnapshot, Bool)? = nil
+    private var written: (PermissionSnapshot, Bool, RemoteReport?)? = nil
+    /// P8.1 item 6: the remote server's state for the console (nil = APP_URL is this Mac). A change rewrites the file.
+    public var remote: RemoteReport? = nil {
+        didSet { if remote != oldValue { persist() } }
+    }
 
     /// `path` nil = don't write the file (CLI).
     public init(probe: any PermissionProbe = SystemPermissionProbe(), path: String? = DictatePaths.permissions,
@@ -269,10 +298,10 @@ public enum PermissionsFile {
 
     private func persist() {
         guard let path else { return }
-        if let w = written, w.0 == snapshot, w.1 == watch.needsRestart { return }
+        if let w = written, w.0 == snapshot, w.1 == watch.needsRestart, w.2 == remote { return }
         do {
-            try PermissionsFile.write(snapshot, restartNeeded: watch.needsRestart, path: path)
-            written = (snapshot, watch.needsRestart)
+            try PermissionsFile.write(snapshot, restartNeeded: watch.needsRestart, path: path, remote: remote)
+            written = (snapshot, watch.needsRestart, remote)
             writes += 1
         } catch {
             log("permissions: cannot write \(path): \(error.description)")

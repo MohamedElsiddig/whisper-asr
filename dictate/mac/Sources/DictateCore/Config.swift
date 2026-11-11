@@ -20,6 +20,15 @@ public struct ConfigError: Error, CustomStringConvertible, Equatable, Sendable {
     public init(_ description: String) { self.description = description }
 }
 
+/// `AUTH` in dictate.conf (P8.1 item 6): where the app's secret lives.
+public enum AuthStorage: String, Sendable {
+    case conf, keychain
+
+    static func parse(_ raw: String?) -> AuthStorage {
+        raw.map { ShellConf.trimPython($0).lowercased() } == "keychain" ? .keychain : .conf
+    }
+}
+
 public struct DictateConfig: Equatable, Sendable {
     /// Mac default is this Mac's app port (9000, Makefile APP_HOST_PORT); Linux's is 8010 (the laptop's).
     /// The installer writes APP_URL on both, so the default only matters before the first Enable.
@@ -50,6 +59,14 @@ public struct DictateConfig: Equatable, Sendable {
     /// P8.1 item 5 (#76-2): "Show words while speaking" — the streaming preview in the pill. The console's master
     /// switch (`dictation_live_preview`) can still turn it off for every device.
     public var preview = true
+    /// P8.1 item 6 (remote server): where the secret is kept (`conf` = PASSWORD in this file, today's way and the one
+    /// for this Mac's own server; `keychain` = the login Keychain, account = the APP_URL origin), the pinned certificate
+    /// key of the CURRENT APP_URL origin (`sha256/<base64>`, empty = none) and the origin the owner said `Send anyway` to
+    /// for the console password over plain http. All three are written only when set, so a file that never used them
+    /// stays byte for byte what it was.
+    public var auth = AuthStorage.conf
+    public var tlsPin = ""
+    public var allowPlainPassword = ""
     /// False when the file did not exist (defaults); not a config value.
     public var exists = false
 
@@ -71,6 +88,8 @@ public struct DictateConfig: Equatable, Sendable {
                                   "PREVIEW"]
     /// Read and written only by the Linux app; the Mac never adds, changes or drops them.
     public static let linuxKeys = ["PASTE_PORTAL", "PASTE_CHORD"]
+    /// P8.1 item 6: written only when not at their default (`render`); the Linux app keeps them untouched.
+    public static let serverKeys = ["AUTH", "TLS_PIN", "ALLOW_PLAIN_PASSWORD"]
     public static var ownedKeys: [String] { sharedKeys + macKeys }
 
     static let header = """
@@ -104,7 +123,7 @@ public struct DictateConfig: Equatable, Sendable {
     /// Parse the file's text (the last assignment of a key wins, as when the shell sources it).
     public static func parse(text: String, path: String = DictatePaths.config) throws(ConfigError) -> DictateConfig {
         var values: [String: String] = [:]
-        let known = Set(ownedKeys)
+        let known = Set(ownedKeys + serverKeys)
         for line in splitLines(text) {
             guard let (key, raw) = ShellConf.splitAssignment(line), known.contains(key) else { continue }
             values[key] = ShellConf.value(raw)
@@ -127,6 +146,10 @@ public struct DictateConfig: Equatable, Sendable {
         cfg.editTimeoutSec = EditRules.parseTimeout(values["EDIT_TIMEOUT_SEC"])
         cfg.editCopyFallback = ShellConf.parseBool(values["EDIT_COPY_FALLBACK"], default: true)
         cfg.preview = ShellConf.parseBool(values["PREVIEW"], default: true)
+        cfg.auth = AuthStorage.parse(values["AUTH"])
+        // A bad pin or origin is dropped, never an error: no pin only means "ask before trusting a certificate".
+        cfg.tlsPin = values["TLS_PIN"].flatMap { TLSFingerprint(pin: ShellConf.trimPython($0)) }?.pin ?? ""
+        cfg.allowPlainPassword = values["ALLOW_PLAIN_PASSWORD"].flatMap { ServerURL.origin(of: ShellConf.trimPython($0)) } ?? ""
         if let raw = values["MAX_SECONDS"] {
             guard let n = parseInt(raw) else {
                 throw ConfigError("MAX_SECONDS in \(path) must be a number of seconds (0 = no limit)")
@@ -152,7 +175,8 @@ public struct DictateConfig: Equatable, Sendable {
     /// Linux `Config.validate`: normalise in place, refuse what would break a take.
     public mutating func validate(path: String = DictatePaths.config) throws(ConfigError) {
         // A line break or NUL would split or truncate the line on save (and an HTTP header on send).
-        for (key, value) in [("APP_URL", appURL), ("PASSWORD", password), ("MODEL", model), ("MIC_DEVICE", micDevice)]
+        for (key, value) in [("APP_URL", appURL), ("PASSWORD", password), ("MODEL", model), ("MIC_DEVICE", micDevice),
+                             ("TLS_PIN", tlsPin), ("ALLOW_PLAIN_PASSWORD", allowPlainPassword)]
         where value.unicodeScalars.contains(where: { $0 == "\r" || $0 == "\n" || $0 == "\0" }) {
             throw ConfigError("\(key) in \(path) must not contain a line break or a NUL character")
         }
@@ -196,7 +220,17 @@ public struct DictateConfig: Equatable, Sendable {
             "LAUNCH_AT_LOGIN": ShellConf.boolValue(launchAtLogin),
             "EDIT_TIMEOUT_SEC": String(editTimeoutSec), "EDIT_COPY_FALLBACK": ShellConf.boolValue(editCopyFallback),
             "PREVIEW": ShellConf.boolValue(preview),
+            "AUTH": auth.rawValue, "TLS_PIN": tlsPin, "ALLOW_PLAIN_PASSWORD": allowPlainPassword,
         ]
+    }
+
+    /// The server keys' values while at their default: not written to a file that does not have them.
+    var serverKeysAtDefault: Set<String> {
+        var s = Set<String>()
+        if auth == .conf { s.insert("AUTH") }
+        if tlsPin.isEmpty { s.insert("TLS_PIN") }
+        if allowPlainPassword.isEmpty { s.insert("ALLOW_PLAIN_PASSWORD") }
+        return s
     }
 
     /// The new file text: every line of `existing` kept in place except the owned keys' assignments, which are
@@ -215,7 +249,8 @@ public struct DictateConfig: Equatable, Sendable {
                 out.append(line)
             }
         }
-        let missing = Self.ownedKeys.filter { !seen.contains($0) }
+        let skip = serverKeysAtDefault
+        let missing = Self.ownedKeys.filter { !seen.contains($0) } + Self.serverKeys.filter { !seen.contains($0) && !skip.contains($0) }
         if !missing.isEmpty {
             if let last = out.last, !ShellConf.trimPython(last).isEmpty { out.append("") }
             out += missing.map { "\($0)=\(ShellConf.quote(values[$0]!))" }

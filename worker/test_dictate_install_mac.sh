@@ -534,6 +534,29 @@ printf 'APP_URL=http://127.0.0.1:9000\nPREVIEW=off\n' > "$CONF"
 check "status: PREVIEW=off -> preview.enabled false" '[ "$(sfield "d[\"preview\"]")" = "{\"enabled\": false}" ]'
 printf 'APP_URL=http://127.0.0.1:9000\nPREVIEW=maybe\n' > "$CONF"
 check "status: PREVIEW=maybe -> the default (true)" '[ "$(sfield "d[\"preview\"]")" = "{\"enabled\": true}" ]'
+# P8.1 item 6 (console 77-3): `remote` — null for this Mac's own server; for another machine the running app's report
+# from permissions.json (only for its pid, only true/false/null and key/password/open), else unknown.
+check "status: APP_URL on this Mac -> remote null" '[ "$(sfield "d[\"remote\"]")" = null ]'
+printf 'APP_URL=http://localhost:9000\n' > "$CONF"
+check "status: localhost is this Mac too -> remote null" '[ "$(sfield "d[\"remote\"]")" = null ]'
+printf 'APP_URL=https://gpu-laptop.local:8443\nAUTH=keychain\n' > "$CONF"
+rp=$(app_pid || true)
+printf '{"accessibility":"granted","microphone":"granted","pid":%s,"restart_needed":false,"remote":{"reachable":true,"auth":"key"}}\n' "${rp:-4242}" > "$ST/permissions.json"
+if [ -n "$rp" ]; then
+  check "status: remote APP_URL + the running app's report -> remote {reachable, auth}" \
+    '[ "$(sfield "d[\"remote\"]")" = "{\"auth\": \"key\", \"reachable\": true}" ]' "$(status)"
+  printf '{"pid":%s,"remote":{"reachable":"yes","auth":"wak_secret"}}\n' "$rp" > "$ST/permissions.json"
+  check "status: odd remote values are dropped (reachable null, auth null), never echoed" \
+    '[ "$(sfield "d[\"remote\"]")" = "{\"auth\": null, \"reachable\": null}" ] && ! status | grep -q wak_secret' "$(status)"
+  printf '{"pid":%s,"remote":{"reachable":false,"auth":"password"}}\n' "$rp" > "$ST/permissions.json"
+  check "status: an unreachable remote is published as reachable false" \
+    '[ "$(sfield "d[\"remote\"]")" = "{\"auth\": \"password\", \"reachable\": false}" ]'
+fi
+printf '{"pid":4242,"remote":{"reachable":true,"auth":"key"}}\n' > "$ST/permissions.json"
+check "status: remote APP_URL, report from another pid -> remote unknown (nulls)" \
+  '[ "$(sfield "d[\"remote\"]")" = "{\"auth\": null, \"reachable\": null}" ]'
+check "status: the other keys stay as they were with a remote APP_URL" \
+  '[ "$(sfield "d[\"app_url\"]")" = "\"https://gpu-laptop.local:8443\"" ] && [ "$(sfield "d[\"preview\"]")" = "{\"enabled\": true}" ]'
 rm -f "$CONF"
 check "status: no dictate.conf -> cleanup null, launch_at_login default on, app_url null" \
   '[ "$(sfield "[d[\"cleanup\"], d[\"launch_at_login\"], d[\"app_url\"]]")" = "[null, true, null]" ]'

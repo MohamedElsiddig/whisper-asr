@@ -405,6 +405,15 @@ public struct TakeResult: Equatable, Sendable {
     private let clock: any TakeClock
     private let transport: any HTTPTransport
     private let configPath: String
+    /// P8.1 item 6: where a remote server's secret is read. The app passes its ONE store (review C2) so a pairing or an
+    /// Unpair in Settings is what the next request carries; the store caches, so a request is not a Keychain read.
+    public var secrets: any SecretStore = KeychainStore.login
+    /// Review W2: asked before a take starts (any trigger). A non-nil error means nothing may be recorded — a changed
+    /// certificate or a blocked password; the take ends at once as that failure with `notRecorded` set (the pill says
+    /// "nothing recorded"). nil = record as usual (a certificate to approve or an offline server still records).
+    public var startGate: (@MainActor () -> DictateError?)? = nil
+    /// The last take was refused by `startGate`: no microphone, no request, no audio kept.
+    public private(set) var notRecorded = false
     public let vocabulary: VocabularyCache
     private let sink: @Sendable (String) -> Void
 
@@ -828,6 +837,14 @@ public struct TakeResult: Equatable, Sendable {
         resetReportFacts()
         resetEdit()
         resetAssistant()
+        notRecorded = false
+        if let stop = startGate?() {
+            // Review W2: nothing is recorded, read or sent (no vocabulary prefetch either).
+            notRecorded = true
+            log("not recording: \(stop.outcome) — nothing recorded")
+            finish(.failed(stop), text: "")
+            return
+        }
         Task { [vocabulary, client] in await vocabulary.prefetch(client) }
         if m == .edit { return startEdit() }
         beginRecording()
@@ -984,7 +1001,9 @@ public struct TakeResult: Equatable, Sendable {
         work = Task { await self.process(audio, gen) }
     }
 
-    private var client: AppClient { AppClient(config: takeConfig, transport: transport, configPath: configPath) }
+    private var client: AppClient {
+        AppClient(config: takeConfig, transport: transport, configPath: configPath, secrets: secrets)
+    }
 
     private func process(_ audio: RecordedAudio, _ gen: Int) async {
         if audio.wav.count <= 44 { return fail(.noAudio, audio: nil, gen) }
@@ -1714,6 +1733,7 @@ public struct TakeResult: Equatable, Sendable {
     }
 
     private func transition(_ next: TakePhase) {
+        if case .failed = next {} else { notRecorded = false }
         phase = next
         history.append(next.name)
         changed()

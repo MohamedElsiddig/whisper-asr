@@ -22,7 +22,7 @@ BIN5=$T/bin-stubborn     # a recorder that ignores SIGINT/TERM
 TOOLS=$T/tools           # only the ordinary utilities the script needs (the host has pw-record/wtype)
 mkdir -p "$BIN" "$BIN2" "$BIN3" "$BIN4" "$BIN5" "$TOOLS" "$T/run" "$T/cfg/whisper-asr" "$T/state" "$T/home"
 chmod 700 "$T/run"
-for t in sh basename dirname env sed grep tr head tail cat date mkdir rm cp mv wc stat sleep python3 dd; do
+for t in sh basename dirname env sed grep tr head tail cat date mkdir rm cp mv wc stat sleep python3 dd chmod id; do
   ln -s "$(command -v "$t")" "$TOOLS/$t"
 done
 
@@ -698,7 +698,7 @@ dictate; dictate
 expect_count "qa bad CLEANUP: no clean-up call" "$T/urls.txt" "/v1/text/cleanup" "0"
 expect "qa bad CLEANUP: typed" "$(cat "$T/typed.txt")" "hello from dictation"
 reset
-write_config CLEANUP=yes CLEANUP_TIMEOUT_SEC=600 CLEANUP_STYLE=casual
+write_config CLEANUP=yes CLEANUP_TIMEOUT_SEC=600 CLEANUP_STYLE=chatty   # casual is a style since P8.1 item 2
 printf '%s' '{"text":"Hello.","cleaned":true}' >"$T/cleanup_reply.json"
 dictate; dictate
 expect_has "qa clamp: curl waits 120 + 2 s" "$T/curl.log" "TIMEOUT 122"
@@ -718,6 +718,21 @@ expect "qa no core: typed as spoken" "$(cat "$T/typed.txt")" "hello from dictati
 expect_count "qa no core: no clean-up call" "$T/urls.txt" "/v1/text/cleanup" "0"
 expect_has "qa no core: the log says why" "$LOG" "dictate_core.py not found"
 files_left "qa no core: nothing left in the take folder"
+
+echo "== P8.1 review: the take folder must be a private folder of this user"
+reset
+chmod 755 "$T/run/whisper-asr-dictate"
+dictate --cancel
+expect "loose take folder: still runs" "$RC" "0"
+expect "loose take folder: made 0700" "$(stat -c %a "$T/run/whisper-asr-dictate")" "700"
+reset
+rm -rf "$T/run/whisper-asr-dictate"
+mkdir -p "$T/elsewhere"
+ln -s "$T/elsewhere" "$T/run/whisper-asr-dictate"
+dictate
+expect "symlinked take folder: refused (exit 1)" "$RC" "1"
+expect_has "symlinked take folder: says why" "$T/out" "not a private folder"
+rm -f "$T/run/whisper-asr-dictate"
 
 echo "== $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

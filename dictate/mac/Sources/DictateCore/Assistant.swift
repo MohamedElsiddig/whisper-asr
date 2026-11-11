@@ -372,6 +372,13 @@ extension AppClient {
 
     /// GET /api/dictation/assistant → `settings.enabled` (nil = unknown: no answer, an older app, a refusal).
     public func assistantEnabled() async -> Bool? {
+        let a = await dictateState()
+        if let s = a.state { return s.assistantEnabled }
+        guard a.fallsBack else { return nil }
+        return await legacyAssistantEnabled()
+    }
+
+    func legacyAssistantEnabled() async -> Bool? {
         guard let u = try? url(AssistantRules.settingsPath) else { return nil }
         let req = HTTPRequest(method: "GET", url: u, headers: authorised(["Accept": "application/json"]), timeout: Self.healthTimeout)
         guard let resp = try? await transport.send(req), resp.status == 200,
@@ -396,7 +403,7 @@ extension AppClient {
         do { req = try speechRequest(text, model: model, voice: voice) } catch { return .failure(error) }
         let resp: HTTPResponse
         do { resp = try await transport.send(req) } catch {
-            return .failure(.unreachable(appURL: appURL, detail: error.description))
+            return .failure(failure(error))
         }
         guard resp.status == 200, resp.body.count > 44 else {
             let d = Self.errorDetail(try? JSONSerialization.jsonObject(with: resp.body) as? [String: Any])
