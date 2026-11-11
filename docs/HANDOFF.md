@@ -220,6 +220,12 @@ Microsoft/Google stages.
 
 ## Laptop results
 
+### 11 Nov — LAPTOP-B: Chapper TTS, /api/host fix, first Mac-requested checks
+- **Chapper (iOS) TTS works** against the app: `POST /v1/audio/speech` now also returns `mp3` / `opus` / `aac` / `flac` (ffmpeg in the app image; 9f01874) and a short voice name (`heart` → `af_heart`, 81777b9). Chapper settings: server `http://<laptop>:8010`, model `paradee`, voice `heart` — owner confirmed working.
+- **Bug fixed (b184073):** `GET /api/host` returned 500 on Linux — the #69 `WorkerPool.gpu_row()` called `.get` on a raw `sqlite3.Row` from host.py, so System → This machine broke. Regression test added.
+- Full app suite on HEAD (default listener ports 819a5c5 + mp3): **5134 passed**, 49 skipped, 1 known deselected.
+- `make tls FORCE=1`: proxy up on 8443, `/api/tls` no longer null (item 6 pairing ready). `make ha-test`: **42/42 PASS**. Ollama `reasoning_effort`: **skipped** (Ollama not installed; owner keeps the host clean). P12: libadwaita **1.10.0**, GTK **4.24.1**, KDE Wayland; **gtk4-layer-shell is not installed** (spike 1 needs it — owner decision pending). Still to run: real Stop/Restart, far-field switch with HA, P8.1 Linux items 1–5 on KDE, the two P12 spikes.
+
 ### #71 System tab overhaul, live visual check (LAPTOP-B, 9 Nov, read-only, uncommitted)
 Checked the live app (commit 78a517f) with Playwright in the tools image at 2560x1440 and 390x844, light and dark; every non-GET request was aborted (none were attempted) and the provider models/test calls were stubbed. All five tabs and every tile were opened; screenshots are kept outside the repo. Result: PASS on every item.
 - Tiles on the left with one section open beside them (desktop); crumb reads "System / <tab> · <section>" for every tile: pass.
