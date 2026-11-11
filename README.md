@@ -146,7 +146,7 @@ loaded — never a model LM Studio is answering for this app, and never another 
 on the "may unload" list. `GET /api/gpu-share` shows the policy, the free memory and the last decisions.
 
 **Home Assistant (Wyoming speech-to-text, backend only — the console card comes later).** The app can serve
-Wyoming listeners for Home Assistant's Assist, one port each (e.g. `Assist EN` on 10310, `Assist AR` on 10312),
+Wyoming listeners for Home Assistant's Assist, one port each (presets: `Speak EN` 10200, `Speak AR` 10201, `Assist EN` 10300, `Assist AR` 10302; with the default range 10310-10319 they take the lowest free ports, so set `WYOMING_PORTS=10200-10302` to keep them),
 added with `POST /api/wyoming/listeners` and listed by `GET /api/wyoming` (docs/API-CONTRACT.md). Nothing listens
 until you add one. To let Home Assistant reach them, add `COMPOSE_FILE=docker-compose.yml:deploy/compose.wyoming.yml`
 and `WYOMING_BIND=<this machine's LAN address>` to `.env` (see `.env.example`), then give each listener an
@@ -166,7 +166,7 @@ and an app image that is already built.
 
 **Home Assistant text-to-speech (Wyoming, backend only — the console card comes later).** A listener can also
 speak Assist's answers: `Speak EN` (English, **Paradee**, four voices, CPU) and `Speak AR` (Arabic, **Supertonic 3**,
-one female voice, on the CPU in the same companion), e.g. on 10314 / 10316 inside the same range. 10200/10201 are no longer
+one female voice, on the CPU in the same companion), on 10200 / 10201 by default. 10200/10201 are no longer
 reserved (30 Oct), so a range such as `10200-10302` (at most 128 ports) lets Home Assistant's existing Wyoming
 entries be reused once the old Piper / voice containers are stopped; a port still in use is refused (`port_in_use`). LFM3-Audio is retired from the app (Supertonic S5): English is Paradee, Arabic is Supertonic 3; a stored English LFM3 listener is moved to Paradee (voice `af_heart`, on/off state kept) and an Arabic one to Supertonic 3 on start-up. Paradee runs in the small always-on `tts-paradee`
 container next to the app (no published port). It is optional: `make up` starts it after the app (`make tts-up` alone builds/restarts it; a failed build is only a note), while a plain `docker compose up -d app` leaves it out (compose profile `tts`) — the app then runs normally and English speech answers `offline`. Download the voice models first —

@@ -20,3 +20,6 @@ Standards:
 - Make DB migrations reversible where the framework supports it.
 - Watch for N+1 queries, missing indexes, and unbounded queries.
 - Keep functions small. Don't add abstractions the task doesn't need.
+
+## Ponytail (owner, 11 Nov — always on)
+Work in ponytail mode, level full: the smallest change that fully solves the task. Reuse what the codebase already has (helpers, patterns, installed deps) before writing new code; no abstractions, options, config or "for later" code nobody asked for; deletion beats addition; finish every caller, test and fixture the change touches; never cut validation at trust boundaries, error handling that prevents data loss, security or accessibility. A shortcut with a known limit gets a comment `shortcut: <the limit>, <when to upgrade>`. Reviewers and QA also flag over-engineering and unneeded lines. End your report with one or two lines: what you skipped or did not check, and any risk.

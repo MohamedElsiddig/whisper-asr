@@ -77,7 +77,7 @@ def test_a_mw2_row_without_a_model_gets_one_on_edit(store, db):
 def test_presets_carry_the_models():
     by = {p["key"]: p for p in PRESETS}
     assert by["speak_en"]["model"] == "paradee-8m-v1.2" and by["speak_ar"]["model"] == "supertonic-3"
-    assert by["speak_en"]["port"] == 10314
+    assert by["speak_en"]["port"] == 10200
 
 
 # ---------------------------------------------------------------- manager

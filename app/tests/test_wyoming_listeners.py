@@ -750,12 +750,14 @@ async def test_self_test_describe_and_silence(manager_for, db):
 
 def test_presets_match_the_owner_decisions():
     by = {p["key"]: p for p in PRESETS}
-    assert (by["assist_en"]["port"], by["assist_en"]["model"], by["assist_en"]["language"]) == (10310, "parakeet-v2", "en")   # P11 S3
-    assert (by["assist_ar"]["port"], by["assist_ar"]["model"], by["assist_ar"]["language"]) == (10312, "turbo-ar",
+    assert (by["assist_en"]["port"], by["assist_en"]["model"], by["assist_en"]["language"]) == (10300, "large-v3", "en")
+    assert (by["assist_ar"]["port"], by["assist_ar"]["model"], by["assist_ar"]["language"]) == (10302, "turbo-ar",
                                                                                                "ar")      # #68
     assert (by["speak_en"]["engine"], by["speak_en"]["voice"]) == ("paradee", "af_heart")
     assert (by["speak_ar"]["engine"], by["speak_ar"]["voice"], by["speak_ar"]["port"]) == ("supertonic", "ar_female",
-                                                                                                10316)
+                                                                                                10201)
+    assert by["speak_en"]["port"] == 10200 and by["assist_en"]["engine"] == "whisper"
+    assert [p["key"] for p in PRESETS] == ["speak_en", "speak_ar", "assist_en", "assist_ar"]
     assert by["speak_ar"]["model"] == "supertonic-3" and "speak_en_lfm3" not in by   # S5
 
 
@@ -764,38 +766,38 @@ DEFAULT_PRESET_PORTS = {p["key"]: p["port"] for p in PRESETS}
 
 
 def test_preset_ports_keep_their_defaults_inside_the_default_range():
-    n = net(port_from=10310, port_to=10319)
+    n = net(port_from=10200, port_to=10302)
     assert preset_ports(n, set()) == DEFAULT_PRESET_PORTS
 
 
 def test_preset_ports_move_off_ports_listeners_use():
-    n = net(port_from=10310, port_to=10319)
-    got = preset_ports(n, {10310, 10314})
+    n = net(port_from=10200, port_to=10302)
+    got = preset_ports(n, {10200, 10300})
     # the others keep their defaults; the two displaced presets take the lowest free ports, in preset order
-    assert got == {"assist_en": 10311, "assist_ar": 10312, "speak_en": 10313, "speak_ar": 10316}
+    assert got == {"speak_en": 10202, "speak_ar": 10201, "assist_en": 10203, "assist_ar": 10302}
 
 
 def test_preset_ports_follow_a_range_without_the_defaults():
-    """The owner's laptop: WYOMING_PORTS=10200-10302, listeners on 10200, 10201, 10300 and 10302."""
-    n = net(port_from=10200, port_to=10302)
-    got = preset_ports(n, {10200, 10201, 10300, 10302})
-    assert got == {"assist_en": 10202, "assist_ar": 10203, "speak_en": 10204, "speak_ar": 10205}
-    assert preset_ports(n, {10200, 10201, 10300, 10302}) == got                  # deterministic
+    """The default range 10310-10319 holds none of the owner's ports: every preset takes the lowest free port."""
+    n = net(port_from=10310, port_to=10319)
+    got = preset_ports(n, {10310})
+    assert got == {"speak_en": 10311, "speak_ar": 10312, "assist_en": 10313, "assist_ar": 10314}
+    assert preset_ports(n, {10310}) == got                                          # deterministic
 
 
 def test_preset_ports_skip_reserved_ports():
     n = net(port_from=9000, port_to=9006, app_host_port=9002, proxy_port=9004)    # 9000/9001 are always reserved
-    assert preset_ports(n, {9003}) == {"assist_en": 9005, "assist_ar": 9006, "speak_en": None,
-                                       "speak_ar": None}
+    assert preset_ports(n, {9003}) == {"speak_en": 9005, "speak_ar": 9006, "assist_en": None,
+                                       "assist_ar": None}
     # a default that is reserved is not kept either
-    n = net(port_from=10310, port_to=10319, app_host_port=10312)
-    assert preset_ports(n, set())["assist_ar"] == 10311
+    n = net(port_from=10200, port_to=10302, app_host_port=10302)
+    assert preset_ports(n, set())["assist_ar"] == 10202
 
 
 def test_a_full_range_lists_presets_unavailable_with_no_free_port():
     n = net(port_from=10310, port_to=10312)
-    assert preset_ports(n, {10311}) == {"assist_en": 10310, "assist_ar": 10312, "speak_en": None,
-                                        "speak_ar": None}
+    assert preset_ports(n, {10311}) == {"speak_en": 10310, "speak_ar": 10312, "assist_en": None,
+                                        "assist_ar": None}
 
 
 async def test_overview_presets_report_in_range_ports(manager_for, db):
@@ -813,12 +815,12 @@ async def test_overview_presets_without_room_are_unavailable(manager_for, db):
     st = store_for(db, port_from=TEST_FROM, port_to=TEST_FROM + 1)
     st.create(body(name="A", port=TEST_FROM, enabled=False))
     m = await manager_for(net_kw={"port_from": TEST_FROM, "port_to": TEST_FROM + 1}, start=False)
-    by = {p["key"]: p for p in m.presets()}
-    assert (by["assist_en"]["port"], by["assist_en"]["available"], by["assist_en"]["reason"]) == (TEST_FROM + 1,
-                                                                                                   True, None)
-    rest = [by[k] for k in ("assist_ar", "speak_en", "speak_ar")]
+    ps = m.presets()
+    first = ps[0]                                      # the first preset in order takes the one free port
+    assert (first["key"], first["port"], first["reason"]) == ("speak_en", TEST_FROM + 1, None)
+    rest = ps[1:]
     assert all(p["available"] is False and p["reason"] == "no_free_port" for p in rest)
-    assert [p["port"] for p in rest] == [10312, 10314, 10316]       # the preset default, never saveable here
+    assert [p["port"] for p in rest] == [10201, 10300, 10302]       # the preset default, never saveable here
 
 
 # ---------------------------------------------------------------- logs

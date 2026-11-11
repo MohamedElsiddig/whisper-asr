@@ -99,17 +99,17 @@ def tts_test_timeout() -> float:
 # The card's one-click presets (owner decisions #56/#60, tech lead 30 Oct). A tts preset is `available` once its
 # engine has a factory (MT).
 PRESETS = (
-    # P11 S3: English on Parakeet v2 with Turbo as the safety net. Only a NEW listener starts from this; a listener
-    # saved from the old preset (Whisper Turbo) is never migrated.
-    {"key": "assist_en", "type": "stt", "name": "Assist EN", "port": 10310, "language": "en", "engine": "parakeet",
-     "model": PARAKEET, "fallback_model": "turbo", "voice": None},
-    # #68: new Arabic listeners start on the dialect Turbo (the CUDA worker only; a Mac keeps Large-v3 by editing it).
-    {"key": "assist_ar", "type": "stt", "name": "Assist AR", "port": 10312, "language": "ar", "engine": "whisper",
-     "model": TURBO_AR, "voice": None},
-    {"key": "speak_en", "type": "tts", "name": "Speak EN", "port": 10314, "language": "en", "engine": "paradee",
+    # Owner layout (10 Nov): Speak on 10200/10201, Assist on 10300/10302. Only a NEW listener starts from these;
+    # saved listeners are never migrated. Outside WYOMING_PORTS a preset takes the lowest free port in the range.
+    {"key": "speak_en", "type": "tts", "name": "Speak EN", "port": 10200, "language": "en", "engine": "paradee",
      "model": PARADEE_MODEL, "voice": "af_heart"},
-    {"key": "speak_ar", "type": "tts", "name": "Speak AR", "port": 10316, "language": "ar",
+    {"key": "speak_ar", "type": "tts", "name": "Speak AR", "port": 10201, "language": "ar",
      "engine": "supertonic", "model": SUPERTONIC_MODEL, "voice": "ar_female"},
+    {"key": "assist_en", "type": "stt", "name": "Assist EN", "port": 10300, "language": "en", "engine": "whisper",
+     "model": "large-v3", "voice": None},
+    # #68: Arabic starts on the dialect Turbo (CUDA worker only; a Mac or cloud default worker gets Large-v3).
+    {"key": "assist_ar", "type": "stt", "name": "Assist AR", "port": 10302, "language": "ar", "engine": "whisper",
+     "model": TURBO_AR, "voice": None},
 )
 PRESET_PENDING = "console_update_pending"
 AR_SWITCH_KEY = "wyoming_ar_switch"

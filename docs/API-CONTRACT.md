@@ -3167,10 +3167,11 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   `10310-10319` while compose publishes the raw value; fix `.env`) · `not_published` (an enabled listener but the
   override is not enabled) · `lan_open:<id>` (LAN bind + `allow_any`) · `needs_allowlist:<id>` (LAN bind, empty
   allowlist, no `allow_any`).
-- **`presets`** `[{key, type, name, port, language, engine, model, voice, available, reason}]`: `assist_en` stt :10310 en
-  Whisper `turbo` · `assist_ar` stt :10312 ar Whisper `large-v3` · `speak_en` tts :10314 en `paradee` voice
-  `af_heart` (model `paradee-8m-v1.2`) · `speak_ar` tts :10316 ar `supertonic` voice `ar_female` (model
-  `supertonic-3`; Supertonic S3, was LFM3), in that order. **`speak_en_lfm3` was removed in Supertonic S5** (LFM3 is retired
+- **`presets`** `[{key, type, name, port, language, engine, model, voice, available, reason}]`: `speak_en` tts :10200 en `paradee` voice
+  `af_heart` (model `paradee-8m-v1.2`) · `speak_ar` tts :10201 ar `supertonic` voice `ar_female` (model
+  `supertonic-3`) · `assist_en` stt :10300 en Whisper `large-v3` · `assist_ar` stt :10302 ar Whisper `turbo-ar`
+  (`large-v3` on a Mac or cloud default worker), in that order (owner layout, 10 Nov; a port outside `WYOMING_PORTS`
+  or already used becomes the lowest free port in the range). Earlier notes about `assist_en` on Parakeet are superseded. **`speak_en_lfm3` was removed in Supertonic S5** (LFM3 is retired
   from the app). `available` = the engine exists in this build and the preset is not gated; `reason` = null (no preset is
   gated any more).
   Nothing is seeded, enabled or downloaded; a preset is just a filled-in POST (the allowlist rules apply on save).

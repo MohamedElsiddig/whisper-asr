@@ -92,7 +92,7 @@ def test_a_pre_dr1_row_without_a_language_ends_on_supertonic(db):
 def test_the_speak_ar_preset_is_supertonic():
     p = next(q for q in PRESETS if q["key"] == "speak_ar")
     assert (p["engine"], p["model"], p["voice"], p["language"], p["port"]) == ("supertonic", "supertonic-3",
-                                                                              "ar_female", "ar", 10316)
+                                                                              "ar_female", "ar", 10201)
 
 
 # ---------------------------------------------------------------- S5: English LFM3 rows -> Paradee
