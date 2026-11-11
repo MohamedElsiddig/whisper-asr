@@ -2414,6 +2414,8 @@ sed -i 's/^X-KDE-Shortcuts=Meta+Alt+E$/X-KDE-Shortcuts=Ctrl+Alt+Q/' "$EENTRY"
 DICTATE_SHORTCUT_MODE=toggle sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/x-keep.txt" 2>&1
 check "p8.1 set_shortcuts: a chord changed in KDE's editor is kept, not reset to the default" \
   'has "$EENTRY" "^X-KDE-Shortcuts=Ctrl+Alt+Q$" && has "$AENTRY" "^X-KDE-Shortcuts=Meta+Alt+A$"' "$(cat "$T/x-keep.txt") $(cat "$EENTRY")"
+check "p8.1 set_shortcuts: a chord changed in KDE's editor is what the console reads (like Dictate's)" \
+  'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"edit\": \"Ctrl+Alt+Q\""' "$(sh "$T/repo/worker/dictate-install.sh" status)"
 # The app's own stored chords for the two actions survive an installer write of shortcuts.json.
 printf '{"mode": "toggle", "requested": "toggle", "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T", "edit": "Meta+Alt+9", "assistant": "Meta+Alt+8"}, "hold_available": false, "written_at": 1}\n' > "$HOME/.local/state/whisper-asr/shortcuts.json"
 rm -f "$EENTRY" "$AENTRY"
@@ -2444,6 +2446,15 @@ check "p8.1 set_shortcuts: malformed stored edit / assistant chords fall back to
 printf 'PREVIEW=off\n' >> "$CONF"
 check "p8.1 status: PREVIEW=off in dictate.conf publishes preview.enabled false" \
   'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"preview\": {\"enabled\": false}"' "$(sh "$T/repo/worker/dictate-install.sh" status)"
+# The console's own Edit / Assistant keys reach KDE through the helper, like the Dictate pair (owner, 11 Nov).
+act dictate-x05 dictate_shortcuts ',"shortcuts":{"dictate":"Meta+Alt+D","translate":"Meta+Alt+T","edit":"Meta+Alt+7","assistant":"Meta+Alt+6"},"mode":"toggle"'
+wait_for 15 done_any dictate-x05
+check "p8.1 console: set_shortcuts with edit / assistant is done" 'status_is dictate-x05 done' "$(cat "$H/status/dictate-x05.json" 2>/dev/null)"
+check "p8.1 console: the Edit / Assistant entries take the console's keys" \
+  'has "$EENTRY" "^X-KDE-Shortcuts=Meta+Alt+7$" && has "$AENTRY" "^X-KDE-Shortcuts=Meta+Alt+6$"' "$(cat "$EENTRY" "$AENTRY" 2>/dev/null)"
+check "p8.1 console: the state the console reads names them" \
+  'has "$HOME/.local/state/whisper-asr/shortcuts.json" "\"edit\": \"Meta+Alt+7\"" && has "$HOME/.local/state/whisper-asr/shortcuts.json" "\"assistant\": \"Meta+Alt+6\""' \
+  "$(cat "$HOME/.local/state/whisper-asr/shortcuts.json")"
 act dictate-x02 dictate_turn_off
 wait_for 15 done_any dictate-x02
 check "p8.1 turn_off: the Edit and Assistant entries are gone" '[ ! -e "$EENTRY" ] && [ ! -e "$AENTRY" ]' "$(ls "$APPS" 2>/dev/null)"

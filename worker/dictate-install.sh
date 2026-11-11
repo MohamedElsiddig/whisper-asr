@@ -349,8 +349,10 @@ PYEOF
   return 0
 }
 
-extra_chord() {  # edit|assistant entry default -> the chord in force: the entry's (KDE's editor), the stored one, the default
-  _xc=$(chord_or "$(existing_chord "$2")" "$(stored_extra_chord "$1")" "$3")
+extra_chord() {  # edit|assistant entry default -> the chord in force, like Dictate's (owner, 11 Nov): the console's
+  # request, else the entry's (KDE's editor), else the stored one, else the default
+  case "$1" in edit) _xr=${DICTATE_CHORD_EDIT:-} ;; assistant) _xr=${DICTATE_CHORD_ASSISTANT:-} ;; *) _xr="" ;; esac
+  _xc=$(chord_or "$_xr" "$(chord_or "$(existing_chord "$2")" "$(stored_extra_chord "$1")" "$3")" "$3")
   printf '%s' "$_xc"
 }
 
@@ -539,7 +541,10 @@ write_shortcuts_state() {  # mode dictate-chord translate-chord
   # The app's own edit / assistant chords (P8.1) are kept when it stored them: this write must never drop them.
   _ws_x=""
   for _wsa in edit assistant; do
-    _wsv=$(stored_extra_chord "$_wsa")
+    # The console's new key (Hold mode has no entry to carry it), else the stored one; status reads the in-force
+    # chord from the entries, so a KDE-editor change still shows in the console.
+    _wsr=""; [ "$_wsa" = edit ] && _wsr=${DICTATE_CHORD_EDIT:-}; [ "$_wsa" = assistant ] && _wsr=${DICTATE_CHORD_ASSISTANT:-}
+    _wsv=$(chord_or "$_wsr" "$(stored_extra_chord "$_wsa")" "")
     [ -n "$_wsv" ] && _ws_x="$_ws_x, \"$_wsa\": $(jstr "$_wsv")"
   done
   _ws_json="{\"mode\": $(jstr "$1"), \"requested\": $(jstr "$REQUESTED_MODE"), \"chords\": {\"dictate\": $(jstr "$2"), \"translate\": $(jstr "$3")$_ws_x}, \"hold_available\": $(jbool $_ws_hold), \"written_at\": $(date +%s)}"

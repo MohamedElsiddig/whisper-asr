@@ -374,6 +374,9 @@ step_cmd() {  # step reuse
       "DICTATE_REMOVE_SETTINGS=$D_REMOVE_SETTINGS" "DICTATE_SHORTCUT_MODE=$D_MODE" "DICTATE_SETTINGS_PANE=$D_PANE"
     if [ "$D_CHORDS" = 1 ]; then
       set -- "$@" "DICTATE_CHORD_DICTATE=$D_CHORD_D" "DICTATE_CHORD_TRANSLATE=$D_CHORD_T"
+      # P8.1 edit / assistant: optional, only when the console sent them (the installer validates every chord)
+      [ -n "${D_CHORD_E:-}" ] && set -- "$@" "DICTATE_CHORD_EDIT=$D_CHORD_E"
+      [ -n "${D_CHORD_A:-}" ] && set -- "$@" "DICTATE_CHORD_ASSISTANT=$D_CHORD_A"
     fi
     set -- "$@" sh "$DICTATE" step "$_dm" "$_step"
     env "$@"
@@ -500,11 +503,12 @@ handle() {  # file pass(cancel|other)
   if [ -n "$CUR_ID" ]; then reject "$id" "$action" "another action is running"; return; fi
   reuse=0
   printf '%s' "$body" | grep -q '"reuse_env"[[:space:]]*:[[:space:]]*true' && reuse=1
-  d_app=""; d_chord_d=""; d_chord_t=""; d_auto=1; d_remove=0; d_mode=""; d_chords=0; d_pane=""
+  d_app=""; d_chord_d=""; d_chord_t=""; d_auto=1; d_remove=0; d_mode=""; d_chords=0; d_pane=""; d_chord_e=""; d_chord_a=""
   if [ -n "$(dictate_mode "$action")" ]; then
     d_app=$(vfield app_url)
     d_chord_d=$(vfield dictate)
     d_chord_t=$(vfield translate)
+    d_chord_e=$(vfield edit); d_chord_a=$(vfield assistant)
     # A pair is passed on only when the request carried one: an empty-but-set chord would otherwise read as "the
     # caller sent an empty pair" and be refused instead of falling back to the installed chords (design #48 C2's
     # mode-only edit relies on this).
@@ -529,7 +533,7 @@ handle() {  # file pass(cancel|other)
   A_ID=$id; A_ACTION=$action; A_STATUS=running; A_ERROR=""; A_STARTED=$(now_iso); A_FINISHED=""; A_STEPS=""
   for k in $(steps_for "$action"); do A_STEPS="$A_STEPS $k=pending"; done
   write_action
-  WN_MODE=$wn_mode WN_BIND=$wn_bind WN_PORTS=$wn_ports \
+  WN_MODE=$wn_mode WN_BIND=$wn_bind WN_PORTS=$wn_ports D_CHORD_E=$d_chord_e D_CHORD_A=$d_chord_a \
     sh "$SELF" _action "$id" "$action" "$reuse" "$d_app" "$d_chord_d" "$d_chord_t" "$d_auto" "$d_remove" "$d_mode" "$d_chords" "$d_pane" &
   CUR_PID=$!; CUR_ID=$id; CUR_ACTION=$action
   log "started $id: $action (pid $CUR_PID)"

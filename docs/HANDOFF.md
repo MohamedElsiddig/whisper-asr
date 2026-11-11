@@ -129,7 +129,9 @@ Ollama `reasoning_effort`. Accepted risk: DNS rebinding on the key check (API-CO
   - New optional `clipboard` package component: `wl-clipboard`, Wayland only (`wayland_session`, which counts the runtime socket when the helper's env has no session vars). Item 3 Edit needs `wl-paste` for the primary selection; it was missing on the laptop.
   - Tests: dictate-install 399/399 (+5), helper-test all green.
   - **Also fixed:** an extra whose chord equals Dictate/Translate's (so it's left off the entry) now has its remembered KDE `_launch` override forgotten. New tests: E == D conflict, malformed stored chords → defaults. dictate-install 402/402.
-  - **Still open (owner decision asked 11 Nov):** which wins for edit/assistant, a chord changed in KDE's editor or the console's. Recommended: KDE's (the installer already keeps it). Then `write_shortcuts_state` publishes it, and the helper passes console edits of edit/assistant to the installer.
+  - **Decided + done (owner, 11 Nov: "same as the dictation key behavior"):** edit/assistant now follow Dictate. The console's key (helper → `DICTATE_CHORD_EDIT/ASSISTANT`) wins, else KDE's editor (the entry), else the stored key, else the default.
+    - Status reads the chord in force from the entries, so the console shows a KDE change. `shortcuts.json` stores only a console-sent or already-stored key, keeping the shared vectors' shape.
+    - Tests: dictate-install 410/410, helper-test green. Live host helper restarted.
 - ~538: `write_shortcuts_state` doesn't write back a chord changed in KDE's editor for edit/assistant — decide which is authoritative.
 - A conflict-cleared extra chord doesn't `kde_forget` an old override. Tests missing: E == D conflict, malformed stored chord.
 - `worker/host-helper.sh` passes only dictate/translate chords to the installer; console edits of edit/assistant don't reach Linux yet.
