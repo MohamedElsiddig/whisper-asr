@@ -9,7 +9,7 @@ References: P1…P12 = phases · S1, S2 … = stages inside a phase · #NN = des
 
 - **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
 - **Just finished:** #71 System tab overhaul — tested by you on the Mac (9 Nov, "perfect"); pushed to GitHub, the laptop pulls and redeploys next (8c80ca6, 9 Nov): tiles + one open section per tab, one Workers tile, one status chip, switches, Storage and Text as tiles, phone picker. QA walked 60 views (desktop/phone, light/dark, Linux and offline variants); the laptop gets it after your test and the push. The Mac also has the laptop's 7–9 Nov work live and its Wyoming ports back.
-- **Now:** pushed to GitHub 11 Nov (ef3c665): P8.1 item 6, the clean-up batch (you tested it on the Mac), the Linux P8.1 items 1–5 and the P12 GTK 4 design. The laptop tests next — item 6 with you (Mac → laptop), Linux P8.1 on KDE, Stop/Restart — then runs the two GTK 4 trial checks. The Mac is writing the GTK 4 app (part 1: Settings, History, Welcome/pairing, tray). Then P4 Speakers → P9 Notes → P5 Meet and Teams.
+- **Now:** pushed to GitHub 11 Nov (ef3c665): P8.1 item 6, the clean-up batch (you tested it on the Mac), the Linux P8.1 items 1–5 and the P12 GTK 4 design. The laptop tests next — item 6 with you (Mac → laptop), Linux P8.1 on KDE (Stop/Restart passed 11 Nov) — then runs the two GTK 4 trial checks. The Mac is writing the GTK 4 app (part 1: Settings, History, Welcome/pairing, tray). Then P4 Speakers → P9 Notes → P5 Meet and Teams.
 
 ## Status legend
 
@@ -277,7 +277,7 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | A73 | Transcribe from a YouTube or audio link | 1 › Transcribe from a link | ✅ |
 | A74 | Auto-correct with my local model, keeping the original | 2 › Clean up transcript | ✅ |
 | A75 | Choose the clean-up / translate model: LM Studio, Ollama, built-in, cloud | 5 › Text model source | ✅ |
-| A76 | Laptop: Restart/Stop instead of "Set up"; warn when open on the network | Clean-up batch — Mac Restart tested by you 11 Nov; laptop Stop/Restart after the push | 🟡 |
+| A76 | Laptop: Restart/Stop instead of "Set up"; warn when open on the network | Clean-up batch — Mac Restart tested by you 11 Nov; laptop Stop/Restart tested 11 Nov (pass after a helper restart; HA 42/42 after) | ✅ |
 | A77 | Remember people's voices; a rename sticks | not yet: P4 | ⬜ |
 | A78 | Calendar link + calendars for title and attendees | not yet: P5 | ⬜ |
 | A79 | Offer "Record this call?" when a call starts, with a consent notice | not yet: P5 — the mini app detects the call (owner, 9 Nov) | ⬜ |
@@ -302,7 +302,7 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | Speakers | — | Count and name speakers, remember voices, echo removal, "this is me" | P4 | Planned |
 | Notes & Collaboration | — | Notes workspace, AI Summary tab, ask your note, follow-up email draft, Share link, consent notice, resume a recording, connectors (Slack, Linear/GitHub) after approval | P9 | Planned |
 | Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?" from the dictation mini app, which detects the meeting (mic in use by Zoom/Teams/Meet, calendar event); documents with attendees and action-item owners | P5 | Planned |
-| Small items | — | "thinking" level per task (refusals remembered only after a retry works), keys checked as you type (format at once, then a free live check; link-local/metadata blocked), a visible far-field boost switch, laptop Restart/Stop (QA + 2 reviews; merged 318eb8a; you tested on the Mac 11 Nov — laptop Stop/Restart still to test) | OpenWhispr sweep, #70, A64/A65/A76 | Done & tested |
+| Small items | — | "thinking" level per task (refusals remembered only after a retry works), keys checked as you type (format at once, then a free live check; link-local/metadata blocked), a visible far-field boost switch, laptop Restart/Stop (QA + 2 reviews; merged 318eb8a; you tested on the Mac 11 Nov; laptop Stop/Restart tested 11 Nov) | OpenWhispr sweep, #70, A64/A65/A76 | Done & tested |
 | Laptop Restart/Stop button | Shows "Set up" when the worker already runs | Restart / Stop, plus a warning when the app is open on the network | small follow-up · **after P8.1, before the next phase (owner, 10 Nov)** | Planned |
 | Mac as a remote worker | Setup from another app fails on a Mac ("no checkout"; wrong "CPU" message; port bugs) | Pair this Mac's existing worker with its own token on port 9002 (local app untouched); a Mac with no worker downloads the worker from the app (no repo), runs at login; correct Apple Silicon / Intel messages | #50 fix, plan docs/WORKER-MAC-PAIRING-PLAN.md · **after P8.1, before the next phase (owner, 10 Nov)** | Planned |
 | Desktop app | Linux mini app in GTK 3; console in a browser tab | Linux mini app ported to GTK 4 + libadwaita: dark OSD pill on layer-shell, settings pages, History, Welcome/pairing; KDE Plasma only, GNOME dropped for now (owner, 11 Nov) | P12 (laptop, after its tests) | Designed – not built |
