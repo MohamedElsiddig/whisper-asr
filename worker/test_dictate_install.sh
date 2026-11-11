@@ -119,6 +119,12 @@ case "$method" in
     # FAKE_DBUS_SET_REFUSALS=n: the entry's action is not in KGlobalAccel's table yet, so the first n non-zero sets
     # are accepted with an empty reply and bind nothing — measured live on KWin 6.8.1 (2026-10-27) after turn_off
     # deleted the .desktop entries: no D-Bus error, no key, until KGlobalAccel had re-read the entries.
+    # FAKE_DBUS_REFUSE_MATCH=regex: entries whose name matches never take a key (an extra KDE keeps dropping).
+    if [ -n "${FAKE_DBUS_REFUSE_MATCH:-}" ] && [ "${key:-0}" != 0 ] && printf '%s' "$entry" | grep -Eq "$FAKE_DBUS_REFUSE_MATCH"; then
+      : > "${FAKE_DBUS_KEYS:?}/$entry"
+      printf '   array [\n   ]\n'
+      exit 0
+    fi
     _r=$(cat "${FAKE_DBUS_KEYS:?}/$entry.refusals" 2>/dev/null || echo 0)
     if [ "${FAKE_DBUS_SET_REFUSALS:-0}" -gt 0 ] && [ "${key:-0}" != 0 ] && [ "$_r" -lt "$FAKE_DBUS_SET_REFUSALS" ]; then
       printf '%s' "$((_r + 1))" > "$FAKE_DBUS_KEYS/$entry.refusals"
@@ -824,6 +830,27 @@ check "rebind: a chord KGlobalAccel never takes is the honest next-sign-in note,
   '[ "$rc" = 0 ] && has "$T/settle2.txt" "shortcuts: KGlobalAccel reports nothing" && has "$DENTRY" "^X-KDE-Shortcuts=F9$"' \
   "$(cat "$T/settle2.txt")"
 
+# The edit/assistant extras (Press mode) have their own flag and ONE shared deadline (code review on 9782fc1): an
+# extra KDE never takes must not turn a confirmed Dictate/Translate pair into "applies at the next sign-in", and two
+# failing extras must not wait two budgets.
+: > "$FAKE_KGSRC"
+: > "$FAKE_SEQ"
+_t0=$(date +%s)
+FAKE_DBUS_REFUSE_MATCH='whisper-dictate-(edit|assistant)' DICTATE_KDE_SETTLE_SEC=3 \
+  DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+F8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/extras.txt" 2>&1
+rc=$?
+_elapsed=$(( $(date +%s) - _t0 ))
+if grep -q "whisper-dictate-edit" "$FAKE_SEQ"; then
+  check "rebind: a failing extra keeps the confirmed pair live and gets its own note" \
+    '[ "$rc" = 0 ] && has "$T/extras.txt" "shortcuts: KGlobalAccel rebound (F8 · Ctrl+F8)" && has "$T/extras.txt" "Edit selection / Ask assistant apply at the next sign-in" && ! has "$T/extras.txt" "the entries are written; KDE applies"' \
+    "$(cat "$T/extras.txt")"
+  check "rebind: the two failing extras share one deadline (well under two budgets)" \
+    '[ "$_elapsed" -le 5 ]' "the step took ${_elapsed}s; $(cat "$T/extras.txt")"
+else
+  check "rebind: set_shortcuts in this mode binds the extras (test precondition)" 'false' "$(cat "$FAKE_SEQ")"
+fi
+
 # The settle budget is a wall-clock deadline, not a number of passes: a reachable-but-wedged KGlobalAccel makes every
 # D-Bus call sit on its 3 s timeout, so counting passes could hold the shortcuts step for minutes while every other
 # action 409s. The stub answers 2 s late and never binds: one pass over the pair then costs ~16 s (measured), while
@@ -1216,7 +1243,7 @@ run_pkg_step() {  # env assignments... -> PKG_TEXT, PKG_RC (the packages step, i
   PKG_RC=0
   PKG_TEXT=$(env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_DESKTOP \
     -u DESKTOP_SESSION -u XDG_SESSION_TYPE -u DICTATE_DBUS_SEND DBUS_SESSION_BUS_ADDRESS= \
-    PATH="$T/stubs:$T/tools" HOME="$T/home" DICTATE_SRC="$T/src" \
+    XDG_RUNTIME_DIR="$T/norun" PATH="$T/stubs:$T/tools" HOME="$T/home" DICTATE_SRC="$T/src" \
     DICTATE_KBUILDSYCOCA="$T/bin/kbuildsycoca6" DICTATE_PYTHON="$T/stubs/python3" \
     "$@" /bin/sh "$T/repo/worker/dictate-install.sh" step enable packages 2>&1 < /dev/null) || PKG_RC=$?
 }
@@ -1275,6 +1302,19 @@ check "packages: another desktop never installs kservice" \
 pkg_case pw-record wtype xdotool notify-send kbuildsycoca6
 run_pkg_step DICTATE_PKG=pacman XDG_CURRENT_DESKTOP=KDE
 check "packages: KDE with kbuildsycoca6 installed installs nothing" \
+  '[ "$PKG_TEXT" = "system packages: everything already installed" ]' "$PKG_TEXT"
+
+pkg_case pw-record wtype xdotool notify-send
+pkg_mgr pacman
+run_pkg_step DICTATE_PKG=pacman XDG_SESSION_TYPE=wayland
+check "packages: on Wayland, a missing wl-paste adds wl-clipboard (optional)" \
+  '[ "$PKG_RC" = 0 ] && [ "$(dry_line)" = "sudo pacman -S --needed --noconfirm wl-clipboard" ]' "$PKG_TEXT"
+run_pkg_step DICTATE_PKG=pacman XDG_SESSION_TYPE=x11
+check "packages: X11 never installs wl-clipboard" \
+  '[ "$PKG_TEXT" = "system packages: everything already installed" ]' "$PKG_TEXT"
+pkg_case pw-record wtype xdotool notify-send wl-paste
+run_pkg_step DICTATE_PKG=pacman XDG_SESSION_TYPE=wayland
+check "packages: Wayland with wl-paste installed installs nothing" \
   '[ "$PKG_TEXT" = "system packages: everything already installed" ]' "$PKG_TEXT"
 
 # a real run, with the package manager and pkexec both stubs: the manager "installs" wtype by creating it

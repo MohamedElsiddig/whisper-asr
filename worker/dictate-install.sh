@@ -916,7 +916,9 @@ kde_verify() {  # entry-path chord: read the key back, rebind (retrying briefly)
   # call sit on its 3 s timeout, and a budget counted in passes would hold this step for minutes while every other
   # action 409s. Wall clock, per entry (the pair is verified one chord at a time).
   _kvstart=$(date +%s)
-  _kvdeadline=$(( _kvstart + ${DICTATE_KDE_SETTLE_SEC:-10} ))
+  # $3 (optional): an absolute deadline shared by several entries, so the edit/assistant extras together never wait
+  # longer than one entry's budget (code review on 9782fc1: four budgets in a row could hold the step ~40 s).
+  _kvdeadline=${3:-$(( _kvstart + ${DICTATE_KDE_SETTLE_SEC:-10} ))}
   [ "$(kde_now "$1")" = "$_kvi" ] && return 0
   # KGlobalAccel drops a key that still belongs to the other entry: swapping the two chords drops the first one on
   # the first pass, because the entry it moves away from has not been rebound yet. One second pass settles both.
@@ -973,11 +975,14 @@ rebind_shortcuts() {  # dictate-chord translate-chord: make the pair live now (K
   kde_bind "$TENTRY" "$2"
   [ -n "${XCHORD_E:-}" ] && kde_bind "$EENTRY" "$XCHORD_E"
   [ -n "${XCHORD_A:-}" ] && kde_bind "$AENTRY" "$XCHORD_A"
-  _rbr=0
+  _rbr=0; _rbx=0
   kde_verify "$DENTRY" "$1" || _rbr=1
   kde_verify "$TENTRY" "$2" || _rbr=1
-  [ -z "${XCHORD_E:-}" ] || kde_verify "$EENTRY" "$XCHORD_E" || _rbr=1
-  [ -z "${XCHORD_A:-}" ] || kde_verify "$AENTRY" "$XCHORD_A" || _rbr=1
+  # The edit/assistant extras have their own flag (a late extra must not make the confirmed pair "apply at the
+  # next sign-in") and one shared deadline.
+  _rbxdl=$(( $(date +%s) + ${DICTATE_KDE_SETTLE_SEC:-10} ))
+  [ -z "${XCHORD_E:-}" ] || kde_verify "$EENTRY" "$XCHORD_E" "$_rbxdl" || _rbx=1
+  [ -z "${XCHORD_A:-}" ] || kde_verify "$AENTRY" "$XCHORD_A" "$_rbxdl" || _rbx=1
   # KGlobalAccel can rewrite its own `_launch` line a moment after each set; writing both last leaves the file
   # naming exactly the chord that is live and in the entry (measured live: a leftover `_launch=Ctrl+F8` survived).
   kde_save "$DENTRY" "$1"
@@ -988,6 +993,9 @@ rebind_shortcuts() {  # dictate-chord translate-chord: make the pair live now (K
     note "shortcuts: KGlobalAccel rebound ($1 · $2)"
   else
     note "shortcuts: the entries are written; KDE applies the chords at the next sign-in"
+  fi
+  if [ "$_rbx" = 1 ] && [ "$_rbr" = 0 ]; then
+    note "shortcuts: Edit selection / Ask assistant apply at the next sign-in"
   fi
   return 0
 }
@@ -1187,7 +1195,7 @@ EOF
 # step FAILS with the exact command to run. Optional — notifications, the second typing path and KDE's menu-cache
 # refresher: installing them is still attempted, but they never fail Enable. When only optional ones stay missing
 # the step notes them and succeeds, so the later steps install the app, its menu entry, the shortcuts and Start.
-PKG_COMPONENTS="recorder wtype xdotool notify gtk indicator kservice"
+PKG_COMPONENTS="recorder wtype xdotool notify gtk indicator kservice clipboard"
 
 pkg_component_name() {  # component -> the owner-facing words used in errors
   case "$1" in
@@ -1198,6 +1206,7 @@ pkg_component_name() {  # component -> the owner-facing words used in errors
     gtk) printf 'GTK 3 (python3-gobject)' ;;
     indicator) printf 'tray icon (AppIndicator)' ;;
     kservice) printf 'KDE menu cache (kbuildsycoca6)' ;;
+    clipboard) printf 'Wayland clipboard (wl-clipboard)' ;;
     *) printf '%s' "$1" ;;
   esac
 }
@@ -1214,7 +1223,7 @@ pkg_component_kind() {  # component -> required | optional (depends on what else
   case "$1" in
     wtype) if have_cmd xdotool; then printf optional; else printf required; fi ;;
     xdotool) if have_cmd wtype; then printf optional; else printf required; fi ;;
-    notify|kservice) printf optional ;;
+    notify|kservice|clipboard) printf optional ;;
     *) printf required ;;      # recorder, gtk, indicator: no recording, no window and no tray icon without them
   esac
 }
@@ -1244,6 +1253,9 @@ component_missing() {  # component -> 0 when it is NOT there (checked, never ass
     gtk) ! "$PYTHON" -c 'import gi; gi.require_version("Gtk", "3.0")' >/dev/null 2>&1 ;;
     indicator) ! indicator_ok ;;
     kservice) [ "$(desktop_family)" = kde ] || return 1; ! have_cmd kbuildsycoca6 ;;
+    # Wayland only: Edit selection reads the primary selection with wl-paste and the clipboard paths use wl-copy;
+    # X11 uses xclip/xdotool instead. Optional — dictation still types without it (P8.1 item 3, LAPTOP-B 11 Nov).
+    clipboard) wayland_session || return 1; ! have_cmd wl-paste ;;
     *) return 1 ;;
   esac
 }
@@ -1261,6 +1273,16 @@ kde_on_the_bus() {  # 0 when KDE's own session services answer on the bus
         org.freedesktop.DBus.NameHasOwner "string:$_kob_name" 2>/dev/null | grep -q "boolean true"; then
       return 0
     fi
+  done
+  return 1
+}
+
+wayland_session() {  # 0 on a Wayland session; the helper's systemd env has no session vars, so its socket counts too
+  [ -n "${WAYLAND_DISPLAY:-}" ] && return 0
+  case "${XDG_SESSION_TYPE:-}" in wayland) return 0 ;; x11|tty) return 1 ;; esac
+  for _wls in "${XDG_RUNTIME_DIR:-/nonexistent}"/wayland-[0-9]*; do
+    case "$_wls" in *.lock) continue ;; esac
+    [ -S "$_wls" ] && return 0
   done
   return 1
 }
@@ -1352,6 +1374,7 @@ pkg_name() {  # component manager -> the distribution's package name(s): a fixed
         pacman) printf 'kservice' ;; apt-get) printf 'kservice' ;;
         dnf) printf 'kf6-kservice' ;; zypper) printf 'kservice' ;;
       esac ;;
+    clipboard) printf 'wl-clipboard' ;;
   esac
 }
 

@@ -113,9 +113,11 @@ LAPTOP checks after the push: real Stop/Restart (asks first, re-creates the work
 Ollama `reasoning_effort`. Accepted risk: DNS rebinding on the key check (API-CONTRACT).
 
 ## Linux installer follow-ups (code-reviewer on 9782fc1, 11 Nov — committable; fix with LAPTOP-B's KDE test)
-- `worker/dictate-install.sh` ~975-985: an edit/assistant `kde_verify` failure sets the shared `_rbr`, so the whole rebind says
-  "applies at next sign-in" though dictate/translate were confirmed — give the extras their own flag.
-- Same lines: 4 sequential `kde_verify` budgets → up to ~40 s with a wedged KGlobalAccel; use one shared deadline for the extras.
+- **FIXED (LAPTOP-B, 11 Nov):**
+  - The edit/assistant extras now have their own flag (`_rbx`), so a dropped extra notes "Edit selection / Ask assistant apply at the next sign-in" and leaves the confirmed pair alone.
+  - The extras share one `kde_verify` deadline (optional 3rd argument).
+  - New optional `clipboard` package component: `wl-clipboard`, Wayland only (`wayland_session`, which counts the runtime socket when the helper's env has no session vars). Item 3 Edit needs `wl-paste` for the primary selection; it was missing on the laptop.
+  - Tests: dictate-install 399/399 (+5), helper-test all green.
 - ~538: `write_shortcuts_state` doesn't write back a chord changed in KDE's editor for edit/assistant — decide which is authoritative.
 - A conflict-cleared extra chord doesn't `kde_forget` an old override. Tests missing: E == D conflict, malformed stored chord.
 - `worker/host-helper.sh` passes only dictate/translate chords to the installer; console edits of edit/assistant don't reach Linux yet.
