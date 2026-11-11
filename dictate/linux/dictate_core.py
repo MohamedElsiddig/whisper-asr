@@ -2130,8 +2130,15 @@ def _set_clipboard(text: str, clipboard, logger) -> str:
             logger("the Gtk clipboard fallback failed")
     wl_copy = shutil.which("wl-copy")
     if wl_copy:
-        ok, why = _run_typer([wl_copy], text=text)
-        if ok:
+        # wl-copy forks a child that keeps serving the selection and inherits stdout/stderr: captured pipes never
+        # reach EOF, so run() sat out the whole 30 s timeout on every take (KDE, 11 Nov). Nothing is captured here.
+        try:
+            done = subprocess.run([wl_copy], input=text.encode("utf-8"), stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=TYPING_TIMEOUT, check=False)
+            why = "" if done.returncode == 0 else f"exit {done.returncode}"
+        except (OSError, subprocess.SubprocessError) as exc:
+            why = exc.__class__.__name__
+        if not why:
             return "wl-copy"
         logger(f"wl-copy failed ({why})", secret=text)
     return ""

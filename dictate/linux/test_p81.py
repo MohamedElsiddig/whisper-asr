@@ -2100,5 +2100,22 @@ class PreviewGui(GuiCase):
         self.assertEqual(host._preview["stable"], "x")
 
 
+
+class WlCopyDoesNotWait(unittest.TestCase):
+    """wl-copy forks a child that keeps the selection (and its stdout) alive: the copy must not wait for it."""
+
+    def test_a_forking_wl_copy_returns_at_once(self):
+        tmp = tempfile.mkdtemp()
+        tool = os.path.join(tmp, "wl-copy")
+        with open(tool, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\ncat > /dev/null\n( sleep 5 ) &\nexit 0\n")
+        os.chmod(tool, 0o755)
+        started = time.monotonic()
+        with mock.patch.object(core.shutil, "which", lambda name: tool if name == "wl-copy" else None):
+            got = core._set_clipboard("hello", None, lambda *a, **k: None)
+        self.assertEqual(got, "wl-copy")
+        self.assertLess(time.monotonic() - started, 3)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
