@@ -161,7 +161,7 @@ async def test_speech_wav_and_pcm(tts_settings):
     ({"model": "paradee", "input": "x" * 5001}, 413, "text_too_long"),
     ({"model": "paradee", "input": "hi", "voice": "alloy"}, 422, "unknown_voice"),
     ({"model": "tts-1", "input": "hi"}, 404, "model_not_found"),
-    ({"model": "paradee", "input": "hi", "response_format": "mp3"}, 400, "unsupported_format"),
+    ({"model": "paradee", "input": "hi", "response_format": "wma"}, 400, "unsupported_format"),
     ({"model": "paradee", "input": "   "}, 400, "empty_input"),
     ({"model": "lfm3", "input": "مرحبا"}, 404, "model_not_found"),
     ({"model": "lfm3-audio-2b-q8", "input": "hi"}, 404, "model_not_found")])
@@ -175,6 +175,19 @@ async def test_speech_takes_a_short_voice_name(tts_settings):
     async with tts_app(tts_settings) as h:                     # Chapper sends "heart" for "af_heart"
         r = await h.client.post("/v1/audio/speech", json={"model": "paradee", "input": "Hello.", "voice": "heart"})
     assert r.status_code == 200 and r.headers["content-type"] == "audio/wav"
+
+
+@pytest.mark.parametrize("fmt,ctype,magic", [
+    ("mp3", "audio/mpeg", (b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")),
+    ("opus", "audio/ogg", (b"OggS",)),
+    ("aac", "audio/aac", (b"\xff\xf1", b"\xff\xf9")),
+    ("flac", "audio/flac", (b"fLaC",))])
+async def test_speech_encodes_openai_formats(tts_settings, fmt, ctype, magic):
+    async with tts_app(tts_settings) as h:                     # Chapper asks for mp3 (OpenAI's default)
+        r = await h.client.post("/v1/audio/speech", json={"model": "paradee", "input": "Hello.", "voice": "heart",
+                                                          "response_format": fmt})
+    assert r.status_code == 200 and r.headers["content-type"] == ctype
+    assert r.content.startswith(magic) and float(r.headers["X-Audio-Sec"]) > 0
 
 
 async def test_speech_pcm_error_before_audio_is_a_status(tts_settings):

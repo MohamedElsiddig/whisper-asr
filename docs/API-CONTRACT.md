@@ -3616,8 +3616,8 @@ Behind the access password; writes refuse a cross-site browser (`403`). Errors `
   engine name.
 
 ### `POST /v1/audio/speech` (also `/openai/v1/audio/speech`)
-`{model: "paradee" | "supertonic" (or the model id; `lfm3` is `404 model_not_found` since S5), input, voice?, response_format: "wav" (default) | "pcm"}` (other
-OpenAI fields ignored). Same auth as `/v1` (`API_KEY` bearer or the access password). `wav` → `audio/wav` +
+`{model: "paradee" | "supertonic" (or the model id; `lfm3` is `404 model_not_found` since S5), input, voice?, response_format: "wav" (default) | "pcm" | "mp3" | "opus" | "aac" | "flac"}` (other
+OpenAI fields ignored; a short voice name such as `heart` matches `af_heart`). `mp3`/`opus`/`aac`/`flac` (11 Nov, for clients such as Chapper whose default is mp3) are the whole answer encoded by ffmpeg → `audio/mpeg` / `audio/ogg` / `audio/aac` / `audio/flac` with the same headers as `wav`; an encode failure is `500 encode_failed`; any other format is `400 unsupported_format`. Same auth as `/v1` (`API_KEY` bearer or the access password). `wav` → `audio/wav` +
 `X-Audio-Sec`, `X-Gen-Ms`; `pcm` → raw s16le 24 kHz mono streamed part by part (`audio/pcm`, `X-Sample-Rate:
 24000`): the first block is awaited before the answer starts, so a failure before any audio is a proper status; a
 later failure ends the stream early. A `wav` answer checks between parts that the client is still connected and

@@ -9,7 +9,7 @@
                                                   it; force=1 stops + disables them first -> {removed, stopped}
     POST   /api/tts/sample {model, voice}         audio/wav (24 kHz mono s16) of the fixed sentence in the voice's
                                                   language (the client never sends text); X-Audio-Sec, X-Gen-Ms
-    POST   /v1/audio/speech                       {model: paradee|supertonic, input, voice, response_format: wav|pcm}
+    POST   /v1/audio/speech                       {model: paradee|supertonic, input, voice, response_format: wav|pcm|mp3|opus|aac|flac}
            /openai/v1/audio/speech
 
 Behind the access password like every route; the console's writes refuse a cross-site browser (`check_origin`). The
@@ -18,6 +18,7 @@ input text is never logged, stored or echoed (errors carry fixed sentences). Inp
 TTS_FIRST_BYTE_SEC (a cold engine load), every next block TTS_ENGINE_TIMEOUT_SEC. A WAV answer (and the sample) stops
 between parts once the client has gone (nothing is sent back; logged as `outcome=client_gone`).
 """
+import asyncio
 import logging
 import time
 
@@ -27,7 +28,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .host_api import check_origin
 from .openai_api import PREFIXES, _authorized, oai_error
-from .tts import (SAMPLE, audio_sec, encodable, max_chars, resolve_voice, speech_language, speech_text, split_parts,
+from .tts import (RATE, SAMPLE, audio_sec, encodable, max_chars, resolve_voice, speech_language, speech_text, split_parts,
                   stream_part, wav_bytes)
 from .utterance import EngineError
 from .voice_models import ENGINE_MODEL, REGISTRY, VoiceError, sample_text
@@ -190,6 +191,27 @@ def build_router() -> APIRouter:
     return r
 
 
+# OpenAI's other response formats (clients such as Chapper default to mp3): ffmpeg args + media type.
+ENCODED = {
+    "mp3": (["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"], "audio/mpeg"),
+    "opus": (["-c:a", "libopus", "-b:a", "48k", "-f", "ogg"], "audio/ogg"),
+    "aac": (["-c:a", "aac", "-b:a", "96k", "-f", "adts"], "audio/aac"),
+    "flac": (["-c:a", "flac", "-f", "flac"], "audio/flac"),
+}
+
+
+async def _encode(pcm: bytes, fmt: str) -> bytes:
+    """The whole answer (s16le mono at the TTS rate) through ffmpeg into `fmt`; raises RuntimeError on failure."""
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "pipe:0",
+        *ENCODED[fmt][0], "pipe:1",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await asyncio.wait_for(proc.communicate(pcm), timeout=60)
+    if proc.returncode != 0 or not out:
+        raise RuntimeError(err.decode(errors="replace")[-200:] or f"ffmpeg exit {proc.returncode}")
+    return out
+
+
 def build_speech_router(prefix: str) -> APIRouter:
     r = APIRouter(prefix=prefix)
 
@@ -201,8 +223,9 @@ def build_speech_router(prefix: str) -> APIRouter:
         model = _model_for(body.model)
         if model is None:
             return oai_error(404, "unknown model; use paradee or supertonic", "model", "model_not_found")
-        if body.response_format not in ("wav", "pcm"):
-            return oai_error(400, "response_format must be wav or pcm", "response_format", "unsupported_format")
+        if body.response_format not in ("wav", "pcm", *ENCODED):
+            return oai_error(400, "response_format must be wav, pcm, mp3, opus, aac or flac", "response_format",
+                             "unsupported_format")
         if not encodable(body.input):
             return oai_error(400, "input is not valid text", "input", "invalid_input")
         if len(body.input) > max_chars():
@@ -223,7 +246,7 @@ def build_speech_router(prefix: str) -> APIRouter:
                 return oai_error(400, "input is empty", "input", "empty_input")
         except EngineError as e:                            # more parts than the cap: refused, never cut
             return _engine_oai_error(e, model)
-        if body.response_format == "wav":
+        if body.response_format != "pcm":
             t0 = time.monotonic()
             try:
                 pcm, parts, gen_ms = await _speak_all(engine, text, voice, request)
@@ -231,10 +254,17 @@ def build_speech_router(prefix: str) -> APIRouter:
                 return _gone(model.id, voice, len(body.input), t0)
             except EngineError as e:
                 return _engine_oai_error(e, model)
-            log.info("tts speech model=%s voice=%s chars=%d parts=%d audio_sec=%.2f gen_ms=%d", model.id, voice,
-                     len(body.input), parts, audio_sec(len(pcm)), gen_ms)
-            return Response(wav_bytes(pcm), media_type="audio/wav",
-                            headers={"X-Audio-Sec": f"{audio_sec(len(pcm)):.3f}", "X-Gen-Ms": str(gen_ms)})
+            log.info("tts speech model=%s voice=%s chars=%d parts=%d audio_sec=%.2f gen_ms=%d fmt=%s", model.id,
+                     voice, len(body.input), parts, audio_sec(len(pcm)), gen_ms, body.response_format)
+            headers = {"X-Audio-Sec": f"{audio_sec(len(pcm)):.3f}", "X-Gen-Ms": str(gen_ms)}
+            if body.response_format == "wav":
+                return Response(wav_bytes(pcm), media_type="audio/wav", headers=headers)
+            try:
+                data = await _encode(pcm, body.response_format)
+            except RuntimeError as e:
+                log.warning("tts speech encode %s failed: %s", body.response_format, e)
+                return oai_error(500, f"could not encode {body.response_format}", "response_format", "encode_failed")
+            return Response(data, media_type=ENCODED[body.response_format][1], headers=headers)
         return await _pcm_stream(engine, model, text, voice)
 
     return r
