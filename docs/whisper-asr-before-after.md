@@ -9,7 +9,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 - **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
 - **Just finished:** #71 System tab overhaul — tested by you on the Mac (9 Nov, "perfect"); pushed to GitHub, the laptop pulls and redeploys next (8c80ca6, 9 Nov): tiles + one open section per tab, one Workers tile, one status chip, switches, Storage and Text as tiles, phone picker. QA walked 60 views (desktop/phone, light/dark, Linux and offline variants); the laptop gets it after your test and the push. The Mac also has the laptop's 7–9 Nov work live and its Wyoming ports back.
-- **Now:** P8.2 done — the GTK 4 Linux mini app is tested on KDE and the console's Enable dictation installs it. On the Mac (local, not pushed): pairing-code dash fix done; "revoked keys are refused" being finished. Then P4 Speakers → P9 Notes → P5 Meet and Teams.
+- **Now:** P8.1 and P8.2 done and tested by you (11 Nov): dictation extras on the Mac and Linux, Whisper Dictate on a remote server (pair, revoke, unpair), and the GTK 4 Linux mini app installed from the console. Next: P4 Speakers → P9 Notes → P5 Meet and Teams.
 
 ## Status legend
 
@@ -43,7 +43,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); built, QA-passed and live on the Mac 6 Nov | ✅ |
 | P7 Laptop and merge | Laptop app + CUDA worker from this repo, Turbo/Large-v3, VRAM, password, stats-only dashboard | 23 Oct; you tested 23 Oct | ✅ |
 | P8 Dictation anywhere | Whisper Dictate on the Mac and Linux: hotkey, hold-to-talk, translate, clean-up | Mac you tested 1 Nov; Linux you tested 2 Nov | ✅ |
-| P8.1 Dictation extras | Dictation history, tone per app, edit by voice, assistant key, streaming; item 6 mini app on a remote server | Mac items 1–5 you tested 9–11 Nov; Linux items 1–5 you tested on KDE 11 Nov (in the GTK 4 app); item 6 pairing Mac → laptop you tested 11 Nov. Left: Revoke must cut a device off (fix in progress; laptop turns on Require a key) | 🟡 |
+| P8.1 Dictation extras | Dictation history, tone per app, edit by voice, assistant key, streaming; item 6 mini app on a remote server | Mac items 1–5 you tested 9–11 Nov; Linux items 1–5 you tested on KDE 11 Nov (GTK 4 app); item 6 pairing, revoke and unpair you tested 11 Nov (certificate rotation not tested) | ✅ |
 | P9 Notes & Collaboration | Notes workspace, AI Summary, ask your note, follow-up email, Share, consent notice | After P4 | ⬜ |
 | P10 Home Assistant | Wyoming speech-to-text and text-to-speech, LM Studio proxy, GPU hand-over | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (laptop) | Parakeet v2 for English on the laptop, in jobs and Home Assistant | 29 Oct–1 Nov; you tested 1 Nov | ✅ |

@@ -317,7 +317,7 @@ Checked the live app (commit 78a517f) with Playwright in the tools image at 2560
 
 ## Bugs for the Mac
 
-### BUG-MAC-1 (owner screenshot, 11 Nov evening) — pairing code rejected: "That code didn't work — it may have expired or been used" — OPEN, still happening
+### BUG-MAC-1 (owner screenshot, 11 Nov evening) — pairing code rejected: "That code didn't work — it may have expired or been used" — FIXED a6bec4f, owner tested 11 Nov (typed code pairs)
 Mac Whisper Dictate 0.2.0 → Settings → Server, URL `https://gpu-laptop.local:8443` (laptop), certificate already pinned, Test
 all green (open server). Typing a fresh console code (shown as `AVHF–W5U2`) and pressing Pair fails with the message above.
 Suspects (check both): (1) the dash looks like an **en dash** — macOS text fields substitute smart dashes, and the server's
