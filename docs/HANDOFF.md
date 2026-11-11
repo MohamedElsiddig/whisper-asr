@@ -32,6 +32,14 @@ Four commits, one per item (plan `docs/CLEANUP-BATCH-PLAN.md`, owner answers all
 **LAPTOP REQUIRED:** real `stop_gpu` / `restart_gpu` against the CUDA container, `gpu.state` / `tls.state` with real Docker, HA answering after a restart, the far-field switch off/on with a quiet command, Ollama and `reasoning_effort`, `make verify-live`. Never `docker compose up` in `worker/cuda/` from the Mac.
 Tracker (`docs/whisper-asr-before-after.md`) not updated by this build.
 
+## P12 part 1 — Linux GTK 4 + libadwaita app: MERGED to main (11 Nov; QA + 2 reviews + re-review), LAPTOP-B to test on KDE
+Branch `worktree-agent-a1c5cfc04fe1269f1` (fixes 856f1b7 + 6eba7c3: one plain-http password gate, change_server clears secret/pin, first-pair pin saved).
+`dictate/linux/gtk4/` + launcher `whisper-dictate-gtk4` beside the untouched GTK 3 app: Settings (7 AdwPreferencesPages,
+instant apply), History page, Welcome/pairing with SPKI pinning + keyring (item 6 on Linux), own SNI tray. Pill
+(layer-shell) and GlobalShortcuts portal are stubs waiting for the two laptop spikes. `make dictate-linux-gtk4-test`.
+Everything LAPTOP-B needs: **`docs/LINUX-GTK4-HANDOFF.md`**. Tracker not updated by this build.
+
+
 ## P8.1 Linux GTK side, items 1–5: MERGED to main (11 Nov; QA + 2 reviews), LAPTOP-B to test on KDE
 Branch `worktree-agent-ab52d5c614f7abb0d`, one commit per item (not pushed, merged or deployed). History headers + report +
 failed take kept with its id + tray Recent Dictations; tone per app (KWin script / xprop app lookup, .desktop Categories,
@@ -40,7 +48,7 @@ card); streaming preview (two-line pill, PREVIEW key). `make dictate-linux-test`
 desktop must prove, the install steps and the open points are in **`docs/LINUX-P8.1-HANDOFF.md`**. Owner, 11 Nov: keep the
 browser-title site key on Linux; tray Recent Dictations rows stay without words. Review/QA fixes committed on the branch
 (raw category header, preview app headers, per-user runtime dir + private files, KWin sender check, `edit.via: primary` —
-server side in 9782fc1). Item 6 (pairing/TLS) has no Linux counterpart yet.
+server side in 9782fc1). Item 6 (pairing/TLS) on Linux comes with the GTK 4 app (P12 part 1).
 
 ## P8.1 item 1 — dictation history: BUILT and live on the Mac (9 Nov), owner test next
 Commit 719da7a. App container redeployed (verify-live PASS); Whisper Dictate reinstalled and restarted (owner: reinstall without asking).

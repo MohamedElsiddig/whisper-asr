@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Headless render probe (private broadwayd): every page, History, Welcome and the certificate dialog are built with
+sample data, drawn to a texture in light and dark, and checked for what the approved design and the owner's rules say —
+no Apply button, instant save + toast, eight sidebar rows, text-first history rows with Arabic right to left, the empty
+state, the Trust / Keep Blocked defaults, labelled icon-only buttons, and the narrow (phone-width) layout."""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _paths  # noqa: E402,F401
+import render_util  # noqa: E402
+
+PROC, DISPLAY = render_util.start_broadway()
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gtk  # noqa: E402
+
+import dictate_core as core  # noqa: E402
+import sample  # noqa: E402
+from dictate_gtk4 import conf, tls  # noqa: E402
+
+HAVE_DISPLAY = PROC is not None and Gtk.init_check() if hasattr(Gtk, "init_check") else PROC is not None
+if HAVE_DISPLAY:
+    Adw.init()
+    from dictate_gtk4.ui import widgets as w  # noqa: E402
+    from dictate_gtk4.ui.welcome import WelcomeWindow, trust_dialog  # noqa: E402
+    from dictate_gtk4.ui.window import MainWindow  # noqa: E402
+    w.load_css()
+    render_util.no_animations()
+    APP = Adw.Application(application_id="com.whisperasr.Dictate.RenderProbe")
+    APP.register(None)
+
+
+def walk(widget):
+    yield widget
+    child = widget.get_first_child()
+    while child is not None:
+        yield from walk(child)
+        child = child.get_next_sibling()
+
+
+def labels(widget):
+    out = []
+    for item in walk(widget):
+        if isinstance(item, Gtk.Label):
+            out.append(item.get_label())
+        elif isinstance(item, Gtk.Button) and item.get_label():
+            out.append(item.get_label())
+        elif isinstance(item, Adw.PreferencesRow):
+            out.append(item.get_title())
+    return out
+
+
+@unittest.skipUnless(HAVE_DISPLAY, "no broadwayd")
+class Render(unittest.TestCase):
+    def window(self, *, server=None, items=None, size=(860, 720), url=sample.HOST_URL):
+        self.home = tempfile.mkdtemp(prefix="wd4-render-")
+        ctl, creds = sample.make_controller(self.home, server=server, url=url)
+        self.acted = []
+        win = MainWindow(APP, ctl, creds, history_load=sample.history_load(items),
+                         history_act=sample.history_act(self.acted), mic_sources=sample.MICS, background=False)
+        win.set_default_size(*size)
+        win.present()
+        render_util.pump(0.3)
+        self.addCleanup(win.destroy)
+        return win
+
+    def drawn(self, widget):
+        render_util.pump(0.2)
+        for _ in range(20):
+            texture = render_util.snapshot_texture(widget, 1.0)
+            if texture is not None:
+                return texture
+            render_util.pump(0.1)
+        return None
+
+    def test_every_page_draws_in_light_and_dark(self):
+        manager = Adw.StyleManager.get_default()
+        for scheme in (Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK):
+            manager.set_color_scheme(scheme)
+            win = self.window()
+            for key in ("connection", "shortcuts", "language", "cleanup", "recording", "paste", "access", "history"):
+                win.show_page(key)
+                texture = self.drawn(win)
+                self.assertIsNotNone(texture, key)
+                self.assertGreater(texture.get_width(), 600, key)
+            win.destroy()
+        manager.set_color_scheme(Adw.ColorScheme.DEFAULT)
+
+    def test_no_apply_button_and_eight_pages(self):
+        win = self.window()
+        sidebar = [getattr(row, "key", None) for row in walk(win.nav) if isinstance(row, Gtk.ListBoxRow)]
+        self.assertEqual(sidebar, ["connection", "shortcuts", "language", "cleanup", "recording", "paste", "access",
+                                   "history"])
+        for key in ("connection", "shortcuts", "language", "cleanup", "recording", "paste", "access"):
+            win.show_page(key)
+            render_util.pump(0.05)
+            words = labels(win.content_stack.get_visible_child())
+            self.assertNotIn("Apply", words, key)
+            self.assertNotIn("Close", words, key)
+        self.assertEqual(win.status_text.get_text(), "Connected · 42 ms")
+
+    def test_instant_apply_writes_conf_and_toasts(self):
+        win = self.window()
+        toasts = []
+        win.toast = toasts.append
+        win.show_page("language")
+        self.assertTrue(win.apply(lambda c: setattr(c, "model", "large-v3"), "Saved — the next take uses large-v3"))
+        self.assertEqual(core.Config.load(win.credentials.path).model, "large-v3")
+        self.assertEqual(toasts, ["Saved — the next take uses large-v3"])
+        with open(win.credentials.path, encoding="utf-8") as handle:
+            self.assertNotIn("sample-password", handle.read())          # the keyring secret is never written back
+        self.assertFalse(win.apply(lambda c: setattr(c, "max_seconds", -5), "x"))
+        win.write_key("PREVIEW", "off", "Saved")
+        self.assertFalse(core.Config.load(win.credentials.path).preview)
+
+    def test_history_rows_and_opened_take(self):
+        win = self.window()
+        win.show_page("history")
+        render_util.pump(0.1)
+        rows = [r for r in walk(win.history.list) if isinstance(r, Gtk.ListBoxRow)]
+        self.assertEqual(len(rows), 4)
+        texts = labels(win.history.list)
+        self.assertIn("So the meeting moved to Wednesday at ten.", texts)
+        self.assertIn("Failed · Can't reach the app", texts)
+        arabic = next(l for l in walk(rows[1]) if isinstance(l, Gtk.Label) and l.get_label().startswith("سأرسل"))
+        self.assertEqual(arabic.get_direction(), Gtk.TextDirection.RTL)
+        win.history.open_first()
+        render_util.pump(0.1)
+        opened = labels(rows[0])
+        for word in ("Cleaned (pasted)", "Spoken", "Re-transcribe…", "Re-run Clean-up", "Delete"):
+            self.assertIn(word, opened)
+        self.assertTrue(any("Transcribed 1.2 s" in t for t in opened))
+        self.assertIsNotNone(self.drawn(win))
+        win.history.run("reclean", sample.ITEMS[0])
+        self.assertEqual(self.acted[-1][:2], ("reclean", "take-0001"))
+        win.history.mode.set_selected(4)                                 # Assistant: nothing matches
+        render_util.pump(0.05)
+        self.assertEqual(win.history.status.get_title(), "No Matches")
+
+    def test_paired_key_is_read_only(self):
+        win = self.window(server=sample.SERVER_KEY)
+        win.show_page("history")
+        render_util.pump(0.1)
+        win.history.open_first()
+        buttons = [b for b in walk(win.history.list) if isinstance(b, Gtk.Button) and b.get_label() == "Delete"]
+        self.assertFalse(buttons[0].get_sensitive())
+        win.show_page("cleanup")
+        self.assertIn("Read-only: this computer signs in with a key.", [
+            r.get_subtitle() for r in walk(win.content_stack.get_visible_child()) if isinstance(r, Adw.ActionRow)])
+        win.show_page("connection")
+        self.assertIn("Paired as “Work laptop”", labels(win.content_stack.get_visible_child()))
+
+    def test_empty_state(self):
+        win = self.window(items=[])
+        win.show_page("history")
+        render_util.pump(0.1)
+        self.assertEqual(win.history.stack.get_visible_child_name(), "status")
+        self.assertEqual(win.history.status.get_title(), "No Dictations Yet")
+        self.assertIn("Meta+Ctrl+D", win.history.status.get_description())
+
+    def test_icon_only_buttons_are_labelled(self):
+        win = self.window()
+        for key in ("connection", "cleanup", "history"):
+            win.show_page(key)
+            if key == "history":
+                win.history.open_first()
+            render_util.pump(0.05)
+            for button in walk(win.content_stack.get_visible_child()):
+                if isinstance(button, Gtk.Button) and not button.get_label() and button.get_icon_name() \
+                        and button.get_ancestor(Adw.EntryRow) is None and button.get_ancestor(Adw.SpinRow) is None:
+                    self.assertTrue(button.get_tooltip_text(), f"{key}: {button.get_icon_name()} has no name")
+
+    def test_narrow_window_collapses(self):
+        win = self.window(size=(390, 760))
+        render_util.pump(0.3)
+        self.assertTrue(win.split.get_collapsed())
+
+    def test_welcome_and_trust(self):
+        win = self.window(url="http://127.0.0.1:8010")
+        welcome = WelcomeWindow(win, background=False,
+                                probe=lambda url: tls.Decision("untrusted", issue=tls.Issue(
+                                    "untrusted", "https://gpu-laptop.local:8443", sample.FINGERPRINT)),
+                                pair=lambda url, code: self.fail("the code must not be sent before the trust"))
+        self.addCleanup(welcome.destroy)
+        welcome.present()
+        render_util.pump(0.2)
+        texts = labels(welcome)
+        for word in ("Connect to Whisper ASR", "Pair", "Later", "Continue"):
+            self.assertIn(word, texts)
+        self.assertFalse(welcome.continue_button.get_sensitive())
+        welcome.server.set_text("https://gpu-laptop.local:8443")
+        welcome.code.set_text("kxpt7m3q")
+        self.assertEqual(welcome.code.get_text(), "KXPT-7M3Q")
+        asked = []
+        welcome.ask_trust = lambda issue, then=None: asked.append(issue)
+        welcome.pair()
+        self.assertEqual(asked[0].kind, "untrusted")
+        self.assertIsNotNone(self.drawn(welcome))
+        # "Whisper ASR runs on this computer" fills 127.0.0.1 and needs no sign-in
+        welcome.use_local()
+        self.assertTrue(welcome.continue_button.get_sensitive())
+        self.assertEqual(core.Config.load(win.credentials.path).app_url, "http://127.0.0.1:9000")
+
+    def test_pairing_saves_key_in_keyring_and_pin(self):
+        from dictate_gtk4 import pairing
+        win = self.window(url="http://127.0.0.1:8010")
+        welcome = WelcomeWindow(win, background=False, probe=lambda url: tls.Decision("proceed", "pinned"),
+                                pair=lambda url, code: pairing.PairedKey("wak_newkey", "k9", "Whisper Dictate — lap"))
+        self.addCleanup(welcome.destroy)
+        welcome.server.set_text("https://gpu-laptop.local:8443")
+        welcome.code.set_text("KXPT-7M3Q")
+        welcome.pair()
+        self.assertTrue(welcome.paired_row.get_visible())
+        self.assertEqual(welcome.paired_row.get_title(), "Paired as “lap”")
+        self.assertEqual(conf.server_keys(win.credentials.path)["auth"], "keyring")
+        self.assertEqual(win.controller.config.password, "wak_newkey")
+        with open(win.credentials.path, encoding="utf-8") as handle:
+            self.assertNotIn("wak_newkey", handle.read())
+        issue = tls.Issue("untrusted", "https://gpu-laptop.local:8443", sample.FINGERPRINT)
+        win.trust(issue)                                                  # Trust This Server → TLS_PIN saved
+        self.assertEqual(conf.server_keys(win.credentials.path)["tls_pin"], sample.FINGERPRINT.pin)
+
+
+    def test_fresh_install_pairing_pins_and_takes_start(self):
+        """QA bug 1: no dictate.conf → Pair → Trust This Server → key saved AND TLS_PIN saved → a take may start."""
+        from dictate_gtk4 import pairing
+        win = self.window(url="http://127.0.0.1:8010")
+        os.unlink(win.credentials.path)
+        win.controller.load_config()
+        issue = tls.Issue("untrusted", "https://gpu-laptop.local:8443", sample.FINGERPRINT)
+        decisions = iter([tls.Decision("untrusted", issue=issue), tls.Decision("proceed", "pinned")])
+        welcome = WelcomeWindow(win, background=False, probe=lambda url: next(decisions),
+                                pair=lambda url, code: pairing.PairedKey("wak_fresh", "k1", "Whisper Dictate — lap"))
+        self.addCleanup(welcome.destroy)
+        welcome.ask_trust = lambda chosen, then=None: (win.trust(chosen), then and then())
+        welcome.server.set_text("https://gpu-laptop.local:8443")
+        welcome.code.set_text("KXPT-7M3Q")
+        welcome.pair()
+        keys = conf.server_keys(win.credentials.path)
+        self.assertEqual((keys["tls_pin"], keys["auth"]), (sample.FINGERPRINT.pin, "keyring"))
+        win.controller.load_config()
+        self.assertIsNone(win.controller.refusal())
+        self.assertFalse(welcome.code.get_visible())                         # the paired state replaces the form
+        self.assertTrue(welcome.step2_row.get_visible())
+
+    def test_changing_the_url_signs_out(self):
+        win = self.window()
+        win.show_page("connection")
+        row = next(r for r in walk(win.content_stack.get_visible_child()) if isinstance(r, Adw.EntryRow))
+        row.set_text("https://second.invalid:8443")
+        row.emit("apply")
+        keys = conf.server_keys(win.credentials.path)
+        self.assertEqual(keys["tls_pin"], "")
+        self.assertEqual(win.controller.config.app_url, "https://second.invalid:8443")
+        self.assertEqual(win.controller.config.password, "")
+
+    def test_the_secret_never_enters_a_widget(self):
+        win = self.window()
+        win.show_page("connection")
+        rows = [r for r in walk(win.content_stack.get_visible_child()) if isinstance(r, Adw.PasswordEntryRow)]
+        self.assertEqual(rows[0].get_text(), "")
+        self.assertEqual(rows[0].get_title(), "Password · saved — type to replace")
+
+    def test_translate_rows_use_the_translate_glyph(self):
+        theme = Gtk.IconTheme.get_for_display(Gtk.Window().get_display())
+        self.assertTrue(theme.has_icon("wd-translate-symbolic"))
+        self.assertTrue(theme.has_icon(w.APP_ICON))
+
+    def test_trust_dialog_defaults(self):
+        issue = tls.Issue("untrusted", "https://gpu-laptop.local:8443", sample.FINGERPRINT)
+        first = trust_dialog(issue, lambda _i: None)
+        self.assertEqual(first.get_default_response(), "trust")
+        self.assertEqual(first.get_close_response(), "cancel")
+        self.assertEqual(first.get_response_label("trust"), "Trust This Server")
+        after_take = trust_dialog(issue, lambda _i: None, after_take=True)
+        self.assertFalse(after_take.get_response_enabled("trust"))       # 77-9 window 4: 1 s stray-Return guard
+        changed = trust_dialog(tls.Issue("changed", issue.origin, tls.Fingerprint(b"\x01" * 32),
+                                         pinned=sample.FINGERPRINT), lambda _i: None)
+        self.assertEqual(changed.get_default_response(), "keep")
+        self.assertEqual(changed.get_close_response(), "keep")
+        self.assertEqual(changed.get_response_appearance("trust"), Adw.ResponseAppearance.DESTRUCTIVE)
+
+
+def tearDownModule():
+    render_util.stop(PROC)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

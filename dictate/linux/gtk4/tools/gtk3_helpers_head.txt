@@ -1,0 +1,17 @@
+"""Pure helpers COPIED byte-for-byte from `whisper-dictate` (the GTK 3 app, branch head a8fb2af), because that script
+imports Gtk 3 at load time and cannot be imported next to Gtk 4. Regenerate with `tools/copy_gtk3_helpers.sh`; the test
+`test_pure.Gtk3Helpers` checks every copied function still matches its GTK 3 source. Dedupe into a shared module when the
+GTK 3 app is retired. Covered: the microphone list (62d), launch at login (62e), the KDE paste row (45f), the app JSON
+call and the shortcut-mode change through the host installer.
+"""
+import contextlib
+import http.client
+import json
+import os
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+import dictate_core as core
+

@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Whisper Dictate — the GTK 4 + libadwaita app (P12). KDE Plasma 6.
+
+    whisper-dictate-gtk4               start the app (tray, settings, history)
+    whisper-dictate-gtk4 --toggle      start / stop a take          (also --translate, --edit, --assistant, --cancel)
+    whisper-dictate-gtk4 --settings    open Settings                (--history opens History)
+    whisper-dictate-gtk4 --quit        stop the running app
+    whisper-dictate-gtk4 --version
+
+It shares the command socket with the GTK 3 app (`whisper-dictate`): whichever runs owns it, and the KDE command entries
+(`whisper-dictate --toggle`, …) reach it either way. Run only one of the two. Not started automatically: Settings →
+Launch at login writes its own `~/.config/autostart/whisper-dictate-gtk4.desktop`.
+
+The floating pill (gtk4-layer-shell) and the GlobalShortcuts portal are stubs until the two laptop spikes
+(docs/LINUX-GTK4-HANDOFF.md). For the pill spike, start it with
+    LD_PRELOAD=libgtk4-layer-shell.so whisper-dictate-gtk4
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+_DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+for _candidate in (HERE, os.path.join(_DATA, "whisper-dictate"), os.environ.get("WHISPER_DICTATE_HOME") or ""):
+    if _candidate and os.path.isfile(os.path.join(_candidate, "dictate_core.py")):
+        for _path in (_candidate, os.path.join(_candidate, "gtk4")):
+            if _path not in sys.path:
+                sys.path.insert(0, _path)
+        break
+
+VERBS = {"--toggle": "toggle", "--translate": "translate", "--edit": "edit", "--assistant": "assistant",
+         "--cancel": "cancel", "--settings": "settings", "--history": "history", "--quit": "quit"}
+
+
+def main(argv) -> int:
+    args = argv[1:]
+    if args and args[0] in ("--version", "-V"):
+        from dictate_gtk4 import VERSION
+        print(f"whisper-dictate-gtk4 {VERSION}")
+        return 0
+    if args and args[0] in ("--help", "-h"):
+        print(__doc__.strip())
+        return 0
+    unknown = [a for a in args if a not in VERBS]
+    if unknown:
+        print(f"whisper-dictate-gtk4: unknown option: {unknown[0]}", file=sys.stderr)
+        return 1
+    verbs = [VERBS[a] for a in args]
+    try:
+        import dictate_core as core
+    except ImportError as exc:
+        print(f"whisper-dictate-gtk4: cannot find dictate_core.py ({exc})", file=sys.stderr)
+        return 1
+    if core.send_verb("status") is not None:               # an app (GTK 3 or 4) already owns the runtime
+        ok = all(core.send_verb(verb) is not None for verb in verbs)
+        return 0 if ok else 1
+    from dictate_gtk4.ui import app
+    icons = os.path.join(HERE, "icons")
+    return app.run(verbs, icons_dir=icons if os.path.isdir(icons) else "")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

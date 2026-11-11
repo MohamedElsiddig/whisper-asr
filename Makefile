@@ -24,7 +24,7 @@ endif
 
 .NOTPARALLEL:
 .DEFAULT_GOAL := help
-.PHONY: help fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install dictate-zip web-test helper-test agent-test test-all gpu-start dictate-linux-test verify-live redeploy-app ha-test
+.PHONY: help fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install dictate-zip web-test helper-test agent-test test-all gpu-start dictate-linux-test dictate-linux-gtk4-test verify-live redeploy-app ha-test
 
 help:  ## this list (also: plain `make`)
 	@awk 'BEGIN { FS = ":.*## " ; \
@@ -33,7 +33,7 @@ help:  ## this list (also: plain `make`)
 	  g["worker-start"]="Worker"; g["worker-stop"]="Worker"; g["worker"]="Worker"; g["gpu-start"]="Worker"; g["setup-worker"]="Worker"; g["uninstall-worker"]="Worker"; g["setup-parakeet"]="Worker"; g["uninstall-parakeet"]="Worker"; \
 	  g["helper-start"]="Host helper"; g["helper-stop"]="Host helper"; \
 	  g["dictate"]="Dictation app (Mac)"; g["dictate-install"]="Dictation app (Mac)"; g["dictate-zip"]="Dictation app (Mac)"; \
-	  g["test"]="Tests (all in Docker, except the Swift ones)"; g["web-test"]=g["test"]; g["helper-test"]=g["test"]; g["agent-test"]=g["test"]; g["dictate-linux-test"]=g["test"]; g["dictate-test"]=g["test"]; g["test-all"]=g["test"]; \
+	  g["test"]="Tests (all in Docker, except the Swift ones)"; g["web-test"]=g["test"]; g["helper-test"]=g["test"]; g["agent-test"]=g["test"]; g["dictate-linux-test"]=g["test"]; g["dictate-linux-gtk4-test"]=g["test"]; g["dictate-test"]=g["test"]; g["test-all"]=g["test"]; \
 	  g["init"]="Setup & recovery"; g["fix-output-owner"]="Setup & recovery"; g["reset-password"]="Setup & recovery"; g["help"]="Setup & recovery"; \
 	  g["clean"]="Danger"; \
 	  n=split("Run|Deploy & check|Worker|Host helper|Dictation app (Mac)|Tests (all in Docker, except the Swift ones)|Setup & recovery|Danger|Other", order, "|") } \
@@ -233,8 +233,15 @@ dictate-linux-test:  ## Linux dictation tests (whisper-dictate, dictate.sh, shar
 	docker run --rm --init --network none -v "$(CURDIR)/dictate:/d:ro" whisper-asr-linux-test sh -c \
 	  "python3 -I -B /d/linux/test_whisper_dictate.py && sh /d/linux/test_dictate.sh && python3 -I -B /d/linux/test_shared_vectors.py"
 
+# The GTK 4 + libadwaita app (P12, dictate/linux/gtk4): pure parts, the pin check on a real TLS socket, the tray and the
+# keyring on a private D-Bus, the take controller with fakes, and a Broadway render of every window. Nothing on the host.
+dictate-linux-gtk4-test:  ## Linux GTK 4 dictation app tests (P12), in Docker
+	docker build -q -t whisper-asr-linux-gtk4-test -f dictate/linux/gtk4/Dockerfile.test dictate/linux/gtk4 >/dev/null
+	docker run --rm --init --network none -v "$(CURDIR)/dictate:/d:ro" whisper-asr-linux-gtk4-test \
+	  sh /d/linux/gtk4/tests/run.sh
+
 # Everything before a commit: app pytest, web, shell suites and (macOS) the dictation app.
-test-all: test web-test helper-test agent-test dictate-linux-test  ## all suites (dictate-test too on macOS)
+test-all: test web-test helper-test agent-test dictate-linux-test dictate-linux-gtk4-test  ## all suites (dictate-test too on macOS)
 	@if [ "$$(uname -s)" = Darwin ]; then $(MAKE) --no-print-directory dictate-test; \
 	else echo "test-all: not macOS — dictate-test (Swift) did not run"; fi
 

@@ -1,0 +1,113 @@
+"""[sample] data for the render probe and the CURRENT vs NEW captures — the same values the approved mockup draws
+(host gpu-laptop.local, model large-v3-turbo, 42 ms, the four history rows). Placeholders only: no real host, key or
+dictation. Builds a real MainWindow / WelcomeWindow over a fake server, never the network."""
+import os
+
+import dictate_core as core
+
+from dictate_gtk4 import conf, controller, tls
+from dictate_gtk4.keyring_store import SecretStore
+
+
+class MemorySecret:
+    """An in-memory stand-in for gi.repository.Secret (the captures show the keyring wording, no real keyring)."""
+
+    class SchemaFlags:
+        NONE = 0
+
+    class SchemaAttributeType:
+        STRING = 0
+
+    COLLECTION_DEFAULT = "default"
+
+    class Schema:
+        @staticmethod
+        def new(name, flags, attrs):
+            return name
+
+    def __init__(self):
+        self.items = {}
+
+    def password_store_sync(self, schema, attrs, collection, label, secret, cancellable):
+        self.items[attrs["origin"]] = secret
+        return True
+
+    def password_lookup_sync(self, schema, attrs, cancellable):
+        return self.items.get(attrs["origin"])
+
+    def password_clear_sync(self, schema, attrs, cancellable):
+        return self.items.pop(attrs["origin"], None) is not None
+
+HOST_URL = "https://gpu-laptop.local:8443"
+CHORDS = {"dictate": "Meta+Ctrl+D", "translate": "Meta+Alt+T", "edit": "Meta+Ctrl+E"}
+FINGERPRINT = tls.Fingerprint(bytes.fromhex("3F2A9C1107BE44D08E61C2F35A901D7B") + b"\x00" * 16)
+
+SERVER = {"state": "connected", "line": "Connected · 42 ms", "ms": 42, "model": "large-v3-turbo",
+          "worker_online": True, "can_change_settings": True, "via": "password", "key": None, "history": True,
+          "assistant": True, "preview": True, "gpu_policy": "smart",
+          "text_model": {"state": "ready", "model": "sample-7b-instruct", "source": "LM Studio"}}
+SERVER_KEY = dict(SERVER, via="key", can_change_settings=False,
+                  key={"id": "k1", "name": "Work laptop", "prefix": "wak_k3x9"})
+
+ITEMS = [
+    {"id": "take-0001", "created_at": "2026-11-11T13:21:00Z", "client": "linux", "mode": "dictate", "target": None,
+     "app": {"name": "Kate"}, "status": "ok", "audio_available": True, "audio_sec": 4.1, "model": "large-v3-turbo",
+     "text": {"spoken": "um so the meeting moved to uh wednesday at ten", "translated": None,
+              "cleaned": "So the meeting moved to Wednesday at ten.",
+              "copy": "So the meeting moved to Wednesday at ten.", "delivered": "cleaned"},
+     "steps": {"transcribe": {"status": "ok", "sec": 1.2, "model": "large-v3-turbo"},
+               "cleanup": {"status": "ok", "style": "light", "sec": 0.8},
+               "paste": {"status": "pasted", "via": "portal"}}},
+    {"id": "take-0002", "created_at": "2026-11-11T13:02:00Z", "client": "linux", "mode": "translate", "target": "ar",
+     "app": {"name": "Firefox"}, "status": "ok", "audio_available": True, "audio_sec": 3.0,
+     "text": {"spoken": "I'll send the report before the end of the day, and tell you if it's late",
+              "translated": "سأرسل التقرير قبل نهاية اليوم، وسأخبرك إذا تأخر.",
+              "cleaned": None, "copy": "سأرسل التقرير قبل نهاية اليوم، وسأخبرك إذا تأخر.", "delivered": "translated"},
+     "steps": {"transcribe": {"status": "ok", "sec": 1.0}, "translate": {"status": "ok"},
+               "paste": {"status": "pasted", "via": "portal"}}},
+    {"id": "take-0003", "created_at": "2026-11-11T12:47:00Z", "client": "linux", "mode": "dictate", "target": None,
+     "app": {"name": "Konsole"}, "status": "failed", "audio_available": True, "audio_sec": 6.0,
+     "text": {"spoken": None, "translated": None, "cleaned": None, "copy": None},
+     "steps": {"transcribe": {"status": "failed", "code": "unreachable"}}},
+    {"id": "take-0004", "created_at": "2026-11-11T12:30:00Z", "client": "linux", "mode": "edit", "target": None,
+     "app": {"name": "Kate"}, "status": "ok", "audio_available": True, "audio_sec": 2.0,
+     "text": {"instruction": "make it polite", "spoken": "make it polite", "original": "send the draft by friday",
+              "edited": "Could you send the draft by Friday, please?",
+              "copy": "Could you send the draft by Friday, please?", "delivered": "edited"},
+     "steps": {"edit": {"status": "ok"}, "paste": {"status": "pasted", "via": "portal"}}},
+]
+
+
+def make_controller(home: str, *, url: str = HOST_URL, server=None, pinned=True):
+    """A real TakeController on a temp dictate.conf, server state injected (no probe)."""
+    path = os.path.join(home, "dictate.conf")
+    config = core.Config(app_url=url, password="", model="large-v3-turbo", language="auto", translate_target="ar",
+                         cleanup="on", cleanup_style="light")
+    config.save(path)
+    credentials = conf.Credentials(SecretStore(MemorySecret()), path)
+    credentials.set_secret(url, "sample-password")
+    trust = tls.TrustStore()
+    if pinned and url.startswith("https://"):
+        conf.write_key("TLS_PIN", FINGERPRINT.pin, path)
+    ctl = controller.TakeController(credentials, trust=trust, scheduler=controller.GLibScheduler(), notify=lambda *a, **k: None,
+                                    log=lambda *a, **k: None, spawn=lambda fn, name: None)
+    ctl.load_config()
+    ctl.server = dict(server or SERVER)
+    ctl.shortcut_state = {"mode": "toggle", "chords": dict(CHORDS)}
+    ctl.paste_state = "ready"
+    return ctl, credentials
+
+
+def history_load(items=None):
+    data = ITEMS if items is None else items
+    return lambda config, console, query: {"state": "ok", "items": list(data), "console": console, "message": ""}
+
+
+def history_act(log):
+    def act(config, kind, dictation_id, **kwargs):
+        log.append((kind, dictation_id, kwargs))
+        return 204 if kind == "delete" else 200, {}
+    return act
+
+
+MICS = [{"name": "alsa_input.pci-0000_00_1f.3.analog-stereo", "label": "Built-in Audio", "default": True}]
