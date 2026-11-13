@@ -303,6 +303,12 @@ Microsoft/Google stages.
 
 ## Laptop results
 
+### 13 Nov — LAPTOP-B: "LAPTOP: next (Mac, 13 Nov)" all four done
+1. `make redeploy-app` → `make verify-live` **PASS** on 4ba3fea (no helper change, no DB backup).
+2. **Find speakers, CPU speed run** (throwaway app container + own volume, live data untouched; i7-13650HX, default `SPEAKER_THREADS=2`): an 80.4-min Arabic recording (mono 48 kHz m4a, transcribed by the CUDA worker first) → **311.7 s wall = ~15.5× realtime**, `sherpa-onnx+titanet-s`, **3 speakers** (talk 2911 / 932 / 850 s), same result on the auto run and a manual re-run. **Peak container memory 1.58 GB.** App stayed responsive: 156 `/api/health` checks during the run, slowest **0.07 s**, none over 1 s.
+3. Linux dictation app reinstalled (#81 strings; installed copy matches the repo), running, shortcuts bound.
+4. No `/data/app.db.bak-*` existed on the laptop — nothing to delete.
+
 ### 11 Nov — LAPTOP-B: Chapper TTS, /api/host fix, first Mac-requested checks
 - **Chapper (iOS) TTS works** against the app: `POST /v1/audio/speech` now also returns `mp3` / `opus` / `aac` / `flac` (ffmpeg in the app image; 9f01874) and a short voice name (`heart` → `af_heart`, 81777b9). Chapper settings: server `http://<laptop>:8010`, model `paradee`, voice `heart` — owner confirmed working.
 - **Bug fixed (b184073):** `GET /api/host` returned 500 on Linux — the #69 `WorkerPool.gpu_row()` called `.get` on a raw `sqlite3.Row` from host.py, so System → This machine broke. Regression test added.
