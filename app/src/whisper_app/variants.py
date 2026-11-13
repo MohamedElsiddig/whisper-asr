@@ -32,6 +32,9 @@ MAX_NAMES = 20
 RARE_MIN_LEN = 4
 
 
+SPEAKER_KEYS = ("speaker_key", "speaker_name", "speaker_manual")    # P4: belong to the lines, not to a saved variant
+
+
 class VariantError(Exception):
     def __init__(self, status: int, message: str, code: str | None = None):
         super().__init__(message)
@@ -96,6 +99,7 @@ class VariantService:
         self.settings_fn = settings_fn
         self.on_delete = on_delete        # job_id -> None, before a compare run's job row goes (search index rows)
         self.cleanup = cleanup            # CleanupService: a swap invalidates the stored cleaned copy (#46g)
+        self.after_swap = None            # job_id -> None, right after a transcript swap (P4: realign the speakers)
         db.execute("""CREATE TABLE IF NOT EXISTS variants (
             job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, model TEXT NOT NULL,
             segments TEXT NOT NULL, language TEXT, audio_sec REAL, processing_sec REAL, speed_x REAL,
@@ -288,7 +292,8 @@ class VariantService:
                   " ON CONFLICT(job_id, model) DO UPDATE SET segments=excluded.segments, language=excluded.language,"
                   " processing_sec=excluded.processing_sec, speed_x=excluded.speed_x, source=excluded.source,"
                   " transcribed_by=excluded.transcribed_by, is_original=MAX(is_original, excluded.is_original)",
-                  (job_id, main_model, json.dumps(current, ensure_ascii=False), r["language_detected"], r["audio_sec"],
+                  (job_id, main_model, json.dumps([{k: v for k, v in s.items() if k not in SPEAKER_KEYS} for s in current],
+                                                  ensure_ascii=False), r["language_detected"], r["audio_sec"],
                    r["processing_sec"], r["speed_x"], r["transcribed_by"], r["worker_label"], "previous",
                    int(main_is_original), now_iso())),
                  ("DELETE FROM segments WHERE job_id=?", (job_id,))]
@@ -301,6 +306,8 @@ class VariantService:
                       (model, v["transcribed_by"], v["speed_x"], v["processing_sec"], v["language"], note, job_id)))
         stmts.append((self.store._COUNTS, (job_id,)))
         self.db.transaction(stmts)
+        if self.after_swap is not None:             # P4: the new lines get their speakers from the stored turns
+            self.after_swap(job_id)
         log.info("job %s: %s is now the main transcript (%s kept as a variant)", job_id, model, main_model)
         refilter = await self.refilter(job_id)          # current filter rules on the new main transcript
         # #46g: the cleaned copy was written from the previous transcript, so its lines no longer line up.

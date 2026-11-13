@@ -35,7 +35,7 @@ const sources = (o: Partial<Record<TextModelSource, boolean>> = {}): TextModelSt
   { id: "lmstudio", label: "LM Studio", available: true, reason: null },
   { id: "ollama", label: "Ollama", available: true, reason: null },
   { id: "builtin", label: "Built-in", available: o.builtin ?? false, reason: o.builtin ? null : "Not available here." },
-  { id: "cloud", label: "Cloud", available: o.cloud ?? true, reason: o.cloud === false ? "No cloud provider with an API key is saved (System → Providers)." : null },
+  { id: "cloud", label: "Cloud", available: o.cloud ?? true, reason: o.cloud === false ? "No cloud provider with an API key is saved (System → Cloud AI)." : null },
 ];
 
 const state = (o: Partial<TextModelState> = {}): TextModelState => ({

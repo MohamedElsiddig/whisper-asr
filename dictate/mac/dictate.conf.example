@@ -19,7 +19,7 @@ LANGUAGE=auto
 MAX_SECONDS=300
 
 # Where ⌃⌥T translates into. en = fast (Whisper's own translate); any other code transcribes first, then
-# translates with the text model (System → Wording).
+# translates with the text model (System → Text model).
 TRANSLATE_TARGET=en
 
 # Stop and transcribe by itself once you have spoken and then gone quiet. on/off.

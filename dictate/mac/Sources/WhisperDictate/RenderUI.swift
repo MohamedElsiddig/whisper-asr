@@ -485,7 +485,7 @@ private struct CleanupPillSheet: View {
             .init(title: "3 · Done · cleaned up", note: "8 s · tooltip names the model", input: i(.pasted) { $0.cleaned = true }),
             .init(title: "4 · Too slow → as spoken", note: "Retry copies", input: i(.pastedRaw(.tooSlow))),
             .init(title: "5 · After Retry clean-up", note: "never pastes twice", input: i(.cleanedCopied)),
-            .init(title: "6 · No text model", note: "Set Up → Wording", input: i(.pastedRaw(.noTextModel))),
+            .init(title: "6 · No text model", note: "Set Up → Text model", input: i(.pastedRaw(.noTextModel))),
             .init(title: "7 · Clean-up failed", note: "reason after the colon", input: i(.pastedRaw(.failed("LM Studio isn't answering")))),
             .init(title: "8 · Dictionary echo", note: "nothing typed", input: i(.failed(.dictionaryEcho))),
             .init(title: "Retry clean-up running", note: "no As spoken", input: i(.cleaningUp) { $0.phaseSeconds = 1; $0.cleanupRetry = true }),

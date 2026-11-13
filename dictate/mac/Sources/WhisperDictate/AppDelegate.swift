@@ -697,7 +697,7 @@ import Foundation
 
     // MARK: clean-up (GS-5)
 
-    /// The console's System → Wording (where the text model is chosen).
+    /// The console's System → Text model (where the text model is chosen).
     private func openWording() {
         let base = session?.take.config.appURL ?? DictateConfig.defaultAppURL
         guard let url = URL(string: base + "/#/system?tab=text") else { return }

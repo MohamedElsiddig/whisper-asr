@@ -255,6 +255,66 @@ CREATE TABLE IF NOT EXISTS api_key_usage (
   PRIMARY KEY (key_id, day)
 ) WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS wyoming_listeners_name ON wyoming_listeners(name_key);
+
+-- P4 Speakers S1 (docs/P4-SPEAKERS-PLAN.md 4.3). Additive and reversible: an older build ignores these tables and
+-- columns (DROP TABLE voiceprints, job_speakers, speaker_turns, people to undo; the added columns are inert).
+-- `people`: the owner's named people (P5 attendees link here later). `recognise` = auto-match this person in new
+-- recordings; `consent_at` = the owner ticked "this person agreed" (or is me). `name_key` = casefolded name.
+CREATE TABLE IF NOT EXISTS people (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL,
+  is_me INTEGER NOT NULL DEFAULT 0,
+  recognise INTEGER NOT NULL DEFAULT 0,
+  recognise_ha INTEGER NOT NULL DEFAULT 0,
+  consent_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS people_name ON people(name_key);
+CREATE UNIQUE INDEX IF NOT EXISTS people_me ON people(is_me) WHERE is_me=1;
+
+-- Enrolled voiceprints (biometric, local only, never returned by any API). `model` + `dim` on every vector, so
+-- vector spaces never mix (the embeddings rule). `job_id` is provenance only: no FK, deleting a recording keeps
+-- the print; "Forget all voices" and deleting the person remove it.
+CREATE TABLE IF NOT EXISTS voiceprints (
+  id TEXT PRIMARY KEY,
+  person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  model TEXT NOT NULL, dim INTEGER NOT NULL, vec BLOB NOT NULL,
+  source TEXT NOT NULL,
+  job_id TEXT,
+  seconds REAL NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS voiceprints_person ON voiceprints(person_id);
+
+-- Raw diarization turns, kept so a new transcript can be re-aligned without the audio.
+CREATE TABLE IF NOT EXISTS speaker_turns (
+  job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  lane TEXT NOT NULL,
+  start REAL NOT NULL,
+  "end" REAL NOT NULL,
+  key TEXT NOT NULL,
+  PRIMARY KEY (job_id, lane, start)
+) WITHOUT ROWID;
+
+-- One row per speaker in a recording. `label` = a rename for this recording only; `centroid` (+ model, dim) is
+-- biometric and is deleted with the recording and by "Forget all voices". `suggested_*` = A87 (a name heard in a
+-- self-introduction, never applied by itself): suggest_state pending | dismissed | accepted.
+CREATE TABLE IF NOT EXISTS job_speakers (
+  job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  lane TEXT NOT NULL,
+  label TEXT,
+  person_id TEXT REFERENCES people(id) ON DELETE SET NULL,
+  match TEXT,
+  match_score REAL,
+  ordinal INTEGER NOT NULL,
+  talk_sec REAL NOT NULL DEFAULT 0,
+  model TEXT, dim INTEGER, centroid BLOB,
+  suggested_name TEXT, suggested_quote TEXT, suggest_state TEXT,
+  PRIMARY KEY (job_id, key)
+) WITHOUT ROWID;
 """
 
 # Additive migrations for DBs created by an earlier schema: (table, column, definition).
@@ -284,6 +344,8 @@ COLUMNS = [
     ("jobs", "mic_note", "TEXT"),
     ("jobs", "hidden_you", "INTEGER NOT NULL DEFAULT 0"),
     ("jobs", "hidden_others", "INTEGER NOT NULL DEFAULT 0"),
+    # P4 S5: mic lines the echo detector found (hidden only while `echo_filter` is on; 0 = none / not run)
+    ("jobs", "echo_found", "INTEGER NOT NULL DEFAULT 0"),
     # P3.8 S1: 1 = the owner's vocabulary is sent with this job's prompt (0 = an external API call, D5),
     # vocab_used = JSON list of the terms actually sent (empty when none fitted the budget).
     ("jobs", "vocabulary", "INTEGER NOT NULL DEFAULT 1"),
@@ -340,7 +402,22 @@ COLUMNS = [
     # otherwise) and, while it is queued behind a rate limit, the epoch second it may resume (NULL otherwise).
     ("jobs", "error_code", "TEXT"),
     ("jobs", "cloud_wait_until", "REAL"),
+    # P4 S1: the speakers post-step (none | queued | running | done | failed | skipped), its error code, the engine
+    # that ran, when, how many speakers it found and the run hint (JSON {num,min,max,mic_multi,force}).
+    ("jobs", "speakers_status", "TEXT"),
+    ("jobs", "speakers_error", "TEXT"),
+    ("jobs", "speakers_model", "TEXT"),
+    ("jobs", "speakers_at", "TEXT"),
+    ("jobs", "speakers_count", "INTEGER"),
+    ("jobs", "speakers_hint", "TEXT"),
+    # P4 S1: the diarized speaker of a line (NULL = not diarized); `speaker` stays the channel (you/others).
+    ("segments", "speaker_key", "TEXT"),
+    ("segments", "speaker_manual", "INTEGER NOT NULL DEFAULT 0"),
 ]
+
+# P4: a speaker's display name, one rule for the API, exports, documents, MCP and search (joins: job_speakers js,
+# people p): this recording's rename, else the person's name, else "You", else "Speaker N".
+SPEAKER_NAME_SQL = "COALESCE(js.label, p.name, CASE WHEN js.key='you' THEN 'You' ELSE 'Speaker ' || js.ordinal END)"
 
 # Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on
 # your mic". Kept / filtered counts are recomputed with every chunk, refilter and variant swap (JobStore._COUNTS).
@@ -390,6 +467,7 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.execute("PRAGMA secure_delete=ON")      # P4: a deleted voiceprint/fingerprint is overwritten, not left in free pages
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
         self._migrate()

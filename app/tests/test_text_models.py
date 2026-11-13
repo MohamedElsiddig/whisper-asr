@@ -483,7 +483,7 @@ def test_cloud_is_ready_only_when_allowed(tmp_path):
     svc, s, store, db = service(tmp_path)
     store.create(kind="openai_compatible", base_url="http://p.local/v1", model="m", api_key="k")
     s.set("text_model_source", "cloud")
-    assert svc.ready() == (False, "Cloud clean-up is off (turn it on in System → Wording).")
+    assert svc.ready() == (False, "Cloud clean-up is off (turn it on in System → Text model).")
     s.set("text_model_cloud_allowed", True)
     assert svc.ready() == (True, None)
     db.close()
@@ -858,6 +858,17 @@ async def test_generate_cloud_is_opt_in(tmp_path):
     s.set("text_model_cloud_allowed", True)
     assert await svc.generate("s", "u") == "cloud answer"
     assert clients.calls[0]["session"] == "wa-textmodel"
+    db.close()
+
+
+async def test_a_removed_cloud_provider_falls_back_to_the_saved_one(tmp_path):
+    svc, s, store, db = service(tmp_path)
+    p = store.create(kind="openai_compatible", base_url="http://p.local/v1", model="m", api_key="k")
+    s.set("text_model_source", "cloud")
+    s.set("text_model_cloud_allowed", True)
+    s.set("text_model_provider_id", "01GONE00000000000000000000")    # chosen once, then removed
+    assert svc.cloud_provider()["id"] == p["id"]
+    assert svc.ready() == (True, None)
     db.close()
 
 

@@ -34,7 +34,7 @@ PREVIEW_DIM = "55%"               # still-changing words (and every word once pa
 EDIT_NOTICE_HIDE = 4.0            # P8.1 item 3: a refusal before anything was sent (no selection, a password field)
 RAW_STATES = core.RAW_OUTCOMES
 LANGUAGE_NAMES = {"ar": "Arabic", "en": "English"}
-WORDING_PATH = "/#/system?tab=text"     # the console's System → Wording (the 58d `Set Up` action)
+WORDING_PATH = "/#/system?tab=text"     # the console's System → Text model (the 58d `Set Up` action)
 
 
 def short_source_name(description: str, name: str = "") -> str:
@@ -475,7 +475,7 @@ def cleanup_pill(state: str, *, text: str = "", fallback: str = "", fallback_rea
         line = core.cleanup_pill_line(fallback, fallback_reason)
         if fallback == "no-text-model":
             return PillModel(title, line, "Set Up", drain=ERROR_HIDE,
-                             tooltip=lead + "No text model is set up — pick one in Whisper ASR → System → Wording.")
+                             tooltip=lead + "No text model is set up — pick one in Whisper ASR → System → Text model.")
         return PillModel(title, line, "Retry", drain=ERROR_HIDE,
                          tooltip=lead + core.cleanup_fallback_line(fallback, fallback_reason) + ". "
                          "Retry cleans it again and copies it.")
@@ -529,7 +529,7 @@ def edit_pill(state: str, *, text: str = "", reason: str = "", copy_reason: str 
                          drain=ERROR_HIDE)
     if state == "edit-failed":
         if code == "no_text_model":
-            return PillModel("No text model", "Set one in Wording · text unchanged", "Set Up", tone="error",
+            return PillModel("No text model", "Set one in System → Text model · text unchanged", "Set Up", tone="error",
                              drain=ERROR_HIDE)
         detail = " ".join(str(message or "").split())
         return PillModel("Couldn't edit", detail or "text unchanged", "Retry", tone="error", drain=ERROR_HIDE)
@@ -1070,7 +1070,7 @@ def text_model_rows(state: dict | None, lists: dict | None, *, saved: dict | Non
     # An action row carries no `checked`/`pick`: it is always usable (C1 — the popover defaulted it disabled,
     # which made `Refresh List` and `More Options…` dead and `refresh=1` unreachable).
     rows.append({"kind": "action", "title": "Refresh List", "action": "refresh", "enabled": True})
-    rows.append({"kind": "action", "title": "More Options in Wording…", "action": "wording",
+    rows.append({"kind": "action", "title": "More Options in Text model…", "action": "wording",
                  "enabled": True})
     return rows
 

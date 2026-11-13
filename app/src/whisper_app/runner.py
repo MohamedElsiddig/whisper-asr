@@ -27,6 +27,7 @@ from .channels import mic_threshold, rms_per_second, span_silent, speech_energy,
 from .cloud_stt import (PROVIDERS, _redact, CloudAuthError, CloudNoKey, CloudQuotaError, CloudUnavailable, forget_pieces,
                         status_for)
 from .chunking import SPEECH_RMS_MIN, plan_chunks, speech_window, speech_windows
+from .echo import echo_idx
 from .fillers import apply_filters
 from .ar_timing import split_blocks
 from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, JOB_NAMES, PARAKEET, PARAKEET_MIN_EN_PROB, TURBO_AR,
@@ -98,11 +99,12 @@ def _plain_prompt(language: str, user_prompt: str, job) -> tuple[str, list[str]]
 
 class JobRunner:
     def __init__(self, store: JobStore, pool, broker: Broker, health: HealthMonitor,
-                 tmp_dir: str, retry_sec: float, retention_days, filler_on=lambda: True, call_rule_on=lambda: True,
+                 tmp_dir: str, retry_sec: float, retention_days, filler_on=lambda: True, call_rule_on=lambda: True, echo_on=lambda: True,
                  prompt_fn=None, on_complete=None, quiet_opts=None, default_language=None, parakeet_fallback=None):
         self.on_complete = on_complete        # job_id -> None, after a job is done (A/B compare runs -> variants)
         self.filler_on = filler_on            # callable -> bool (setting filler_filter)
         self.call_rule_on = call_rule_on      # callable -> bool (setting filler_call_rule, two-channel jobs)
+        self.echo_on = echo_on                # callable -> bool (setting echo_filter, two-channel jobs)
         self.prompt_fn = prompt_fn or _plain_prompt   # (language, user_prompt, job) -> (prompt, terms sent)
         self.quiet_opts = quiet_opts or (lambda: boost.options({}))   # callable -> boost.options() dict
         self.default_language = default_language or (lambda: "auto")  # callable -> the Settings "ar" | "en" | "auto"
@@ -131,6 +133,9 @@ class JobRunner:
         # P10 MW3: () -> True while no new job may start (a network change is about to recreate the app); jobs that
         # already run are left alone. Set by HostHelper.
         self.hold_fn = None
+        # P4: row -> True while a speakers step is due for the job, so audio retention 0 keeps the audio until it ran
+        # (the step deletes it afterwards). Set by Services.
+        self.keep_audio_for = None
 
     # --- public API ---
     def notify(self) -> None:
@@ -835,6 +840,8 @@ class JobRunner:
                 self.publish(job_id)
                 self.broker.publish("segments", {"job_id": job_id, "segments": self.store.segments(job_id),
                                                  "chunks_done": n + 1, "chunks_total": len(work)})
+            if stereo:
+                await self._mark_echo(job_id, lanes, hide=bool(self.echo_on()))
             if route is not None:
                 self._sync_parts(job_id, wrow, probe, route, terms, has_prompt, final=True)
             if cloud and lang_req == "auto":
@@ -907,6 +914,20 @@ class JobRunner:
                     remove_file(pth)
                     forget_pieces(pth)      # the results kept for a resume are not needed any more
         self._complete(job_id)
+
+    async def _mark_echo(self, job_id: str, lanes, hide: bool) -> None:
+        """P4 S5: find mic lines that repeat the system audio (needs both lanes whole, so after the last chunk) and
+        hide them when `hide` (setting echo_filter); the count is kept either way, so the "echo isn't hidden" note
+        only shows on calls that had echo. A failure here only leaves the echo visible: the transcript is complete."""
+        try:
+            hits = await asyncio.to_thread(echo_idx, self.store.segments(job_id, include_filtered=True),
+                                           lanes[0][1], lanes[1][1])
+            self.store.update(job_id, echo_found=len(hits))
+            if hits and hide:
+                self.store.set_filter_flags(job_id, [(i, True, "echo") for i in sorted(hits)])
+            log.info("job %s: %d echo line(s) found, %s", job_id, len(hits), "hidden" if hide else "not hidden")
+        except Exception:
+            log.warning("job %s: echo detection failed, echo lines stay visible", job_id, exc_info=True)
 
     @staticmethod
     def _detect_sources(lanes, rms) -> list[str]:
@@ -1327,7 +1348,8 @@ class JobRunner:
         r = self.store.row(job_id)
         log.info("job %s done: %.1fs audio in %.1fs (%sx), %d segments, %d chunk(s)", job_id, r["audio_sec"],
                  r["processing_sec"] or 0, r["speed_x"], r["segment_count"], r["chunks_total"] or 0)
-        if self.retention_days() == 0 and not r["parent_id"] and job_id not in self._held:
+        if (self.retention_days() == 0 and not r["parent_id"] and job_id not in self._held
+                and not (self.keep_audio_for is not None and self.keep_audio_for(r))):
             remove_file(r["audio_path"])
             self.store.update(job_id, audio_available=0)
         self.publish(job_id)

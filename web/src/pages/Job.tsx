@@ -10,6 +10,7 @@ import { hrefFor, navigate, type JobTab } from "../lib/router";
 import { scrollPageTop } from "../lib/scroll";
 import { CleanupPanel } from "./CleanupPage";
 import { ComparePanel } from "./Compare";
+import { SpeakersPanel } from "../components/Speakers";
 
 /** P9 owns the summary; the tab exists so the page has a home for it, with an honest placeholder. */
 function SummaryPanel() {
@@ -65,8 +66,16 @@ export function JobPage({ jobId, tab, at }: { jobId: string; tab: JobTab; at: nu
   const done = job?.status === "done";
   // Change 52c: a running clean-up shows the existing progress in its panel, plus a dot on the tab.
   const cleaning = job?.cleanup?.status === "running";
+  // #78-5 (approved): Speakers right after Transcript, with the count, a dot while running; hidden until speakers are
+  // asked for (a short recording finds them from Re-run ▾, answer 6).
+  const sst = job?.speakers?.status;
+  const finding = sst === "running" || sst === "queued";
+  const showSpeakers = finding || sst === "done" || sst === "failed" || !!job?.speakers_list?.length;
   const tabs: SectionTab<JobTab>[] = [
     { id: "transcript", label: "Transcript" },
+    ...(showSpeakers
+      ? [{ id: "speakers" as const, label: "Speakers", count: finding ? null : job?.speakers_list?.length, dot: finding, ...(finding ? { a11y: "Speakers, running" } : {}) }]
+      : []),
     { id: "compare", label: "Compare models", short: "Compare" },
     { id: "cleanup", label: "Clean up", dot: cleaning, ...(cleaning ? { a11y: "Clean up, running" } : {}) },
     { id: "summary", label: "Summary" },
@@ -82,6 +91,7 @@ export function JobPage({ jobId, tab, at }: { jobId: string; tab: JobTab; at: nu
   // One element per tab lives in the card; only the open one is given content, so the heavy panels are
   // still mounted lazily (nothing hidden behind the tabs is fetching or polling).
   const panels = {
+    speakers: job ? <SpeakersPanel job={job} /> : null,
     compare: <ComparePanel jobId={jobId} />,
     cleanup: <CleanupPanel jobId={jobId} />,
     summary: <SummaryPanel />,

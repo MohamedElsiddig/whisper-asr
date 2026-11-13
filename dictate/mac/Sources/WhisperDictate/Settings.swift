@@ -376,7 +376,7 @@ struct LanguagePage: View {
 
 /// #58a (approved 29 Oct), wired in GS-5: Clean up / Style / the slow-model seconds write dictate.conf (CLEANUP,
 /// CLEANUP_STYLE, CLEANUP_TIMEOUT_SEC); the text model is a pop-up (#61a, `PUT /api/textmodel`, app-wide); GPU sharing is the app's
-/// one policy (`/api/gpu-share`, the same setting as System → Wording). Clean up Off dims Style and the slow row.
+/// one policy (`/api/gpu-share`, the same setting as System → Text model). Clean up Off dims Style and the slow row.
 /// #73-5 (approved 10 Nov): Style is a pop-up of six (Per app, then Light … Plain) with `Edit Tone per app ↗`.
 struct CleanupPage: View {
     @Bindable var app: DictateModel
@@ -443,10 +443,10 @@ struct GpuHint: View {
         VStack(alignment: .leading, spacing: 2) {
             if known {
                 Text("\(Text(h.lead).bold())\(h.rest)").font(.system(size: 11)).foregroundStyle(.secondary)
-                Text("Always swap: before every clean-up · Off: never · same setting as System → Wording.")
+                Text("Always swap: before every clean-up · Off: never · same setting as System → Text model.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             } else {
-                Text("Can't read it from Whisper ASR right now — it is the same setting as System → Wording.")
+                Text("Can't read it from Whisper ASR right now — it is the same setting as System → Text model.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
         }

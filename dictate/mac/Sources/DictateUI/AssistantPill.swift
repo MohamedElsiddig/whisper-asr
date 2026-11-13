@@ -248,7 +248,7 @@ extension PillContent {
         switch f.code {
         case "no_text_model":
             return notice("Needs a text model", "Set one in the console", action: .openWording, tone: .error,
-                          tooltip: "Summaries and questions need a text model — set one in Whisper ASR → System → Wording.")
+                          tooltip: "Summaries and questions need a text model — set one in Whisper ASR → System → Text model.")
         case "assistant_off":
             return notice("The assistant is off", "Turn it on in the console", action: .openAssistantSettings,
                           tooltip: "The Assistant switch is off in Whisper ASR → System → Assistant.")

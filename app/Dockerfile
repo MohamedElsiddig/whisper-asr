@@ -49,6 +49,33 @@ RUN if [ "$SKIP_EMBED_MODEL" != 1 ]; then \
 # After the download: the cache is complete, so Hugging Face access is refused from here on (a missing or half
 # written model fails loudly at load instead of quietly pulling ~240 MB while the owner is searching).
 ENV HF_HUB_OFFLINE=1
+# P4: bake the speaker models (pyannote segmentation-3.0 MIT + ONE embedder) so a running container never downloads any.
+# SPEAKER_EMBEDDER=wespeaker-r34 is the one-line switch (the engine reads the same env). `SKIP_SPEAKER_MODELS=1` builds
+# without them: the speaker step then answers 409 `no_engine`. ~6 MB + 40 MB (TitaNet-S) or 26 MB (WeSpeaker).
+ARG SKIP_SPEAKER_MODELS=0
+ARG SPEAKER_EMBEDDER=titanet-s
+ENV SPEAKER_EMBEDDER=$SPEAKER_EMBEDDER
+# Each file is checked against a pinned sha256 (a moved or tampered release asset fails the build). The tag
+# "speaker-recongition-models" is upstream's own spelling; do not "fix" it. curl + bzip2 are installed for this step only.
+RUN if [ "$SKIP_SPEAKER_MODELS" != 1 ]; then \
+      GH=https://github.com/k2-fsa/sherpa-onnx/releases/download \
+      && case "$SPEAKER_EMBEDDER" in \
+           titanet-s) EMB=nemo_en_titanet_small.onnx; EMB_SHA=ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e ;; \
+           wespeaker-r34) EMB=wespeaker_en_voxceleb_resnet34.onnx; EMB_SHA=5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94 ;; \
+           *) echo "unknown SPEAKER_EMBEDDER" >&2; exit 1 ;; esac \
+      && apt-get update && apt-get install -y --no-install-recommends curl bzip2 \
+      && mkdir -p /models/speakers /tmp/seg \
+      && curl -fsSL --retry 3 -o /tmp/seg.tar.bz2 "$GH/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2" \
+      && curl -fsSL --retry 3 -o "/models/speakers/$SPEAKER_EMBEDDER.onnx" "$GH/speaker-recongition-models/$EMB" \
+      && echo "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488  /tmp/seg.tar.bz2" | sha256sum -c - \
+      && echo "$EMB_SHA  /models/speakers/$SPEAKER_EMBEDDER.onnx" | sha256sum -c - \
+      && tar -xjf /tmp/seg.tar.bz2 -C /tmp/seg \
+      && mv /tmp/seg/sherpa-onnx-pyannote-segmentation-3-0/model.onnx /models/speakers/segmentation.onnx \
+      && rm -rf /tmp/seg /tmp/seg.tar.bz2 \
+      && apt-get purge -y curl bzip2 && rm -rf /var/lib/apt/lists/* \
+      && chown -R "$APP_UID:$APP_GID" /models/speakers; \
+    fi
+COPY THIRD_PARTY_MODELS.md /models/speakers/THIRD_PARTY_MODELS.md
 COPY app/pyproject.toml ./
 COPY app/src ./src
 COPY app/tests ./tests

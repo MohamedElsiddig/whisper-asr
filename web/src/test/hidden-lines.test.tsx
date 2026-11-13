@@ -314,3 +314,40 @@ describe("hidden-line tag contrast (≥4.5:1, light and dark)", () => {
       for (const bg of ["--surface", "--inset", "--primary-soft"]) expect(ratio(token(sel, "--faint"), token(sel, bg))).toBeGreaterThanOrEqual(4.5);
     });
 });
+
+describe("call echo note (P4 S5, 78-9)", () => {
+  const ECHO: Segment = { idx: 5, start: 10, end: 12, text: "We ship on Thursday.", speaker: "you", filtered: true, filter_reason: "echo" };
+  const call = (o: Partial<JobDetail> = {}) => job({ channels: 2, hidden_count: { you: 1, others: 0 }, filtered_count: 1, echo_count: 1, ...o });
+
+  it("says how many lines were hidden as echo; Show them mixes them in tagged 'hidden · echo', Hide them takes them out", async () => {
+    vi.spyOn(api, "job").mockResolvedValue({ ...call(), segments: [...KEPT, ECHO].sort((a, b) => a.start - b.start) } as JobDetail);
+    const { container } = render(<JobCard job={call()} onNew={() => {}} />);
+    const note = container.querySelector(".segs li.nomic") as HTMLElement;
+    expect(note).toHaveTextContent("1 line hidden as call echo — your mic picked up the call from your speakers. Headphones avoid it.");
+    expect(toggle()).toHaveTextContent("Hidden lines: 1 (show)");
+    fireEvent.click(within(note).getByRole("button", { name: "Show them" }));
+    await waitFor(() => expect(container.querySelectorAll("li.hid")).toHaveLength(1));
+    expect(screen.getByText("hidden · echo")).toHaveAttribute("title", "Hidden: the call's sound reached your mic through the speakers (echo)");
+    expect(toggle()).toHaveTextContent("Hidden lines: 1 (hide)");
+    fireEvent.click(within(container.querySelector(".segs li.nomic") as HTMLElement).getByRole("button", { name: "Hide them" }));
+    expect(container.querySelectorAll("li.hid")).toHaveLength(0);
+  });
+
+  it("Hide call echo off: the note shows only when echo was found (and left in); none found, no note; on, no note", () => {
+    act(() => setStateForTests({ settings: { echo_filter: false } as never }));
+    const none = { echo_count: 0, echo_found: 0, filtered_count: 0, hidden_count: { you: 0, others: 0 } };
+    const { container, rerender } = render(<JobCard job={call({ ...none, echo_found: 2 })} onNew={() => {}} />);
+    expect(container.querySelector(".segs li.nomic")).toHaveTextContent("Call echo isn't hidden — “Hide call echo” is off in System → Storage & access → Transcription defaults.");
+    rerender(<JobCard job={call(none)} onNew={() => {}} />);
+    expect(container.querySelector(".segs li.nomic")).toBeNull();
+    act(() => setStateForTests({ settings: { echo_filter: true } as never }));
+    rerender(<JobCard job={call({ ...none, echo_found: 2 })} onNew={() => {}} />);
+    expect(container.querySelector(".segs li.nomic")).toBeNull();
+  });
+
+  it("a one-channel job never shows it", () => {
+    act(() => setStateForTests({ settings: { echo_filter: false } as never }));
+    const { container } = render(<JobCard job={job({ echo_count: null })} onNew={() => {}} />);
+    expect(container.querySelector(".segs li.nomic")).toBeNull();
+  });
+});

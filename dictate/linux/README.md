@@ -63,7 +63,7 @@ hold-to-talk listener alive.
 - **Clean up** (#58c, owner-approved 2026-10-29): `Clean up` Off · On · Only the translate key, `Style`
   Light · Standard · Formal with its one-line hint and example, `If the text model is slow` (3–120 s),
   the **text model picker** (#61b: a menu button with LM Studio / Ollama / Built-in sections, sizes and
-  context, `Refresh List`, `More options in Wording…`; cloud is never selectable; the menu stays inside the
+  context, `Refresh List`, `More Options in Text model…`; cloud is never selectable; the menu stays inside the
   window and PageUp/PageDown scroll its list), its one status line and
   `GPU sharing` Off · Smart · Always swap (the app's own setting, read and written through `/api/gpu-share`).
   A text model pick and the GPU sharing choice apply with **Apply**; the reload, the model list and the GPU
@@ -274,7 +274,7 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
 
 - **Clean-up** (`CLEANUP=off|on|translate-only`, `CLEANUP_STYLE=light|standard|formal`, `CLEANUP_TIMEOUT_SEC` 3–120,
   defaults off / light / 15 — same keys and rules as the Mac, shared vectors in `dictate/testdata/cleanup.json`).
-  With it on, the transcript goes to `POST /v1/text/cleanup` (the app's System → Wording text model, never a cloud
+  With it on, the transcript goes to `POST /v1/text/cleanup` (the app's System → Text model text model, never a cloud
   one) and the client waits the timeout + 2 s. Translate into English is cleaned as English; other targets send the
   style on `/v1/text/translate` (one model call). Any failure pastes the words **as spoken** (`done-*-raw`, the pill
   says why); `As spoken` on the pill pastes at once while it cleans; `Retry` after "Pasted as spoken" **copies**

@@ -10,7 +10,7 @@ and the shapes here must not drift:
 
   200  {text, target, source, model, engine, skipped: false}   translated
   200  {text, target, source, model, engine, skipped: true}    source == target: the text comes back untouched
-  409  {error: "No text model is configured — pick one in Settings → Wording", detail: <reason>}
+  409  {error: "No text model is configured — pick one in System → Text model", detail: <reason>}
   413  {error: "text is too long (max 20000 characters)", detail: …}
   422  {error: "text is required" | "unsupported target language: xx", detail: …}
   502  {error: "Couldn't translate — <reason>", detail: <reason>}
@@ -63,7 +63,7 @@ TERM_BUDGET_CHARS = 550          # the vocabulary's own default budget (vocabula
 TERM_PREFIX = "Keep these terms exactly as written and do not translate them: "
 BASE_TOKENS, MAX_TOKENS = 512, 8192
 TIMEOUT_SEC = 120.0
-NO_MODEL_MESSAGE = "No text model is configured — pick one in Settings → Wording"
+NO_MODEL_MESSAGE = "No text model is configured — pick one in System → Text model"
 _FAILED = "Couldn't translate — "
 # The text model's own source -> the contract's `engine` value (two local servers, one engine kind).
 ENGINE = {"lmstudio": "local", "ollama": "local", "builtin": "builtin", "cloud": "cloud"}

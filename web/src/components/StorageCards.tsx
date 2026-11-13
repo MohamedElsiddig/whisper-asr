@@ -57,6 +57,8 @@ const TRANSCRIPTION_FIELDS = {
   filler_filter: "Filler filter",
   quiet_boost: "Quiet speech",
   import_enabled: "Link import",
+  speakers_auto: "Find speakers",
+  echo_filter: "Hide call echo",
   live_default: "Live transcript",
   live_latency: "Live latency",
 } as const;
@@ -78,6 +80,8 @@ function settingValueText(k: SetKey, v: unknown): string {
       return LATENCY_WORD[String(v ?? "balanced")] ?? String(v);
     case "filler_filter":
     case "import_enabled":
+    case "speakers_auto":
+    case "echo_filter":
       return v === false ? "Off" : "On";
     case "live_default":
       return v === true ? "On" : "Off";
@@ -87,8 +91,11 @@ function settingValueText(k: SetKey, v: unknown): string {
 const days = (v: number | null | undefined) => (v == null ? "never" : `${v} d`);
 /** Retention tile: "audio 7 d · transcripts never". */
 const retentionSummary = (s: Settings) => `audio ${days(s.audio_retention_days)} · transcripts ${days(s.transcript_retention_days)}`;
-/** Transcription defaults tile: "quiet auto · live balanced". */
-const transcriptionSummary = (s: Settings) => `quiet ${s.quiet_boost ?? "auto"} · live ${s.live_latency ?? "balanced"}`;
+/** Transcription defaults tile: "quiet auto · live balanced · speakers on". */
+const transcriptionSummary = (s: Settings) =>
+  `quiet ${s.quiet_boost ?? "auto"} · live ${s.live_latency ?? "balanced"} · speakers ${s.speakers_auto === false ? "off" : "on"}`;
+/** "1 minute", "2 minutes", "90 s". */
+const minLabel = (sec: number) => (sec % 60 ? `${sec} s` : `${sec / 60} minute${sec === 60 ? "" : "s"}`);
 
 /** Mirrors the backend's rules for a new access password; the message never repeats the secret. */
 export function passwordError(pw: string, repeat: string): string | null {
@@ -277,7 +284,7 @@ export function RetentionCard() {
 
 type Latency = "faster" | "balanced" | "accurate";
 
-/** How every new recording is handled: Live by default, Live latency, Quiet speech, Filter filler lines, Link import. */
+/** How every new recording is handled: Live by default, Live latency, Quiet speech, Filter filler lines, Link import, Find speakers, Hide call echo. */
 export function TranscriptionDefaultsCard() {
   const [filler, setFiller] = useState(true);
   const [liveDef, setLiveDef] = useState(false);
@@ -287,6 +294,10 @@ export function TranscriptionDefaultsCard() {
   const [quietDoc, setQuietDoc] = useState(false);
   // P3.8 · S4 (change 36f): "From a link" import — the whole feature switch.
   const [linkImport, setLinkImport] = useState(true);
+  // P4 S5 (78-10): hide call echo.
+  const [echo, setEcho] = useState(true);
+  // P4 (78-10): find speakers by itself.
+  const [speakers, setSpeakers] = useState(true);
   const patchFrom = (b: Settings | null): Partial<Settings> => {
     const p: Partial<Settings> = {};
     if (!b) return p;
@@ -295,6 +306,8 @@ export function TranscriptionDefaultsCard() {
     if (quietBoost !== (b.quiet_boost ?? "auto")) p.quiet_boost = quietBoost;
     if (filler !== (b.filler_filter ?? true)) p.filler_filter = filler;
     if (linkImport !== (b.import_enabled ?? true)) p.import_enabled = linkImport;
+    if (speakers !== (b.speakers_auto ?? true)) p.speakers_auto = speakers;
+    if (echo !== (b.echo_filter ?? true)) p.echo_filter = echo;
     return p;
   };
   const f = useSettingsForm(TRANSCRIPTION_FIELDS, patchFrom);
@@ -305,6 +318,8 @@ export function TranscriptionDefaultsCard() {
     setLiveLat(b.live_latency ?? "balanced");
     setQuietBoost(b.quiet_boost ?? "auto");
     setLinkImport(b.import_enabled ?? true);
+    setSpeakers(b.speakers_auto ?? true);
+    setEcho(b.echo_filter ?? true);
   });
   const settingsErr = useStore((x) => x.settingsError);
   useTileReport("transcription", s ? { value: transcriptionSummary(s) } : pendingTile(settingsErr));
@@ -405,6 +420,20 @@ export function TranscriptionDefaultsCard() {
               <Switch id="set-link" checked={linkImport} labelledBy="set-link-l" describedBy="set-link-h" onChange={edit(setLinkImport)} />
               {f.elsewhere("import_enabled")}
               <span id="set-link-h" className="sub">Fetch the audio from a link on this machine with yt-dlp · up to {linkHours} / {linkSize}. Off hides “From a link”.</span>
+            </dd>
+            {/* P4 (78-10): speakers run by themselves on long uploads/recordings/links (never API, dictation, Home Assistant) */}
+            <dt id="set-spk-l">Find speakers</dt>
+            <dd className="swrow">
+              <Switch id="set-spk" checked={speakers} labelledBy="set-spk-l" describedBy="set-spk-h" onChange={edit(setSpeakers)} />
+              {f.elsewhere("speakers_auto")}
+              <span id="set-spk-h" className="sub">uploads, recordings and links over {minLabel(s.speakers_min_sec ?? 60)} · not the API, dictation or Home Assistant</span>
+            </dd>
+            {/* P4 S5 (78-10): call echo — mic lines that repeat the call audio are hidden (reason "echo") */}
+            <dt id="set-echo-l">Hide call echo</dt>
+            <dd className="swrow">
+              <Switch id="set-echo" checked={echo} labelledBy="set-echo-l" describedBy="set-echo-h" onChange={edit(setEcho)} />
+              {f.elsewhere("echo_filter")}
+              <span id="set-echo-h" className="sub">on calls, hide lines your mic picked up from the speakers · each call can show them again</span>
             </dd>
           </dl>
         )}

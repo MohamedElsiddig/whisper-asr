@@ -6,6 +6,7 @@ import { ApiDocsPage } from "./pages/ApiDocs";
 import { DictationPage } from "./pages/Dictation";
 import { HistoryPage } from "./pages/History";
 import { JobPage } from "./pages/Job";
+import { PeoplePage } from "./pages/People";
 import { SystemPage } from "./pages/System";
 import { TranscribePage } from "./pages/Transcribe";
 import { legacyRedirect, useRoute } from "./lib/router";
@@ -36,6 +37,7 @@ export function App() {
         {route.page === "transcribe" && <TranscribePage />}
         {route.page === "history" && <HistoryPage />}
         {route.page === "dictation" && <DictationPage />}
+        {route.page === "people" && <PeoplePage />}
         {route.page === "job" && route.jobId && <JobPage key={route.jobId} jobId={route.jobId} tab={route.jobTab ?? "transcript"} at={route.t} />}
         {route.page === "system" && <SystemPage tab={route.tab} />}
         {route.page === "api" && <ApiDocsPage />}

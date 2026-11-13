@@ -23,7 +23,7 @@ describe("owner fix 2026-10-22: no provider model calls on page load", () => {
     render(<SystemPage />);
     fireEvent.click(screen.getByRole("tab", { name: "Text & documents" }));
     // #71 d: the providers are the Documents section of that tab
-    fireEvent.click(screen.getByRole("button", { name: /^Documents/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Cloud AI/ }));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });

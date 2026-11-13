@@ -175,7 +175,7 @@ struct TextModelSyncQATests {
             let p = TextModelProbe(source: "lmstudio", running: true, baseURL: "http://host.docker.internal:1234/v1", auth: auth)
             let lists: [String: TextModelListState] = ["lmstudio": .ready(p)]
             #expect(TextModelPicker.line(status: info.status, info: info, lists: lists).plain
-                    == "LM Studio wants its token — set it in System → Wording.")
+                    == "LM Studio wants its token — set it in System → Text model.")
             #expect(TextModelPicker.popup(status: info.status, info: info, lists: lists).warn)
             let rows = flat(TextModelPicker.menu(info: info, lists: lists))
             #expect(rows[0] == ["header", "LM Studio", "· needs its token"])

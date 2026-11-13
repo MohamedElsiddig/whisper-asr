@@ -34,7 +34,7 @@ const sources = (builtin = true) => [
   { id: "lmstudio", label: "LM Studio", available: true, reason: null },
   { id: "ollama", label: "Ollama", available: true, reason: null },
   { id: "builtin", label: "Built-in", available: builtin, reason: builtin ? null : "Not available here." },
-  { id: "cloud", label: "Cloud", available: false, reason: "No cloud provider with an API key is saved (System → Providers)." },
+  { id: "cloud", label: "Cloud", available: false, reason: "No cloud provider with an API key is saved (System → Cloud AI)." },
 ];
 
 const probe = (src: TextModelSource, o: Partial<TextModelProbe> = {}): TextModelProbe => ({

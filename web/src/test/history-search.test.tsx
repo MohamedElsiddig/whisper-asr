@@ -69,6 +69,8 @@ function stub(handler: Handler = () => json({ hits: [], total: 0, recordings: 0,
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.startsWith("/api/jobs")) return json({ items: jobs, next_cursor: null });
+    // P4 78-14: History reads the people for its "Who spoke" filter while searching.
+    if (url === "/api/people") return json([]);
     return handler(url, init);
   });
   vi.stubGlobal("fetch", fetchMock);

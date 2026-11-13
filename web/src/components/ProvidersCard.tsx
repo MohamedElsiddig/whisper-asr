@@ -243,9 +243,9 @@ function ProviderRow({ row }: { row: Row }) {
           <ModelPicker p={p} onCommit={setModel} disabled={busy === "model"} />
           {p.base_url && <span className="bu" title={p.base_url}>{p.base_url}</span>}
         </div>
-        <label className="radio">
+        <label className="radio" title="This provider writes meeting documents">
           <input type="radio" name="defprov" checked={p.is_default && usable(p)} disabled={!usable(p) || virtual || busy === "default"} onChange={makeDefault} />
-          <span>Default</span>
+          <span>For docs</span>
         </label>
         <div className="ptest">
           <button type="button" className="btn sm" disabled={!p.has_key || virtual || busy === "test"} onClick={test}>
@@ -352,7 +352,7 @@ function AddCustom({ onDone }: { onDone: () => void }) {
   );
 }
 
-/** System page › "Document generation" (design change 10). */
+/** System page › "Cloud AI providers" (design change 10; #81-2). */
 export function ProvidersCard() {
   const providers = useStore((s) => s.providers);
   const error = useStore((s) => s.providersError);
@@ -369,8 +369,8 @@ export function ProvidersCard() {
   return (
     <section className="card" aria-labelledby="h-doc" id="providers" style={{ gridColumn: "1 / -1" }}>
       <div className="ch">
-        <h2 id="h-doc">Document generation</h2>
-        <span className="note left">writes the requirements doc + English translation</span>
+        <h2 id="h-doc">Cloud AI providers</h2>
+        <span className="note left">API keys for Claude, OpenAI and others · used by the Text model (Cloud) and Generate documents</span>
       </div>
       {/* #71-11: the one error strip (Try again re-reads) / skeleton pattern. */}
       {error && !providers ? (
@@ -389,7 +389,7 @@ export function ProvidersCard() {
           )}
         </ul>
       )}
-      <div className="foot">Keys are stored in the app's local volume, never shown again in full. Transcripts are sent to the chosen provider only when you press Generate documents.</div>
+      <div className="foot">Keys are stored in the app's local volume, never shown again in full. Text goes to a provider only when you press Generate documents, or when the Text model is set to Cloud.</div>
     </section>
   );
 }

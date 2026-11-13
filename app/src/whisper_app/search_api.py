@@ -33,6 +33,8 @@ class SearchRequest(BaseModel):
     # "Show N more in this recording": one recording, more of its snippets (matched stays the full count)
     job_id: str | None = Field(None, max_length=64)
     per_recording: int = Field(SNIPPETS_PER_JOB, ge=1, le=MAX_PER_RECORDING)
+    # P4: only this speaker's lines: a person id, `you` or `unnamed` (word search only, 422 with mode=meaning)
+    speaker: str | None = Field(None, max_length=64)
 
 
 def _svc(request: Request) -> Services:
@@ -62,7 +64,7 @@ def build_router() -> APIRouter:
             return await asyncio.to_thread(
                 _svc(request).search.query, q=body.q, mode=mode, language=body.language, since=body.since,
                 include_filtered=body.include_filtered, limit=body.limit, cursor=body.cursor,
-                job_id=body.job_id, per_recording=body.per_recording)
+                job_id=body.job_id, per_recording=body.per_recording, speaker=body.speaker)
         except SearchError as e:
             return _err(e.status, str(e))
 

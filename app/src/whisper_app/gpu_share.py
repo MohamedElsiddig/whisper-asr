@@ -1632,7 +1632,7 @@ class GpuShare:
         """The dropdown and the "Loaded in LM Studio now" line: every model, each with its loaded instances."""
         base_url = self._lm_base_url()
         if not base_url:
-            raise GpuShareError(409, "No LM Studio address is saved (System → Wording).", "no_lmstudio")
+            raise GpuShareError(409, "No LM Studio address is saved (System → Text model).", "no_lmstudio")
         try:
             rows = await self._lm(base_url).list_models()
         except LmStudioUnsupported as e:
@@ -1666,7 +1666,7 @@ class GpuShare:
                                 "confirm_required")
         base_url = self._lm_base_url()
         if not base_url:
-            raise GpuShareError(409, "No LM Studio address is saved (System → Wording).", "no_lmstudio")
+            raise GpuShareError(409, "No LM Studio address is saved (System → Text model).", "no_lmstudio")
         rows = {r["key"]: r for r in await self.lm_models()}
         hit = next(((key, inst) for key, r in rows.items() for inst in r["loaded"]
                     if inst["instance_id"] == instance_id), None)

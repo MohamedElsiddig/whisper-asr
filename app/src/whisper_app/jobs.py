@@ -5,7 +5,7 @@ import os
 import statistics
 from datetime import datetime, timezone
 
-from .db import JOB_COUNTS_SQL, Database
+from .db import JOB_COUNTS_SQL, SPEAKER_NAME_SQL, Database
 from .ids import now_iso, ulid
 from .models import TURBO_AR_TIMING_NOTE
 
@@ -68,6 +68,7 @@ class JobStore:
         self.default_speed_x = default_speed_x
         self.titles_fn = None   # set by Services: fills DocFile.title for documents saved before titles existed
         self.cleanup = None     # set by Services: CleanupService (summary / segments), P3.8 S5
+        self.speakers = None    # set by Services: SpeakerService (the JobDetail speakers_list), P4
 
     # --- create / mutate ---
     def create(self, *, filename: str, source: str, size_bytes: int, audio_sec: float | None, language_req: str,
@@ -140,7 +141,7 @@ class JobStore:
         self.db.transaction([
             ("DELETE FROM segments WHERE job_id=?", (job_id,)),
             ("UPDATE jobs SET chunk_bounds=?, chunks_total=?, chunks_done=0, segment_count=0, processing_sec=NULL,"
-             " filtered_count=0, hidden_you=0, hidden_others=0, mic_note=NULL,"
+             " filtered_count=0, hidden_you=0, hidden_others=0, echo_found=0, mic_note=NULL,"
              " fallback_reason=NULL, vocab_skipped=NULL, model_parts=NULL"
              " WHERE id=?", (json.dumps(bounds), total, job_id))])
 
@@ -189,6 +190,8 @@ class JobStore:
         stmts = [("UPDATE segments SET filtered=?, filter_reason=? WHERE job_id=? AND idx=?",
                   (int(f), r, job_id, idx)) for idx, f, r in flags]
         stmts.append((self._COUNTS, (job_id,)))
+        if self.speakers is not None:        # talk_sec counts kept lines only (can_enrol), so it follows the flags
+            stmts.append((self.speakers._RECOUNT, (job_id,)))
         self.db.transaction(stmts)
 
     def merge_chunk(self, job_id: str, segments: list[dict], chunks_done: int, wall_sec: float,
@@ -242,16 +245,30 @@ class JobStore:
     def next_idx(self, job_id: str) -> int:
         return self.db.one("SELECT COALESCE(MAX(idx) + 1, 0) AS n FROM segments WHERE job_id=?", (job_id,))["n"]
 
+    _SEG_FROM = (" FROM segments s LEFT JOIN job_speakers js ON js.job_id=s.job_id AND js.key=s.speaker_key"
+                 " LEFT JOIN people p ON p.id=js.person_id WHERE s.job_id=?")
+    _SEG_SPK = f', s.speaker_key AS speaker_key, s.speaker_manual AS speaker_manual, {SPEAKER_NAME_SQL} AS speaker_name'
+
     def segments(self, job_id: str, include_filtered: bool = False) -> list[dict]:
         """Kept segments (what the UI, exports and documents use). include_filtered=True returns every stored
-        segment with `filtered` / `filter_reason` (and chunk_end, used by refilter)."""
+        segment with `filtered` / `filter_reason` (and chunk_end, used by refilter). A diarized line (P4) also
+        carries `speaker_key`, `speaker_name` and `speaker_manual`; the keys are absent until speakers ran."""
+        cols = 's.idx, s.start, s."end", s.text, s.speaker'
         if include_filtered:
-            rows = self.db.all('SELECT idx, start, "end", text, speaker, filtered, filter_reason, chunk_end FROM segments'
-                               ' WHERE job_id=? ORDER BY idx', (job_id,))
-            return [{**dict(r), "filtered": bool(r["filtered"])} for r in rows]
-        rows = self.db.all('SELECT idx, start, "end", text, speaker FROM segments WHERE job_id=? AND filtered=0'
-                           ' ORDER BY idx', (job_id,))
-        return [dict(r) for r in rows]
+            cols += ", s.filtered, s.filter_reason, s.chunk_end"
+        rows = self.db.all(f"SELECT {cols}{self._SEG_SPK}{self._SEG_FROM}"
+                           + ("" if include_filtered else " AND s.filtered=0") + " ORDER BY s.idx", (job_id,))
+        out = []
+        for r in rows:
+            d = dict(r)
+            if include_filtered:
+                d["filtered"] = bool(d["filtered"])
+            if d["speaker_key"] is None:
+                del d["speaker_key"], d["speaker_name"], d["speaker_manual"]
+            else:
+                d["speaker_manual"] = bool(d["speaker_manual"])
+            out.append(d)
+        return out
 
     def median_speed(self) -> float | None:
         rows = self.db.all(f"SELECT speed_x FROM jobs WHERE {_THROUGHPUT} ORDER BY finished_at DESC LIMIT ?",
@@ -299,6 +316,12 @@ class JobStore:
             "mic_note": r["mic_note"] if r["status"] == "done" and (r["channels"] or 1) == 2 else None,
             "hidden_count": {"you": r["hidden_you"] or 0, "others": r["hidden_others"] or 0}
             if (r["channels"] or 1) == 2 else None,
+            # P4 S5 (78-9): the "N lines hidden as call echo" note; in every job payload (SSE too) so a refilter
+            # or a live update never drops it. Two-channel done jobs only (one indexed count).
+            "echo_count": self.db.one("SELECT COUNT(*) AS n FROM segments WHERE job_id=? AND filtered=1"
+                                      " AND filter_reason='echo'", (r["id"],))["n"]
+            if (r["channels"] or 1) == 2 and r["status"] == "done" else None,
+            "echo_found": r["echo_found"] or 0 if (r["channels"] or 1) == 2 and r["status"] == "done" else None,
             "model": r["model"], "model_requested": r["model_req"], "transcribed_by": r["transcribed_by"],
             # why `model` differs from `model_requested` (a Turbo translation runs on Large-v3); null = it doesn't
             "model_note": r["model_note"] if "model_note" in r.keys() else None,
@@ -331,6 +354,8 @@ class JobStore:
             "fetch_progress": round(r["fetch_progress"], 4) if r["fetch_progress"] is not None else None,
             "fetch_bytes": r["fetch_bytes"], "fetch_total": r["fetch_total"],
             "worker_id": r["worker_id"], "worker_label": r["worker_label"], "worker_requested": r["worker_req"],
+            # P4: the speakers post-step (docs/API-CONTRACT.md "Speakers"); `force` is internal, never shown
+            "speakers": self._speakers_view(r),
             "documents": {"status": r["docs_status"], "error": r["docs_error"],
                           "files": self.titles_fn(r["id"], files) if files and self.titles_fn else files,
                           "provider_label": r["docs_provider_label"], "model": r["docs_model"],
@@ -338,6 +363,14 @@ class JobStore:
             # P3.8 S5: the cleaned copy (null = never cleaned up). `mode` is the view switch (D9).
             "cleanup": self._cleanup_view(r, cleanup),
         }
+
+    @staticmethod
+    def _speakers_view(r) -> dict:
+        hint = json.loads(r["speakers_hint"]) if r["speakers_hint"] else None
+        if hint:
+            hint = {k: v for k, v in hint.items() if k in ("num", "min", "max", "mic_multi")} or None
+        return {"status": r["speakers_status"] or "none", "error": r["speakers_error"],
+                "model": r["speakers_model"], "at": r["speakers_at"], "count": r["speakers_count"], "hint": hint}
 
     def _cleanup_view(self, r, summary=_UNSET) -> dict | None:
         if summary is _UNSET:
@@ -357,6 +390,8 @@ class JobStore:
             segs = [{k: v for k, v in s.items() if k != "chunk_end"} for s in segs]
         d = {**self.to_public(r), "segments": segs}
         # a dictation translation: the transcript as spoken (segments hold the English that was pasted)
+        if self.speakers is not None:
+            d["speakers_list"] = self.speakers.listing(job_id)
         d["source_text"] = r["source_text"] if "source_text" in r.keys() else None
         cleaned = self.cleanup.segments(job_id) if self.cleanup is not None else None
         if cleaned is not None:

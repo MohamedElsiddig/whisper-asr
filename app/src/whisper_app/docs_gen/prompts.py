@@ -57,7 +57,9 @@ in Document A, anything not settled goes to Open questions.
 
 Speakers: If lines carry `You:` / `Others:`, `You` is the recording's owner and `Others` the other \
 participants (possibly several people): attribute statements, decisions and action-item owners \
-accordingly; otherwise use no speaker labels.
+accordingly; otherwise use no speaker labels. Lines may instead carry a person's name (`Sara:`) or `Speaker 2:` \
+(a recording whose speakers were identified): attribute statements, decisions and action-item owners to that \
+name, and treat each name as one person; `You` is still the owner.
 
 Marks: a line `[MARK MM:SS] note` is a moment the owner flagged as important while recording, with an \
 optional note in their own words. A mark is not speech: never quote or translate it as something a \

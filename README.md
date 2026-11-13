@@ -189,7 +189,7 @@ the result from PyPI). See docs/API-CONTRACT.md → "Text-to-speech".
 
 **Home Assistant conversation via LM Studio (proxy, backend only — the console card comes later).** Home
 Assistant's **Local LLMs** plugin can talk to LM Studio through the app on port **10320** (`LM_PROXY_PORT`) instead of
-LM Studio's own 1234: it reuses the System → Wording LM Studio address and its optional token, needs its own API key
+LM Studio's own 1234: it reuses the System → Text model LM Studio address and its optional token, needs its own API key
 (created when you turn it on with `PATCH /api/lm-proxy {"enabled": true}` and shown once; `POST /api/lm-proxy/key`
 rotates it), follows the same allowlist rules as the listeners, and tells GPU sharing which model is answering so it
 is never unloaded mid-answer. In Home Assistant use `http://<this machine>:10320/v1` with the key; backend OpenAI
@@ -287,11 +287,11 @@ kept unless you tick **Also delete my settings**). Re-running it never overwrite
   forced in **Whisper Dictate → Settings → Language**).
 - **`Meta+Alt+T`** translates into the target picked in **Whisper Dictate → Settings → Translate target**
   (English by default). English: Whisper transcribes, an English take is typed as is, anything else is translated by
-  the **Settings → Wording** text model (local models only — a cloud model is never used for dictation), and
+  the **System → Text model** text model (local models only — a cloud model is never used for dictation), and
   Whisper **Large-v3** translates the audio when that model is off, fails or runs past its deadline (30 s plus a
   little per character, at most 90 s; download Large-v3 in **System → Workers & models**). History shows one row
   per take with the English that was pasted; **any other language needs a text
-  model** — choose one in **Settings → Wording** (LM Studio, Ollama, built-in or cloud). A failed
+  model** — choose one in **System → Text model** (LM Studio, Ollama, built-in or cloud). A failed
   translation types nothing and keeps the transcript for **Retry**.
 - **Changing a shortcut takes effect at once:** after **Apply**, the helper rebinds the chord through KWin's
   KGlobalAccel (clears the stale grab and re-sends the binding until KDE takes it), so you do not have to
@@ -357,6 +357,15 @@ More: `dictate/linux/README.md`; tests: `python3 -I dictate/linux/test_whisper_d
 `sh scripts/test_helper_launchagent_e2e.sh` (installer + real helper + fake launchd; on a Mac with the real
 launcher) and `sh dictate/mac/helper-launcher/test_launcher.sh` (macOS: the launcher's signals and exit status). Shell tests stub every tool and
 use a scratch `HOME`; in Docker run them with `docker run --init` so finished stub processes are reaped.
+
+## Third-party models (speakers)
+
+The app image bakes the models for "who spoke" (no download at run time): **pyannote segmentation-3.0** (MIT, via the
+sherpa-onnx release) and the **NVIDIA NeMo TitaNet-S** speaker embedder (NGC card: covered by the NeMo Toolkit licence,
+Apache-2.0; the card has no licence field of its own, confirm before redistributing the image). Run with
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0). `--build-arg SPEAKER_EMBEDDER=wespeaker-r34`
+swaps in WeSpeaker ResNet34 (Apache-2.0); `SKIP_SPEAKER_MODELS=1` builds without them.
+Full list with upstream links, licences and citations: [THIRD_PARTY_MODELS.md](THIRD_PARTY_MODELS.md) (also in the image).
 
 ## Repository layout
 

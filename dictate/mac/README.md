@@ -196,8 +196,8 @@ the settings already loaded.
   only **copies** the result (`Cleaned text copied`), never pasting twice. A server guard pastes the input silently.
   The dictionary-echo guard is always on (also with clean-up off): a take that is only the vocabulary list is never
   pasted (`Didn't paste`). Retry (owner B2) re-runs a failed take's frozen clean-up with the current address and
-  password. The Settings page writes the three keys, shows the app's text model (read-only, `Open Wording ↗`) and
-  the app's GPU sharing policy (`/api/gpu-share`, the same setting as System → Wording). The log never holds the
+  password. The Settings page writes the three keys, shows the app's text model (read-only, `Open Text model ↗`) and
+  the app's GPU sharing policy (`/api/gpu-share`, the same setting as System → Text model). The log never holds the
   transcript, the cleaned text or the password.
 - **Shortcuts on the Mac are the app's own:** the recorders (click, press the keys; esc cancels — the hot keys are
   released while a field listens) and Shortcut Mode write `shortcuts.json` (same shape as the installer's, 0600,

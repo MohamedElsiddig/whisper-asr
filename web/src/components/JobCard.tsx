@@ -20,6 +20,8 @@ import { LiveList } from "./Live";
 import { useRecorderCtxOptional } from "../lib/RecorderContext";
 import { liveBlocksEditing, useLiveState } from "../lib/liveSession";
 import { useLineEditor } from "./LineEdit";
+import { SpeakersStrip, useSpeakerUi } from "./Speakers";
+import { speakersError } from "../lib/speakers";
 import { fallbackNote, modelKeyOf, MODELS } from "../lib/models";
 import { isTurboAr, TURBO_AR_NAME, TURBO_AR_TIMINGS, turboArErrorText } from "../lib/turboAr";
 import { quietChip } from "../lib/quiet";
@@ -421,6 +423,7 @@ function RunLocalButton({ job }: { job: Job }) {
  */
 export function RerunButton({ job }: { job: Job }) {
   const defaultLang = useStore((s) => s.settings?.default_language ?? null);
+  const engine = useStore((s) => !!s.settings?.speakers_engine);
   const m = useProviderMenu();
   const [busy, setBusy] = useState<RerunLang | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -429,6 +432,20 @@ export function RerunButton({ job }: { job: Job }) {
   // #68: a re-run keeps the model, and Turbo · Arabic dialects reads Arabic only — Arabic first, English greyed.
   const arOnly = isTurboAr(job.model);
   const [first, second] = arOnly ? (["ar", "en"] as const) : rerunOrder(job, defaultLang);
+  // #78-5 answer 6: a recording without speakers (under 1 minute, or never asked) finds them from this menu.
+  const sst = job.speakers?.status;
+  // Skipped for `no_engine` (uploaded before the engine existed): runnable once the server has one.
+  const canFind = !!job.speakers && (sst === "none" || (sst === "skipped" && (job.speakers.error !== "no_engine" || engine))) && job.audio_available;
+  const findSpeakers = async () => {
+    m.setOpen(false);
+    setErr(null);
+    try {
+      upsertJob(await api.speakers.run(job.id));
+      navigate(hrefFor.jobTab(job.id, "speakers"));
+    } catch (e) {
+      setErr(speakersError(e));
+    }
+  };
   const run = async (l: RerunLang) => {
     m.setOpen(false);
     setBusy(l);
@@ -482,6 +499,11 @@ export function RerunButton({ job }: { job: Job }) {
               >
                 <Icon name="restart" />{rerunLabel(second)}<span className="sub">{arOnly && second === "en" ? "Arabic-only model" : "new job"}</span>
               </button>
+              {canFind && (
+                <button type="button" role="menuitem" onClick={() => void findSpeakers()}>
+                  <Icon name="people" />Find speakers<span className="sub">who said what</span>
+                </button>
+              )}
             </div>
           </PortalMenu>
         )}
@@ -716,6 +738,34 @@ function NoMicNotice({ job, h }: { job: Job; h: HiddenLinesApi }) {
   );
 }
 
+/**
+ * P4 S5 (78-9): a call whose echo lines were hidden says so once, at the top of the list, with Show them / Hide them
+ * (the card's one useHiddenLines, so it toggles every hidden line, like the toolbar). With "Hide call echo" off and
+ * echo found (and so left in), it says where to turn it on.
+ */
+function EchoNotice({ n, h }: { n: number; h: HiddenLinesApi }) {
+  if (n === 0)
+    return (
+      <>
+        <Icon name="alert" />
+        <span>
+          <b>Call echo isn't hidden</b> — “Hide call echo” is off in System → Storage &amp; access → Transcription defaults. Lines your mic picked up from the speakers stay in the transcript.
+        </span>
+      </>
+    );
+  return (
+    <>
+      <Icon name="alert" />
+      <span>
+        <b>{plural(n, "line")} hidden as call echo</b> — your mic picked up the call from your speakers. Headphones avoid it.
+      </span>{" "}
+      <button type="button" className="lnk" aria-expanded={h.show} disabled={h.state === "loading"} onClick={() => void h.toggle()}>
+        {h.state === "idle" ? (h.show ? "Hide them" : "Show them") : hiddenToggleWord(h, n)}
+      </button>
+    </>
+  );
+}
+
 function DoneCard({
   job,
   onNew,
@@ -737,6 +787,8 @@ function DoneCard({
   const audioRef = useRef<HTMLAudioElement>(null);
   const hidden = useHiddenLines(job);
   const nomic = job.mic_note === "no_speech";
+  const echoOn = useStore((s) => s.settings?.echo_filter) !== false;
+  const echoN = job.echo_count ?? 0;
   // Hidden lines (every transcript): shown, they are mixed back in by time — the original view only.
   const segs = hidden.merged || job.segments || [];
   // Change 38: the clean-up switch picks the copy on screen; the original stays untouched beside it.
@@ -747,6 +799,7 @@ function DoneCard({
   // Change 39: editing the original in place. One editor for the whole card; a saved edit is also
   // applied on top of the server's segments until the refreshed detail arrives.
   const edit = useLineEditor({ jobId: job.id, onSaved: () => void loadDetail(job.id) });
+  const spk = useSpeakerUi(job);
   const { reset: resetEdit } = edit;
   useEffect(() => {
     resetEdit();
@@ -832,6 +885,8 @@ function DoneCard({
       )}
       {/* Change 15/18: sticky grouped toolbar (View · Text · Transcript · Documents) + documents, then player, transcript, stats */}
       <ExportBar job={job} view={segs.length > 0 ? view : null} onView={setView} marksOnly={marksOnly} onMarksOnly={setMarksOnly} onMark={jumpTo} cleanup={cl} segments={copySegs} hidden={<HiddenLinesToggle h={hidden} cleaned={cl.mode === "cleaned"} />} />
+      <SpeakersStrip job={job} ui={spk} />
+      {spk.ui}
       {job.audio_available ? (
         <>
           <audio ref={audioRef} src={urls.audio(job.id)} preload="metadata" />
@@ -859,7 +914,11 @@ function DoneCard({
             </p>
           )}
           <TranscriptBody
-            notice={nomic ? <NoMicNotice job={job} h={hidden} /> : undefined}
+            notice={
+              nomic ? <NoMicNotice job={job} h={hidden} />
+              : echoN > 0 || (!echoOn && (job.echo_found ?? 0) > 0) ? <EchoNotice n={echoN} h={hidden} />
+              : undefined
+            }
             view={view}
             segments={viewSegs}
             diff={cl.showChanges ? cl.diff : null}
@@ -875,6 +934,7 @@ function DoneCard({
             editPaused={originalMode && liveOn}
             editor={edit}
             onEditSentence={openSentence}
+            chat={{ byKey: spk.byKey, onName: spk.openName, onLine: originalMode ? spk.openLine : undefined, onSuggest: spk.suggest }}
           />
         </>
       ) : (

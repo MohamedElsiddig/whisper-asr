@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import { pollResidency, useStore } from "../api/store";
 import { API_BASE, FALLBACK } from "../lib/constants";
@@ -26,10 +26,12 @@ const NAV: { page: Exclude<Page, "job">; label: string; icon: IconName }[] = [
   { page: "history", label: "History", icon: "hist" },
   // #72-1 (option B, owner 9 Nov): every dictation take, under History; the phone's 3rd of 5 tabs.
   { page: "dictation", label: "Dictation", icon: "dict" },
+  // #78-11 C + 78-12T (owner, 11 Nov): People after Dictation; the phone tab row scrolls sideways.
+  { page: "people", label: "People", icon: "people" },
   { page: "system", label: "System", icon: "srv" },
   { page: "api", label: "API", icon: "code" },
 ];
-const SETTINGS_FROM = 3; // System and API sit under the micro-label
+const SETTINGS_FROM = 4; // System and API sit under the micro-label
 
 /** A transcript is part of History, not a page of its own in the nav. */
 const navPage = (page: Page): Exclude<Page, "job"> => (page === "job" ? "history" : page);
@@ -38,6 +40,7 @@ export const TITLES: Record<Page, [string, string]> = {
   transcribe: ["Transcribe", "/ new"],
   history: ["History", "/ all recordings"],
   dictation: ["Dictation", "/ every take"],
+  people: ["People", "/ who the app can name"],
   // Change 52c: the top bar reads `History / <file name>`; the crumb is filled from the open job.
   job: ["History", ""],
   // #71-2: the crumb names the open tab and section (`System / Machines & models · Workers`), from the page.
@@ -217,8 +220,15 @@ export function TopBar({ page, theme, onToggleTheme }: { page: Page; theme: Them
 }
 
 export function MobileTabs({ page }: { page: Page }) {
+  const ref = useRef<HTMLElement>(null);
+  // 78-12T: one row that scrolls sideways; the open tab is brought to the middle of it.
+  useEffect(() => {
+    const nav = ref.current;
+    const a = nav?.querySelector<HTMLElement>("[aria-current=page]");
+    if (nav && a && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = a.offsetLeft - (nav.clientWidth - a.offsetWidth) / 2;
+  }, [page]);
   return (
-    <nav className="mtabs" aria-label="Pages (compact)">
+    <nav className="mtabs" aria-label="Pages (compact)" ref={ref}>
       {NAV.map((n) => (
         <a key={n.page} href={hrefFor[n.page]} aria-current={n.page === navPage(page) ? "page" : undefined} onClick={scrollTopOnPlainClick}>
           {n.label}

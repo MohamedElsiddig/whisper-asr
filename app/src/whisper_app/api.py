@@ -23,6 +23,7 @@ from .variants import VariantError
 from .providers import (DEFAULT_BASE_URL, KINDS as PROVIDER_KINDS, ProviderError, ProviderInvalid, ProviderNeedsKey,
                         check_probe_url)
 from .services import IngestError, Services
+from .speakers import SpeakerError, parse_upload_fields
 
 SOURCES = ("upload", "record", "api", "mcp", "link", "homeassistant", "dictation")   # P8.1 filter
 STATUSES = ("fetching", "queued", "running", "done", "failed", "cancelled")
@@ -98,9 +99,12 @@ class SettingsPatch(BaseModel):
     default_language: Literal["ar", "en", "auto"] | None = None
     filler_filter: bool | None = None
     filler_call_rule: bool | None = None
+    echo_filter: bool | None = None
     live_default: bool | None = None
     dictation_history: StrictBool | None = None            # P8.1: keep every dictation take (a non-boolean is a 422)
     dictation_live_preview: StrictBool | None = None       # P8.1 item 5: the streaming preview's master switch
+    speakers_auto: StrictBool | None = None                # P4: find speakers after every upload / recording / link
+    speakers_min_sec: int | None = Field(None, ge=0, le=36000)   # P4: ...longer than this (default 60)
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
     # P11 MR: `parakeet-v2` (English only) is accepted here; its aliases are not (the UI sends the key)
     final_model: Literal["turbo", "large-v3", "parakeet-v2"] | None = None
@@ -226,8 +230,12 @@ def build_router() -> APIRouter:
                                           channels=up.fields.get("channels") or 1,
                                           marks=up.fields.get("marks") or None,
                                           model=up.fields.get("model") or None,
-                                          task=up.fields.get("task") or None)
+                                          task=up.fields.get("task") or None,
+                                          speakers=parse_upload_fields(up.fields))
         except IngestError as e:
+            return _err(e.status, str(e), e.code)
+        except SpeakerError as e:
+            os.remove(up.path)
             return _err(e.status, str(e), e.code)
         return JSONResponse(job, status_code=201)
 
@@ -502,7 +510,7 @@ def build_router() -> APIRouter:
             error = _password_error(changes)
         if error:
             return _err(422, error)
-        for k in ("model_idle_unload_min", "default_language", "filler_filter", "filler_call_rule", "live_default",
+        for k in ("model_idle_unload_min", "default_language", "filler_filter", "filler_call_rule", "echo_filter", "live_default",
                   "live_latency", "final_model", "live_model", "parakeet_fallback_model", "vocabulary_on", "vocabulary_budget_chars",
                   "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db",
                   "import_enabled", "import_max_minutes", "import_max_mb",

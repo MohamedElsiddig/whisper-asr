@@ -23,6 +23,44 @@
 > **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
+## P4 Speakers — live e7a7d96, owner-tested 13 Nov 8/9; not pushed
+**Live on the Mac:** commit e7a7d96, container aa335793c1bb, `make verify-live` PASS; Whisper Dictate reinstalled (#81 strings).
+Merged since b715036: #81 option A (Cloud AI card/tile/group, Text model note, every hint "System → Text model / Cloud AI",
+Mac/Linux pills; dab4de3 + follow-up) · "✓ Remembered" after Remember voice (98d19aa) · QA fixes (e7a7d96): enrol_block says why
+(too little speech / "Find speakers again to remember" opens the Re-run popover / audio deleted), "✓ Remembered" clears after a
+People change · THIRD_PARTY_MODELS.md in the app image (80a44d2) · A87 names (f8f26a5): a self-intro is credited a line or two off
+only if first-person ("I'm / my name is / أنا / اسمي / معكم"), whole transcript in ≤6 windows, later windows only when a line looks
+like an intro, a failing window keeps earlier finds. QA: app 5228 passed, web 2352; independent stack with Arabic + LUP-692 PASS.
+Engine as before (sherpa-onnx 2.0.1, pyannote seg-3.0 + TitaNet-S, baked in ~96 MB, child process). DB backup on the Mac:
+/data/app.db.bak-pre-p4-engine.
+**Owner test 13 Nov** (test page https://claude.ai/artifact/YGZFfxCiAdk8daMCxDswQ2): 8 pass — Speakers tab on the podcast (4 named),
+Remember voice → ✓ Remembered, chat bubbles, People + Play, second recording split, rename, #81 wording, names from introductions.
+**Fail, step 5** (new Arabic recording): 3 speakers found, but (a) lines with two people talking at once go to one speaker
+(known limit; splitting a line not built); (b) saved voices didn't name people — one saved person scored 61%/60% vs the 65% bar, another 29%;
+owner then saved his own voice (matches Speaker 3 at 82%). Owner is testing another new recording.
+**Open:** #83 "Maybe <name>? 61%" suggestion band 50–65% (awaiting owner yes/no) · overlapping speech per line · real echo call ·
+laptop CPU run · close-out. TitaNet-S licence check before ever publishing the APP image — first pass 13 Nov: TitaNet-S = NeMo licence (Apache-2.0) on NGC but the HF TitaNet card says CC-BY-4.0 (conflict; either allows redistribution with notice/attribution); sherpa-onnx export states no licence of its own; pyannote seg-3.0 = MIT (HF-gated). Still to read: the .nemo README, sherpa-onnx docs/LICENSE, NGC ToS. Ship a NOTICE file with the image.
+**Order now:** P4 close-out → P9 (#79 + #82 approved, plan + all build questions answered) → P5 (docs/P5-OWNER-SETUP.md, 4 open
+questions for the owner). P6 is done and tested.
+
+## ▶ LAPTOP: next (Mac, 13 Nov) — LAPTOP REQUIRED, after the next push
+No CUDA worker change → no Docker Hub push. **No database backup on the laptop** (owner, 13 Nov: the laptop app only serves Home Assistant).
+1. `git pull` → `make redeploy-app` → `make verify-live` (the first build is slower: speaker models ~96 MB are baked in).
+2. CPU speed run of Find speakers on a long recording: time, peak memory, and check the app stays responsive. Report under "## Laptop results".
+3. Reinstall the Linux dictation app (GTK 3/4 strings changed with #81).
+4. Delete the old `/data/app.db.bak-*` backups on the laptop.
+
+## P4 Speakers — first batch MERGED + LIVE on the Mac (12 Nov, 3a215a4), owner test next; not pushed
+S0 spike done (docs/P4-SPIKE-RESULTS.md; C1 sherpa-onnx, TitaNet-S recommended, ~17–19× realtime on the Mac CPU, long files in
+≤30-min windows; owner review sheets in qa/spikes/speakers/out/sheets/ pending). S1 backend core (engine interface + fake, schema,
+rename/merge/reassign, people/voiceprints with consent, secure_delete, retention skips pending steps, search `speaker` filter),
+S3 web (78-1 C bubbles, Speakers tab, People page, History Who spoke, A87 chip, no-engine strip), S5 call echo (echo filter,
+78-9 note only when echo found, 78-10 rows). Each: QA + code review + fixes; merges c5421ab, 664b2df, fixes bfc35fd, f7d70ee,
+3a215a4. App 5196+ tests, web 2340. Live DB backed up before the upgrade: /data/app.db.bak-pre-p4 in the app volume.
+No engine yet → "Speakers not looked for". Next: plug the chosen engine (after the owner's sheets), S4 fingerprints, S4b names
+from introductions (text model), close-out; LAPTOP: CPU speed run of the engine, real call without headphones for echo tuning.
+Known: jobs marked skipped/no_engine are not re-run automatically once an engine ships (manual Find speakers works).
+
 ## ▶ LAPTOP-B: installer review (Mac code-reviewer on 6070461, 11 Nov — committable, three small fixes for you)
 **Item 6, the rest: owner PASS (11 Nov, "done testing its working")**, against the laptop at a04f1df+ (with b367fe5: any dash in the code, 401 key_revoked on an open server). Pair, revoke → refused, Unpair → "Already removed", pair again → Unpair. Not tested: `ROTATE_KEY=1 make tls` (certificate change).
 
@@ -215,6 +253,7 @@ Goal: every remaining phase fully planned AND designed, so only code is left.
 - Clean-up batch: docs/CLEANUP-BATCH-PLAN.md (all recommended; UI approved WITHOUT mockups — decisions.md "Clean-up batch"; Q13 done: Mac back on 127.0.0.1).
   Mac as a remote worker: docs/WORKER-MAC-PAIRING-PLAN.md (recommended answers) — being built on a worktree branch (backend-dev).
 - P4 Speakers: docs/P4-SPEAKERS-PLAN.md (all recommended; spike first; owner provides recordings + accepts pyannote terms). Mockups #78.
+  **S1 backend core built 12 Nov on a worktree branch (not merged, not deployed):** schema, `speakers.py` (engine interface, alignment, queue, re-run, rename/merge/reassign, A87 suggestion storage), `people.py` (consent, voiceprints, Forget all voices), `speakers_api.py`, contract "Speakers". **No real engine yet:** `Services(speaker_engine=None)`; plug the ONNX engine (a class with `name` and `diarize(pcm, num, min_speakers, max_speakers) -> Diarization`) in after S0, and set `MIN_ENROL_SEC` / `VOICE_MATCH_THRESHOLD` (placeholders in `speakers.py`) from the spike. Until then the step never runs and `POST …/speakers/run` is 409 `no_engine`.
 - P9 Notes: docs/P9-NOTES-PLAN.md (agreed on all). Mockups #79.
 - P5 Meet and Teams: docs/P5-MEETINGS-PLAN.md (recommended + changes: cloud allowed, public AND home-network ICS, attendee emails kept locally, Live transcription during mini-app call recording IN P5). Mockups #80.
 **11 Nov — DONE: every design approved** (#77 item 6, #78 P4, #79 P9 incl. 79-16 chat, #80 P5 — see decisions.md). Only implementation remains. Was: **START THE MOCKUPS (owner: "tomorrow we start the mockups")**: show #77 (item 6) first, then run ui-ux-designer for

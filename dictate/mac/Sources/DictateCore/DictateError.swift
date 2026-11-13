@@ -183,7 +183,7 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
         case let .editTimeout(seconds):
             return "the edit took longer than \(seconds) s — the text is unchanged"
         case let .editFailed(code, detail):
-            if code == "no_text_model" { return "no text model — set one in Whisper ASR → System → Wording (the text is unchanged)" }
+            if code == "no_text_model" { return "no text model — set one in Whisper ASR → System → Text model (the text is unchanged)" }
             return "couldn't edit" + (detail.isEmpty ? "" : ": \(detail)") + " — the text is unchanged"
         }
     }

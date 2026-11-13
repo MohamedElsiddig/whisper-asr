@@ -609,7 +609,7 @@ for c in timeout 000 504 409; do
   dictate; dictate
   expect "$c: typed as spoken" "$(cat "$T/typed.txt")" "hello from dictation"
 done
-expect_has "409: no text model is named" "$T/notify.txt" "No text model — set one in Wording"
+expect_has "409: no text model is named" "$T/notify.txt" "No text model — set one in System → Text model"
 
 echo "== GS-6: translate-only leaves the dictate key alone, cleans the translate key"
 reset

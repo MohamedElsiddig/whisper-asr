@@ -22,16 +22,17 @@ SPEAKER_LABEL = {"you": "You", "others": "Others"}
 
 
 def _who(s: dict) -> str:
-    """"You: " / "Others: " for call recordings (change 14); "" for single-channel jobs."""
-    label = SPEAKER_LABEL.get(s.get("speaker") or "")
+    """"You: " / "Others: " for call recordings (change 14); "" for single-channel jobs. A diarized line (P4)
+    carries its resolved display name ("Speaker 2", a rename or a person's name) instead."""
+    label = s.get("speaker_name") or SPEAKER_LABEL.get(s.get("speaker") or "")
     return f"{label}: " if label else ""
 
 
 def to_text(segments: list[dict]) -> str:
-    """Plain text; call recordings get "You: " / "Others: " at each speaker change."""
+    """Plain text; call recordings and diarized recordings get the speaker's name at each speaker change."""
     lines, prev = [], None
     for s in segments:
-        sp = s.get("speaker")
+        sp = s.get("speaker_key") or s.get("speaker")
         lines.append((_who(s) if sp != prev else "") + s["text"])
         prev = sp
     return "\n".join(lines) + ("\n" if segments else "")

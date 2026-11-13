@@ -269,7 +269,7 @@ describe("nav and phone tabs (change 52a)", () => {
         <MobileTabs page="history" />
       </>,
     );
-    const labels = ["Transcribe", "History", "Dictation", "System", "API"];
+    const labels = ["Transcribe", "History", "Dictation", "People", "System", "API"]; // 78-11 C + 78-12T
     const nav = screen.getByRole("navigation", { name: "Pages" });
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(labels);
     expect(nav).toHaveTextContent("Settings");
@@ -279,7 +279,7 @@ describe("nav and phone tabs (change 52a)", () => {
     expect(grp.nextElementSibling).toHaveAttribute("href", "#/system");
     const tabs = screen.getByRole("navigation", { name: "Pages (compact)" });
     expect(within(tabs).getAllByRole("link").map((a) => a.textContent)).toEqual(labels);
-    expect(within(tabs).getAllByRole("link")).toHaveLength(5);
+    expect(within(tabs).getAllByRole("link")).toHaveLength(6);
     expect(within(tabs).getByRole("link", { name: "Dictation" })).toHaveAttribute("href", "#/dictation");
     expect(within(tabs).getByRole("link", { name: "History" })).toHaveAttribute("aria-current", "page");
   });
@@ -295,12 +295,11 @@ describe("nav and phone tabs (change 52a)", () => {
     expect(within(screen.getByRole("navigation", { name: "Pages (compact)" })).getByRole("link", { name: "History" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("five tabs (#72-1) each take what their word needs at 390 px; the strip scrolls rather than overflowing the page", () => {
-    expect(css).toMatch(/\.mtabs a \{[^}]*flex: 1 1 0/);
-    // #72: the later phone rule sizes each tab to its word, so `Transcribe` is never clipped next to four others
+  it("78-12T: the phone tabs keep one row that scrolls sideways (each tab its word's width), edges fade", () => {
     const last = [...css.matchAll(/\.mtabs a \{([^}]*)\}/g)].map((m) => m[1]).filter((b) => /flex:/.test(b)).pop();
-    expect(last).toMatch(/flex: 1 1 auto/);
+    expect(last).toMatch(/flex: none/);
     expect(css).toMatch(/\.mtabs \{[^}]*overflow-x: auto/);
+    expect(css).toMatch(/\.mtabs \{[^}]*mask-image: linear-gradient/);
   });
 });
 

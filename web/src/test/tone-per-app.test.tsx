@@ -412,7 +412,7 @@ describe("#73-1 A in the System page", () => {
     await flush();
     const panel = document.getElementById("stpanel-text")!;
     const tiles = [...panel.querySelectorAll<HTMLElement>(".sysd-t")];
-    expect(tiles.map((t) => t.querySelector(".sysd-tn")!.textContent)).toEqual(["Text model", "Tone per app", "Documents", "Prompts"]);
+    expect(tiles.map((t) => t.querySelector(".sysd-tn")!.textContent)).toEqual(["Text model", "Tone per app", "Cloud AI", "Prompts"]);
     const t = tiles[1];
     expect(t).toHaveAttribute("aria-current", "true");
     expect(t.querySelector(".schip")).toHaveTextContent("3 rules");

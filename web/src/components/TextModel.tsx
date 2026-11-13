@@ -93,7 +93,7 @@ import { builtinCancelDownload, builtinDownload, builtinTest, customAdd, customR
 import type { AddCard } from "../lib/addModel";
 
 /**
- * Design change 37 (approved): the **Text model** card on System → Wording. One source at a time
+ * Design change 37 (approved): the **Text model** card on System → Text model. One source at a time
  * (LM Studio · Ollama · Built-in · Cloud); saves on change, like the Vocabulary card beside it.
  *
  * `GET /api/textmodel` on mount makes no request to any model. Detection (`/models`) is asked for the two
@@ -721,7 +721,7 @@ export function TextModelCard() {
     <section className="card tmodel" id="tmcard" aria-labelledby="h-tmodel">
       <div className="ch">
         <h2 id="h-tmodel">Text model</h2>
-        <span className="note left">cleans up and translates a transcript</span>
+        <span className="note left">clean-up · translation · edit by voice · assistant · summaries · speaker names</span>
         <span className="end">
           {pill && (
             <span className={`pill ${pillClass}`}>
@@ -984,9 +984,9 @@ export function TextModelCard() {
               {!cloudAvailable ? (
                 <Note
                   title="No cloud provider"
-                  links={<a className="link" href="#/system?tab=docs">Open Providers</a>}
+                  links={<a className="link" href="#/system?tab=docs">Open Cloud AI</a>}
                 >
-                  {sourceInfo(state, "cloud").reason ?? "No cloud provider with an API key is saved (System → Providers)."}
+                  {sourceInfo(state, "cloud").reason ?? "No cloud provider with an API key is saved (System → Cloud AI)."}
                 </Note>
               ) : (
                 <>
@@ -1013,15 +1013,12 @@ export function TextModelCard() {
                       <select
                         id="tm-cloud-provider"
                         className="sel"
-                        value={state.provider_id ?? ""}
+                        value={cloudChoices.some((p) => p.id === state.provider_id) ? state.provider_id ?? "" : ""}
                         disabled={!state.cloud_allowed}
                         onChange={(e) => void save({ provider_id: e.target.value }, { provider_id: e.target.value || null })}
                       >
                         <option value="">First saved provider</option>
                         {cloudChoices.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-                        {state.provider_id && !cloudChoices.some((p) => p.id === state.provider_id) && (
-                          <option value={state.provider_id}>{cloudRow?.label ?? state.provider_id}</option>
-                        )}
                       </select>
                       <span className="sub">{cloudSub}</span>
                     </dd>

@@ -75,12 +75,13 @@ async def probe_channels(path: str) -> int:
         return 0
 
 
-async def decode_to_pcm(src: str, dst: str) -> float:
+async def decode_to_pcm(src: str, dst: str, max_sec: float | None = None) -> float:
     """Decode to a little-endian float32 mono 16 kHz file at `dst` (on disk, never in memory; video
-    containers contribute only their audio stream). Returns audio seconds."""
+    containers contribute only their audio stream). `max_sec` stops the decode there. Returns audio seconds."""
     try:
         code, _, err = await _run("ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", src,
-                                  "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", dst, timeout=4 * 3600)
+                                  "-vn", *(["-t", str(max_sec)] if max_sec else []), "-ac", "1", "-ar", str(SAMPLE_RATE),
+                                  "-f", "f32le", dst, timeout=4 * 3600)
     except asyncio.TimeoutError:
         raise DecodeError("ffmpeg timed out")
     if code != 0:

@@ -207,12 +207,12 @@ describe("change 38: Clean up transcript", () => {
     expect(screen.getByText("Okay, so,", { selector: ".cdw" })).toHaveAttribute("data-tip", "was: Okay so um");
   });
 
-  it("no text model: the failed attempt explains itself and links to Wording", async () => {
+  it("no text model: the failed attempt explains itself and links to Text model", async () => {
     stub({ "POST /api/jobs/j1/cleanup": () => json({ error: "No model selected." }, 409) });
     render(<JobCard job={job(DONE)} onNew={() => {}} />);
     await rerun();
     expect(await screen.findByText("No text model yet.")).toBeInTheDocument();
-    expect(screen.getByText("Set one up in Wording to clean up a transcript.")).toBeInTheDocument();
+    expect(screen.getByText("Set one up in System → Text model to clean up a transcript.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Set up a text model" })).toHaveAttribute("href", "#/system?tab=text");
   });
 

@@ -6,7 +6,7 @@ Four sources, one at a time (design change 37, owner decision D1 = A):
   ollama    Ollama's OpenAI-compatible server, http://host.docker.internal:11434/v1 (no key)
   builtin   the native **Mac** worker's POST /text/generate (mlx-lm), loaded on demand and unloaded when idle.
             Never on the CUDA worker: Whisper already uses its VRAM (D1).
-  cloud     a saved provider row (System → Providers), opt-in twice (D3): the switch here, then a confirm on
+  cloud     a saved provider row (System → Cloud AI), opt-in twice (D3): the switch here, then a confirm on
             every clean-up.
 
 A local base URL is normalised to end in `/v1` (see `_normalise_base_url`): `http://host:1234` and
@@ -84,7 +84,7 @@ MAX_BASE_URL_CHARS = 500
 MAX_MODEL_CHARS = 200
 BUILTIN_OFFLINE = "The worker is not answering, so Built-in has nothing to run on."
 BUILTIN_NO_BLOCK = ("This worker does not report a built-in text model — update the worker to enable Built-in.")
-BUILTIN_DOWNLOAD_FIRST = "Download the built-in clean-up model first (System → Wording)."
+BUILTIN_DOWNLOAD_FIRST = "Download the built-in clean-up model first (System → Text model)."
 BUILTIN_NO_DOWNLOAD = ("This worker can't download the built-in model — copy it into the worker's models folder "
                        "and restart the worker.")
 BUILTIN_RUNTIME = "The worker cannot run a built-in clean-up model right now (its runtime is not installed)."
@@ -124,7 +124,7 @@ BUILTIN_CTX_SENTENCE = ("n_ctx must be between 8192 and 65536 tokens, in steps o
 BUILTIN_BANDS = ("off", "swap", "room", "unknown")
 _SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*b(?![a-z0-9])", re.IGNORECASE)
 NO_MODEL = "No model selected."
-NO_PROVIDER = "No cloud provider with an API key is saved (System → Providers)."
+NO_PROVIDER = "No cloud provider with an API key is saved (System → Cloud AI)."
 CLOUD_TEST_CONFIRM = "Confirm sending a test request to the cloud provider first."
 # A local server that thinks before it answers can return 200 with everything in `reasoning_content` and
 # nothing in `content` (LM Studio, `finish_reason: "length"`): the retry asks for no reasoning at all.
@@ -1159,7 +1159,9 @@ class TextModelService:
         cfg = self.config()
         rows = self.providers.rows()
         if cfg["provider_id"]:
-            return next((r for r in rows if r["id"] == cfg["provider_id"]), None)
+            chosen = next((r for r in rows if r["id"] == cfg["provider_id"]), None)
+            if chosen is not None:
+                return chosen                        # a removed provider falls back to the saved one below
         usable = [r for r in rows if r["enabled"] and r["api_key"] and r["model"]]
         return next((r for r in usable if r["is_default"]), usable[0] if usable else None)
 
@@ -1171,7 +1173,7 @@ class TextModelService:
             return self.builtin_ready()
         if cfg["source"] == "cloud":
             if not cfg["cloud_allowed"]:
-                return False, "Cloud clean-up is off (turn it on in System → Wording)."
+                return False, "Cloud clean-up is off (turn it on in System → Text model)."
             row = self.cloud_provider()
             return (True, None) if row is not None else (False, NO_PROVIDER)
         if not cfg["model"]:
@@ -2043,7 +2045,7 @@ class TextModelService:
 
     async def _generate_cloud(self, system, user, cfg, level: str = "auto") -> str:
         if not cfg.get("cloud_allowed", False):
-            raise TextModelError(409, "Cloud clean-up is off (turn it on in System → Wording).")
+            raise TextModelError(409, "Cloud clean-up is off (turn it on in System → Text model).")
         row = cfg.get("provider_row") or self.cloud_provider()
         if row is None:
             raise TextModelError(409, NO_PROVIDER)
@@ -2090,7 +2092,7 @@ class TextModelService:
                 # Review S1: only LM Studio has a token field — another server gets a plain sentence.
                 lm = self._host(base_url) == self._host(self.lmstudio_base_url())
                 raise TextModelError(502, f"{_netloc(base_url)} returned {r.status_code}: the server refused the "
-                                          + ("request — check the LM Studio token in System → Wording." if lm
+                                          + ("request — check the LM Studio token in System → Text model." if lm
                                              else "request — it wants authentication this app doesn't send."),
                                      remote_status=r.status_code)
             raise TextModelError(502, f"{_netloc(base_url)} returned {r.status_code}"

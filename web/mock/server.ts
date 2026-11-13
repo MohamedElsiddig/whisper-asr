@@ -12,7 +12,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 
 type Status = "queued" | "running" | "done" | "failed" | "cancelled";
-interface Seg { idx: number; start: number; end: number; text: string; speaker?: "you" | "others" | null; filtered?: boolean; filter_reason?: "silent" | "filler" | "call_long_span" | null }
+interface Seg { idx: number; start: number; end: number; text: string; speaker?: "you" | "others" | null; filtered?: boolean; filter_reason?: "silent" | "filler" | "call_long_span" | null; speaker_key?: string; speaker_name?: string; speaker_manual?: boolean }
 interface DocFile { kind: "srs" | "translation"; format: "html" | "pdf"; name: string; url: string; host_path: string; title?: string }
 interface Job {
   id: string; filename: string; source: "upload" | "record" | "api" | "mcp"; size_bytes: number; audio_sec: number | null;
@@ -31,6 +31,9 @@ interface Job {
   /** P3.8 · S2: what the quiet-speech boost did (sample data for the console preview). */
   quiet?: { gain_db: number; rms_before: number; rms_after: number; snr_db: number | null; peak: number; reason: "loud" | "noisy" | "none" | "off" | "boost"; mode: "auto" | "off" | "always"; limited?: boolean } | null;
   _hidden?: Seg[];
+  /** P4: the speakers post-step, and its speakers (internal; the API sends `speakers_list`). */
+  speakers: typeof NO_SPK;
+  _spk?: MSpk[];
 }
 interface Worker {
   id: string; name: string; kind: "native" | "openai_compatible"; url: string; has_token: boolean; token_hint: string | null; model: string | null;
@@ -139,12 +142,13 @@ function job(p: Partial<Job> & { filename: string; created: number; dur: number 
     worker_label: p.worker_label ?? "This Mac",
     channels: p.channels ?? 1,
     model: "turbo",
+    speakers: { ...NO_SPK },
   };
 }
 
 // ------------------------------------------------------------------ state
 function defaultSettings() {
-  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false, dictation_history: true, dictation_live_preview: true };
+  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, speakers_auto: true, speakers_min_sec: 60, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false, dictation_history: true, dictation_live_preview: true };
 }
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 
@@ -425,14 +429,15 @@ function renumberQueue() {
 }
 
 const pub = (j: Job) => {
-  const { segments: _s, _speed: _p, _hidden: _h, ...rest } = j;
+  const { segments: _s, _speed: _p, _hidden: _h, _spk: _k, ...rest } = j;
   return rest;
 };
 const detail = (j: Job, includeFiltered = false) => {
-  const { _speed: _p, _hidden: _h, ...rest } = j;
-  if (!includeFiltered) return rest;
+  const { _speed: _p, _hidden: _h, _spk: _k, ...rest } = j;
+  const out = { ...rest, segments: spkSegs(j, j.segments), speakers_list: spkList(j) };
+  if (!includeFiltered) return out;
   const all = [...j.segments.map((x) => ({ ...x, filtered: false, filter_reason: null })), ...(j._hidden ?? [])].sort((a, b) => a.start - b.start);
-  return { ...rest, segments: all };
+  return { ...out, segments: spkSegs(j, all) };
 };
 const pubProv = (p: Provider) => {
   const { _key: _k, ...rest } = p;
@@ -705,6 +710,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
   if (path === "/__mock/reset") {
     url_detecting = url.searchParams.get("detecting") === "1";
     seed(url.searchParams.get("scenario") ?? "running");
+    spkState.engine = url.searchParams.get("engine") === "1";
+    seedSpeakers();
     seedProviders(url.searchParams.get("providers") ?? "all");
     S.loaded = url.searchParams.get("loaded") !== "0";
     S.freeze = url.searchParams.get("freeze") === "1";
@@ -857,6 +864,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       }
       if (b.default_language) next.default_language = b.default_language;
       if (typeof b.filler_filter === "boolean") next.filler_filter = b.filler_filter;
+      if (typeof b.speakers_auto === "boolean") next.speakers_auto = b.speakers_auto;
       if ("dictation_history" in b) {
         if (typeof b.dictation_history !== "boolean") return send(res, 422, { error: "dictation_history must be a boolean" }), true;
         next.dictation_history = b.dictation_history;
@@ -1267,6 +1275,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       }
       return -1;
     };
+    // P4: `speaker` (a person id, `you`, `unnamed`) keeps only that speaker's lines, all of them; word search only.
+    const who = typeof b.speaker === "string" && b.speaker ? b.speaker : null;
+    if (who && b.mode === "meaning") return send(res, 422, { error: "the speaker filter works with word search only" }), true;
+    const bySpeaker = (j: Job, x: Seg) => {
+      const s = (j._spk ?? []).find((k) => k.key === x.speaker_key);
+      if (!s) return false;
+      return who === "you" ? s.key === "you" : who === "unnamed" ? s.key !== "you" && !s.person_id && !s.label : s.person_id === who;
+    };
     const matches = [];
     if (q) {
       // Recordings newest first — the backend's order (no best-match ranking any more).
@@ -1276,7 +1292,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
         const segs = b.include_filtered && j._hidden ? [...j.segments, ...j._hidden].sort((x, y) => x.start - y.start) : j.segments;
         const found = segs
           .map((s) => ({ s, i: wordAt(s.text) }))
-          .filter((x) => x.i >= 0);
+          .filter((x) => x.i >= 0 && (!who || bySpeaker(j, x.s)));
         if (!found.length || (one && j.id !== one)) continue;
         matches.push({ j, found });
       }
@@ -1284,7 +1300,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     const total = matches.reduce((n, x) => n + x.found.length, 0);
     const page = one ? matches : matches.slice(off, off + limit);
     const hits = page.flatMap(({ j, found }) =>
-      found.slice(0, perLimit).map(({ s, i }) => {
+      found.slice(0, who ? undefined : perLimit).map(({ s, i }) => {
         const pad = s.start > 0 ? 1 : 0; // the snippet opens with an ellipsis
         const text = s.text.trim();
         const snippet = `${pad ? "…" : ""}${text.slice(0, i)}<mark>${text.slice(i, i + q.length)}</mark>${text.slice(i + q.length)}…`;
@@ -1297,7 +1313,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
           audio_sec: j.audio_sec,
           start: s.start,
           idx: s.idx,
-          speaker: s.speaker ?? null,
+          speaker: spkSegs(j, [s])[0].speaker_name ?? s.speaker ?? null,
           snippet,
           score: -1,
           matched: found.length,
@@ -1325,7 +1341,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
               audio_sec: j.audio_sec,
               start: s.start,
               idx: s.idx,
-              speaker: s.speaker ?? null,
+              speaker: spkSegs(j, [s])[0].speaker_name ?? s.speaker ?? null,
               snippet: s.text.trim().slice(0, 200),
               score: 0.42,
               matched: found.length + spare.length,
@@ -1350,6 +1366,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       next_cursor: one ? null : off + limit < matches.length ? String(off + limit) : null,
     }), true;
   }
+  // P4 (#78): a recording's speakers, people and voiceprints.
+  if (path.startsWith("/api/people") || path === "/api/voices/forget" || /^\/api\/jobs\/[^/]+\/(speakers|segments\/\d+\/speaker)/.test(path)) return speakerRoutes(req, res, path, M);
   // #77 (P8.1 item 6): API keys, the Dictation card's state, pairing codes and this machine's certificate.
   if (path === "/api/keys" || path.startsWith("/api/keys/")) return keyRoutes(req, res, url, M);
   if (path === "/api/dictate" && M === "GET") return send(res, 200, dictateInfo77()), true;
@@ -1907,10 +1925,258 @@ async function toneRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M
   return send(res, 405, { error: "method not allowed" }), true;
 }
 
+// ------------------------------------------------------------------ P4 Speakers (#78; docs/API-CONTRACT.md "Speakers")
+// [sample] people and speakers only — invented names, no voices (a voiceprint is never sent anyway).
+// `?engine=1` on /__mock/reset pretends a speaker engine is installed; by default POST …/speakers/run answers
+// 409 no_engine, as the real app does until the engine lands.
+interface MSpk { key: string; lane: "mono" | "you" | "others"; ordinal: number; label: string | null; person_id: string | null;
+  match: "auto" | "manual" | null; match_score: number | null; can_enrol: boolean; suggestion: { name: string; quote: string } | null }
+interface MPerson { id: string; name: string; is_me: boolean; recognise: boolean; recognise_ha: boolean; consent_at: string | null;
+  voiceprints: { id: string; seconds: number; source: "job" | "sample"; job_id: string | null; created_at: string }[] }
+const spkState = { engine: false, people: [] as MPerson[], v: 0 };
+const NO_SPK = { status: "none" as string, error: null as string | null, model: null as string | null, at: null as string | null, count: null as number | null, hint: null };
+
+function spkName(j: Job, s: MSpk): string {
+  const p = s.person_id ? spkState.people.find((x) => x.id === s.person_id) : null;
+  return s.label ?? p?.name ?? (s.key === "you" ? "You" : `Speaker ${s.ordinal}`);
+}
+function spkList(j: Job) {
+  return (j._spk ?? []).map((s) => {
+    const lines = j.segments.filter((x) => x.speaker_key === s.key);
+    const p = s.person_id ? spkState.people.find((x) => x.id === s.person_id) ?? null : null;
+    return { ...s, person_id: undefined, name: spkName(j, s), person: p ? { id: p.id, name: p.name, is_me: p.is_me } : null,
+      remembered: !!p?.voiceprints.some((v) => v.job_id === j.id),
+      // the mock's `can_enrol` stands for "has a fingerprint" (no talk-time minimum here)
+      enrol_block: s.can_enrol ? null : j.audio_available ? "no_fingerprint" : "audio_gone",
+      talk_sec: +lines.reduce((a, x) => a + (x.end - x.start), 0).toFixed(1), segments: lines.length };
+  }).filter((s) => s.segments > 0 || s.key === "you");
+}
+/** The segments as the API sends them: a diarized line carries its display name. */
+function spkSegs(j: Job, segs: Seg[]): Seg[] {
+  const byKey = new Map((j._spk ?? []).map((s) => [s.key, s]));
+  return segs.map((x) => (x.speaker_key && byKey.has(x.speaker_key) ? { ...x, speaker_name: spkName(j, byKey.get(x.speaker_key)!), speaker_manual: !!x.speaker_manual } : x));
+}
+function renumber(j: Job) {
+  const order: string[] = [];
+  for (const x of j.segments) if (x.speaker_key && x.speaker_key !== "you" && !order.includes(x.speaker_key)) order.push(x.speaker_key);
+  for (const s of j._spk ?? []) s.ordinal = s.key === "you" ? 0 : order.indexOf(s.key) + 1;
+  j._spk = (j._spk ?? []).filter((s) => s.key === "you" || order.includes(s.key)).sort((a, b) => a.ordinal - b.ordinal);
+  j.speakers.count = j._spk.length;
+}
+/** Diarize a seeded job by a repeating pattern of keys ([sample]). */
+function diarize(j: Job, pattern: string[], spk: Partial<MSpk>[]) {
+  j.segments = j.segments.map((x, i) => ({ ...x, speaker_key: j.channels === 2 && x.speaker === "you" ? "you" : pattern[i % pattern.length] }));
+  j._spk = spk.map((s, i) => ({ key: `s${i + 1}`, lane: j.channels === 2 ? "others" : "mono", ordinal: i + 1, label: null, person_id: null, match: null, match_score: null, can_enrol: true, suggestion: null, ...s }) as MSpk);
+  j.speakers = { ...NO_SPK, status: "done", model: "sample-engine", at: j.finished_at, count: 0 };
+  renumber(j);
+}
+function seedSpeakers() {
+  const at = iso(Date.now() - 7 * 86400_000);
+  spkState.people = [
+    { id: "p-you", name: "You", is_me: true, recognise: true, recognise_ha: true, consent_at: at, voiceprints: [{ id: "v-you", seconds: 127, source: "job", job_id: "01JMOCKCONV", created_at: at }] },
+    { id: "p-sara", name: "Sara", is_me: false, recognise: true, recognise_ha: true, consent_at: at, voiceprints: [{ id: "v-sara", seconds: 142, source: "job", job_id: "01JMOCKCONV", created_at: at }] },
+    { id: "p-omar", name: "Omar", is_me: false, recognise: true, recognise_ha: false, consent_at: at, voiceprints: [{ id: "v-omar", seconds: 58, source: "job", job_id: "01JMOCKCALL", created_at: at }] },
+    { id: "p-lina", name: "Lina", is_me: false, recognise: false, recognise_ha: false, consent_at: null, voiceprints: [] },
+  ];
+  for (const j of S.jobs) j.speakers ??= { ...NO_SPK };
+  const conv = S.jobs.find((x) => x.id === "01JMOCKCONV");
+  if (conv) diarize(conv, ["s1", "s1", "s2", "s2", "s1", "s3", "s3", "s2", "s1", "s3"], [
+    { person_id: "p-sara", match: "auto", match_score: 0.86 },
+    { person_id: "p-you", match: "auto", match_score: 0.91 },
+    { suggestion: { name: "Nadia", quote: "I'm Nadia, I look after the north beds" } },
+  ]);
+  const call = S.jobs.find((x) => x.id === "01JMOCKCALL");
+  if (call) {
+    diarize(call, ["s1", "s2", "s1"], [{ person_id: "p-omar", match: "auto", match_score: 0.82 }, {}]);
+    call._spk!.unshift({ key: "you", lane: "you", ordinal: 0, label: null, person_id: "p-you", match: "auto", match_score: 0.93, can_enrol: true, suggestion: null });
+    renumber(call);
+  }
+  const old = S.jobs.find((x) => x.filename === "weekly-sync-oct-10.m4a");
+  if (old) diarize(old, ["s1", "s2"], [{}, {}]);
+  const mn = S.jobs.find((x) => x.filename === "meeting-notes.ogg");
+  if (mn) mn.speakers = { ...NO_SPK, status: "failed", error: "RuntimeError" };
+  const clip = S.jobs.find((x) => x.id === "01JMOCKCLIP20");
+  if (clip) clip.speakers = { ...NO_SPK, status: "skipped", error: "no_engine" };
+}
+const spkPerson = (p: MPerson) => ({ ...p, recordings: S.jobs.filter((j) => (j._spk ?? []).some((s) => s.person_id === p.id)).length });
+const spkChanged = (j?: Job) => {
+  emit("change", { topic: "people", v: ++spkState.v });
+  if (j) emit("segments", { job_id: j.id, segments: spkSegs(j, j.segments) });
+};
+
+async function speakerRoutes(req: IncomingMessage, res: ServerResponse, path: string, M: string): Promise<boolean> {
+  // S4: voice sample, find in past recordings, clips ([sample]: the mock can't hear, so a clip is a 3 s tone).
+  const s4 = path.match(/^\/api\/people\/([^/]+)\/(voiceprints\/sample|match|voiceprints\/([^/]+)\/clip)$/);
+  if (s4) {
+    const p = spkState.people.find((x) => x.id === s4[1]);
+    if (!p) return send(res, 404, { error: "person not found" }), true;
+    if (s4[3] && M === "GET") {
+      const v = p.voiceprints.find((x) => x.id === s4[3]);
+      const j = v?.job_id ? S.jobs.find((x) => x.id === v.job_id) : null;
+      if (!v) return send(res, 404, { error: "voiceprint not found" }), true;
+      if (!j) return send(res, 404, { error: "this voice has no recording to play", code: "no_source" }), true;
+      if (!j.audio_available) return send(res, 404, { error: "the audio was deleted", code: "audio_gone" }), true;
+      return send(res, 200, wav("clip", 3), "audio/wav"), true;
+    }
+    if (M !== "POST") return send(res, 405, { error: "method not allowed" }), true;
+    if (!p.consent_at && !p.is_me) return send(res, 409, { error: "this person has not agreed to a voiceprint", code: "no_consent" }), true;
+    if (s4[2] === "match") {
+      if (!p.voiceprints.length) return send(res, 409, { error: "this person has no voiceprint", code: "no_voiceprint" }), true;
+      const matches = S.jobs.flatMap((j) => spkList(j).filter((s) => s.can_enrol && s.person?.id !== p.id && s.match !== "auto")
+        .map((s, i) => ({ job_id: j.id, filename: j.filename, key: s.key, name: s.name, talk_sec: s.talk_sec, score: 0.81 - i * 0.04, person: s.person && { id: s.person.id, name: s.person.name } })));
+      return send(res, 200, { matches }), true;
+    }
+    const body = await readBody(req);
+    if (!spkState.engine) return send(res, 409, { error: "no speaker engine is installed", code: "no_engine" }), true;
+    // shortcut: the mock can't measure speech, so a small upload stands in for "under 10 s of speech".
+    if (body.length < 40_000) return send(res, 409, { error: "less than 10 s of speech", code: "too_short" }), true;
+    p.voiceprints.push({ id: `v-${ulid()}`, seconds: 30, source: "sample", job_id: null, created_at: iso(Date.now()) });
+    spkChanged();
+    return send(res, 201, spkPerson(p)), true;
+  }
+  const clip = path.match(/^\/api\/jobs\/([^/]+)\/speakers\/([^/]+)\/clip$/);
+  if (clip && M === "GET") {
+    const j = S.jobs.find((x) => x.id === clip[1]);
+    if (!j?._spk?.some((s) => s.key === clip[2])) return send(res, 404, { error: "speaker not found" }), true;
+    if (!j.audio_available) return send(res, 404, { error: "the audio was deleted", code: "audio_gone" }), true;
+    return send(res, 200, wav("clip", 3), "audio/wav"), true;
+  }
+  const b = M === "GET" ? {} : await readJson(req);
+  if (path === "/api/voices/forget" && M === "POST") {
+    if (b.confirm !== true) return send(res, 400, { error: 'send {"confirm": true} to forget all voices' }), true;
+    const n = spkState.people.reduce((a, p) => a + p.voiceprints.length, 0);
+    spkState.people.forEach((p) => (p.voiceprints = []));
+    const c = S.jobs.reduce((a, j) => a + (j._spk ?? []).filter((s) => s.can_enrol && !(s.can_enrol = false)).length, 0);
+    spkChanged();
+    return send(res, 200, { voiceprints: n, centroids: c }), true;
+  }
+  if (path === "/api/people") {
+    if (M === "GET") return send(res, 200, spkState.people.map(spkPerson)), true;
+    const name = String(b.name ?? "").trim();
+    if (!name) return send(res, 422, { error: "name can't be empty" }), true;
+    if (spkState.people.some((p) => p.name.toLowerCase() === name.toLowerCase())) return send(res, 409, { error: "a person with this name already exists", code: "name_exists" }), true;
+    const p: MPerson = { id: `p-${ulid()}`, name, is_me: !!b.is_me, recognise: false, recognise_ha: false, consent_at: b.is_me ? iso(Date.now()) : null, voiceprints: [] };
+    spkState.people.push(p);
+    spkChanged();
+    return send(res, 201, spkPerson(p)), true;
+  }
+  let m = path.match(/^\/api\/people\/([^/]+)(?:\/voiceprints(?:\/([^/]+))?)?$/);
+  if (m) {
+    const p = spkState.people.find((x) => x.id === m![1]);
+    if (!p) return send(res, 404, { error: "person not found" }), true;
+    if (path.endsWith("/voiceprints") && M === "POST") {
+      const j = S.jobs.find((x) => x.id === b.job_id);
+      const s = j?._spk?.find((x) => x.key === b.key);
+      if (!j || !s) return send(res, 404, { error: "speaker not found" }), true;
+      if (!p.consent_at) return send(res, 409, { error: "this person has not agreed to a voiceprint", code: "no_consent" }), true;
+      if (!s.can_enrol) return send(res, 409, { error: "this speaker has no voice data", code: "no_voice" }), true;
+      if (p.voiceprints.some((v) => v.job_id === j.id)) return send(res, 409, { error: "this voice is already remembered", code: "already_enrolled" }), true;
+      p.voiceprints.push({ id: `v-${ulid()}`, seconds: spkList(j).find((x) => x.key === s.key)!.talk_sec, source: "job", job_id: j.id, created_at: iso(Date.now()) });
+      spkChanged();
+      return send(res, 201, spkPerson(p)), true;
+    }
+    if (m[2] && M === "DELETE") {
+      p.voiceprints = p.voiceprints.filter((v) => v.id !== m![2]);
+      spkChanged();
+      return send(res, 204), true;
+    }
+    if (M === "DELETE") {
+      spkState.people = spkState.people.filter((x) => x !== p);
+      S.jobs.forEach((j) => j._spk?.forEach((s) => s.person_id === p.id && ((s.person_id = null), (s.match = null))));
+      spkChanged();
+      return send(res, 204), true;
+    }
+    if (M === "PATCH") {
+      if ("consent" in b) p.consent_at = b.consent ? p.consent_at ?? iso(Date.now()) : null;
+      if (b.consent === false) (p.recognise = p.recognise_ha = false), (p.voiceprints = []);
+      if ((b.recognise || b.recognise_ha) && !p.consent_at && !p.is_me) return send(res, 409, { error: "this person has not agreed to be recognised", code: "no_consent" }), true;
+      if (typeof b.name === "string") p.name = b.name.trim();
+      if ("recognise" in b) p.recognise = !!b.recognise;
+      if ("recognise_ha" in b) p.recognise_ha = !!b.recognise_ha;
+      if (b.is_me) spkState.people.forEach((x) => (x.is_me = x === p)), (p.consent_at ??= iso(Date.now()));
+      spkChanged();
+      return send(res, 200, spkPerson(p)), true;
+    }
+  }
+  m = path.match(/^\/api\/jobs\/([^/]+)\/(?:speakers(?:\/(run|merge|[^/]+)(?:\/suggestion\/(accept|dismiss))?)?|segments\/(\d+)\/speaker)$/);
+  const j = m ? S.jobs.find((x) => x.id === m![1]) : null;
+  if (!m || !j) return send(res, 404, { error: "job not found" }), true;
+  j.speakers ??= { ...NO_SPK };
+  const [, , sub, sug, segIdx] = m;
+  if (segIdx != null && M === "PATCH") {
+    const x = j.segments.find((s) => s.idx === Number(segIdx));
+    if (!x) return send(res, 404, { error: "line not found" }), true;
+    let key = b.key as string | null;
+    if (key === "new") {
+      key = `s${(j._spk ?? []).length + 1}${Date.now() % 1000}`;
+      (j._spk ??= []).push({ key, lane: x.speaker === "others" ? "others" : x.speaker === "you" ? "you" : "mono", ordinal: 99, label: null, person_id: null, match: null, match_score: null, can_enrol: false, suggestion: null });
+    }
+    x.speaker_key = key ?? undefined;
+    x.speaker_manual = true;
+    renumber(j);
+    spkChanged(j);
+    return send(res, 200, spkSegs(j, [x])[0]), true;
+  }
+  if (!sub && M === "GET") return send(res, 200, spkList(j)), true;
+  if (sub === "run" && M === "POST") {
+    if (j.status !== "done") return send(res, 409, { error: "the transcript is not finished yet", code: "not_done" }), true;
+    if (!spkState.engine) return send(res, 409, { error: "no speaker engine is installed", code: "no_engine" }), true;
+    if (!j.audio_available) return send(res, 409, { error: "the audio was deleted, so speakers can't be found again", code: "audio_gone" }), true;
+    j.speakers = { ...j.speakers, status: "running", error: null };
+    emit("job", pub(j));
+    setTimeout(() => {
+      if (!j._spk?.length) diarize(j, ["s1", "s1", "s2"], [{}, {}]);
+      j.speakers = { ...j.speakers, status: "done", at: iso(Date.now()) };
+      emit("job", pub(j));
+    }, 3000);
+    return send(res, 202, pub(j)), true;
+  }
+  if (sub === "merge" && M === "POST") {
+    const from: string[] = Array.isArray(b.from) ? b.from : [];
+    if (from.includes("you") || from.includes(b.into) || !(j._spk ?? []).some((s) => s.key === b.into)) return send(res, 422, { error: "from must list other speakers" }), true;
+    j.segments.forEach((x) => from.includes(x.speaker_key ?? "") && (x.speaker_key = b.into));
+    j._spk = (j._spk ?? []).filter((s) => !from.includes(s.key));
+    renumber(j);
+    spkChanged(j);
+    return send(res, 200, spkList(j)), true;
+  }
+  const s = (j._spk ?? []).find((x) => x.key === sub);
+  if (!s) return send(res, 404, { error: "speaker not found" }), true;
+  if (sug && M === "POST") {
+    if (!s.suggestion) return send(res, 404, { error: "no suggestion for this speaker", code: "no_suggestion" }), true;
+    if (sug === "accept") (s.label = s.suggestion.name), (s.match = "manual");
+    s.suggestion = null;
+    spkChanged(j);
+    return send(res, 200, spkList(j).find((x) => x.key === s.key)), true;
+  }
+  if (M === "PATCH") {
+    if ("person_id" in b) {
+      if (b.person_id && !spkState.people.some((p) => p.id === b.person_id)) return send(res, 404, { error: "person not found" }), true;
+      s.person_id = b.person_id ?? null;
+      s.label = null;
+      s.match = b.person_id ? "manual" : null;
+    }
+    if (typeof b.person_name === "string") {
+      const name = b.person_name.trim();
+      if (!name) return send(res, 422, { error: "person_name can't be empty" }), true;
+      let p = spkState.people.find((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (!p) spkState.people.push((p = { id: `p-${ulid()}`, name, is_me: false, recognise: false, recognise_ha: false, consent_at: null, voiceprints: [] }));
+      s.person_id = p.id;
+      s.label = null;
+      s.match = "manual";
+    }
+    if ("label" in b) (s.label = b.label || null), (s.match = "manual");
+    spkChanged(j);
+    return send(res, 200, spkList(j).find((x) => x.key === s.key)), true;
+  }
+  return send(res, 405, { error: "method not allowed" }), true;
+}
+
 export function mockApi(): Plugin {
   seedPrompts(true);
   seedWorkers();
   seed("running");
+  seedSpeakers();
   seedProviders("all");
   S.dictations = seedDictations();
   startLoops();

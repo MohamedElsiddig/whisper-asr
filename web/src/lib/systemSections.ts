@@ -76,7 +76,9 @@ export const SYSTEM_LAYOUT: readonly SystemTabDef[] = [
     groups: [
       // #73-1 A (owner, 10 Nov): Tone per app sits in Wording, after Text model.
       { label: "Wording", sections: [{ id: "text-model", title: "Text model" }, { id: "tone-per-app", title: "Tone per app" }] },
-      { label: "Documents", sections: [{ id: "documents", title: "Documents" }, { id: "prompts", title: "Prompts" }] },
+      // #81-1 A (owner, 13 Nov): the provider keys are their own "Cloud" group; the section id stays `documents`.
+      { label: "Cloud", sections: [{ id: "documents", title: "Cloud AI" }] },
+      { label: "Documents", sections: [{ id: "prompts", title: "Prompts" }] },
     ],
   },
   {

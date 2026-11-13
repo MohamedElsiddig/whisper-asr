@@ -490,7 +490,7 @@ def test_plan_requests_geometry(tmp_path):
 
 # --- real recordings (read-only) --------------------------------------------------------------------------------
 
-REAL = {"long": "/Users/*/Downloads/Others/Al Dawahi Street.m4a", "short": "/Users/*/Downloads/Others/AUDIO-2026-10-21*.m4a"}
+REAL = {"long": "/Users/*/Downloads/Whisper-QA/Al Dawahi Street.m4a", "short": "/Users/*/Downloads/Others/AUDIO-2026-10-21*.m4a"}
 
 
 def _real(kind):

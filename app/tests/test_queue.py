@@ -179,7 +179,7 @@ async def test_stats_and_settings(h, wav):
     assert st["throughput"]["window_jobs"] == 1 and len(st["speed_series"]) == 1
     assert (await h.client.get("/api/settings")).json() == {
         "audio_retention_days": 7, "transcript_retention_days": None, "document_retention_days": None,
-        "model_idle_unload_min": 5, "default_language": "auto", "filler_filter": True, "filler_call_rule": True,
+        "model_idle_unload_min": 5, "default_language": "auto", "filler_filter": True, "filler_call_rule": True, "echo_filter": True,
             "live_default": False, "live_latency": "balanced",
             "final_model": "turbo", "live_model": "turbo", "access_password_set": False,
             "parakeet_fallback_model": "large-v3", "parakeet_min_en_prob": 0.8,    # P11 MR
@@ -198,6 +198,8 @@ async def test_stats_and_settings(h, wav):
             "job_default_worker": None,
             "dictation_history": True,                               # P8.1
             "dictation_live_preview": True,                          # P8.1 item 5
+            "speakers_auto": True, "speakers_min_sec": 60,           # P4 S1
+            "voice_match_threshold": 0.65, "speakers_engine": True,
             "app_published": "local"}                                # A76
     r = await h.client.put("/api/settings", json={"model_idle_unload_min": 1})
     assert r.json()["model_idle_unload_min"] == 1 and h.worker.config_calls[-1] == 1   # pushed to the worker

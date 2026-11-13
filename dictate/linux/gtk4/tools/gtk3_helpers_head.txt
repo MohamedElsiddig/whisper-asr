@@ -34,5 +34,5 @@ PREVIEW_DIM = "55%"               # still-changing words (and every word once pa
 EDIT_NOTICE_HIDE = 4.0            # P8.1 item 3: a refusal before anything was sent (no selection, a password field)
 RAW_STATES = core.RAW_OUTCOMES
 LANGUAGE_NAMES = {"ar": "Arabic", "en": "English"}
-WORDING_PATH = "/#/system?tab=text"     # the console's System → Wording (the 58d `Set Up` action)
+WORDING_PATH = "/#/system?tab=text"     # the console's System → Text model (the 58d `Set Up` action)
 

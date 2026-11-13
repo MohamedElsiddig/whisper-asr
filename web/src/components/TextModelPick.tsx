@@ -128,7 +128,7 @@ function cloudRows(providers: Provider[] | null): Row[] {
     model: p.model,
     provider_id: p.id,
     label: p.label,
-    sub: p.has_key ? "key saved" : "add a key in System → Providers",
+    sub: p.has_key ? "key saved" : "add a key in System → Cloud AI",
     meta: "leaves this machine",
     disabled: !p.model,
   }));
@@ -183,7 +183,7 @@ function sourceRows(
   }
   rows.push({ kind: "group", key: `g:${id}`, source: id, state: "asks before every clean-up" });
   const cloud = cloudRows(providers);
-  if (!cloud.length) rows.push({ kind: "note", key: `n:${id}`, text: "No provider has a key yet. Add one in System → Providers." });
+  if (!cloud.length) rows.push({ kind: "note", key: `n:${id}`, text: "No provider has a key yet. Add one in System → Cloud AI." });
   else rows.push(...cloud);
   return rows;
 }

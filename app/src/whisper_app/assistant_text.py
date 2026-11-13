@@ -6,7 +6,7 @@ MSG = {
                 "لا أستطيع فعل ذلك. جرّب «لخّص آخر تسجيل» أو قل «مساعدة»."),
     "not_understood": ("I didn't understand — try 'summarise my last recording' or say 'help'.",
                        "لم أفهم — جرّب «لخّص آخر تسجيل» أو قل «مساعدة»."),
-    "no_model": ("The assistant needs a text model for that — set one in System → Wording. Without one these work: "
+    "no_model": ("The assistant needs a text model for that — set one in System → Text model. Without one these work: "
                  "copy, open, record, status, help.",
                  "يحتاج المساعد إلى نموذج نصي لهذا الأمر — اختره من النظام ← الصياغة. بدونه تعمل: نسخ، فتح، تسجيل، حالة، مساعدة."),
     "no_recording": ("I couldn't find a recording called “{name}”.", "لم أجد تسجيلاً باسم «{name}»."),
@@ -27,7 +27,7 @@ MSG = {
     "copy_ready": ("Ready to copy.", "جاهز للنسخ."),
     "docs_off": ("Documents by voice are turned off in the Assistant settings.",
                  "المستندات بالصوت معطلة في إعدادات المساعد."),
-    "no_provider": ("No document provider is set up — add one in System → Providers.",
+    "no_provider": ("No document provider is set up — add one in System → Cloud AI.",
                     "لم يُضبط مزوّد مستندات — أضف واحداً من النظام ← المزوّدون."),
     "docs_confirm": ("Generate documents with {provider}{paid}?", "إنشاء المستندات عبر {provider}{paid}؟"),
     "paid": (" (cloud, paid)", " (سحابي، مدفوع)"),

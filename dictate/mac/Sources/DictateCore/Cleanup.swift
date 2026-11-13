@@ -91,7 +91,7 @@ public enum CleanupFallback: Equatable, Sendable {
     public var message: String {
         switch self {
         case .tooSlow: return "clean-up took too long"
-        case .noTextModel: return "no text model — set one in Settings → Wording"
+        case .noTextModel: return "no text model — set one in System → Text model"
         case let .failed(why): return "couldn't clean up: \(why)"
         }
     }
@@ -211,7 +211,7 @@ public enum TextModelStatus: Equatable, Sendable {
     }
 }
 
-/// The app's one GPU sharing policy (`/api/gpu-share`), shared with System → Wording. Not a dictate.conf key.
+/// The app's one GPU sharing policy (`/api/gpu-share`), shared with System → Text model. Not a dictate.conf key.
 public enum GpuPolicy: String, CaseIterable, Sendable {
     case off, smart, always
 }

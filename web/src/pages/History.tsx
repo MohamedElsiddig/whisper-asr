@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, urls } from "../api/client";
+import { useChange } from "../api/changes";
 import { deletedListeners, removeJob, upsertJob, useStore } from "../api/store";
-import type { Job, SearchHit, SearchSemantic } from "../api/types";
+import type { Job, Person, SearchHit, SearchQuery, SearchSemantic } from "../api/types";
 import { PortalMenu, useProviderMenu } from "../components/ExportBar";
 import { Icon } from "../components/Icons";
 import { IndexCallout, LocalIndex, useLocalIndex } from "../components/LocalIndex";
@@ -238,6 +239,18 @@ export function HistoryPage() {
   const jobReq = useRef(0);
   // Change 41: the index status exists only while the meaning mode is on; the strip reports it.
   const index = useLocalIndex(!!f.by);
+  // 78-14: "Who spoke" — the search API's `speaker` (a person id, `you`, `unnamed`; word search only, so it is hidden in
+  // meaning mode). The answer holds every matching line of that speaker, so the rows show them all.
+  const [who, setWho] = useState("");
+  const [people, setPeople] = useState<Person[]>([]);
+  const searchOn = !!f.q.trim();
+  const byWho = searchOn && !f.by && who ? who : "";
+  const loadPeople = () => api.people.list().then((ps) => setPeople(Array.isArray(ps) ? ps.filter((p) => !p.is_me) : []), () => undefined);
+  useEffect(() => {
+    if (searchOn && !people.length) void loadPeople();
+  }, [searchOn, people.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useChange("people", loadPeople, { enabled: searchOn });
+  const withWho = (b: SearchQuery): SearchQuery => (byWho ? { ...b, speaker: byWho } : b);
 
   /** Clear the per-recording expansions: they belong to one query + filter set. */
   const resetExpanded = () => {
@@ -322,7 +335,7 @@ export function HistoryPage() {
     setSemantic(null);
     resetExpanded();
     api
-      .search(searchBody(f))
+      .search(withWho(searchBody(f)))
       .then((r) => {
         if (id !== reqId.current) return;
         const list = r.hits ?? [];
@@ -339,7 +352,7 @@ export function HistoryPage() {
         setSerr(e instanceof Error ? e.message : String(e));
         setPhase("error");
       });
-  }, [f.q, f.lang, f.range, f.filtered, f.by, sretry]);
+  }, [f.q, f.lang, f.range, f.filtered, f.by, sretry, byWho]);
 
   // `#/history?q=…` stays bookmarkable; replaceState means Back does not replay every keystroke.
   useEffect(() => {
@@ -410,8 +423,8 @@ export function HistoryPage() {
    * (a hit carries no source or model), so it is not claimed while one of them is set.
    */
   const shown = useMemo(
-    () => candidates.filter((r) => (r.job ? passesLocalFilters(r.job, f) : !(f.model || f.source || f.status))),
-    [candidates, f],
+    () => candidates.filter((r) => (byWho && !r.group ? false : r.job ? passesLocalFilters(r.job, f) : !(f.model || f.source || f.status))),
+    [candidates, f, byWho],
   );
   /** How many matching recordings the page-side filters hide — the empty state and count line use it. */
   const hiddenByFilters = candidates.length - shown.length;
@@ -447,7 +460,7 @@ export function HistoryPage() {
     const id = reqId.current;
     setPaging(true);
     try {
-      const r = await api.search(searchBody(f, searchCursor));
+      const r = await api.search(withWho(searchBody(f, searchCursor)));
       // A page-2 answer for a query the user already replaced must not land in the new list or
       // install its cursor.
       if (id !== reqId.current) return;
@@ -477,7 +490,7 @@ export function HistoryPage() {
       return next;
     });
     try {
-      const r = await api.search(recordingBody(f, jobId));
+      const r = await api.search(withWho(recordingBody(f, jobId)));
       if (id !== reqId.current) return;
       setExpanded((x) => ({ ...x, [jobId]: mergeHits(x[jobId] ?? [], (r.hits ?? []).filter((h) => h.job_id === jobId)) }));
     } catch (e) {
@@ -621,6 +634,14 @@ export function HistoryPage() {
           <select className="sel" aria-label="Status" value={f.status} onChange={(e) => setF((x) => ({ ...x, status: e.target.value as Filters["status"] }))}>
             {STATUSES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
           </select>
+          {searchOn && !f.by && (
+            <select className="sel" aria-label="Who spoke" value={who} onChange={(e) => setWho(e.target.value)}>
+              <option value="">Anyone</option>
+              <option value="you">You</option>
+              {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              <option value="unnamed">Speaker not named</option>
+            </select>
+          )}
           {/* Change 52b: "Include filtered lines" belongs with the status/search options it qualifies. */}
           <label className="sw-lab" title="Whisper filler lines that are hidden in the transcript">
             <span className="sw2">
@@ -708,7 +729,7 @@ export function HistoryPage() {
                         group={g}
                         query={f.q.trim()}
                         mixed={mixed}
-                        extra={expanded[g.job_id]}
+                        extra={byWho ? [] : expanded[g.job_id]}
                         busy={moreBusy[g.job_id]}
                         error={moreErr[g.job_id]}
                         onShowMore={showMore}

@@ -82,7 +82,7 @@ describe("#72-1 B: the Dictation page in the nav", () => {
     for (const name of ["Pages", "Pages (compact)"]) {
       const nav = screen.getByRole("navigation", { name });
       const links = within(nav).getAllByRole("link");
-      expect(links.map((a) => a.textContent)).toEqual(["Transcribe", "History", "Dictation", "System", "API"]);
+      expect(links.map((a) => a.textContent)).toEqual(["Transcribe", "History", "Dictation", "People", "System", "API"]); // 78-12T
       expect(within(nav).getByRole("link", { name: "Dictation" })).toHaveAttribute("aria-current", "page");
       expect(within(nav).getByRole("link", { name: "History" })).not.toHaveAttribute("aria-current");
     }

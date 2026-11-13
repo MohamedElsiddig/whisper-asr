@@ -221,7 +221,7 @@ describe("#71-11 skeletons and error strips", () => {
     fireEvent.click(screen.getByRole("tab", { name: /^Dictionary/ }));
     await waitFor(() => bad(/^Dictionary/));
     fireEvent.click(screen.getByRole("tab", { name: "Text & documents" }));
-    bad(/^Documents/);
+    bad(/^Cloud AI/);
     fireEvent.click(screen.getByRole("tab", { name: "Storage & access" }));
     bad(/^Retention/);
     bad(/^Transcription defaults/);

@@ -658,7 +658,7 @@ export function DictationEntry({
             )}
             {noTextModel && (
               <span className="dk-why">
-                {isAsk ? "Ask again needs a text model" : "Re-run needs a text model"} — <a href={hrefFor.systemSection("text-model")}>{isAsk ? "set one up in Text model" : "set one up in Wording"}</a>
+                {isAsk ? "Ask again needs a text model" : "Re-run needs a text model"} — <a href={hrefFor.systemSection("text-model")}>set one up in Text model</a>
               </span>
             )}
             {noOriginal && <span className="dk-why">Re-run edit needs the original text — it wasn&apos;t kept.</span>}

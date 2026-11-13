@@ -117,7 +117,7 @@ public struct TextModelPopupContent: Equatable, Sendable {
     public var help: String? { !placeholder && title.count > 28 ? title : nil }
 }
 
-/// The one status line under the pop-up (`Open Wording ↗` sits on its right).
+/// The one status line under the pop-up (`Open Text model ↗` sits on its right).
 public struct TextModelLine: Equatable, Sendable {
     public enum Icon: Equatable, Sendable { case okDot, ring, spinner, tick, warn, cross }
     public enum Tone: Equatable, Sendable { case plain, ok, warn, error }
@@ -233,7 +233,7 @@ public enum TextModelPicker {
         if probe.auth != nil {
             guard always || !saved.isEmpty else { return [] }
             return [.header(title: name, detail: "· needs its token", spinner: loading),
-                    .item(TextModelMenuItem(id: "\(source):auth", title: "Set the LM Studio token in Wording", enabled: false,
+                    .item(TextModelMenuItem(id: "\(source):auth", title: "Set the LM Studio token in Text model", enabled: false,
                                             mono: false))]
         }
         if !probe.running {
@@ -351,7 +351,7 @@ public enum TextModelPicker {
         }
         if probe.auth != nil {
             return TextModelLine(icon: .warn, tone: .warn,
-                                 text: "\(name) wants its token — set it in System → Wording.")
+                                 text: "\(name) wants its token — set it in System → Text model.")
         }
         if !probe.running {
             return TextModelLine(icon: .warn, tone: .warn, text: "\(name) isn't running — start it, or pick a Built-in model.")

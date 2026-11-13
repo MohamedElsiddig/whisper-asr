@@ -68,7 +68,7 @@ struct EditPillTests {
             (.keysHeld, "Release the keys", "then try again", nil, 2),
             (.notAnEdit, "That isn't an edit", "Try “make it shorter”", nil, 8),
             (.editTimeout(seconds: 30), "Edit took too long", "Text unchanged · 30 s", .retryEdit, 8),
-            (.editFailed(code: "no_text_model", detail: "x"), "No text model", "Set one in Wording · text unchanged", .openWording, 8),
+            (.editFailed(code: "no_text_model", detail: "x"), "No text model", "Set one in System → Text model · text unchanged", .openWording, 8),
             (.editFailed(code: "model_failed", detail: "the text model failed"), "Couldn't edit", "the text model failed", .retryEdit, 8),
             (.editNeedsAccessibility, "Needs Accessibility", "Edit reads the selection and pastes", .openSettings(.permissions), 8),
             (.noSpeech, "Didn't hear an instruction", "Text unchanged", nil, 8),

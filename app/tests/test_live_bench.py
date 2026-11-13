@@ -1,7 +1,7 @@
 """Opt-in live benchmark against a real worker (never in the default suite):
 
   RUN_WORKER_BENCH=1 BENCH_WORKER_URL=http://host.docker.internal:9012 BENCH_WORKER_TOKEN=... \
-  BENCH_AUDIO="/Users/<you>/Downloads/recording.m4a" pytest -s tests/test_live_bench.py
+  BENCH_AUDIO="/Users/<you>/Downloads/Whisper-QA/recording.m4a" pytest -s tests/test_live_bench.py
 
 Use a separate worker process (its own port and token), not the one serving the app. It measures the round trip
 of POST /api/live/sessions/{id}/audio (app + worker) for 4 s and 6 s windows, and runs the overlap de-dup on real

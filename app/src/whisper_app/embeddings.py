@@ -87,7 +87,7 @@ def paragraphs(segments: list[dict], *, gap: float = GAP_SEC, max_sec: float = M
             continue                                  # Whisper's empty lines carry no meaning
         start = float(s["start"])
         end = float(s.get("end") or start)
-        speaker = s.get("speaker")
+        speaker = s.get("speaker_key") or s.get("speaker")      # P4: a diarized change of speaker closes a window
         if cur is not None:
             pause = start - cur["end"]
             too_long = end - cur["start"] > max_sec

@@ -633,6 +633,34 @@ describe("Transcription defaults → Link import", () => {
     await waitFor(() => expect(save).toHaveBeenCalledWith({ import_enabled: false }));
   });
 
+  it("Hide call echo (P4 S5, 78-10): On by default, described, saved as echo_filter", async () => {
+    act(() => setStateForTests({ settings: { ...settingsBase } }));
+    const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ...settingsBase, echo_filter: false } as Settings);
+    render(<TranscriptionDefaultsCard />);
+    const box = screen.getByRole("switch", { name: "Hide call echo" });
+    expect(box).toHaveAttribute("aria-checked", "true");
+    expect(box).toHaveAccessibleDescription("on calls, hide lines your mic picked up from the speakers · each call can show them again");
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ echo_filter: false }));
+  });
+
+  it("Find speakers (P4, 78-10): On by default, names the minimum length, saved as speakers_auto", async () => {
+    act(() => setStateForTests({ settings: { ...settingsBase } }));
+    const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ...settingsBase, speakers_auto: false } as Settings);
+    const { unmount } = render(<TranscriptionDefaultsCard />);
+    const box = screen.getByRole("switch", { name: "Find speakers" });
+    expect(box).toHaveAttribute("aria-checked", "true");
+    expect(box).toHaveAccessibleDescription("uploads, recordings and links over 1 minute · not the API, dictation or Home Assistant");
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ speakers_auto: false }));
+    unmount();
+    act(() => setStateForTests({ settings: { ...settingsBase, speakers_min_sec: 90 } }));
+    render(<TranscriptionDefaultsCard />);
+    expect(screen.getByText(/links over 90 s ·/)).toBeInTheDocument();
+  });
+
   it("names the caps the backend enforces when they are not the defaults", () => {
     act(() => setStateForTests({ settings: { ...settingsBase, import_enabled: true, import_max_minutes: 300, import_max_mb: 2048 } }));
     render(<TranscriptionDefaultsCard />);

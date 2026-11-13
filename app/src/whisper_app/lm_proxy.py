@@ -1181,7 +1181,7 @@ class LmProxy:
     async def _forward(self, send, route: Route, cfg: ProxySettings, headers: dict, body, turn: _Turn) -> None:
         base, url, token = self.upstream_target(turn.path)
         if not url:
-            raise _Refused(502, "lmstudio_unreachable", "The LM Studio Base URL in System → Wording is not an "
+            raise _Refused(502, "lmstudio_unreachable", "The LM Studio Base URL in System → Text model is not an "
                                                         "http(s) address.")
         hdrs = upstream_headers(route, headers, token, allow_mcp=cfg.allow_mcp, has_body=body is not None)
         first_byte, idle, max_sec = self._timeouts(route)
@@ -1696,7 +1696,7 @@ class LmProxy:
         _base, url, token = self.upstream_target(route.pattern)
         out = {"upstream_ok": False, "models": [], "auth": None, "error": None}
         if not url:
-            out["error"] = "The LM Studio Base URL in System → Wording is not an http(s) address."
+            out["error"] = "The LM Studio Base URL in System → Text model is not an http(s) address."
             return out
         hdrs = upstream_headers(route, {}, token, allow_mcp=False, has_body=False)
         try:

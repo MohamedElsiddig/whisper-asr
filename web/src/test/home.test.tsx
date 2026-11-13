@@ -111,7 +111,7 @@ describe("the brand goes home (owner request, 27 Oct 2026)", () => {
   it("is the only home affordance — the nav still has no invented Home row", () => {
     render(<Sidebar page="history" />);
     const nav = screen.getByRole("navigation", { name: "Pages" });
-    expect([...nav.querySelectorAll("a")].map((x) => x.textContent)).toEqual(["Transcribe", "History", "Dictation", "System", "API"]);
+    expect([...nav.querySelectorAll("a")].map((x) => x.textContent)).toEqual(["Transcribe", "History", "Dictation", "People", "System", "API"]);
     expect(screen.queryByRole("link", { name: /^Home$/ })).toBeNull();
     expect(screen.getAllByRole("link", { name: /home/i })).toEqual([brand()]);
   });

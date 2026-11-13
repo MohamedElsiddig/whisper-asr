@@ -195,7 +195,7 @@ async def test_no_text_model_is_a_409(h):
     r = await clean(h, text=EN, style="light")
     assert r.status_code == 409
     assert r.json()["code"] == "no_text_model"
-    assert r.json()["error"] == "No text model is configured — pick one in Settings → Wording"
+    assert r.json()["error"] == "No text model is configured — pick one in System → Text model"
 
 
 async def test_the_cloud_is_never_used_for_dictation(h, monkeypatch):

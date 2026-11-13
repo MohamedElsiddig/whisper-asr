@@ -88,7 +88,7 @@ describe("#71 d · landing and tiles", () => {
       return tileNames();
     };
     expect(names("Dictionary")).toEqual(["Dictionary"]);
-    expect(names("Text & documents")).toEqual(["Text model", "Tone per app", "Documents", "Prompts"]);
+    expect(names("Text & documents")).toEqual(["Text model", "Tone per app", "Cloud AI", "Prompts"]);
     expect(names("Storage & access")).toEqual(["Retention", "Transcription defaults", "Access password", "API keys"]);
     expect(names("Connections")).toEqual(["Home Assistant", "LM Studio proxy"]);
   });
@@ -233,7 +233,7 @@ describe("#71 d · landing and tiles", () => {
     expect(tile(/^Workers/).querySelector(".schip.ok")).toHaveTextContent("Ready");
     expect(tile(/^Workers/)).toHaveTextContent("1 worker · default This Mac");
     fireEvent.click(screen.getByRole("tab", { name: "Text & documents" }));
-    expect(tile(/^Documents/).querySelector(".schip.off")).toHaveTextContent("No keys");
+    expect(tile(/^Cloud AI/).querySelector(".schip.off")).toHaveTextContent("No keys");
     fireEvent.click(screen.getByRole("tab", { name: "Storage & access" }));
     expect(tile(/^Retention/)).toHaveTextContent("audio 7 d · transcripts never");
   });

@@ -205,7 +205,7 @@ class SearchIndex:
         with self.db.locked():
             segs = self.store.segments(job_id, include_filtered=True)
             stmts: list[tuple[str, tuple]] = [("DELETE FROM segments_fts WHERE job_id=?", (job_id,))]
-            stmts += [(_INSERT_FTS, (_normalise(s["text"]), job_id, s["idx"], s["start"], s.get("speaker"),
+            stmts += [(_INSERT_FTS, (_normalise(s["text"]), job_id, s["idx"], s["start"], s.get("speaker_name") or s.get("speaker"),
                                      int(bool(s["filtered"])))) for s in segs]
             stmts.append(("UPDATE jobs SET search_indexed_at=? WHERE id=?", (now_iso(), job_id)))
             self.db.transaction(stmts)
@@ -297,7 +297,7 @@ class SearchIndex:
                 "meaning": meaning}
 
     def _conditions(self, q: str, language: str | None, since: str | None, include_filtered: bool,
-                    job_id: str | None) -> tuple[str, list]:
+                    job_id: str | None, speaker: str | None = None) -> tuple[str, list]:
         """The MATCH expression + the joined WHERE clause shared by both modes (one source of truth for the
         filters, so a meaning search never answers with a language the caller excluded)."""
         match = escape_query(q)
@@ -315,6 +315,14 @@ class SearchIndex:
         if job_id:
             where.append("f.job_id=?")
             params.append(job_id)
+        if speaker:                       # P4: only lines whose resolved speaker is this person / you / an unnamed one
+            who = {"you": "js.key='you'",
+                   "unnamed": "js.key!='you' AND js.person_id IS NULL AND js.label IS NULL"}.get(speaker)
+            where.append("EXISTS (SELECT 1 FROM segments s JOIN job_speakers js ON js.job_id=s.job_id"
+                         " AND js.key=s.speaker_key WHERE s.job_id=f.job_id AND s.idx=f.idx AND "
+                         + (who or "js.person_id=?") + ")")
+            if who is None:
+                params.append(speaker)
         return " AND ".join(where), params
 
     def _bounds(self, limit, per_recording, job_id) -> tuple[int, int]:
@@ -327,8 +335,9 @@ class SearchIndex:
 
     def query(self, *, q: str, mode: str = "words", language: str | None = None, since: str | None = None,
               include_filtered: bool = False, limit: int = DEFAULT_LIMIT, cursor: str | None = None,
-              job_id: str | None = None, per_recording: int = SNIPPETS_PER_JOB) -> dict:
-        """{hits, total, recordings, took_ms, next_cursor} — words only.
+              job_id: str | None = None, per_recording: int = SNIPPETS_PER_JOB, speaker: str | None = None) -> dict:
+        """{hits, total, recordings, took_ms, next_cursor} — words only. `speaker` (P4): `<person_id>`, `you` or
+        `unnamed` keeps only that speaker's lines (and so only recordings that have some); words mode only.
 
         `hits` is flat: up to `per_recording` snippets per recording (default 3, best first), recordings
         **newest first** — the console groups them by `job_id`. `job_id` restricts everything to one
@@ -339,6 +348,8 @@ class SearchIndex:
         `mode="meaning"` branches to the hybrid below; every other value is refused (never a silently
         different result set).
         """
+        if speaker and mode != "words":
+            raise SearchError(422, "the speaker filter works with word search only")
         if mode == "meaning":
             return self._query_meaning(q=q, language=language, since=since, include_filtered=include_filtered,
                                        limit=limit, cursor=cursor, job_id=job_id,
@@ -346,7 +357,7 @@ class SearchIndex:
         if mode != "words":
             raise SearchError(422, "mode must be words or meaning")
         started = time.perf_counter()
-        where_sql, params = self._conditions(q, language, since, include_filtered, job_id)
+        where_sql, params = self._conditions(q, language, since, include_filtered, job_id, speaker)
         offset = decode_cursor(cursor) if cursor else 0
         limit, per_recording = self._bounds(limit, per_recording, job_id)
 

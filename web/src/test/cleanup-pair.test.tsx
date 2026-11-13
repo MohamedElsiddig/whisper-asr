@@ -760,7 +760,7 @@ describe("post-QA W2: the not-ready note states the cause the backend read", () 
     render(<CleanupPanel jobId="j1" />);
     const note = await screen.findByRole("alert");
     expect(note.textContent).toContain("Qwen3.5-2B isn't on this machine any more.");
-    expect(note.textContent).toContain("The copy below was made with it. Pick another model, or download it in System → Wording.");
+    expect(note.textContent).toContain("The copy below was made with it. Pick another model, or download it in System → Text model.");
   });
 });
 

@@ -1,7 +1,9 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Segment } from "../api/types";
+import type { JobSpeaker, Segment } from "../api/types";
 import type { DiffToken, SegmentDiff } from "../lib/cleanup";
 import { fmtChip, speakerName } from "../lib/format";
+import { lineKey, lineWho } from "../lib/speakers";
+import { SuggestionChip } from "./Speakers";
 import { LineEditor, Pencil, SavedBar, type LineEditApi } from "./LineEdit";
 import { Windowed, WINDOW_THRESHOLD, type MeasureRef } from "./Windowed";
 
@@ -93,6 +95,8 @@ export function hiddenReason(reason: Segment["filter_reason"]): string {
       return "silence";
     case "call_long_span":
       return "stretched"; // a few words spread over 20 s or more — Whisper guessing over a quiet stretch
+    case "echo":
+      return "echo"; // the mic heard the call audio from the speakers (P4 S5)
     default:
       return "not speech";
   }
@@ -100,6 +104,7 @@ export function hiddenReason(reason: Segment["filter_reason"]): string {
 const REASON_TITLE: Record<string, string> = {
   filler: "Hidden: a filler Whisper often invents (\u201cThank you.\u201d, \u201cBye.\u201d)",
   silent: "Hidden: this channel was silent here",
+  echo: "Hidden: the call's sound reached your mic through the speakers (echo)",
   call_long_span: "Hidden: a few words spread over 20 seconds or more",
 };
 /** Change 27b: the tag on a hidden (filtered) line that "show" reveals. */
@@ -110,7 +115,21 @@ function HiddenTag({ reason }: { reason: Segment["filter_reason"] }) {
   return <span className="htag" title={(reason && REASON_TITLE[reason]) || "Hidden from the transcript"}>{hiddenTag(reason)}</span>;
 }
 
+/**
+ * #78-1 C (approved 11 Nov): a finished transcript is chat bubbles — one group per speaker turn, You on the right,
+ * the name on top of a group (a button: rename, 78-2), a ▾ per line (78-4). Without speakers the lines are one
+ * neutral group on the left, so the layout does not jump when names arrive.
+ */
+export interface ChatProps {
+  byKey: Record<string, JobSpeaker>;
+  onName?: (key: string, el: HTMLElement) => void;
+  onLine?: (s: Segment, el: HTMLElement) => void;
+  onSuggest?: (key: string, a: "accept" | "dismiss") => void;
+}
+
 interface ViewProps {
+  /** #78-1 C: draw the lines as bubbles (finished transcripts only). */
+  chat?: ChatProps;
   /** Change 27b: a notice shown before the first line (e.g. "No speech detected on your mic"). */
   notice?: ReactNode;
   marks?: FlagMark[];
@@ -188,21 +207,33 @@ export function MarkedWords({ tokens }: { tokens: DiffToken[] }) {
   );
 }
 
-function SegRow({ s, on, canSeek, onSeek, mref, two, jump, diff, changed, editable, paused, editor }: { s: Segment; on: boolean; canSeek: boolean; onSeek?: (t: number) => void; mref?: MeasureRef; two?: boolean; jump?: boolean; diff?: DiffToken[]; changed?: boolean; editable?: boolean; paused?: boolean; editor?: LineEditApi }) {
+function SegRow({ s, on, canSeek, onSeek, mref, two, jump, diff, changed, editable, paused, editor, chat, turn, first }: { s: Segment; on: boolean; canSeek: boolean; onSeek?: (t: number) => void; mref?: MeasureRef; two?: boolean; jump?: boolean; diff?: DiffToken[]; changed?: boolean; editable?: boolean; paused?: boolean; editor?: LineEditApi; chat?: ChatProps; turn?: boolean; first?: boolean }) {
   // Change 39: the saved text stands in until the job detail reloads; the editor replaces the line.
   const text = editor?.edits[s.idx] ?? s.text;
   // A Live session can start while a draft is open: the editor stays (disabled) so the draft is not lost.
   const editing = !!editor && editor.idx === s.idx && (!!editable || !!paused);
   const saved = editable ? editor?.saved[s.idx] : undefined;
+  const who = chat ? lineWho(s, chat.byKey) : null;
+  const bub = who ? ["bub", who.cls, who.me ? "me" : "", turn ? "" : "cont"] : [];
   return (
     <li
       ref={mref}
       data-idx={s.idx}
-      className={[on ? "on" : "", two ? "two" : "", s.filtered ? "hid" : "", jump ? "jump" : "", changed ? "cchg" : "", editable ? "er" : "", editing ? "editing" : ""].filter(Boolean).join(" ") || undefined}
+      className={[...bub, on ? "on" : "", two && !who ? "two" : "", s.filtered ? "hid" : "", jump ? "jump" : "", changed ? "cchg" : "", editable ? "er" : "", editing ? "editing" : ""].filter(Boolean).join(" ") || undefined}
       aria-current={on ? "true" : undefined}
       tabIndex={jump ? -1 : undefined}
       data-jump={jump ? "1" : undefined}
     >
+      {who && turn && who.name && (
+        <span className="bn">
+          {who.sp && chat?.onName ? (
+            <button type="button" className="bname" aria-label={`Speaker: ${who.name} — rename`} onClick={(e) => chat.onName!(who.sp!.key, e.currentTarget)}>{who.name}</button>
+          ) : (
+            <span className="bname">{who.name}</span>
+          )}
+          {first && who.sp && chat?.onSuggest && <SuggestionChip sp={who.sp} onAnswer={chat.onSuggest} />}
+        </span>
+      )}
       <button
         type="button"
         className="ts"
@@ -213,7 +244,7 @@ function SegRow({ s, on, canSeek, onSeek, mref, two, jump, diff, changed, editab
       >
         {fmtChip(s.start)}
       </button>
-      {two && (s.speaker ? <SpeakerChip who={s.speaker} /> : <span aria-hidden="true" />)}
+      {two && !who && (s.speaker ? <SpeakerChip who={s.speaker} /> : <span aria-hidden="true" />)}
       {editing && editor ? (
         <LineEditor
           text={text}
@@ -231,7 +262,13 @@ function SegRow({ s, on, canSeek, onSeek, mref, two, jump, diff, changed, editab
         <p dir={textDir(text)}>
           {diff ? <MarkedWords tokens={diff} /> : text.trim()}
           {s.filtered && <HiddenTag reason={s.filter_reason} />}
+          {s.speaker_manual && <span className="moved" title="You moved this line to another speaker">moved</span>}
         </p>
+      )}
+      {who?.sp && chat?.onLine && !s.filtered && !editing && (
+        <button type="button" className="lv" aria-haspopup="menu" aria-label={`Change the speaker of the line at ${fmtChip(s.start)}`} onClick={(e) => chat.onLine!(s, e.currentTarget)}>
+          <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        </button>
       )}
       {editable && !s.filtered && !editing && editor && editor.idx == null && (
         <Pencil label="Edit this line" register={(el) => editor.registerPencil(s.idx, el)} onClick={() => editor.open(s.idx, text)} />
@@ -268,7 +305,7 @@ function withMarks(segments: Segment[], marks: FlagMark[] | undefined): Row[] {
   return out;
 }
 
-export function SegmentList({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, jump, diff, editable, editPaused, editor }: ViewProps) {
+export function SegmentList({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, jump, diff, editable, editPaused, editor, chat }: ViewProps) {
   const list = useRef<HTMLOListElement>(null);
   useStickToBottom(list, live, segments.length);
   // Language not known yet (auto, still detecting): follow the text itself.
@@ -349,6 +386,10 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
   }, [activeRow, follow, rows.length]);
 
   const two = segments.some((x) => x.speaker);
+  // #78-1 C: a line starts a bubble group when its speaker differs from the line before.
+  const turns = useMemo(() => new Set(segments.filter((x, i) => i === 0 || lineKey(x) !== lineKey(segments[i - 1])).map((x) => x.idx)), [segments]);
+  // A87: a suggested name shows once, on the speaker's first group.
+  const firsts = useMemo(() => { const m = new Map<string, number>(); for (const x of segments) if (!m.has(lineKey(x))) m.set(lineKey(x), x.idx); return new Set(m.values()); }, [segments]);
   const renderRow = (r: Row, mref?: MeasureRef) =>
     r.k === "s" ? (
       <SegRow
@@ -365,6 +406,9 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
         editable={editable}
         paused={editPaused}
         editor={editor}
+        chat={chat}
+        turn={turns.has(r.s.idx)}
+        first={firsts.has(r.s.idx)}
       />
     ) : (
       <MarkFlagRow key={`m${r.n}`} m={r.m} onMark={onMark} mref={mref} />
@@ -372,7 +416,7 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
   const itemKey = useCallback((i: number) => (i < rows.length ? (rows[i].k === "s" ? (rows[i] as { s: Segment }).s.idx : `m${(rows[i] as { n: number }).n}`) : "partial"), [rows]);
   if (rows.length <= WINDOW_THRESHOLD)
     return (
-      <ol className={`segs${live ? " live" : ""}`} ref={list} {...attrs}>
+      <ol className={`segs${live ? " live" : ""}${chat ? " chat" : ""}`} ref={list} {...attrs}>
         {notice && <li className="nomic">{notice}</li>}
         {rows.map((r) => renderRow(r))}
         {partialRow()}
@@ -384,9 +428,9 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
     {notice && <div className="nomicw"><div className="nomic">{notice}</div></div>}
     <Windowed
       as="ol"
-      className={`segs${live ? " live" : ""}`}
+      className={`segs${live ? " live" : ""}${chat ? " chat" : ""}`}
       count={count}
-      estimate={44}
+      estimate={chat ? 70 : 44}
       itemKey={itemKey}
       follow={live ? count - 1 : follow ? activeRow : jumpRow >= 0 ? jumpRow : null}
       reveal={editRow >= 0 ? editRow : null}
@@ -407,7 +451,7 @@ export function paragraphs(segments: Segment[]): number[][] {
   let cur: number[] = [];
   segments.forEach((s, i) => {
     const prev = segments[i - 1];
-    if (cur.length && (s.start - prev.end > PARA_GAP || cur.length >= PARA_MAX || (s.speaker ?? null) !== (prev.speaker ?? null))) {
+    if (cur.length && (s.start - prev.end > PARA_GAP || cur.length >= PARA_MAX || lineKey(s) !== lineKey(prev))) {
       out.push(cur);
       cur = [];
     }
@@ -417,11 +461,14 @@ export function paragraphs(segments: Segment[]): number[][] {
   return out;
 }
 
-function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMark, diff, editable, onEditSentence }: { idx: number[]; segments: Segment[]; active: number; canSeek: boolean; onSeek?: (t: number) => void; tail?: boolean; mref?: MeasureRef; marks?: FlagMark[]; onMark?: (t: number) => void; diff?: SegmentDiff | null; editable?: boolean; onEditSentence?: (idx: number) => void }) {
+function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMark, diff, editable, onEditSentence, chat }: { idx: number[]; segments: Segment[]; active: number; canSeek: boolean; onSeek?: (t: number) => void; tail?: boolean; mref?: MeasureRef; marks?: FlagMark[]; onMark?: (t: number) => void; diff?: SegmentDiff | null; editable?: boolean; onEditSentence?: (idx: number) => void; chat?: ChatProps }) {
+  const first = segments[idx[0]];
+  const who = chat && first?.speaker_key ? lineWho(first, chat.byKey) : null;
   return (
     <p dir={textDir(idx.map((i) => segments[i].text).join(" "))} ref={mref}>
       {/* each paragraph starts at a speaker change (or a pause), so the label leads it */}
-      {segments[idx[0]]?.speaker && (idx[0] === 0 || segments[idx[0] - 1].speaker !== segments[idx[0]].speaker) && <SpeakerChip who={segments[idx[0]].speaker!} />}
+      {who?.name && (idx[0] === 0 || lineKey(segments[idx[0] - 1]) !== lineKey(first)) && <span className={`spk ${who.cls}`}>{who.name}</span>}
+      {!who && segments[idx[0]]?.speaker && (idx[0] === 0 || segments[idx[0] - 1].speaker !== segments[idx[0]].speaker) && <SpeakerChip who={segments[idx[0]].speaker!} />}
       {idx.map((i) => {
         const s = segments[i];
         const d = diff?.tokens.get(s.idx);
@@ -450,7 +497,7 @@ function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMar
   );
 }
 
-export function FullText({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, diff, editable, editor, onEditSentence }: ViewProps) {
+export function FullText({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, diff, editable, editor, onEditSentence, chat }: ViewProps) {
   const paras = useMemo(() => paragraphs(segments), [segments]);
   const activePara = useMemo(() => (active < 0 ? -1 : paras.findIndex((p) => p[0] <= active && active <= p[p.length - 1])), [paras, active]);
   const box = useRef<HTMLDivElement>(null);
@@ -473,7 +520,7 @@ export function FullText({ segments, active, onSeek, language, partial, canSeek,
     return (
       <div className={`ftext${live ? " live" : ""}`} ref={box} {...attrs}>
         {notice && <p className="nomicp">{notice}</p>}
-        {paras.map((p, i) => <Para key={p[0]} idx={p} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} diff={diff} editable={sentenceEditable} onEditSentence={onEditSentence} />)}
+        {paras.map((p, i) => <Para key={p[0]} idx={p} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} diff={diff} editable={sentenceEditable} onEditSentence={onEditSentence} chat={chat} />)}
         {tail && !paras.length && <p className="fs partial">…</p>}
       </div>
     );
@@ -489,7 +536,7 @@ export function FullText({ segments, active, onSeek, language, partial, canSeek,
       follow={live ? paras.length - 1 : follow ? activePara : null}
       attrs={attrs}
       spacer={(h, key) => <div key={key} aria-hidden="true" style={{ height: h }} />}
-      renderItem={(i, mref) => <Para key={paras[i][0]} mref={mref} idx={paras[i]} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} diff={diff} editable={sentenceEditable} onEditSentence={onEditSentence} />}
+      renderItem={(i, mref) => <Para key={paras[i][0]} mref={mref} idx={paras[i]} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} diff={diff} editable={sentenceEditable} onEditSentence={onEditSentence} chat={chat} />}
     />
     </>
   );

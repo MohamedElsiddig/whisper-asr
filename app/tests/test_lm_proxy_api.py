@@ -314,7 +314,7 @@ async def test_self_test(make_app):
 async def test_self_test_reports_auth(make_app):
     a = await make_app(fake=FakeLmStudio(require_token="lm-token-fake"))
     out = (await a.client.post("/api/lm-proxy/test")).json()
-    assert out["upstream_ok"] is False and out["auth"] == "required" and "System → Wording" in out["error"]
+    assert out["upstream_ok"] is False and out["auth"] == "required" and "System → Text model" in out["error"]
     a.svc.db.set_setting(TOKEN_SETTING, "wrong-token")
     a.svc.db.set_setting(TOKEN_HOST_SETTING, "host.docker.internal:1234")
     out = (await a.client.post("/api/lm-proxy/test")).json()

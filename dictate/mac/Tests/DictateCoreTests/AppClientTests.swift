@@ -104,8 +104,8 @@ struct AppClientTests {
         await #expect(throws: DictateError.translateFailed(detail: "Couldn't translate — model timed out")) {
             try await client(failing(json(502, #"{"error": "Couldn't translate — model timed out", "detail": "x"}"#))).translateText("a", target: "ar", source: nil)
         }
-        await #expect(throws: DictateError.translateFailed(detail: "No text model is configured — pick one in Settings → Wording")) {
-            try await client(failing(json(409, #"{"error": "No text model is configured — pick one in Settings → Wording"}"#))).translateText("a", target: "ar", source: nil)
+        await #expect(throws: DictateError.translateFailed(detail: "No text model is configured — pick one in System → Text model")) {
+            try await client(failing(json(409, #"{"error": "No text model is configured — pick one in System → Text model"}"#))).translateText("a", target: "ar", source: nil)
         }
         await #expect(throws: DictateError.translateFailed(detail: "the app answered HTTP 500")) {
             try await client(failing(json(500, ""))).translateText("a", target: "ar", source: nil)

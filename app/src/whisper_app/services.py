@@ -40,7 +40,10 @@ from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES
 from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
+from .people import PeopleService
 from .search import SearchIndex
+from .speaker_names import SpeakerNames
+from .speakers import VOICE_MATCH_THRESHOLD, SpeakerService
 from .text_models import BUILTIN_NO_BLOCK, BUILTIN_OFFLINE, TextModelService
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
 from .tts_paradee import ParadeeEngine
@@ -94,7 +97,7 @@ class IdleError(Exception):
 class Services:
     def __init__(self, settings: Settings, worker: TranscriptionWorker | None = None,
                  provider_clients: ProviderClients | None = None, worker_transport=None, text_transport=None,
-                 tts_transport=None, tts_download_transport=None, lm_proxy_transport=None):
+                 tts_transport=None, tts_download_transport=None, lm_proxy_transport=None, speaker_engine=None):
         self.settings = settings
         os.makedirs(settings.data_dir, exist_ok=True)
         self.db = Database(settings.db_path)
@@ -158,6 +161,7 @@ class Services:
                                 settings.worker_retry_sec, lambda: self.runtime_settings()["audio_retention_days"],
                                 filler_on=lambda: self.runtime_settings()["filler_filter"],
                                 call_rule_on=lambda: self.runtime_settings()["filler_call_rule"],
+                                echo_on=lambda: self.runtime_settings()["echo_filter"],
                                 prompt_fn=self.vocabulary.compose_for_job,
                                 quiet_opts=lambda: boost.options(self.runtime_settings()),
                                 default_language=lambda: self.runtime_settings()["default_language"],
@@ -233,6 +237,16 @@ class Services:
         self.health.idle_floor_fn = lambda: self.live.idle_floor((self.workers.default() or {"id": None})["id"])
         self.download_task: asyncio.Task | None = None
         self.store.titles_fn = self.docs.backfill_titles
+        # P4 S1: who spoke which line. `speaker_engine` stays None until the real engine is plugged in (after the
+        # S0 spike); without one the step never runs and the API answers 409 `no_engine`.
+        self.people = PeopleService(self.db, self.search)
+        self.speakers = SpeakerService(self.db, self.store, self.search, self.runner, self.broker,
+                                       self.runtime_settings, self.tmp, speaker_engine, self.people)
+        self.store.speakers = self.speakers
+        self.speaker_names = SpeakerNames(self.db, self.store, self.speakers, self.text_models)   # S4b (A87)
+        self.speakers.on_done = self.speaker_names.start
+        self.runner.keep_audio_for = self.speakers.audio_due      # audio retention 0 waits for the step
+        self.variants.after_swap = self.speakers.realign
         # change 43 (P8 · clear all history): the one destructive action, wired last so every collaborator it
         # has to quieten (documents, clean-ups, fetches, the runner) already exists.
         self.history = HistoryClear(settings=settings, db=self.db, store=self.store, search=self.search,
@@ -355,6 +369,7 @@ class Services:
             asyncio.create_task(self.api_keys.run_forever(), name="api-key-usage"),
             backfill,
         ]
+        self.speakers.start()
         # Stage MT: partial voice-model downloads from a previous run are removed (never raises).
         try:
             await self.voice_models.start()
@@ -383,6 +398,8 @@ class Services:
                 pass
         # change 43: a clear runs in a thread that cannot be interrupted, so it is cancelled and waited for
         # first — before the meaning index stops and before the DB closes underneath it.
+        await self.speakers.stop()
+        await self.speaker_names.stop()
         await self.history.close()
         await self.dictations.close()                       # P8.1: console re-transcribe runs stop before the DB closes
         # A completion index write runs in a thread: let it finish (and swallow its error) before the DB closes.
@@ -409,7 +426,11 @@ class Services:
         """Runner hook: a finished job becomes a variant (A/B run) first — that removes the run's job and its
         index rows — then the job's segments are indexed for search. The write runs in a thread so a large
         transcript never blocks the event loop; the task is tracked and awaited on stop."""
-        self.variants.on_complete(job_id)
+        try:
+            self.variants.on_complete(job_id)
+        except Exception:                                   # noqa: BLE001 - must not skip the speakers hook
+            log.exception("variants: completion hook failed for %s", job_id)
+        self.speakers.on_complete(job_id)
         self._index_soon(job_id)
         # P3.8 S5: `cleanup_auto` (off by default, D8) — a background hook that never raises and never uses cloud.
         # Not a take a dictation translation holds: its English replaces these segments (and needs the text model).
@@ -503,7 +524,7 @@ class Services:
         lang = s.default_language if s.default_language in LANGS else "auto"
         seeds = {k: s.retention_seed(k) for k in retention.WINDOWS}
         seeds.update(model_idle_unload_min=s.model_idle_unload_min, default_language=lang, filler_filter=True,
-                     filler_call_rule=True, live_default=False, live_latency="balanced",
+                     filler_call_rule=True, echo_filter=True, live_default=False, live_latency="balanced",
                      final_model=DEFAULT_MODEL, live_model=DEFAULT_MODEL,
                      parakeet_fallback_model=DEFAULT_FALLBACK,      # P11 MR: what runs when audio is not English
                      vocabulary_on=True, vocabulary_budget_chars=BUDGET_CHARS,
@@ -527,7 +548,9 @@ class Services:
                      # P8.1: keep every dictation take (owner 9 Nov: on by default, with a switch)
                      dictation_history=True,
                      # P8.1 item 5: the console master switch of the streaming preview (owner 10 Nov: on)
-                     dictation_live_preview=True)
+                     dictation_live_preview=True,
+                     # P4 S1: find speakers after every upload / recording / link over `speakers_min_sec` (owner 10 Nov)
+                     speakers_auto=True, speakers_min_sec=60)
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -562,6 +585,7 @@ class Services:
                    default_language=self.db.get_setting("default_language", "auto"),
                    filler_filter=bool(self.db.get_setting("filler_filter", True)),
                    filler_call_rule=bool(self.db.get_setting("filler_call_rule", True)),
+                   echo_filter=bool(self.db.get_setting("echo_filter", True)),
                    live_default=bool(self.db.get_setting("live_default", False)),
                    live_latency=self.db.get_setting("live_latency", "balanced"),
                    final_model=self.db.get_setting("final_model", DEFAULT_MODEL),
@@ -597,6 +621,10 @@ class Services:
                    job_default_worker=self.db.get_setting("job_default_worker"),
                    dictation_history=bool(self.db.get_setting("dictation_history", True)),
                    dictation_live_preview=bool(self.db.get_setting("dictation_live_preview", True)),
+                   speakers_auto=bool(self.db.get_setting("speakers_auto", True)),
+                   speakers_min_sec=self.db.get_setting("speakers_min_sec", 60),
+                   speakers_engine=self.speakers.engine is not None,   # read-only: models are in the image
+                   voice_match_threshold=VOICE_MATCH_THRESHOLD,       # read-only (set from the S0 spike)
                    access_password_set=self.auth.password_set,
                    app_published=self.host.app_published())        # A76: "local" | "network" (read-only)
         return out
@@ -675,11 +703,12 @@ class Services:
     def sweep_now(self) -> dict[str, list[str]]:
         return retention.sweep(self.store, self.runtime_settings(), data_dir=self.settings.data_dir,
                                delete_job=self.delete, publish=self.runner.publish,
-                               skip=self.runner.held_ids())   # a dictation translation still needs that audio
+                               # a dictation translation, or a speakers step still due, needs that audio
+                               skip=self.runner.held_ids() | self.speakers.pending_ids())
 
     def retention_preview(self, changes: dict) -> dict:
         windows = {**self.runtime_settings(), **changes}
-        p = retention.plan(self.store, windows)
+        p = retention.plan(self.store, windows, skip=self.runner.held_ids() | self.speakers.pending_ids())
         return {"would_delete": {k: len(v) for k, v in p.items()}}
 
     async def update_settings(self, changes: dict) -> dict:
@@ -852,8 +881,8 @@ class Services:
                         language: str, prompt: str, recorded_at: str | None, worker_id: str | None = None,
                         channels: int = 1, marks: list[dict] | None = None, model: str | None = None,
                         vocabulary: bool = True, task: str = TASK_TRANSCRIBE, language_source: str | None = None,
-                        failed: tuple[str, str] | None = None) -> dict:
-        """`failed=(error, code)` (P8.1): the take is kept as a failed job with its audio (a dictation while the
+                        failed: tuple[str, str] | None = None, speakers: dict | None = None) -> dict:
+        """`speakers` (P4): the upload form's own request (speakers.parse_upload_fields); `failed=(error, code)` (P8.1): the take is kept as a failed job with its audio (a dictation while the
         worker is offline) and never queued."""
         try:
             duration = await probe_duration(dest)
@@ -870,6 +899,7 @@ class Services:
                           recorded_at=recorded_at, worker_req=worker_id, marks=marks,
                           model_req=model or self.runtime_settings()["final_model"], vocabulary=vocabulary,
                           task=task, language_source=language_source, status="failed" if failed else "queued")
+        self.speakers.init_job(job_id, speakers)
         if failed:
             self.store.update(job_id, error=failed[0], error_code=failed[1], finished_at=now_iso())
             return self.runner.publish(job_id)
@@ -886,7 +916,8 @@ class Services:
     async def ingest_upload(self, up: ParsedUpload, *, language: str | None, prompt: str | None,
                             source: str, worker_id: str | None = None, channels=1, marks=None,
                             model=None, vocabulary: bool = True, task: str = TASK_TRANSCRIBE,
-                            display_name: str | None = None, failed: tuple[str, str] | None = None) -> dict:
+                            display_name: str | None = None, failed: tuple[str, str] | None = None,
+                            speakers: dict | None = None) -> dict:
         """`vocabulary=False` for /v1 and /openai/v1: an API client keeps its own prompt (P3.8 D5).
         `task='translate'` for /v1/audio/translations: Whisper translates the speech to English (P8).
         P8.1: `display_name` is the job's file name when it is not the upload's (a dictation take); `failed=(error,
@@ -922,7 +953,8 @@ class Services:
         return await self._register(job_id=job_id, dest=dest, ext=ext, filename=display_name or filename,
                                     source=source, size=up.size, language=language, prompt=prompt, recorded_at=None,
                                     worker_id=worker_id, channels=channels, marks=marks, model=model,
-                                    vocabulary=vocabulary, task=task, language_source=lang_source, failed=failed)
+                                    vocabulary=vocabulary, task=task, language_source=lang_source, failed=failed,
+                                    speakers=speakers)
 
     async def ingest_path(self, real_path: str, *, language: str | None, prompt: str | None,
                           source: str = "mcp", worker_id: str | None = None, model: str | None = None,
@@ -1127,7 +1159,7 @@ class Services:
             if worker_id_for(row, TRANSLATE_MODEL) is None:
                 raise IngestError(409, f"Translating into English needs {DISPLAY[TRANSLATE_MODEL]}, and {row['name']} "
                                        "serves its own model, which the app can't switch; pick a local text model "
-                                       "in System → Wording", "model_not_switchable")
+                                       "in System → Text model", "model_not_switchable")
         await self.check_installed(TRANSLATE_MODEL, worker_id, TASK_TRANSLATE)
         new_id = ulid()
         dest = os.path.join(self.uploads, new_id + os.path.splitext(r["audio_path"])[1])
@@ -1169,6 +1201,7 @@ class Services:
 
         from .audio import SAMPLE_RATE, decode_to_pcm
         from .channels import rms_per_second, split_stereo
+        from .echo import echo_idx
         from .fillers import apply_filters
         r = self.store.row(job_id)
         if r is None:
@@ -1178,7 +1211,25 @@ class Services:
         segs = self.store.segments(job_id, include_filtered=True)
         channels = r["channels"] or 1
         lanes = self.runner.lanes(f"refilter-{job_id}", channels)
+        bounds = self.runner._stored_bounds(r, self.runner.lanes(job_id, channels)) or []
+        ends = {sp: [b / SAMPLE_RATE for b in bl[1:]] for (sp, _), bl in zip(lanes, bounds)}
+        settings = self.runtime_settings()
+
+        def judge(rms: dict) -> list[dict]:       # every segment with the current non-echo rules applied
+            out = []
+            for s in segs:
+                sp = s.get("speaker") if channels == 2 else None
+                chunk_end = s.get("chunk_end") or next((e for e in ends.get(sp, []) if e > s["start"]), None)
+                out.append(apply_filters([s], chunk_end=chunk_end, rms=rms.get(sp), stereo=channels == 2,
+                                         filler_on=settings["filler_filter"],
+                                         call_rule_on=settings["filler_call_rule"])[0])
+            return out
+
         rms: dict = {}
+        judged: list[dict] = []
+        found: set[int] | None = None
+        echo: set[int] = set()
+        stored_echo = {s["idx"] for s in segs if s["filter_reason"] == "echo"}
         if r["audio_available"] and r["audio_path"] and os.path.exists(r["audio_path"]):
             try:
                 if channels == 2:
@@ -1187,18 +1238,26 @@ class Services:
                     await decode_to_pcm(r["audio_path"], lanes[0][1])
                 for sp, pth in lanes:
                     rms[sp] = await asyncio.to_thread(rms_per_second, pth)
+                judged = judge(rms)
+                if channels == 2:
+                    try:
+                        found = await asyncio.to_thread(echo_idx, judged, lanes[0][1], lanes[1][1])
+                        echo = found if settings["echo_filter"] else set()     # detected either way, hidden when on
+                    except Exception:      # a bad lane must not fail the refilter: the stored verdicts stand
+                        log.warning("refilter %s: echo detection failed, keeping the stored echo lines", job_id,
+                                    exc_info=True)
+                        echo = stored_echo if settings["echo_filter"] else set()
             finally:
                 for _, pth in lanes:
                     remove_file(pth)
-        bounds = self.runner._stored_bounds(r, self.runner.lanes(job_id, channels)) or []
-        ends = {sp: [b / SAMPLE_RATE for b in bl[1:]] for (sp, _), bl in zip(lanes, bounds)}
-        settings = self.runtime_settings()
+        elif settings["echo_filter"]:           # no audio to judge again: a stored echo verdict stands
+            echo = stored_echo
+        if found is not None:
+            self.store.update(job_id, echo_found=len(found))
         flags, removed, restored = [], [], []
-        for s in segs:
-            sp = s.get("speaker") if channels == 2 else None
-            chunk_end = s.get("chunk_end") or next((e for e in ends.get(sp, []) if e > s["start"]), None)
-            new = apply_filters([s], chunk_end=chunk_end, rms=rms.get(sp), stereo=channels == 2,
-                                filler_on=settings["filler_filter"], call_rule_on=settings["filler_call_rule"])[0]
+        for s, new in zip(segs, judged or judge(rms)):
+            if echo and s["idx"] in echo and not new["filtered"]:
+                new = {**new, "filtered": True, "filter_reason": "echo"}
             flags.append((s["idx"], new["filtered"], new["filter_reason"]))
             if new["filtered"] and not s["filtered"]:
                 removed.append({k: new[k] for k in ("idx", "start", "end", "speaker", "text", "filter_reason")})

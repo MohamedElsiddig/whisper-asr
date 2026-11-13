@@ -122,21 +122,25 @@ export function shortDevice(device: string | undefined): string {
 type Spk = "you" | "others" | null | undefined;
 export const speakerName = (s: Spk) => (s === "you" ? "You" : s === "others" ? "Others" : "");
 
-/** Plain copy; two-channel jobs get "You: " / "Others: " at each speaker change (same as the txt export). */
-export function transcriptText(segments: { text: string; speaker?: Spk }[]): string {
-  let prev: Spk = undefined;
+type CopySeg = { text: string; speaker?: Spk; speaker_name?: string };
+/** P4: a diarized line carries its display name; otherwise the call channel's ("You" / "Others"). */
+const whoOf = (s: CopySeg) => s.speaker_name || speakerName(s.speaker);
+
+/** Plain copy; a line with a speaker gets "Sara: " / "You: " at each speaker change (same as the txt export). */
+export function transcriptText(segments: CopySeg[]): string {
+  let prev = "";
   return segments
     .map((s) => {
-      const tag = s.speaker && s.speaker !== prev ? `${speakerName(s.speaker)}: ` : "";
-      prev = s.speaker;
+      const who = whoOf(s);
+      const tag = who && who !== prev ? `${who}: ` : "";
+      prev = who;
       return tag + s.text.trim();
     })
     .join("\n");
 }
 
-/** `[MM:SS] text`, or `[MM:SS] You: text` when the segment has a speaker. */
-export function transcriptWithTimestamps(segments: { start: number; text: string; speaker?: Spk }[]): string {
-  return segments.map((s) => `[${fmtChip(s.start)}] ${s.speaker ? `${speakerName(s.speaker)}: ` : ""}${s.text.trim()}`).join("\n");
+export function transcriptWithTimestamps(segments: (CopySeg & { start: number })[]): string {
+  return segments.map((s) => `[${fmtChip(s.start)}] ${whoOf(s) ? `${whoOf(s)}: ` : ""}${s.text.trim()}`).join("\n");
 }
 
 /** Upload limit from Health.limits.max_upload_mb: 5120 → "5 GB", 200 → "200 MB". */

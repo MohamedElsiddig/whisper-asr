@@ -349,6 +349,8 @@ export function applyJobEvent(j: Job) {
     if (j.status === "running") pollResidency(RESIDENCY_JOB_WINDOW_MS);
     else if (j.status === "done" || j.status === "failed") pollResidency(5000);
   }
+  // P4: speakers found / failed: the detail carries the names on the lines and `speakers_list`.
+  if (prev && prev.speakers?.status !== j.speakers?.status && state.details[j.id]) loadDetail(j.id);
   if (prev && prev.documents?.status !== j.documents?.status) {
     if (state.details[j.id]) loadDetail(j.id);
     // Change 38/46: a clean-up run is what puts the text model on the card.
@@ -393,6 +395,8 @@ export const TOPICS = [
   "vocabulary", "prompts", "providers", "search_index", "dictate", "dictations", "auth", "api_keys",
   // P8.1 item 4 (#75, plan §4.1): an assistant task moved (running → answered); the Dictation page reads it.
   "assistant",
+  // P4: a person or voiceprint changed (the People page and the rename popover re-read GET /api/people).
+  "people",
 ] as const;
 export type Topic = (typeof TOPICS)[number];
 
@@ -431,6 +435,10 @@ function storeRefetch(topic: string) {
       return void loadWorkers(true);
     case "providers":
       return void loadProviders();
+    case "people":
+      // A person or voiceprint changed: open recordings' speakers (names, ✓ Remembered) read again.
+      // shortcut: reloads every cached job detail on a people change; upgrade to open-job-only if sessions cache many long recordings
+      return void Object.keys(state.details).forEach((id) => loadDetail(id));
     case "textmodel":
       return void loadBuiltinText(true);
     case "auth":

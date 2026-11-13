@@ -506,7 +506,7 @@ export function CleanupPanel({ jobId }: { jobId: string }) {
               ) : (
                 <>
                   <b>{copy.model_label ?? copy.model} isn't on this machine any more.</b>{" "}
-                  The copy below was made with it. Pick another model, or download it in System → Wording.
+                  The copy below was made with it. Pick another model, or download it in System → Text model.
                 </>
               )}
             </span>
@@ -619,7 +619,7 @@ function ErrorNote({ text, onDismiss }: { text: string; onDismiss: () => void })
       <Icon name="alert" />
       <span>{text}</span>
       <span className="sp" />
-      <a className="btn sm" href={hrefFor.systemTab("text")}>Open System → Wording</a>
+      <a className="btn sm" href={hrefFor.systemTab("text")}>Open Text model</a>
       <button type="button" className="iconbtn" aria-label="Dismiss" onClick={onDismiss}><Icon name="x" /></button>
     </div>
   );

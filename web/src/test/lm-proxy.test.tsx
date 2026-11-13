@@ -200,7 +200,7 @@ describe("LM Studio proxy card", () => {
     expect(writes()).toEqual([{ method: "POST", url: "/api/lm-proxy/key", body: undefined }]);
   });
 
-  it("64d: Test → passed line; LM Studio down → the API sentence + Open Wording; model missing → Pick a model", async () => {
+  it("64d: Test → passed line; LM Studio down → the API sentence + Open Text model; model missing → Pick a model", async () => {
     let t = okTest();
     mockApi({ "GET /api/lm-proxy": () => json(state({ model_mode: "fixed", model: "qwen3.8-4b" })), "POST /api/lm-proxy/test": () => json(t) });
     render(<LmProxyCard />);
@@ -211,7 +211,7 @@ describe("LM Studio proxy card", () => {
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
     expect(await screen.findByText(/is not answering — is it running/)).toBeInTheDocument();
     const line = screen.getByText("Test failed").closest("p")!;
-    expect(within(line).getByRole("link", { name: "Open Wording" })).toHaveAttribute("href", "#/system?tab=text");
+    expect(within(line).getByRole("link", { name: "Open Text model" })).toHaveAttribute("href", "#/system?tab=text");
     t = okTest({ models: ["nvidia-nemotron-3.5-bolt-e4b"] });
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
     expect(await screen.findByText("Test: model missing")).toBeInTheDocument();
@@ -281,7 +281,7 @@ describe("LM Studio proxy card", () => {
     expect(writes().map((w) => `${w.method} ${w.url}`)).toEqual(["POST /api/lm-proxy/key", "PATCH /api/lm-proxy"]);
   });
 
-  it("64b: port_reserved → Change… opens Network access; port_is_lmstudio → Open Wording", async () => {
+  it("64b: port_reserved → Change… opens Network access; port_is_lmstudio → Open Text model", async () => {
     const onNetwork = vi.fn();
     mockApi({ "GET /api/lm-proxy": () => json(state({ state: "error", reason: "port_reserved" })) });
     const { unmount } = render(<LmProxyCard onNetwork={onNetwork} />);
@@ -291,7 +291,7 @@ describe("LM Studio proxy card", () => {
     mockApi({ "GET /api/lm-proxy": () => json(state({ state: "error", reason: "port_is_lmstudio" })) });
     render(<LmProxyCard />);
     const strip = (await screen.findByText(/is LM Studio's own port/)).closest(".ha-why")!;
-    expect(within(strip as HTMLElement).getByRole("link", { name: "Open Wording" })).toBeInTheDocument();
+    expect(within(strip as HTMLElement).getByRole("link", { name: "Open Text model" })).toBeInTheDocument();
   });
 
   it("64e + 64f: Recent requests in words with no request text; refused callers as counts", async () => {
@@ -331,8 +331,8 @@ describe("LM Studio proxy card", () => {
     });
     const onNetwork = vi.fn();
     render(<LmProxyCard onNetwork={onNetwork} />);
-    expect(await screen.findByText("System → Wording uses another source now.")).toBeInTheDocument();
-    expect(screen.getByText("The LM Studio address in Wording has a user name and password in it.")).toBeInTheDocument();
+    expect(await screen.findByText("The Text model uses another source now.")).toBeInTheDocument();
+    expect(screen.getByText("The LM Studio address in the Text model has a user name and password in it.")).toBeInTheDocument();
     expect(screen.getByText("(set · saved for another address — not sent)")).toBeInTheDocument();
     expect(screen.getByText("Only this machine can reach port 10320.")).toBeInTheDocument();
     expect(screen.getByText(/Turn on Network access first/)).toBeInTheDocument();

@@ -1,7 +1,7 @@
 // Whisper Dictate (macOS) — #61a (approved 30 Oct): Settings → Clean up → Text model is a pop-up. Same card and
-// place as #58a; the row's hint says it is app-wide; one status line under it with `Open Wording ↗` on the right.
+// place as #58a; the row's hint says it is app-wide; one status line under it with `Open Text model ↗` on the right.
 // A pick saves at once (`PUT /api/textmodel`, through CleanupInfoLoader). The menu is grouped by source (variant A):
-// LM Studio, Ollama (only when it answers), Built-in, Cloud (greyed, D3), Refresh List, More Options in Wording….
+// LM Studio, Ollama (only when it answers), Built-in, Cloud (greyed, D3), Refresh List, More Options in Text model….
 // Words and states come from DictateUI.TextModelPicker; this file only draws them.
 import AppKit
 import DictateCore
@@ -42,7 +42,7 @@ struct TextModelRow: View {
     }
 }
 
-/// `● Loaded in LM Studio · 128K context                      Open Wording ↗`
+/// `● Loaded in LM Studio · 128K context                      Open Text model ↗`
 struct TextModelStatusLine: View {
     var line: TextModelLine
     var openWording: () -> Void
@@ -57,8 +57,8 @@ struct TextModelStatusLine: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
             Spacer(minLength: 8)
-            Button("Open Wording ↗") { openWording() }.buttonStyle(.link).font(.system(size: 12)).fixedSize()
-                .accessibilityLabel("Open Wording in Whisper ASR")
+            Button("Open Text model ↗") { openWording() }.buttonStyle(.link).font(.system(size: 12)).fixedSize()
+                .accessibilityLabel("Open Text model in Whisper ASR")
         }
         .accessibilityElement(children: .contain)
         .onChange(of: line.plain) { _, now in
@@ -225,7 +225,7 @@ struct TextModelPopUp: NSViewRepresentable {
                     i.target = self
                     menu.addItem(i)
                 case .moreOptions:
-                    let i = NSMenuItem(title: "More Options in Wording…", action: #selector(more(_:)), keyEquivalent: "")
+                    let i = NSMenuItem(title: "More Options in Text model…", action: #selector(more(_:)), keyEquivalent: "")
                     i.target = self
                     menu.addItem(i)
                 }

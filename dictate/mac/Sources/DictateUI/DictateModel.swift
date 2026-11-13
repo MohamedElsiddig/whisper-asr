@@ -33,13 +33,13 @@ import Observation
     /// Shortcut recording: the app releases its hot keys while a field listens (so ⌃⌥D can be typed into it).
     public var pauseHotKeys: (Bool) -> Void = { _ in }
     public var closePermissions: () -> Void = {}
-    /// GS-5: the console's System → Wording (the text model is chosen there).
+    /// GS-5: the console's System → Text model (the text model is chosen there).
     public var openWording: () -> Void = {}
     /// #73-5: the console's Tone per app rules (Settings → Clean up, Style = Per app).
     public var openTonePerApp: () -> Void = {}
     /// GS-5: re-read the text model and the GPU sharing policy from the app (Settings → Clean up opens).
     public var refreshCleanup: () -> Void = {}
-    /// GS-5: the app's one GPU sharing policy (`PUT /api/gpu-share`), shared with System → Wording.
+    /// GS-5: the app's one GPU sharing policy (`PUT /api/gpu-share`), shared with System → Text model.
     public var setGpuPolicy: (GpuPolicy) -> Void = { _ in }
     /// #59d: `Allow Input Monitoring…` (the first time the system prompt, then System Settings).
     public var requestInputMonitoring: () -> Void = {}

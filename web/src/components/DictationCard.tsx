@@ -368,7 +368,7 @@ export function cleanupDd(c: NonNullable<DictateInfo["cleanup"]>, tm: TextModelS
       <>
         <span className="pill warn">Cloud not used</span>
         <span className="sub">dictation needs a local text model</span>
-        <a className="link" href={WORDING}>Open Wording</a>
+        <a className="link" href={WORDING}>Open Text model</a>
       </>
     );
   const model = tm ? (tm.source === "builtin" ? (tm.ready ? "the built-in model" : "") : tm.model) : null;
@@ -377,7 +377,7 @@ export function cleanupDd(c: NonNullable<DictateInfo["cleanup"]>, tm: TextModelS
       <>
         <span className="pill warn">No text model</span>
         <span className="sub">pasted as spoken until one is set</span>
-        <a className="link" href={WORDING}>Set up in Wording</a>
+        <a className="link" href={WORDING}>Set up in Text model</a>
       </>
     );
   const style = STYLE_WORD[c.style] ?? "Light";
@@ -389,7 +389,7 @@ export function cleanupDd(c: NonNullable<DictateInfo["cleanup"]>, tm: TextModelS
     <>
       <span className="pill ok"><Spark />{label}</span>
       <span className="sub">{[model, ...rules, `as spoken after ${c.timeout_sec} s`].filter(Boolean).join(" · ")}</span>
-      {perApp ? <a className="link p58cl" href={TONE_PER_APP}>Tone per app</a> : <a className="link p58cl" href={WORDING}>Wording</a>}
+      {perApp ? <a className="link p58cl" href={TONE_PER_APP}>Tone per app</a> : <a className="link p58cl" href={WORDING}>Text model</a>}
     </>
   );
 }

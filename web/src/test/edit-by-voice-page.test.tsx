@@ -176,13 +176,13 @@ describe("#74-1 A opened", () => {
     expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Re-run edit…", "Re-transcribe instruction…", "Open recording", "Delete"]);
   });
 
-  it("no text model: Re-run needs a text model — a link to Wording", async () => {
+  it("no text model: Re-run needs a text model — a link to Text model", async () => {
     mount();
     await flush();
     const r = rowOf("their going to the meeting tomorow");
     open(r);
-    expect(details(r)).toHaveTextContent("Re-run needs a text model — set one up in Wording");
-    expect(within(details(r)).getByRole("link", { name: "set one up in Wording" })).toHaveAttribute("href", hrefFor.systemSection("text-model"));
+    expect(details(r)).toHaveTextContent("Re-run needs a text model — set one up in Text model");
+    expect(within(details(r)).getByRole("link", { name: "set one up in Text model" })).toHaveAttribute("href", hrefFor.systemSection("text-model"));
     expect(dd(r, "Steps").querySelector(".dk-st.bad")).toHaveTextContent("Not edited");
   });
 

@@ -63,13 +63,13 @@ class Broker:
 # One `change` event per topic on the same stream: a version and the setting NAMES that changed, never a value
 # (the console refetches the topic's own endpoint). A new `boot` id means "refetch everything".
 TOPICS = ("settings", "workers", "models", "voices", "wyoming", "lm_proxy", "gpu_share", "textmodel", "vocabulary",
-          "prompts", "providers", "search_index", "dictate", "auth", "api_keys", "dictations")
+          "prompts", "providers", "search_index", "dictate", "auth", "api_keys", "dictations", "people")
 COALESCE_SEC = 0.25
 
 TABLE_TOPIC = {"workers": "workers", "providers": "providers", "vocabulary": "vocabulary",
                "vocab_candidates": "vocabulary", "wyoming_listeners": "wyoming", "prompts": "prompts",
                "prompt_versions": "prompts", "embeddings": "search_index", "api_keys": "api_keys",
-               "dictations": "dictations"}   # P8.1: every entry write (create, step, report, re-run, delete, clear)
+               "dictations": "dictations", "people": "people", "voiceprints": "people"}   # P8.1: every entry write (create, step, report, re-run, delete, clear)
 # api_key_usage is deliberately not mapped: a counter moving is not a change the card needs to hear of.
 # jobs, segments, segment_edits, metrics, cleanups, cleanup_runs and variants are not in the map: jobs keep their
 # own events, and a job's lines are not a console topic.

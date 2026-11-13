@@ -262,6 +262,62 @@ export interface Job {
   error_code?: CloudErrorCode | null;
   /** P6 review W8: a queued cloud job waits for the provider until this time (epoch seconds; null = not waiting). */
   cloud_wait_until?: number | string | null;
+  /** P4 (docs/API-CONTRACT.md "Speakers"): the who-spoke step after `done`; absent on an older backend. */
+  speakers?: JobSpeakers;
+}
+
+/** P4: the speakers post-step of a job. `skipped` errors: "off" | "no_engine" | "audio_gone"; `failed`: a class name. */
+export interface JobSpeakers {
+  status: "none" | "queued" | "running" | "done" | "failed" | "skipped";
+  error: string | null;
+  model: string | null;
+  at: string | null;
+  count: number | null;
+  hint: { num?: number; min?: number; max?: number; mic_multi?: boolean } | null;
+}
+
+/** P4: one speaker of a recording (ordinal = "Speaker N" and its colour slot; you = 0). */
+export interface JobSpeaker {
+  key: string;
+  lane: "mono" | "you" | "others";
+  ordinal: number;
+  name: string;
+  label: string | null;
+  person: { id: string; name: string; is_me: boolean } | null;
+  match: "auto" | "manual" | null;
+  match_score: number | null;
+  talk_sec: number;
+  segments: number;
+  can_enrol: boolean;
+  /** Why `can_enrol` is false: too little speech, no fingerprint (Find speakers again), or no fingerprint and no audio. */
+  enrol_block: null | "short" | "no_fingerprint" | "audio_gone";
+  /** This speaker's person has a voiceprint from this recording ("Remember voice" done). */
+  remembered: boolean;
+  /** A87: a name heard in a self-introduction, only suggested (Use / Dismiss). */
+  suggestion: { name: string; quote: string } | null;
+}
+
+/** P4: a person the app can name (voiceprints are never sent, only their metadata). */
+export interface Person {
+  id: string;
+  name: string;
+  is_me: boolean;
+  recognise: boolean;
+  recognise_ha: boolean;
+  consent_at: string | null;
+  recordings: number;
+  voiceprints: { id: string; seconds: number; source: "job" | "sample"; job_id: string | null; created_at: string }[];
+}
+
+/** S4: one suggestion from "Find in past recordings" (`person` = who that speaker is linked to now, if anyone). */
+export interface VoiceMatch {
+  job_id: string;
+  filename: string;
+  key: string;
+  name: string;
+  talk_sec: number;
+  score: number;
+  person: { id: string; name: string } | null;
 }
 
 /** P11: one model's share of a Parakeet-requested job. */
@@ -280,7 +336,12 @@ export interface Segment {
   speaker?: "you" | "others" | null;
   /** Only with GET /api/jobs/{id}?include_filtered=1 (decision 21). */
   filtered?: boolean;
-  filter_reason?: "silent" | "filler" | "call_long_span" | null;
+  filter_reason?: "silent" | "filler" | "call_long_span" | "echo" | null;
+  /** P4: present once speakers were found ("s1"…, or "you" on a call). */
+  speaker_key?: string;
+  speaker_name?: string;
+  /** P4: the owner moved this line by hand (tagged "moved"). */
+  speaker_manual?: boolean;
 }
 
 /** P3.8 · S2 (change 34): the quiet/whispered speech boost. */
@@ -309,6 +370,12 @@ export interface JobDetail extends Job {
   quiet?: JobQuiet | null;
   /** P3.8 · S5 (change 38): the cleaned copy, when a clean-up finished. Never replaces `segments`. */
   segments_cleaned?: CleanedSegment[] | null;
+  /** P4: the recording's speakers (empty until found). */
+  speakers_list?: JobSpeaker[];
+  /** P4 S5 (78-9): hidden lines with reason "echo"; null on mono jobs. */
+  echo_count?: number | null;
+  /** Echo lines the detector found, hidden or not (with "Hide call echo" off they stay in the transcript). */
+  echo_found?: number | null;
 }
 
 // ---- P3.7 (change 26): local model choice, A/B compare, fresh-Mac setup.
@@ -641,6 +708,13 @@ export interface Settings {
   default_language: Lang;
   /** Drop Whisper's filler/hallucination lines ("Thanks for watching" etc.). Default on. */
   filler_filter?: boolean;
+  /** P4 S5 (78-10): on calls, hide mic lines that repeat the call audio (reason "echo"). Default on. */
+  echo_filter?: boolean;
+  /** P4 (78-10): find speakers by itself on uploads, recordings and links of at least `speakers_min_sec`. Default on / 60. */
+  speakers_auto?: boolean;
+  speakers_min_sec?: number;
+  /** P4: a speaker engine is installed on this server (read-only). */
+  speakers_engine?: boolean;
   /** P3.5 Live transcription defaults. */
   live_default?: boolean;
   live_latency?: "faster" | "balanced" | "accurate";
@@ -743,7 +817,8 @@ export interface SearchHit {
   start: number;
   /** Segment index: unique per recording, unlike `start` (2-channel segments can share one). */
   idx?: number | null;
-  speaker: "you" | "others" | null;
+  /** The channel ("you" / "others"), or the display name on a recording with speakers (P4). */
+  speaker: string | null;
   /** The line, HTML-escaped, with `<mark>…</mark>` around every match (never any other markup). */
   snippet: string;
   /** This snippet's bm25 (negative; lower = better). */
@@ -798,6 +873,8 @@ export interface SearchQuery {
   job_id?: string;
   /** Snippets per recording for that request (3..50; the page's initial request sends the default 3). */
   per_recording?: number;
+  /** P4: only this speaker's lines — a person id, `you` or `unnamed` (word search only; 422 with `mode=meaning`). */
+  speaker?: string;
 }
 
 // ---- P3.8 · S7 (change 41): the local meaning index. GET /api/index/status + build/stop/delete.

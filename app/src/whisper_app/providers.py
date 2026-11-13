@@ -255,8 +255,8 @@ class ProviderStore:
         usable = [x for x in rows if x["enabled"] and x["api_key"] and x["model"]]
         if not usable:
             if any(x["enabled"] and x["api_key"] for x in rows):
-                return None, "the provider with an API key has no model selected (set one in System → Providers)"
-            return None, ("No document provider with an API key is configured. Add one in System → Providers "
+                return None, "the provider with an API key has no model selected (set one in System → Cloud AI)"
+            return None, ("No document provider with an API key is configured. Add one in System → Cloud AI "
                           "(Claude, OpenAI, OpenCode or a custom endpoint), or put ANTHROPIC_API_KEY in .env "
                           "before the first start.")
         return next((x for x in usable if x["is_default"]), usable[0]), None
@@ -279,7 +279,7 @@ class ProviderStore:
 def _map_error(e: Exception, sdk) -> ProviderError:
     """Typed error chain (same class names in both SDKs). Order matters: subclasses first."""
     if isinstance(e, sdk.AuthenticationError):
-        return ProviderError("API key rejected (401). Check the key in System → Providers.")
+        return ProviderError("API key rejected (401). Check the key in System → Cloud AI.")
     if isinstance(e, sdk.PermissionDeniedError):
         return ProviderError(f"permission denied (403): {_msg(e)}")
     if isinstance(e, sdk.NotFoundError):

@@ -12,6 +12,9 @@ skip() { SKIP=$((SKIP+1)); echo "SKIPPED $1"; }
 H="$T/home"
 IMG=${FIX_IMAGE:-python:3.13-slim}
 mkdir -p "$H"
+# The script is Linux-only work (Docker Desktop hides ownership on a Mac): pretend Linux so the suite runs on both
+# machines; the one Mac case below sets OWNER_UNAME=Darwin itself.
+export OWNER_UNAME=${OWNER_UNAME:-Linux}
 
 HOME="$H" OWNER_ENV_FILE="$T/env" sh "$SRC" init 2>/dev/null
 check "init creates the folder as the user" '[ -d "$H/Downloads/whisper-asr" ] && [ "$(stat -c %u "$H/Downloads/whisper-asr" 2>/dev/null || stat -f %u "$H/Downloads/whisper-asr")" = "$(id -u)" ]'
@@ -42,7 +45,9 @@ check "fix refuses a whisper-asr folder elsewhere without --yes" '! HOME="$H" sh
 check "fix refuses a missing folder" '! sh "$SRC" fix "$T/nope" 2>/dev/null'
 check "usage on no argument" '! sh "$SRC" 2>/dev/null'
 
-if command -v docker >/dev/null 2>&1 && docker image inspect "$IMG" >/dev/null 2>&1 && [ "$(id -u)" != 0 ]; then
+if [ "$(uname -s)" = Darwin ]; then
+  skip "Docker repair tests (Docker Desktop on a Mac never creates root-owned files)"
+elif command -v docker >/dev/null 2>&1 && docker image inspect "$IMG" >/dev/null 2>&1 && [ "$(id -u)" != 0 ]; then
   D="$H/Downloads/whisper-asr"
   docker run --rm --network none -v "$D:/w" "$IMG" sh -c 'mkdir -p /w/sub && echo x > /w/sub/f.html'
   check "scratch folder is root-owned before the repair" '[ -n "$(find "$D" ! -user "$(id -u)" 2>/dev/null)" ]'

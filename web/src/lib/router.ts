@@ -8,7 +8,7 @@ import { parseSystemQuery, systemUrl, tabOfSection, type SystemSectionId, type S
  * History — it lights **History** in the nav. Compare and Clean up are tabs of it, not pages; the Search page
  * folded into History. The old hashes keep working through `legacyRedirect`.
  */
-export type Page = "transcribe" | "history" | "dictation" | "job" | "system" | "api";
+export type Page = "transcribe" | "history" | "dictation" | "people" | "job" | "system" | "api";
 
 /**
  * Design change 32a: the System page's sections (`#/system?tab=<id>`); #33 appended `text`.
@@ -33,7 +33,7 @@ export const isSystemTab = (v: string | null | undefined): v is SystemTab =>
  * Change 52c: the tabs under a finished recording's header. `Speakers` (P4) and `Action items` (P5) join this
  * list when their phase ships — never rendered as disabled placeholders.
  */
-export const JOB_TABS = ["transcript", "compare", "cleanup", "summary"] as const;
+export const JOB_TABS = ["transcript", "speakers", "compare", "cleanup", "summary"] as const;
 export type JobTab = (typeof JOB_TABS)[number];
 export const isJobTab = (v: string | null | undefined): v is JobTab =>
   v != null && (JOB_TABS as readonly string[]).includes(v);
@@ -98,6 +98,8 @@ export function parseHash(hash: string): Route {
   if (path === "/dictation" || path.startsWith("/dictation/")) {
     return { page: "dictation", jobId: null, t: null, dictation: parseDictationFilters(rawQuery) };
   }
+  // #78-11 C (owner, 11 Nov): People & voices is its own page.
+  if (path === "/people") return { page: "people", jobId: null, t: null };
   if (path.startsWith("/system")) {
     const q = parseSystemQuery(rawQuery);
     return { page: "system", jobId: null, t: null, ...(q.tab ? { tab: q.tab } : {}), ...(q.sec ? { sec: q.sec } : {}) };
@@ -115,6 +117,7 @@ export const hrefFor = {
   /** #72: the Dictation page; `filteredDictation` keeps its filters. */
   dictation: "#/dictation",
   filteredDictation: (f: Partial<DictationFilters>) => dictationHref(f),
+  people: "#/people",
   system: "#/system",
   api: "#/api-docs",
   /** Change 35d: `at` opens the job at that second (search jump). */

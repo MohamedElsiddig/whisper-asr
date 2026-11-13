@@ -587,7 +587,7 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
   const modelErr = err?.field === "model" ? err.text : null;
   const allowErr = err?.field === "allow" ? err.text : null;
   const openWording = (
-    <a className="btn sm" href={WORDING}>Open Wording</a>
+    <a className="btn sm" href={WORDING}>Open Text model</a>
   );
   const allowLabel = st.allow_any
     ? "any address on your network"
@@ -650,14 +650,14 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
   if (st.warnings.includes("upstream_not_lmstudio")) {
     strips.push(
       <Why key="src" tone="amber" icon={I.warn} actions={openWording}>
-        <b>System → Wording uses another source now.</b> The proxy still sends Home Assistant to the saved LM Studio address{lmHost ? ` (${lmHost})` : ""}.
+        <b>The Text model uses another source now.</b> The proxy still sends Home Assistant to the saved LM Studio address{lmHost ? ` (${lmHost})` : ""}.
       </Why>,
     );
   }
   if (st.warnings.includes("upstream_has_credentials")) {
     strips.push(
       <Why key="cred" tone="amber" icon={I.warn} actions={openWording}>
-        <b>The LM Studio address in Wording has a user name and password in it.</b> The proxy leaves them out — use the LM Studio token instead.
+        <b>The LM Studio address in the Text model has a user name and password in it.</b> The proxy leaves them out — use the LM Studio token instead.
       </Why>,
     );
   }
@@ -831,11 +831,11 @@ export function LmProxyCard({ active = true, hostForHa = null, haAddrs = [], onN
         </dd>
         <dt>LM Studio</dt>
         <dd>
-          <span>Uses your LM Studio settings from System → Wording</span>
+          <span>Uses your LM Studio settings from System → Text model</span>
           <code className="lmp-ro">{lmHost ?? "not set"}</code>
-          <a className="link" href={WORDING}>Open Wording</a>
+          <a className="link" href={WORDING}>Open Text model</a>
           <span className="lmp-tokl">
-            <span>Token: from System → Wording <b>{tokenText(st.upstream, test?.res?.auth)}</b></span>
+            <span>Token: from System → Text model <b>{tokenText(st.upstream, test?.res?.auth)}</b></span>
             <span className="sub">Home Assistant's key is never sent to LM Studio.</span>
           </span>
         </dd>

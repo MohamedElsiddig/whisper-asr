@@ -645,7 +645,7 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
               whyId={noSpeech ? whyId : undefined}
               items={[
                 { key: "text", label: "Copy text", onSelect: () => copy("text") },
-                { key: "ts", label: job.channels === 2 ? "Copy with timestamps and speakers" : "Copy with timestamps", onSelect: () => copy("ts") },
+                { key: "ts", label: job.channels === 2 || job.speakers_list?.length ? "Copy with timestamps and speakers" : "Copy with timestamps", onSelect: () => copy("ts") },
               ]}
             />
             <span className="sr" aria-live="polite">{copied ?? ""}</span>

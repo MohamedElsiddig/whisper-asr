@@ -126,7 +126,7 @@ async def test_the_length_limit_is_inclusive(h, monkeypatch):
 async def test_no_text_model_is_a_409_with_the_exact_copy(h):
     r = await translate(h, text="hello", target="ar")
     assert r.status_code == 409
-    assert r.json()["error"] == "No text model is configured — pick one in Settings → Wording"
+    assert r.json()["error"] == "No text model is configured — pick one in System → Text model"
     assert r.json()["detail"] == "No model selected."
 
 

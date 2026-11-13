@@ -874,7 +874,7 @@ class Assistant:
         provider, _why = self.svc.providers.resolve(None)
         if provider is None:
             self._refuse(task, "no_provider", t("no_provider", lang),
-                         [{"kind": "open", "label": "Open Providers", "path": "/#/system?tab=text&sec=documents"}])
+                         [{"kind": "open", "label": "Open Cloud AI", "path": "/#/system?tab=text&sec=documents"}])
         if not confirmed:
             paid = t("paid", lang) if is_cloud_provider(provider) else ""
             self._ask_confirm(task, intent, row["id"], t("docs_confirm", lang, provider=f"{provider['label']}", paid=paid),

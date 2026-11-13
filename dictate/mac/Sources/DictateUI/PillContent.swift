@@ -75,7 +75,7 @@ public enum PillAction: Equatable, Sendable {
     case pasteAsSpoken
     /// GS-5 `Pasted as spoken` → clean the kept transcript again and copy it (never pastes twice).
     case retryCleanup
-    /// GS-5 no text model → the console's System → Wording.
+    /// GS-5 no text model → the console's System → Text model.
     case openWording
     /// P8.1 item 3 `Replaced`: copy the original / the edited text (never pastes; ⌘Z in the app is the undo).
     case copyOriginal
@@ -127,7 +127,7 @@ public enum PillAction: Equatable, Sendable {
         case .stop: return "Stop and transcribe"
         case .pasteAsSpoken: return "Paste as spoken"
         case .retryCleanup: return "Retry clean-up — copies the cleaned text"
-        case .openWording: return "Set up a text model in Whisper ASR → System → Wording"
+        case .openWording: return "Set up a text model in Whisper ASR → System → Text model"
         case .copyOriginal: return "Copy the original text"
         case .copyResult: return "Copy the edited text"
         case .retryEdit: return "Retry the edit — the text stays as it is until it works"
@@ -570,7 +570,7 @@ public struct PillContent: Equatable, Sendable {
     public static func fallbackLine(_ f: CleanupFallback) -> String {
         switch f {
         case .tooSlow: return "Clean-up took too long"
-        case .noTextModel: return "No text model — set one in Wording"
+        case .noTextModel: return "No text model — set one in System → Text model"
         case let .failed(why): return "Couldn't clean up: \(UIText.oneLine(why))"
         }
     }
@@ -589,7 +589,7 @@ public struct PillContent: Equatable, Sendable {
         switch f {
         case .noTextModel:
             return PillContent(title: title, subtitle: line, glyph: .symbol(.info), action: .openWording, dwell: errorHide,
-                               tooltip: lead + "No text model is set up — pick one in Whisper ASR → System → Wording.")
+                               tooltip: lead + "No text model is set up — pick one in Whisper ASR → System → Text model.")
         case .tooSlow, .failed:
             return PillContent(title: title, subtitle: line, glyph: .symbol(.asSpoken), action: .retryCleanup, dwell: errorHide,
                                tooltip: lead + fallbackLine(f) + ".")
@@ -687,7 +687,7 @@ public struct PillContent: Equatable, Sendable {
                                action: .retryEdit, dwell: errorHide, tooltip: UIText.oneLine(e.message))
         case let .editFailed(code, detail):
             if code == "no_text_model" {
-                return PillContent(title: "No text model", subtitle: "Set one in Wording · text unchanged", tone: .error,
+                return PillContent(title: "No text model", subtitle: "Set one in System → Text model · text unchanged", tone: .error,
                                    action: .openWording, dwell: errorHide, tooltip: UIText.oneLine(e.message))
             }
             return error("Couldn't edit", detail.isEmpty ? "text unchanged" : detail, .retryEdit)

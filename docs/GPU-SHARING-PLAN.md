@@ -251,7 +251,7 @@ the password middleware.
 POST /v1/text/cleanup   {text, style: "light"|"standard"|"formal", language?: "ar"|"en"|…|"auto"|null, timeout_sec?: 3–120}
 200 {text, cleaned: true,  style, language, model, engine, sec, gpu}                 cleaned
 200 {text: <input>, cleaned: false, reason: "guard:<name>", style, model, engine, sec, gpu}   a guard refused the output
-409 {error: "No text model is configured — pick one in Settings → Wording", code: "no_text_model", detail}
+409 {error: "No text model is configured — pick one in System → Text model", code: "no_text_model", detail}
 413/422 as /v1/text/translate (text required / too long, bad style)
 422 {error: "Heard only your dictionary words — nothing to paste", code: "dictionary_echo"}
 502 {error: "Couldn't clean up — <reason>", code: "model_failed"}
@@ -333,7 +333,7 @@ task="dictation-cleanup")`.
 - On a timeout, a 502/504, a 409 `no_text_model` or a network error, it **pastes the raw transcript** and ends in a
   new done variant: `done-pasted-raw` / `done-copied-raw`. The pill says `Pasted as spoken — <reason>`:
   - `clean-up took too long`
-  - `no text model — set one in Settings → Wording`
+  - `no text model — set one in System → Text model`
   - `couldn't clean up: <server reason>`
 - Dictation is never lost.
 - The pill offers **Retry clean-up** while the transcript is kept. It cleans the kept transcript and **copies** the

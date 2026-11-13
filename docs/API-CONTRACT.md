@@ -63,11 +63,13 @@ interface Job {
                         title: string }[] };   // the document's own title, from its <!-- title: --> comment;
                                                // translation fallback "Conversation · <date>"; older jobs parsed from the saved HTML
 }
-interface Segment { idx: number; start: number; end: number; text: string; }
+interface Segment { idx: number; start: number; end: number; text: string;
+  // P4 (see "Speakers"): present only once speakers were found for the recording
+  speaker_key?: string; speaker_name?: string; speaker_manual?: boolean; }
 // Only with GET /api/jobs/{id}?include_filtered=1 (decision 21): every stored segment, plus
 //   filtered: boolean; filter_reason: "silent" | "filler" | "call_long_span" | null
 // Default responses, SSE `segments`, exports and documents contain kept segments only.
-interface JobDetail extends Job { segments: Segment[]; segments_cleaned?: CleanedSegment[]; }
+interface JobDetail extends Job { segments: Segment[]; segments_cleaned?: CleanedSegment[]; speakers_list: JobSpeaker[]; }
 // segments_cleaned is present whenever a stored cleaned copy exists (P3.8 S5, see "Text model + Clean up") —
 // including after a failed re-run, which keeps the previous copy.
 
@@ -121,6 +123,7 @@ interface Settings {
   parakeet_fallback_model: "large-v3" | "turbo";       // P11, default "large-v3": what runs when audio is not English
   parakeet_min_en_prob: number;                        // P11, read-only: 0.8, the English bar for a Parakeet chunk
   filler_call_rule: boolean;   // default true: two-channel jobs drop any <= 6-word segment spanning >= 20 s (decision 21)
+  echo_filter: boolean;        // default true: two-channel jobs hide "You" lines that repeat the system audio (filter_reason "echo", P4 S5)
   vocabulary_on: boolean;      // default true (P3.8 S1): send the owner's vocabulary with final jobs and Live sessions
   vocabulary_budget_chars: number;  // default 550: the term list's character budget (see "Vocabulary")
   quiet_boost: "auto" | "off" | "always";   // default "auto" (P3.8 S2, D7); see "Quiet boost"
@@ -360,7 +363,7 @@ Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq la
 - `POST …/audio/translations` (P8; reworked by the owner, 29 Oct, final — Whisper's own translation was not accurate): speech in any language comes out as **English** text. Same multipart fields as transcriptions (`file`, `model`, `language`, `prompt`, `response_format`, `temperature`), same response formats. `language` is the *source* language; omitted/unknown **and `en`** mean auto-detect for a translation (a client whose default is English must still get an Arabic take translated). It is **not** Whisper's translate task first:
   1. Whisper **transcribes** the take in the spoken language — an ordinary transcription job (requested model or `final_model`, Turbo included; Arabic lead-in as usual).
   2. Detected **English** → that text is the answer; note `"already English"` (no text model, no Large-v3) — **unless** the text is positive evidence of Arabic (BUG-1, laptop 30 Oct: Turbo and Large-v3 both detected a short Arabic clip as `en` p=1.00 and wrote Latin transliteration): mostly Arabic script, or Arabizi with at least one **strong** mark — a strong word (*ana, bidi, yalla, habibi, inshallah, bukra, tastati, mish*; Sudanese/Gulf *shinu, zol, dayir, kwayis, lissa, hassa, gaed, jaa, shlonak, zain, abi/abgha, agdar, baachir, wesh, keef, halak, halla, alheen* …), a `2/3/5/7/9` letter inside a word of ≥ 4 letters (*ma3a, sa3idni*; never *b2b, w3c, p2p, mp3, w3schools*) or a lower-case `al-/el-/il-` prefix — with the total (weak words *wa, fi, la, ma, al, min, mesh, bait…* count half) beating the distinct English function words (never *a, an, in, i*). **Trade-off (round 3):** a capitalised word that does not start a sentence is a proper noun and counts for nothing, so an ambiguous name ("Call Ana", "Play Habibi", "Souq Waqif", "Ali Al-Amin") is taken as English — a cheap pass-through — at the cost of missing an Arabizi take that Whisper capitalised mid-sentence. A terse English command ("Open Spotify") stays a pass-through. A distrusted take goes to step 3; if the text model hands the Latin text back unchanged **and** the evidence was weak (≤ 1 strong word, no digit letter, no `al-` prefix) it is `"already English"` after all, otherwise the echo is refused; its Large-v3 backup runs with the source fixed to **`ar`** (auto-detect would say `en` again).
-  3. Otherwise the **System → Wording text model** translates the transcript into English: the `/v1/text/translate` prompt (target `en`, vocabulary line) inside `gpu_share.for_text(task="translate")` — the #54 residency and GPU sharing exactly as clean-up. **Never a cloud source** (D3: dictation never leaves the machine). Deadline: **30 s + 0.05 s per transcript character, at most 90 s**, so a long Arabic take is not pushed onto Whisper; on a timeout the call is cancelled and its scope closes (our LM Studio instance is unloaded). Note `"transcribed, then translated by <model>"`.
+  3. Otherwise the **System → Text model** translates the transcript into English: the `/v1/text/translate` prompt (target `en`, vocabulary line) inside `gpu_share.for_text(task="translate")` — the #54 residency and GPU sharing exactly as clean-up. **Never a cloud source** (D3: dictation never leaves the machine). Deadline: **30 s + 0.05 s per transcript character, at most 90 s**, so a long Arabic take is not pushed onto Whisper; on a timeout the call is cancelled and its scope closes (our LM Studio instance is unloaded). Note `"transcribed, then translated by <model>"`.
   4. Text model off / cloud / not ready, an error or crash, the deadline, or an answer the guards refuse (empty or preamble only, the source echoed back, the dictionary echoed, more than half the words not Latin-script or more than half Arabic-script — names may stay in Arabic — or more than 4× + 80 characters longer) → **Whisper Large-v3** translates the same audio in a hidden child job (`parent_id` = the take, source `translate`, the take's own `created_at` so it runs next, language fixed to the detected ar/en — `ar` for a step-2 `en` take that didn't read as English). Its answer must pass the language guard too; when the filler/hallucination filters left nothing of it (a short take whose whole translation is "Thank you."), the filtered text is the answer, and an empty answer is `200` with empty text — never a `502`. Note `"translated by Whisper large-v3 (text model unavailable)"`. BUG-2 (laptop, 30 Oct): when LM Studio **refuses to load the model for memory** (e.g. `model_load_failed … failed to allocate buffer for kv cache` on an 8 GB card), the app releases Whisper on the worker (GPU sharing Smart/Always; never Off or worker `none`; never while it transcribes) and tries the load once more — even when the worker and LM Studio URLs don't prove one machine; it remembers per domain whether that helped (see docs/GPU-SHARING-PLAN.md §3.1). The GPU event has `retry: true`. Any refused load that still stands (or a non-memory one, e.g. model not found, which frees nothing) names the reason, without addresses: `"text model couldn't load: <LM Studio's reason> — translated by Whisper large-v3"`.
   - **History:** one take = one row. The take's job ends as `task: "translate"`; its segments are the English that was pasted (the text-model answer is one segment over the take), `JobDetail.source_text` keeps the transcript as spoken, `model_note` says which path served it, and `model` is the model that produced the English text (Large-v3 for the backup). The child is removed once its result is copied. A failed translation removes the take's row and any child — the client keeps its audio for Retry: any error below (the transcription failing, cancelled or timing out included), or the request going away at any step (transcribing, the text model, the backup). With audio retention 0 the take's audio is held until the flow ends, then removed; the hourly retention sweep skips a held take, and auto clean-up (`cleanup_auto`) never runs on one (its English replaces the segments; a cleaned copy made meanwhile is dropped with them). After an app restart mid-flow the hidden child is removed at boot before the queue starts (it never runs for nobody) and the hold is released; the take stays in History as its transcript.
   - **Timeouts:** the server waits up to `SYNC_TIMEOUT_SEC` (12 h, the same as transcriptions) for each step; the dictation clients give up after **180 s**, which the text-model budget (≤ 90 s) plus a short take's Large-v3 backup is sized to fit. This route does not poll for a client disconnect, so a flow whose client gave up at 180 s normally runs to its end on the server (kept as a translated row when it succeeds); it is dropped as "the request going away" only when the handler is actually cancelled.
@@ -1676,6 +1679,7 @@ interface HostAction {             // GET /api/host/actions/{id}
 - **No speech on mic (decision 30), 2-channel jobs only:**
   - `Job.mic_note: "no_speech" | null`: `"no_speech"` when the job is done and the You channel has no kept segments, or under 2 s of kept speech while some You segments were filtered, or ≥ 80% of its segments are hidden and the kept You lines total ≤ 12 words (`db.MIC_HIDDEN_SHARE_PCT`, `MIC_MAX_KEPT_WORDS`).
   - `Job.hidden_count: {you: number, others: number} | null`: filtered (hidden) segments per channel; `null` for mono jobs.
+  - `JobDetail.echo_count: number | null` (P4 S5, `GET /api/jobs/{id}` only): hidden lines with `filter_reason "echo"`; `null` for mono jobs.
   - In the jobs list and job detail; recomputed on every chunk, on refilter and on Use (variants); existing jobs are backfilled once by a DB migration.
   - MCP `get_transcript`: `text` and `timestamps` start with the line `[You] No speech detected on your mic (n hidden lines)`, `vtt` gets the same as a `NOTE` block, `srt` is unchanged (no comment syntax); `json` carries `mic_note` and `hidden_count`. MCP `list_jobs` items add `mic_note`.
 
@@ -1832,7 +1836,7 @@ under `/api`, so the access password middleware guards them like every other con
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| POST | `/api/search` | `{q, mode?: "words"\|"meaning", language?: "ar"\|"en", since?: ISO8601, include_filtered?: false, limit?: 20, cursor?, job_id?, per_recording?: 3}` | `{hits: Hit[], total, recordings, took_ms, next_cursor}` (+ `by_meaning`, `mode`, `semantic` in meaning mode) |
+| POST | `/api/search` | `{q, mode?: "words"\|"meaning", language?: "ar"\|"en", since?: ISO8601, include_filtered?: false, limit?: 20, cursor?, job_id?, per_recording?: 3, speaker?: string}` (P4: `speaker` = a person id, `you` or `unnamed` keeps only that speaker's lines, so only recordings that have some come back, with all their matching lines from that speaker; word search only, 422 with `mode=meaning`) | `{hits: Hit[], total, recordings, took_ms, next_cursor}` (+ `by_meaning`, `mode`, `semantic` in meaning mode) |
 | GET | `/api/search/status` | | `{words: {jobs, segments, indexed_at}, meaning: {enabled, state, model, jobs, chunks, size_bytes, built_at, building, error}}` |
 | POST | `/api/search/reindex` | | `202 {started: boolean}` — full rebuild in the background; `started` is `false` only when a rebuild is already running (still 202: the index is being rebuilt). A request that lands while the boot backfill is indexing is **queued**, not dropped |
 
@@ -2066,7 +2070,7 @@ documents follow the Original/Cleaned switch).
 | POST | `/api/textmodel/custom/inspect` | `{source?: "hf", repo, revision?}` — `repo` an id or a `huggingface.co` URL (≤ 512 chars), `revision` ≤ 256 | `CustomInspect` — the worker's own payload (`repo, repo_url, revision, revision_short, requested_revision, licence, arch_supported, files[], disk, warnings`). 422/404/409/502 with the worker's sentence; **409** `Custom models need a worker update — update the worker to add models.` when the worker publishes no custom support (and for a bare worker 404/503 with no `code`) |
 | POST | `/api/textmodel/custom/model` | `{source?: "hf", repo, file, revision?, licence_ack: true}` — `file` ≤ 256 chars, `revision` ≤ 256, `licence_ack` a real boolean (and exactly `true`: a falsy or truthy non-boolean tick is 422 `licence_ack must be true`, never coerced) | **202** `TextModelState` when the worker really started a download; **200** with the same state when the entry already existed, another download is running, or the worker remembers refusing one — the worker's sentence is then in `builtin.custom.warning` (`Wait for the download to finish.`), which is the answer to that one call and null on every later `GET`. 422 no licence tick / no licence named / unsupported architecture / file gone, 409 a cap (`cap_file` / `cap_models` / `cap_bytes`, loaded, downloading), 500 the volume, 502 Hugging Face — the worker's sentence and `code`, passed through. **Never writes `builtin_model`** (adding is not switching) |
 | DELETE | `/api/textmodel/custom/model` | `?model=<custom id>` (max 64 chars, required) | `TextModelState` — `Remove from list` (the entry only; `DELETE /builtin/model` removes the file). 409 while loaded (`In memory — unload it to remove it.`), downloading (`Wait for the download to finish.`) or still on disk (`Remove it from disk first.`), 400 an id this worker does not know |
-| POST | `/api/jobs/{id}/cleanup` | optional `{source?, model?, provider_id?, confirm_cloud?}` | `Job` (202). 404 unknown job/A-B run; 409 not finished, already running, no text model, or the cloud needs its switch + confirm; 422 a bad/unknown `source`, `provider_id` or built-in `model`, or any `base_url` (a per-run URL is refused — change it in System → Wording) |
+| POST | `/api/jobs/{id}/cleanup` | optional `{source?, model?, provider_id?, confirm_cloud?}` | `Job` (202). 404 unknown job/A-B run; 409 not finished, already running, no text model, or the cloud needs its switch + confirm; 422 a bad/unknown `source`, `provider_id` or built-in `model`, or any `base_url` (a per-run URL is refused — change it in System → Text model) |
 | GET | `/api/jobs/{id}/cleanup` | | `Cleanup` + `runs` (newest 10) + `runs_total` (polling; the job payload and SSE `job` events carry the same object without the run log). 404 unknown job or no clean-up |
 | POST | `/api/jobs/{id}/cleanup/cancel` | — | `Job` (202): stops the run and **keeps** the previous copy and its attribution; the run row ends `cancelled`; 409 when nothing is running (a first run stopped this way leaves no copy, `status="cancelled"`) |
 | DELETE | `/api/jobs/{id}/cleanup` | | 204 — removes only the cleaned copy (a running run is cancelled) **and its run log**; 404 when there is none |
@@ -2758,9 +2762,9 @@ shared by Wording, Clean up, GPU sharing and the conversation proxy (P10 MP, bui
   (`lmstudio.set_token_source`). Not saved = exactly the old behaviour.
 - **401/403:** `GET /api/textmodel/models?source=lmstudio` answers `running: true, models: []` plus `auth: "refused"`
   (a token is saved) or `"required"` (none is) and `detail` = `LM Studio refused the token — check it in LM Studio →
-  Developer → Server Settings.` / `LM Studio requires authentication — add its token in System → Wording (LM Studio
+  Developer → Server Settings.` / `LM Studio requires authentication — add its token in System → Text model (LM Studio
   token). …`; `residency` gains the same `auth` and `supported: null` (never "too old"). A chat call that is refused
-  is `502 "<host> returned 401: the server refused the request — check the LM Studio token in System → Wording."`
+  is `502 "<host> returned 401: the server refused the request — check the LM Studio token in System → Text model."`
   (LM Studio's own text is not repeated). `GET /api/gpu-share/lmstudio` answers `502 lmstudio_unreachable` with the
   same sentence. The card shows the field red and the badge `Token refused` / `Needs a token` in red.
 
@@ -2860,7 +2864,7 @@ below.
   contract (same fields, formats, queue, auth, error shapes), with `task=translate`. See
   "OpenAI- and Groq-compatible" above.
 - **Order (owner, 29 Oct, final):** `/v1/audio/translations` = Whisper transcribes → English is returned as is →
-  else the System → Wording text model translates (local sources only, 30–90 s by length) → else **Whisper Large-v3**
+  else the System → Text model translates (local sources only, 30–90 s by length) → else **Whisper Large-v3**
   translates the audio in a hidden child job that runs next; 409 `model_not_installed` when Large-v3 is needed and
   missing. One take = one History row showing the English. Details, notes and errors: "OpenAI- and
   Groq-compatible" above. The clients are unchanged.
@@ -2891,7 +2895,7 @@ below.
 ### A chosen target language (added 2026-10-24, owner request)
 
 `POST /v1/text/translate` and `POST /openai/v1/text/translate` (one handler on both prefixes) translate a piece
-of **text** with the selected text model (System → Wording, P3.8 S5). The dictation clients transcribe first
+of **text** with the selected text model (System → Text model, P3.8 S5). The dictation clients transcribe first
 (`/audio/transcriptions`, language auto-detected) and send the transcript here; the Mac menu-bar app consumes the
 same contract.
 
@@ -2923,7 +2927,7 @@ same contract.
   - `413` `{"error": "text is too long (max 20000 characters)", "detail": …}`.
   - `422` `{"error": "unsupported target language: xx", "detail": "target must be one of: en, ar, …"}`; an
     unknown `source` answers `{"error": "unsupported source language: xx", …}`.
-  - `409` `{"error": "No text model is configured — pick one in Settings → Wording", "detail": "<the text
+  - `409` `{"error": "No text model is configured — pick one in System → Text model", "detail": "<the text
     model's own reason>"}` — no model selected, Built-in unavailable, cloud switched off.
   - `502` `{"error": "Couldn't translate — <reason>", "detail": "<reason>"}` — the model failed, timed out or
     returned nothing. `error` keeps that exact prefix (the client does not double it), and user:pass in a Base
@@ -2958,7 +2962,7 @@ same contract.
 ### Dictation clean-up (GS-3, built 2026-10-29)
 
 `POST /v1/text/cleanup` and `POST /openai/v1/text/cleanup` (one handler, both prefixes) clean a dictated text
-before it is pasted, with the selected **local** text model (System → Wording). The dictation clients transcribe
+before it is pasted, with the selected **local** text model (System → Text model). The dictation clients transcribe
 first (`/audio/transcriptions`) and send the transcript here; on any failure they paste the transcript as spoken
 (owner decision 2, `Pasted as spoken — <reason>`). Plan: `docs/GPU-SHARING-PLAN.md` §4.
 
@@ -3002,7 +3006,7 @@ first (`/audio/transcriptions`) and send the transcript here; on any failure the
   - `422 dictionary_echo` `{"error": "Heard only your dictionary words — nothing to paste"}` — the **input** is the
     vocabulary recited back (≥ 3 terms, ≥ 70 % of the words are terms or the prompt's lead-in, and it reads as a
     list with `,` or `،`). Nothing is pasted; no model is called.
-  - `409 no_text_model` `{"error": "No text model is configured — pick one in Settings → Wording", "detail":
+  - `409 no_text_model` `{"error": "No text model is configured — pick one in System → Text model", "detail":
     <reason>}` — no model, Built-in unavailable, **or the cloud source** (`detail: "cloud needs a confirm — pick a
     local model for dictation"`): the cloud is never used for dictation (D3, decision 5).
   - `502 model_failed` `{"error": "Couldn't clean up — <reason>"}` (credentials scrubbed from the reason).
@@ -3345,7 +3349,7 @@ refuse a cross-site browser request (`403`). Errors `{error, detail, code, field
 ## LM Studio conversation proxy (P10 MP, built 2026-10-30; UI = design #56n/#56n3, not built)
 
 A small HTTP listener inside the app container (`lm_proxy.py`) that Home Assistant's **Local LLMs** plugin uses
-instead of LM Studio's own `:1234`. It forwards to the **System → Wording** LM Studio Base URL with the one optional
+instead of LM Studio's own `:1234`. It forwards to the **System → Text model** LM Studio Base URL with the one optional
 LM Studio token (56n4: sent only to the host it was saved for, read per request, never cached), so there is no
 second LM Studio config. Off by default. The port is **`LM_PROXY_PORT`** (default **10320**), published by
 `deploy/compose.wyoming.yml` on `WYOMING_BIND` next to the Wyoming range (container port = host port).
@@ -3469,7 +3473,7 @@ caller → `write_stall`; a disconnect → `cancelled`. Each mid-stream abort al
   (9000, 9001, `APP_HOST_PORT`, 10400, or inside `WYOMING_PORTS`; 10200/10201 are free since 30 Oct), `port_is_lmstudio` (1234 or the
   Wording Base URL's port), `port_in_use`, `bind_failed`.
   `warnings`: `not_published`, `mac_peer_hidden`, `lan_open`, `needs_allowlist`, `token_not_for_this_host`,
-  `upstream_not_lmstudio` (System → Wording is set to another source; the proxy still uses the saved LM Studio URL),
+  `upstream_not_lmstudio` (System → Text model is set to another source; the proxy still uses the saved LM Studio URL),
   `upstream_has_credentials` (the Wording Base URL carries `user:pass@`; the proxy drops it upstream).
   `recent` (20, memory only): `{at, peer, route, method, model, model_from, stream, status, outcome, first_byte_ms,
   duration_ms, bytes_in, bytes_out, mcp_removed}` — blocked routes (callers with the key) are listed; denied/401
@@ -5123,7 +5127,7 @@ Linux installer (`worker/dictate-install.sh`, 2026-11-11): in Press mode it writ
 The client records a spoken command, transcribes it with `/v1/audio/transcriptions` (`X-Dictation-Mode: assistant`,
 language `auto`, no clean-up), then sends the text to `/v1/assistant`. The server picks one intent from a fixed list and
 answers with text + actions. It runs no shell, reads no files, and calls no network service but the **configured Text
-model** (System → Wording → Text model: LM Studio, Ollama, Built-in **or Cloud**, owner answer A2), the local TTS
+model** (System → Text model: LM Studio, Ollama, Built-in **or Cloud**, owner answer A2), the local TTS
 companion and (only after a confirm) the document provider. **The client never pastes an answer on its own.**
 
 **Cloud text model (A2).** The assistant uses the same text model as the rest of the app, including Cloud when that is
@@ -5470,3 +5474,94 @@ conf; skip `POST /api/dictate/listener` for a non-loopback `APP_URL`; GTK Settin
 - **Pairing code shape (BUG-MAC-1, 11 Nov):** `POST /v1/dictate/pair` trims the code, upper-cases it and accepts any
   Unicode dash (a smart-dash en dash, minus sign...) or none as the separator. Wrong or expired is `401 bad_code`; a
   code already spent is `409 code_used`. Codes live in memory: a server restart drops them (`401 bad_code`).
+
+## Speakers (P4 stage S1, backend built 12 Nov, real engine 12 Nov; UI = design #78; plan = docs/P4-SPEAKERS-PLAN.md)
+
+Who spoke which line of a finished transcript. The step runs after `done` (the transcript is usable at once) in its own
+queue and never fails the job. S1 ships the whole backend behind an engine interface; **the real engine (sherpa-onnx, models baked into the image) is
+loaded at startup when its models are present; without them the step never runs by itself and `POST …/speakers/run` answers `409 no_engine`**.
+
+```ts
+// additive to Job (every Job, also in lists and SSE `job`)
+interface Job { /* … */ speakers: {
+  status: "none" | "queued" | "running" | "done" | "failed" | "skipped";   // none = never asked / not eligible
+  error: string | null;     // failed: the exception class name (never its message); skipped: "off" | "no_engine" | "audio_gone"
+  model: string | null; at: string | null; count: number | null;          // engine name, when, speakers found
+  hint: { num?: number; min?: number; max?: number; mic_multi?: boolean } | null;
+}; }
+// additive to Segment: `speaker` stays the CHANNEL ("you" | "others" | null); the keys below are absent until diarized
+interface Segment { /* … */ speaker_key?: string;     // "s1", "s2", … or "you" (a call's own side)
+                    speaker_name?: string;            // the resolved display name (below)
+                    speaker_manual?: boolean; }       // the owner moved this line by hand; a re-run keeps it
+interface JobSpeaker {
+  key: string; lane: "mono" | "you" | "others"; ordinal: number;   // ordinal: "Speaker N" + colour slot, by first appearance; you = 0
+  name: string; label: string | null;                              // label = a rename for this recording only
+  person: { id: string; name: string; is_me: boolean } | null;
+  match: "auto" | "manual" | null; match_score: number | null;     // cosine at an automatic match
+  talk_sec: number; segments: number;                              // kept lines
+  can_enrol: boolean;                                              // a voice fingerprint exists and talk_sec >= 20
+  enrol_block: null | "short" | "no_fingerprint" | "audio_gone";  // why not: talk_sec < 20; fingerprint gone (Forget all
+                                                                   // voices / never measured: Find speakers again); and no audio
+  remembered: boolean;                                             // the linked person has a voiceprint from this job
+  suggestion: { name: string; quote: string } | null;              // A87: a pending "heard in an introduction" name
+}
+interface Person { id: string; name: string; is_me: boolean; recognise: boolean; recognise_ha: boolean;
+  consent_at: string | null; recordings: number;
+  voiceprints: { id: string; seconds: number; source: "job" | "sample"; job_id: string | null; created_at: string }[]; }
+```
+
+- **Display name** (one rule for the API, exports, documents, MCP and search): this recording's `label` → the linked
+  person's `name` → `You` (key `you`) → `Speaker N` (N = `ordinal`). On calls the owner's side is the fixed speaker `you`;
+  the other side is diarized into `Speaker 1…N` (design 78-7 A). With "several people at this mic" (`mic_multi`) the mic
+  channel is diarized too and its largest speaker is `you`.
+- **When it runs by itself:** an engine is installed, the job is a plain transcription (not `task=translate`, not an A/B run),
+  its source is `upload`, `record` or `link` (never `api`, `mcp`, `dictation`, `homeassistant`), `audio_sec` ≥ the
+  `speakers_min_sec` setting (60) and the `speakers_auto` setting is on. `POST /api/jobs` takes the optional form fields
+  `speakers` (`auto` = run whatever the source/length, `off` = skip: `speakers.status="skipped"`, `error="off"`),
+  `num_speakers`, `min_speakers`, `max_speakers`, `mic_multi`; 422 on a bad value. With audio retention 0 the audio is kept
+  until the step ran, then deleted.
+- **Alignment:** a line takes the speaker whose turns overlap it most (within its own channel); no overlap → the nearest turn
+  within 1 s, else no speaker. The raw turns are stored, so a transcript swap (a variant becoming the main one) re-aligns
+  without the audio. Manual per-line choices belong to the old lines and are not carried across a swap.
+- **Re-run keeps decisions:** new clusters are matched to the old speakers by shared turn time (greedy, ≥ 1 s), so renames,
+  manual person links and pending suggestions stay; per-line manual choices stay while their speaker exists.
+  **Merges are not kept:** a re-run recomputes the clusters, so two speakers the owner merged come back as two (merge again if the engine still splits them).
+- **Retention:** a recording whose speakers step is queued or running is skipped by every audio-retention sweep (startup, settings save, hourly) and by the retention preview; with audio retention 0 the step deletes the audio itself when it ends.
+
+| Method | Path | Body | Returns / errors |
+|---|---|---|---|
+| GET | `/api/jobs/{id}/speakers` | | `JobSpeaker[]` ordered by `ordinal`; 404 |
+| POST | `/api/jobs/{id}/speakers/run` | `{num?, min?, max?, mic_multi?}` (empty = defaults) | 202 `Job`; 404; 409 `not_done` / `audio_gone` / `running` / `no_engine`; 422 `bad_hint` (`num` 1..20, `min` ≤ `max`, `num` not with `min`/`max`) |
+| PATCH | `/api/jobs/{id}/speakers/{key}` | `{label?: string\|null, person_id?: string\|null, person_name?: string}` (`person_name` finds or creates the person, links it and clears the label: a typed new name makes a person without a voice, 78-2) | `JobSpeaker` (every line renamed at once); 404 job / speaker / person; 422 empty, > 80 characters |
+| POST | `/api/jobs/{id}/speakers/merge` | `{from: string[], into: string}` | `JobSpeaker[]` (lines and turns move, the others are removed, numbering is redone); 404; 422 (`you` can't be merged away, nor into itself) |
+| PATCH | `/api/jobs/{id}/segments/{idx}/speaker` | `{key: string\|null}` (`"new"` creates a speaker in the line's channel) | `Segment` with `speaker_manual: true`; 404 |
+| POST | `/api/jobs/{id}/speakers/{key}/suggestion/{accept\|dismiss}` | | `JobSpeaker`. **A87:** a name heard in a self-introduction is only *suggested* (`suggestion`), never applied; Use = `accept` = the normal rename (`label`); `dismiss` stops it coming back. 404 `no_suggestion` |
+| GET / POST | `/api/people` | `{name, is_me?}` | `Person[]` / 201 `Person`; 409 `name_exists` (names are case-insensitive); at most one `is_me` (setting it moves it) |
+| PATCH / DELETE | `/api/people/{id}` | `{name?, is_me?, recognise?, recognise_ha?, consent?}` | `Person` / 204. `recognise*` needs consent (409 `no_consent`; `is_me` counts as its own consent); `consent:false` withdraws it, switches recognition off **and deletes the person's voiceprints**; a rename or delete re-indexes the person's recordings; DELETE removes the person's voiceprints |
+| POST | `/api/people/{id}/voiceprints` | `{job_id, key}` (remember a recording's speaker) | 201 `Person`; 404; 409 `no_consent` / `no_voice` (fingerprint forgotten or never measured) / `too_short` (< 10 s of speech) / `already_enrolled` (same recording and voice). |
+| POST | `/api/people/{id}/voiceprints/sample` | multipart `file` (a recorded or uploaded voice sample, ≤ 50 MB) | 201 `Person` with a new voiceprint `source: "sample"`, `job_id: null`. Needs consent (checked **before** the upload is read) and ≥ 10 s of *speech* as measured by the engine. The sample is decoded with ffmpeg, embedded and **deleted at once**; it is never a job. 400 not multipart; 404; 409 `no_consent` / `no_engine` / `too_short`; 413; 422 `bad_audio` |
+| POST | `/api/people/{id}/match` | | `{matches: {job_id, filename, key, name, talk_sec, score, person: {id, name}\|null}[]}` ("Find in past recordings"): this person's voiceprints against every stored per-recording fingerprint (same model + dim), `score` (cosine) ≥ `voice_match_threshold`, best first, at most 100; speakers already linked to this person are left out. **Suggestions only, nothing is renamed**: the owner applies one with `PATCH /api/jobs/{id}/speakers/{key} {person_id}`. 404; 409 `no_consent` / `no_voiceprint` |
+| GET | `/api/jobs/{id}/speakers/{key}/clip` | | `audio/mpeg` (mp3, 48 kbit/s mono), the speaker's longest turn, cut from the stored audio, at most 8 s (a call's "others" side from the right channel, "you" from the left). `Cache-Control: no-store`. 404 speaker / `audio_gone` |
+| GET | `/api/people/{id}/voiceprints/{vid}/clip` | | the same clip for the recording a `source: "job"` voiceprint came from. 404 voiceprint / `no_source` (a sample, or the recording is gone) / `audio_gone` |
+| DELETE | `/api/people/{id}/voiceprints/{vid}` | | 204; 404 |
+| POST | `/api/voices/forget` | `{confirm: true}` (only the JSON literal `true`) | `{voiceprints: n, centroids: n}`: every voiceprint **and** every per-recording fingerprint is deleted; names stay on recordings. 400 without `confirm` |
+
+- Every write above also refuses a cross-site browser request (`check_origin`, 403). Read routes do not.
+- **Settings:** `speakers_auto` (bool, default true), `speakers_min_sec` (int, default 60); read-only `voice_match_threshold`
+  (cosine, 0.65) and `speakers_engine` (bool: an engine is installed; the web offers Find speakers on `skipped`/`no_engine` jobs when true).
+- **SSE:** `job` carries `speakers`; `segments` is re-sent after a speaker change; new `change` topic **`people`** (refetch
+  `GET /api/people`) fires on any write to the people or voiceprint tables.
+- **Exports / documents / MCP:** the resolved name replaces `You` / `Others` (`Sara: …` in txt at each change, `[MM:SS] Sara: …`,
+  srt/vtt cue prefix, document lines); json adds `speaker_key`, `speaker_name` and `speakers_list`. The documents prompt rule gained:
+  "Lines may instead carry a person's name or `Speaker 2:` … attribute statements, decisions and action-item owners to that name; `You`
+  is still the owner." A recording without speakers is unchanged. **No MCP tool and no other response returns a voice vector.**
+- **Search:** `segments_fts.speaker` (and a search hit's `speaker`) holds the display name on a diarized recording, else the
+  channel as before; every speaker change re-indexes the recording (word index, and the meaning paragraphs, which also
+  break at a speaker change).
+- **Privacy:** voiceprints (and a recording's fingerprint) are biometric: opt-in per person with a consent tick, local only, never in any
+  API/export/MCP/SSE/log output, deleted with their person, by `forget`, and (fingerprints) with their recording. **Clear all history keeps
+  people and voiceprints** (owner 10 Nov, answer 12); only Forget all voices removes them. Speaker identity never authorises anything.
+- **Migration:** additive and reversible: new tables `people`, `voiceprints`, `speaker_turns`, `job_speakers`; new columns `jobs.speakers_*`,
+  `segments.speaker_key` / `speaker_manual`. An older build ignores them.
+- **Not in S1:** the real engine (ONNX, after S0), (S4 added samples, match and clips; the engine interface gained `embed(pcm) -> Embedding`, which the real engine must implement), the text-model
+  part of A87 (S4b writes the suggestion with `set_suggestion`), call echo (S5), Home Assistant (S6), word timestamps (S1b).

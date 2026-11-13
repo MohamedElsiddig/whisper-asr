@@ -232,7 +232,7 @@ describe("#74 Copy, take line, tone", () => {
     expect(editErrorText("timeout", "x")).toBe("The edit took too long — nothing was changed.");
     expect(editErrorText("not_an_edit", "x")).toBe("That isn't an edit — try “make it shorter”.");
     expect(editErrorText("original_gone", "x")).toBe("The original text wasn't kept, so the edit can't run again.");
-    expect(editErrorText("no_text_model", "x")).toMatch(/Wording/);
+    expect(editErrorText("no_text_model", "x")).toMatch(/System → Text model/);
     expect(editErrorText("model_failed", "x")).toBe("The text model failed — nothing was changed.");
     expect(editErrorText(null, "fallback")).toBe("fallback");
   });

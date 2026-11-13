@@ -50,7 +50,7 @@ TIMEOUT_DEFAULT_SEC, TIMEOUT_MIN_SEC, TIMEOUT_MAX_SEC = 30.0, 3.0, 120.0
 CANCEL_GRACE_SEC = 0.25            # after a timeout: a moment for the scope to close; then it finishes in the
                                    # background, so the 504 reaches the client inside its own `timeout + 2 s`
 TERM_PREFIX = "Spell these terms exactly as written: "
-NO_MODEL_MESSAGE = "No text model is configured — pick one in Settings → Wording"
+NO_MODEL_MESSAGE = "No text model is configured — pick one in System → Text model"
 CLOUD_REFUSED = "cloud needs a confirm — pick a local model for dictation"
 ECHO_MESSAGE = "Heard only your dictionary words — nothing to paste"
 _FAILED = "Couldn't clean up — "

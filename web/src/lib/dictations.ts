@@ -796,7 +796,7 @@ export function editErrorText(code: string | null | undefined, fallback: string)
   switch (code) {
     case "timeout": return "The edit took too long — nothing was changed.";
     case "model_failed": return "The text model failed — nothing was changed.";
-    case "no_text_model": return "No local text model is set up — set one up in System → Wording → Text model.";
+    case "no_text_model": return "No local text model is set up — set one up in System → Text model.";
     default: return dictationErrorText(code, fallback);
   }
 }

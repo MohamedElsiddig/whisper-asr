@@ -1128,7 +1128,7 @@ class TextModelPickerTests(unittest.TestCase):
         self.assertIn("Built-in · on the worker", titles)
         self.assertIn("Cloud", titles)
         self.assertIn("Refresh List", titles)
-        self.assertIn("More Options in Wording…", titles)
+        self.assertIn("More Options in Text model…", titles)
         ticked = [row for row in rows if row.get("checked")]
         self.assertEqual(len(ticked), 1)
         self.assertEqual(ticked[0]["title"], "gemma-4-26b-a4b-qat")
@@ -1671,7 +1671,7 @@ class EngineTests(SandboxCase):
         with core.FakeApp() as fake:
             fake.translate_code = 409
             fake.translate_payload = {
-                "error": "No text model is configured — pick one in Settings → Wording",
+                "error": "No text model is configured — pick one in System → Text model",
                 "detail": "no text model",
             }
             config = self.make_config(fake.url, translate_target="ar")
@@ -7397,7 +7397,7 @@ def _gui_probe_body(display: str) -> int:
             assert "gemma-4-26b-a4b-qat" in labels, labels
             assert "Built-in · on the worker" in labels, labels
             assert "Qwen3.5 2B" in labels, labels
-            assert "Refresh List" in labels and "More Options in Wording…" in labels, labels
+            assert "Refresh List" in labels and "More Options in Text model…" in labels, labels
             # C1: both action rows are usable, and activating Refresh really asks the app for a new list
             actions = {row.text_model_action: row for row in window.text_model_list.get_children()
                        if getattr(row, "text_model_action", None)}
@@ -10758,7 +10758,7 @@ class CleanupPillTests(unittest.TestCase):
         m = app.pill_model("done-copied-raw", fallback="failed", fallback_reason="lM Studio isn't answering")
         self.assertEqual((m.line1, m.line2), ("Copied as spoken", "LM Studio isn't answering"))
         m = app.pill_model("done-typed-raw", fallback="no-text-model")
-        self.assertEqual((m.line2, m.action), ("No text model — set one in Wording", "Set Up"))
+        self.assertEqual((m.line2, m.action), ("No text model — set one in System → Text model", "Set Up"))
         m = app.pill_model("done-cleaned-copied")
         self.assertEqual((m.line1, m.line2), ("Cleaned text copied", "Press Ctrl+V to use it"))
         m = app.pill_model("dictionary-echo")

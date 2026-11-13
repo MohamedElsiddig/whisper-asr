@@ -60,7 +60,7 @@ class LmStudioAuthError(LmStudioError):
 
 
 TOKEN_REFUSED = "LM Studio refused the token — check it in LM Studio → Developer → Server Settings."
-TOKEN_NEEDED = ("LM Studio requires authentication — add its token in System → Wording (LM Studio token). "
+TOKEN_NEEDED = ("LM Studio requires authentication — add its token in System → Text model (LM Studio token). "
                 "It is in LM Studio → Developer → Server Settings.")
 _AUTH_STATUSES = (401, 403)
 _TOKEN_SOURCE: Callable[[str], str | None] | None = None

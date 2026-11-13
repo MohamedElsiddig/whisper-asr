@@ -1754,7 +1754,7 @@ def cleanup_fallback_line(fallback: str, reason: str = "") -> str:
     if fallback == "too-slow":
         return "Clean-up took too long"
     if fallback == "no-text-model":
-        return "No text model — set one in Wording"
+        return "No text model — set one in System → Text model"
     return f"Couldn't clean up: {' '.join(str(reason or '').split())}"
 
 
@@ -1771,7 +1771,7 @@ def cleanup_log_message(fallback: str, reason: str = "") -> str:
     if fallback == "too-slow":
         return "clean-up took too long"
     if fallback == "no-text-model":
-        return "no text model — set one in Settings → Wording"
+        return "no text model — set one in System → Text model"
     return f"couldn't clean up: {reason}"
 
 

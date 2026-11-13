@@ -54,7 +54,7 @@ PASTE_PORTAL=auto
 # intact): ctrl+v (most apps) or shift+insert (some terminals and older toolkits).
 PASTE_CHORD=ctrl+v
 
-# Clean up the dictated text with the app's text model (System → Wording) before it is pasted.
+# Clean up the dictated text with the app's text model (System → Text model) before it is pasted.
 # off (default) · on (both keys) · translate-only (only the translate key). Style: light (punctuation,
 # fillers, stutters), standard (also false starts and repeats), formal, casual, plain (removes um/uh and
 # repeated words only, no text model) or auto = Per app (P8.1: the console's Tone per app rules pick the tone

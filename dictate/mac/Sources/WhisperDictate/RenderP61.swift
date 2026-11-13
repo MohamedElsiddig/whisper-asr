@@ -234,7 +234,7 @@ private struct P61MenuFacsimile: View {
         case .refresh:
             Text("Refresh List").font(.system(size: 13)).frame(height: 22).padding(.leading, 28)
         case .moreOptions:
-            Text("More Options in Wording…").font(.system(size: 13)).frame(height: 22).padding(.leading, 28)
+            Text("More Options in Text model…").font(.system(size: 13)).frame(height: 22).padding(.leading, 28)
         }
     }
 }

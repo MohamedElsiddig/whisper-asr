@@ -270,7 +270,8 @@ export function modelMeta(m: ProviderModel | undefined, loaded?: string | null):
 /** The saved provider row behind `provider_id`, if the Documents providers list has it. */
 export function cloudProvider(providers: Provider[] | null | undefined, id: string | null | undefined): Provider | null {
   if (!providers) return null;
-  if (id) return providers.find((p) => p.id === id) ?? null;
+  const chosen = id ? providers.find((p) => p.id === id) : undefined;
+  if (chosen) return chosen;                     // a removed provider falls back to the saved one, like the server
   const usable = providers.filter((p) => p.enabled && p.has_key && !!p.model);
   return usable.find((p) => p.is_default) ?? usable[0] ?? null;
 }

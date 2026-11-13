@@ -132,7 +132,7 @@ describe("System page sections (#56m option A, five tabs)", () => {
     expect(document.getElementById("sysd-this-machine")).not.toHaveAttribute("hidden");
     // Text & documents = Wording (Text model) + Documents (Documents, Prompts)
     const t = document.getElementById("stpanel-text")!;
-    expect([...t.querySelectorAll(".sysd-g")].map((h) => h.textContent)).toEqual(["Wording", "Documents"]);
+    expect([...t.querySelectorAll(".sysd-g")].map((h) => h.textContent)).toEqual(["Wording", "Cloud", "Documents"]);
     expect(document.querySelector("#providers")!.closest(".sysd-sec")).toHaveAttribute("id", "sysd-documents");
     expect(document.querySelector("#prompts")!.closest(".sysd-sec")).toHaveAttribute("id", "sysd-prompts");
     expect(document.querySelector("#stpanel-text #sysd-text-model #h-tmodel")).not.toBeNull();

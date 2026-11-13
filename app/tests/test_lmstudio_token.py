@@ -168,7 +168,7 @@ async def test_a_refused_chat_names_the_token_setting_and_never_the_token(tmp_pa
         await svc._chat_once("http://host.docker.internal:1234/v1",
                              svc._local_headers("lmstudio", "http://host.docker.internal:1234/v1"),
                              {"model": "m", "messages": []}, 5)
-    assert e.value.status == 502 and "check the LM Studio token in System → Wording" in str(e.value)
+    assert e.value.status == 502 and "check the LM Studio token in System → Text model" in str(e.value)
     assert "wrong-token" not in str(e.value)
 
 

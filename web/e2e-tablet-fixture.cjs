@@ -13,7 +13,7 @@ module.exports = {
     { id: "lmstudio", label: "LM Studio", available: true, reason: null },
     { id: "ollama", label: "Ollama", available: true, reason: null },
     { id: "builtin", label: "Built-in", available: true, reason: null },
-    { id: "cloud", label: "Cloud", available: false, reason: "No provider with a key is saved (System → Providers)." },
+    { id: "cloud", label: "Cloud", available: false, reason: "No provider with a key is saved (System → Cloud AI)." },
   ],
   builtin: {
     available: true,

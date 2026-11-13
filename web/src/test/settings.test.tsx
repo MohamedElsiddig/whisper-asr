@@ -176,6 +176,14 @@ describe("#71-8 each card saves only its own fields", () => {
   });
 });
 
+it("78-10: Find speakers changed elsewhere is named in Transcription defaults", async () => {
+  act(() => setStateForTests({ settings: S }));
+  render(<TranscriptionDefaultsCard />);
+  fireEvent.click(screen.getByRole("switch", { name: "Link import" }));
+  act(() => setStateForTests({ settings: { ...S, speakers_auto: false } }));
+  expect(await screen.findByText(/Find speakers has a new value\. Your edits are kept\./)).toBeInTheDocument();
+});
+
 describe("#71-8 tiles", () => {
   it("Storage tiles report their key values; Access says On / Off", async () => {
     act(() => setStateForTests({ settings: S }));
@@ -195,7 +203,7 @@ describe("#71-8 tiles", () => {
     );
     const tile = (n: string) => screen.getAllByRole("button").find((b) => b.classList.contains("sysd-t") && b.textContent!.startsWith(n))!;
     await waitFor(() => expect(tile("Retention")).toHaveTextContent("audio 7 d · transcripts never"));
-    expect(tile("Transcription defaults")).toHaveTextContent("quiet auto · live balanced");
+    expect(tile("Transcription defaults")).toHaveTextContent("quiet auto · live balanced · speakers on");
     expect(within(tile("Access password")).getByText("Off")).toHaveClass("schip", "off");
     act(() => setStateForTests({ settings: { ...S, access_password_set: true, audio_retention_days: 0, quiet_boost: "always", live_latency: "faster" } }));
     rerender(
@@ -206,5 +214,7 @@ describe("#71-8 tiles", () => {
     await waitFor(() => expect(within(tile("Access password")).getByText("On")).toHaveClass("schip", "ok"));
     expect(tile("Retention")).toHaveTextContent("audio 0 d · transcripts never");
     expect(tile("Transcription defaults")).toHaveTextContent("quiet always · live faster");
+    act(() => setStateForTests({ settings: { ...S, speakers_auto: false } }));
+    await waitFor(() => expect(tile("Transcription defaults")).toHaveTextContent("speakers off"));
   });
 });

@@ -12,3 +12,5 @@ yt-dlp==2026.10.21
 # P3.8 S7 meaning search: ONNX embeddings on the CPU in this container (never on the GPU worker). The model
 # itself is downloaded once, at image build (app/Dockerfile) — a running container never fetches one.
 fastembed==0.9.0
+# P4 speakers: ONNX diarization on the CPU in this container. Its models are baked at image build (app/Dockerfile).
+sherpa-onnx==2.0.1

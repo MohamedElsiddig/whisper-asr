@@ -11,7 +11,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import (__version__, api, api_keys_api, assistant_api, cleanup, dictate_api, dictate_remote, dictate_remote_api, dictation_tones_api, dictations_api, edits, gpu_share_api, host_api, imports, lm_proxy_api,
-               openai_api, search_api, textmodel_api, tts_api, vocabulary_api, worker_dashboard, worker_setup,
+               openai_api, search_api, speakers_api, textmodel_api, tts_api, vocabulary_api, worker_dashboard, worker_setup,
                workers_api, wyoming_api)
 from .auth import AccessAuthMiddleware, is_loopback
 from .client_ip import ProxyTrust
@@ -20,6 +20,7 @@ from .events import ClientIdMiddleware
 from .mcp_tools import LocalBackend, build_mcp
 from .providers import ProviderClients
 from .services import Services
+from .speaker_engine import load_engine
 from .worker_client import TranscriptionWorker
 from .wyoming_listeners import is_loopback_host
 
@@ -59,7 +60,8 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
                     wyoming_bind, settings.wyoming_ports)
     services = Services(settings, worker=worker, provider_clients=provider_clients, worker_transport=worker_transport,
                         text_transport=text_transport, tts_transport=tts_transport,
-                        tts_download_transport=tts_download_transport, lm_proxy_transport=lm_proxy_transport)
+                        tts_download_transport=tts_download_transport, lm_proxy_transport=lm_proxy_transport,
+                        speaker_engine=load_engine())   # None without the baked models: no_engine
     if not is_loopback_host(wyoming_bind) and services.lm_proxy.settings().enabled:
         # P10 MP: the proxy's port is published on the same bind; its API key is always required
         log.warning("The LM Studio proxy is published on %s:%s: its API key is required on every request, and an "
@@ -107,6 +109,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     for router in tts_api.build_speech_routers():      # stage MT: /v1/audio/speech (+ /openai/v1)
         app.include_router(router)
     app.include_router(cleanup.build_router())      # P3.8 S5: /api/jobs/{id}/cleanup
+    app.include_router(speakers_api.build_router())  # P4 S1: /api/jobs/{id}/speakers, /api/people, /api/voices
     app.include_router(edits.build_router())        # P3.8 S6: /api/jobs/{id}/segments/{idx}, /api/jobs/{id}/edits
     app.include_router(api.build_router())
     for router in openai_api.build_routers():   # /v1 and /openai/v1 (Groq layout)

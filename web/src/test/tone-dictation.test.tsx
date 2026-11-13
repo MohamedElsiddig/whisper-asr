@@ -51,7 +51,7 @@ function mountCard(info: DictateInfo, tones = [answer()]) {
 const dd = (label: string) => [...document.querySelectorAll(".dict .kv dt")].find((d) => d.textContent === label)?.nextElementSibling as HTMLElement;
 
 describe("#73-3 the Clean up row for Style = Per app", () => {
-  it("On · Per app · the model · N rules · others <default> · as spoken after 15 s, and a Tone per app link instead of Wording", async () => {
+  it("On · Per app · the model · N rules · others <default> · as spoken after 15 s, and a Tone per app link instead of Text model", async () => {
     const { get } = mountCard(mac({ mode: "on", style: "auto", timeout_sec: 15 }));
     await flush();
     expect(get).toHaveBeenCalledTimes(1);
@@ -59,7 +59,7 @@ describe("#73-3 the Clean up row for Style = Per app", () => {
     expect(within(row).getByText("On · Per app")).toHaveClass("pill", "ok");
     expect(row).toHaveTextContent("sample-7b-instruct · 3 rules · others Light · as spoken after 15 s");
     expect(within(row).getByRole("link", { name: "Tone per app" })).toHaveAttribute("href", "#/system?tab=text&sec=tone-per-app");
-    expect(within(row).queryByRole("link", { name: "Wording" })).toBeNull();
+    expect(within(row).queryByRole("link", { name: "Text model" })).toBeNull();
   });
 
   it("no rules → `no rules`; a save elsewhere (the settings topic) is read again", async () => {
@@ -78,12 +78,12 @@ describe("#73-3 the Clean up row for Style = Per app", () => {
     expect(dd("Clean up")).toHaveTextContent("Only the translate key · Per appsample-7b-instruct · 3 rules · others Light · as spoken after 20 s");
   });
 
-  it("a fixed style is unchanged (no rules read, the Wording link); Casual and Plain have words", async () => {
+  it("a fixed style is unchanged (no rules read, the Text model link); Casual and Plain have words", async () => {
     const { get } = mountCard(mac({ mode: "on", style: "casual", timeout_sec: 15 }));
     await flush();
     expect(get).not.toHaveBeenCalled();
     expect(within(dd("Clean up")).getByText("On · Casual")).toBeInTheDocument();
-    expect(within(dd("Clean up")).getByRole("link", { name: "Wording" })).toHaveAttribute("href", "#/system?tab=text");
+    expect(within(dd("Clean up")).getByRole("link", { name: "Text model" })).toHaveAttribute("href", "#/system?tab=text");
   });
 
   it("Off reads no rules either", async () => {

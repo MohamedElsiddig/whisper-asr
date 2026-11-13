@@ -194,7 +194,7 @@ PREVIEW_MASTER_OFF = "Turned off in the console — System → Dictation → Liv
 EDIT_NOTICE_HIDE = 4.0            # P8.1 item 3: a refusal before anything was sent (no selection, a password field)
 # GS-6 (58d): the clean-up result states — `-raw` = pasted AS SPOKEN after a failed clean-up (Retry copies).
 RAW_STATES = core.RAW_OUTCOMES
-WORDING_PATH = "/#/system?tab=text"     # the console's System → Wording (the 58d `Set Up` action)
+WORDING_PATH = "/#/system?tab=text"     # the console's System → Text model (the 58d `Set Up` action)
 # #55c-gtk: the status card's word for each app state (the app's own state machine, not a new one).
 STATUS_STATES = {"idle": "Running", "listening": "Recording", "transcribing": "Transcribing",
                  "limit-reached": "Limit reached", "first-run": "Setup",
@@ -641,7 +641,7 @@ TARGET_MENU_HEIGHT = 360          # every menu popover's scroll cap, px (26 targ
 MODEL_PRESETS = ("large-v3-turbo", "large-v3")     # any other name can still be typed
 LANGUAGE_ITEMS = (("auto", "Auto"), ("ar", "Arabic"), ("en", "English"))
 PASTE_CHORD_ITEMS = ((core.DEFAULT_PASTE_CHORD, "Ctrl+V"), ("shift+insert", "Shift+Insert"))
-# 58c: GPU sharing is the app's one setting (also in System → Wording), never a dictate.conf key.
+# 58c: GPU sharing is the app's one setting (also in System → Text model), never a dictate.conf key.
 GPU_SHARE_ITEMS = (("off", "Off"), ("smart", "Smart"), ("always", "Always swap"))
 GPU_SHARE_HINTS = {
     "off": "Off — never frees Whisper for a clean-up.",
@@ -713,7 +713,7 @@ def cleanup_pill(state: str, *, text: str = "", fallback: str = "", fallback_rea
         line = core.cleanup_pill_line(fallback, fallback_reason)
         if fallback == "no-text-model":
             return PillModel(title, line, "Set Up", drain=ERROR_HIDE,
-                             tooltip=lead + "No text model is set up — pick one in Whisper ASR → System → Wording.")
+                             tooltip=lead + "No text model is set up — pick one in Whisper ASR → System → Text model.")
         return PillModel(title, line, "Retry", drain=ERROR_HIDE,
                          tooltip=lead + core.cleanup_fallback_line(fallback, fallback_reason) + ". "
                          "Retry cleans it again and copies it.")
@@ -767,7 +767,7 @@ def edit_pill(state: str, *, text: str = "", reason: str = "", copy_reason: str 
                          drain=ERROR_HIDE)
     if state == "edit-failed":
         if code == "no_text_model":
-            return PillModel("No text model", "Set one in Wording · text unchanged", "Set Up", tone="error",
+            return PillModel("No text model", "Set one in System → Text model · text unchanged", "Set Up", tone="error",
                              drain=ERROR_HIDE)
         detail = " ".join(str(message or "").split())
         return PillModel("Couldn't edit", detail or "text unchanged", "Retry", tone="error", drain=ERROR_HIDE)
@@ -1391,7 +1391,7 @@ def text_model_rows(state: dict | None, lists: dict | None, *, saved: dict | Non
     # An action row carries no `checked`/`pick`: it is always usable (C1 — the popover defaulted it disabled,
     # which made `Refresh List` and `More Options…` dead and `refresh=1` unreachable).
     rows.append({"kind": "action", "title": "Refresh List", "action": "refresh", "enabled": True})
-    rows.append({"kind": "action", "title": "More Options in Wording…", "action": "wording",
+    rows.append({"kind": "action", "title": "More Options in Text model…", "action": "wording",
                  "enabled": True})
     return rows
 
@@ -3881,7 +3881,7 @@ class SettingsWindow(Gtk.Window):
         note_box.set_margin_start(4)
         note_box.set_margin_top(4)
         page.pack_start(note_box, False, False, 0)
-        self.gpu_seg.set_tooltip_text("Same setting as System → Wording")
+        self.gpu_seg.set_tooltip_text("Same setting as System → Text model")
         self._on_cleanup_mode_picked(core.normalise_cleanup_mode(config.cleanup))
         self._on_cleanup_style_picked(core.normalise_cleanup_style(config.cleanup_style))
         self._refresh_text_model_row()
@@ -4268,7 +4268,7 @@ class SettingsWindow(Gtk.Window):
         return False
 
     def open_wording(self) -> None:
-        """`Open Wording ↗` / `Set Up…`: the console's System → Wording page."""
+        """`Open Text model ↗` / `Set Up…`: the console's System → Text model page."""
         uri = self.app.config.app_url.rstrip("/") + WORDING_PATH
         try:
             Gio.AppInfo.launch_default_for_uri(uri, None)
@@ -7410,12 +7410,12 @@ class DictateApp(Gtk.Application):
         return True
 
     def open_wording(self) -> None:
-        """58d `Set Up`: the console's System → Wording, where the text model is chosen."""
+        """58d `Set Up`: the console's System → Text model, where the text model is chosen."""
         uri = self.config.app_url.rstrip("/") + WORDING_PATH
         try:
             Gio.AppInfo.launch_default_for_uri(uri, None)
         except Exception as exc:                  # no browser handler: say where to go instead
-            self._log(f"could not open Wording ({exc.__class__.__name__})")
+            self._log(f"could not open Text model ({exc.__class__.__name__})")
             self._notify(f"Open {uri} to set up a text model")
 
     def retry_cleanup_take(self) -> bool:

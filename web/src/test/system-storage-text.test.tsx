@@ -29,7 +29,7 @@ afterEach(() => {
 });
 
 describe("#71-8 / #71-9 tile sets", () => {
-  it("Storage & access is exactly Retention · Transcription defaults · Access password · API keys; Text & documents exactly Text model · Tone per app · Documents · Prompts", () => {
+  it("Storage & access is exactly Retention · Transcription defaults · Access password · API keys; Text & documents exactly Text model · Tone per app · Cloud AI · Prompts", () => {
     act(() => setStateForTests({ settings: SETTINGS }));
     render(<SystemPage />);
     fireEvent.click(screen.getByRole("tab", { name: /^Storage & access/ }));
@@ -42,7 +42,7 @@ describe("#71-8 / #71-9 tile sets", () => {
     expect(screen.queryByText("Set per model on each worker")).toBeNull();
     expect(document.querySelector(".iptr")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: /^Text & documents/ }));
-    expect(tileNames()).toEqual(["Text model", "Tone per app", "Documents", "Prompts"]);
+    expect(tileNames()).toEqual(["Text model", "Tone per app", "Cloud AI", "Prompts"]);
     expect(document.querySelector("#h-clean")).toBeNull();
   });
 

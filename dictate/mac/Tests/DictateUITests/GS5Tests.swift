@@ -165,7 +165,7 @@ import Testing
         #expect(slow.action == .retryCleanup && slow.action?.help == "Retry clean-up — copies the cleaned text")
         #expect(slow.glyph == .symbol(.asSpoken) && slow.dwell == 8)
         let none = PillContent.make(input(.pastedRaw(.noTextModel)))
-        #expect(none.subtitle == "No text model — set one in Wording" && none.action == .openWording && none.action?.label == "Set Up")
+        #expect(none.subtitle == "No text model — set one in System → Text model" && none.action == .openWording && none.action?.label == "Set Up")
         let failed = PillContent.make(input(.pastedRaw(.failed("LM Studio isn't answering"))))
         // Fix round (QA): line 2 is the reason alone so it stays readable; the tooltip keeps "Couldn't clean up: …".
         #expect(failed.subtitle == "LM Studio isn't answering")

@@ -1,28 +1,29 @@
 # Whisper ASR tracker
-<!-- eyebrow: For the owner · status 11 Nov 2026 -->
+<!-- eyebrow: For the owner · status 13 Nov 2026 -->
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
-References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 … = stages inside a phase · #NN = design decisions in `design/whisper-ui/decisions.md` · BUG-NN = bug entries in `docs/HANDOFF.md` · R1–R4 / A1–A85 = your requests (original / added during the build) · "tested" = you tested it and the result is recorded.
+References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 … = stages inside a phase · #NN = design decisions in `design/whisper-ui/decisions.md` · BUG-NN = bug entries in `docs/HANDOFF.md` · R1–R4 / A1–A87 = your requests (original / added during the build) · "tested" = you tested it and the result is recorded.
 
 ## Now
 
-- **Just finished:** #66 the LM Studio proxy serves as LM Studio — live on the laptop and tested by you (7 Nov). Two screen fixes follow: the Manage models switch doesn't respond to a tap on the iPad, and its three rows keep saying "Needs switch" while it is on. Before that: P6 cloud transcription (Groq + OpenAI) and Parakeet on the Mac (6 Nov).
-- **Just finished:** #71 System tab overhaul — tested by you on the Mac (9 Nov, "perfect"); pushed to GitHub, the laptop pulls and redeploys next (8c80ca6, 9 Nov): tiles + one open section per tab, one Workers tile, one status chip, switches, Storage and Text as tiles, phone picker. QA walked 60 views (desktop/phone, light/dark, Linux and offline variants); the laptop gets it after your test and the push. The Mac also has the laptop's 7–9 Nov work live and its Wyoming ports back.
-- **Now:** P8.1 and P8.2 done and tested by you (11 Nov): dictation extras on the Mac and Linux, Whisper Dictate on a remote server (pair, revoke, unpair), and the GTK 4 Linux mini app installed from the console. Next: P4 Speakers → P9 Notes → P5 Meet and Teams.
+- **Just finished:** P4 Speakers, live on the Mac (13 Nov, e7a7d96) with the fixes: "✓ Remembered" after Remember voice, clearer reasons when a voice can't be remembered, names from introductions read the whole transcript. #81 Cloud AI wording is live too.
+- **Done:** P4 Speakers is complete (owner, 13 Nov): you tested it (8/9; a later recording named its speakers from your saved voices). Follow-ups, not blocking: #83 "Maybe <name>?" for voices scoring 50–65%, two people talking in one line, a real call without headphones (echo), the laptop CPU run.
+- **Needs your yes/no:** #83 "Maybe <name>? 61%" suggestion for voices scoring 50–65%.
+- **Now:** P9 Notes started 13 Nov (S0: contract, types, mock). Then P5 Meet and Teams (setup guide written, 4 questions for you).
 
 ## Status legend
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 78 |
-| Done (live) | Live and checked by QA, no owner test recorded | 22 |
+| Done & tested | Live, and your test is recorded | 82 |
+| Done (live) | Live and checked by QA, no owner test recorded | 24 |
 | Built – awaiting owner test | Built and deployed, your test still owed | 0 |
 | In progress | Being built, designed or investigated now | 0 |
 | Designed – not built | Mockup approved, no code yet | 0 |
-| Planned | In the plan, nothing built | 6 |
+| Planned | In the plan, nothing built | 4 |
 | Dropped | Dropped or parked by your decision | 9 |
-| **Total** |  | **115** |
+| **Total** |  | **119** |
 
 ## Phase plan
 
@@ -38,13 +39,13 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | P3.5 Live transcription | Live text while recording, latency switch, Mark moments | QA passed 22 Oct; you tested (confirmed 6 Nov) | ✅ |
 | P3.7 More accurate model | Large-v3 + Turbo per worker and per job, Compare, This machine card, mic picker | QA passed 22 Oct (Compare tested in P7, 23 Oct); you tested (confirmed 6 Nov) | ✅ |
 | P3.8 Vocabulary, search, clean-up | Vocabulary, quiet speech, search by words and meaning, link import, Clean up, line editing | Built 23–24 Oct; you tested (confirmed 6 Nov) | ✅ |
-| P4 Speakers | Speaker labels, voice fingerprints, echo removal | After P8.1 | ⬜ |
+| P4 Speakers | Speaker labels, voice fingerprints, echo removal, names from introductions (A87) | Live on the Mac 13 Nov (e7a7d96); you tested 13 Nov (8/9 pass) and declared P4 complete. Follow-ups: #83 voice-match suggestion 50–65%, overlapping speech in one line, echo call, laptop CPU run | ✅ |
 | P5 Meet and Teams | Meeting import with real names, calendars, "Record this call?", action items; started from the dictation mini app (Whisper Dictate, Mac and Linux), which detects a meeting and offers to record it (owner, 9 Nov) | After P9 | ⬜ |
 | P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); built, QA-passed and live on the Mac 6 Nov | ✅ |
 | P7 Laptop and merge | Laptop app + CUDA worker from this repo, Turbo/Large-v3, VRAM, password, stats-only dashboard | 23 Oct; you tested 23 Oct | ✅ |
 | P8 Dictation anywhere | Whisper Dictate on the Mac and Linux: hotkey, hold-to-talk, translate, clean-up | Mac you tested 1 Nov; Linux you tested 2 Nov | ✅ |
 | P8.1 Dictation extras | Dictation history, tone per app, edit by voice, assistant key, streaming; item 6 mini app on a remote server | Mac items 1–5 you tested 9–11 Nov; Linux items 1–5 you tested on KDE 11 Nov (GTK 4 app); item 6 pairing, revoke and unpair you tested 11 Nov (certificate rotation not tested) | ✅ |
-| P9 Notes & Collaboration | Notes workspace, AI Summary, ask your note, follow-up email, Share, consent notice | After P4 | ⬜ |
+| P9 Notes & Collaboration | Notes workspace, AI Summary, ask your note, follow-up email, Share, consent notice, resume a recording into the same note (A61) | Started 13 Nov — designs #79 + #82 approved, build plan ready | 🔵 |
 | P10 Home Assistant | Wyoming speech-to-text and text-to-speech, LM Studio proxy, GPU hand-over | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (laptop) | Parakeet v2 for English on the laptop, in jobs and Home Assistant | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker | Built and live on the Mac 6 Nov; you tested 9 Nov | ✅ |
@@ -84,6 +85,9 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Search inside History | Separate Search page | One search field inside History | #52b | Done & tested |
 | Clean up transcript | — | Local text model fixes names, terms and punctuation; you can switch between Original and Cleaned | P3.8 S5, #38 | Done & tested |
 | Cleaned vs original | One view at a time | Side by side, with each run's model and log, and Show changes | #46 | Done (live) |
+| Speakers in a transcript | One unlabelled transcript | Find speakers runs on the Mac (in its own process); Speakers tab, chat bubbles per speaker, rename; People page with voice samples and Play; Remember voice shows ✓ Remembered; you tested 13 Nov on the podcast (4 speakers named) and a second Arabic recording (speakers split) | P4, A47, A77, 78-1 | Done & tested |
+| Names from introductions | — | "I'm … / my name is … / أنا … / اسمي …" names the speaker who introduced themselves (suggested on the chip, you confirm); reads the whole transcript; you tested 13 Nov (optional step, passed) | P4 S4b, A87 | Done & tested |
+| Why a voice can't be remembered | Remember voice silently did nothing | Says why: too little speech, audio deleted, or "Find speakers again to remember" (opens Re-run speakers); ✓ Remembered clears after a People change | P4 QA fixes (e7a7d96) | Done (live) |
 
 ## 3. Documents & exports
 
@@ -107,18 +111,21 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Laptop CUDA worker | A separate homelab project | Built from this repo; Turbo + Large-v3; real VRAM; same screens as the Mac | P7 | Done & tested |
 | App on the laptop | Mac only | Same app on the laptop and the LAN | P7 | Done & tested |
 | Laptop worker dashboard | Full dashboard | Statistics only, worker token required, live speed chart | #53 | Done (live) |
-| Remote worker setup | Add a worker by hand | One command plus a pairing code; wizard with live progress. You tested it 10 Nov: this Mac's app set up the GPU laptop end to end (Ready, 4 models). The reverse (laptop app → a Mac as worker) is being fixed: recognise the Mac's existing worker, no repo needed, right Apple Silicon message | #50 | Done & tested |
+| Remote worker setup | Add a worker by hand | One command plus a pairing code; wizard with live progress. You tested it 10 Nov: this Mac's app set up the GPU laptop end to end (Ready, 4 models). The reverse (laptop app → a Mac as worker) is fixed and live — see "Mac as a remote worker" | #50 | Done & tested |
 | GPU sharing | Nothing was freed (the list was empty) | Any idle model may be unloaded, except the ones you protect (a compact dropdown with checkboxes); the card explains itself | BUG-11 batch, #63 | Done & tested |
 | Unload when idle | One idle unload | Its own timer for Whisper, the text model and the voice model; countdown on the Worker card; Unload or Remove from disk on demand | MI, #64n–p, #48 | Done & tested |
 | Unload when idle, Mac worker | Whisper only | The Mac MLX worker follows the same per-model timers | MI Mac half (owner-tested 2 Nov) | Done & tested |
 | "This Mac" on Linux | Linux offered "This Mac (same machine)" | Hidden on Linux; Linux says "This machine" | BUG-12 | Done & tested |
 | VRAM kept by llama-server | A text-model process could keep its GPU memory after an unload | A stray text-model process is found, shown in the worker's health and stopped before a load needs the room; Home Assistant commands, jobs and Live free one idle model and retry once when short of GPU memory (never a protected one) | BUG-11 (fix approved 7 Nov; live 8 Nov) | Done (live) |
+| Laptop Restart/Stop button | Shows "Set up" when the worker already runs | Restart / Stop, plus a warning when the app is open on the network | Clean-up batch (A76) — you tested Stop/Restart on the laptop 11 Nov; Mac Restart tested 11 Nov | Done & tested |
+| Mac as a remote worker | Setup from another app fails on a Mac ("no checkout"; wrong "CPU" message; port bugs) | Pair this Mac's existing worker with its own token on port 9002 (local app untouched); a Mac with no worker downloads the worker from the app (no repo), runs at login; correct Apple Silicon / Intel messages | #50 fix (merged 1857cc7, 11 Nov; QA + review); your test from the laptop's console still owed | Done (live) |
 
 ## 5. Text & voice models
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
 | Text model source | — | LM Studio, Ollama, built-in or cloud, with a test; used for clean-up and translate | #37 | Done & tested |
+| Cloud AI keys, clearer names | Keys under a "Documents" tile / "Document generation" card; hints said "System → Wording" / "System → Providers" | Own "Cloud" group with a **Cloud AI** tile and card; the Text model note lists everything it does; every hint says "System → Text model" or "System → Cloud AI"; Mac/Linux pills; you tested the wording 13 Nov | #81 (option A, 13 Nov) | Done & tested |
 | Built-in model list | Qwen2.5 rows | Worker-computed list: Qwen3.5 2B suggested, 4B/9B, Qwen3.8 distills | #47, #47h | Done (live) |
 | Custom Hugging Face models | — | Add a GGUF by repo id or URL: pinned and verified, with Remove | #49 | Done (live) |
 | LM Studio during clean-up | — | Frees Whisper, loads only if needed, unloads what it loaded | #54 | Done (live) |
@@ -176,7 +183,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Cloud module (Groq + OpenAI) | Local only | Separate module for Groq and OpenAI; keys never logged; audio split under 25 MB; a resume is never billed twice; you tested 9 Nov (10.5 min on Groq Turbo in 2.6 s, ≈ $0.01 estimate; Run on This Mac not exercised — it only shows on a waiting/failed cloud job) | P6, #67 1A/3A/9A | Done & tested |
 | Cloud worker type | — | Groq / OpenAI as a worker type with a free key Test; never the system default or a fallback; you added Groq, Test passed, removed it (9 Nov) | P6, #67 1A/2A | Done & tested |
 | Cloud job routing | — | Only "default for new transcriptions"; never used by Live, dictation, MCP or /v1 (Home Assistant using cloud: requested 9 Nov, parked — revisit if HA moves off the GPU laptop); estimated cost per job; clear failure with Run on This Mac; you tested 9 Nov (10.5 min on Groq Turbo in 2.6 s, ≈ $0.01 estimate; Run on This Mac not exercised — it only shows on a waiting/failed cloud job) | P6, #67 2A/4A–7A | Done & tested |
-| Cloud screens | — | All 15 approved (6 Nov): cloud row in Workers, Add worker → cloud service, grouped worker picker with the privacy note, job cost and failure states (Add/Test/Remove checked by you 9 Nov; job cost + Run on This Mac still to test); you tested 9 Nov (10.5 min on Groq Turbo in 2.6 s, ≈ $0.01 estimate; Run on This Mac not exercised — it only shows on a waiting/failed cloud job) | P6, #67 (67a1–67e, 67e = A) | Done & tested |
+| Cloud screens | — | All 15 approved (6 Nov): cloud row in Workers, Add worker → cloud service, grouped worker picker with the privacy note, job cost and failure states (Add/Test/Remove and job cost checked by you 9 Nov; Run on This Mac optional); you tested 9 Nov (10.5 min on Groq Turbo in 2.6 s, ≈ $0.01 estimate; Run on This Mac not exercised — it only shows on a waiting/failed cloud job) | P6, #67 (67a1–67e, 67e = A) | Done & tested |
 
 ## 10. Security & setup
 
@@ -195,7 +202,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 ## Requirements coverage
 
-Score: 70 done · 0 partly · 20 not yet (90 requests)
+Score: 80 done · 3 partly · 8 not yet (91 requests)
 
 | Ref | What was asked | Covered by | Coverage |
 |---|---|---|---|
@@ -249,7 +256,7 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | A44 | Warn when my mic is too quiet; pick the microphone | 1 › Mic picker and quiet-mic warning | ✅ |
 | A45 | Detect this machine and set it up as a worker | 4 › This machine card | ✅ |
 | A46 | Use Whisper large-v3 (Live stays on Turbo) | 1 › Model choice | ✅ |
-| A47 | Detect how many people spoke (diarization) | not yet: P4 | ⬜ |
+| A47 | Detect how many people spoke (diarization) | 2 › Speakers in a transcript (you tested 13 Nov) | ✅ |
 | A48 | Connect Google Meet: import with names and attendance | not yet: P5 | ⬜ |
 | A49 | Connect Microsoft Teams: import with names and attendance | not yet: P5 | ⬜ |
 | A50 | Name the real speakers from the meeting's own transcript | not yet: P5 | ⬜ |
@@ -261,8 +268,8 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | A56 | Streaming dictation | P8.1 item 5 — you tested 11 Nov | ✅ |
 | A57 | Dictation history | P8.1 item 1 — you tested 10 Nov | ✅ |
 | A58 | Clean up never pastes a dictionary list; says when no text model | 6 › Dictation clean-up | ✅ |
-| A59 | Echo detection on calls without headphones | not yet: P4 | ⬜ |
-| A60 | "This is me" and several people around one mic | not yet: P4 | ⬜ |
+| A59 | Echo detection on calls without headphones | P4 S5 — live on the Mac, awaiting a real call without headphones (to tune it) | 🟡 |
+| A60 | "This is me" and several people around one mic | 2 › Speakers in a transcript — "This is me" is built; you saved your own voice 13 Nov and it matched your speaker at 82% in a new recording. Several people around one mic are split into speakers, but when two talk at once the line goes to one of them | 🟡 |
 | A61 | Resume recording into the same transcript after a break | not yet: P9 | ⬜ |
 | A62 | Connectors: Slack, Linear/GitHub issues, after my approval | not yet: P9 | ⬜ |
 | A63 | API keys per client, revocable one by one | 7 › API keys per client | ✅ |
@@ -279,7 +286,7 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | A74 | Auto-correct with my local model, keeping the original | 2 › Clean up transcript | ✅ |
 | A75 | Choose the clean-up / translate model: LM Studio, Ollama, built-in, cloud | 5 › Text model source | ✅ |
 | A76 | Laptop: Restart/Stop instead of "Set up"; warn when open on the network | Clean-up batch — Mac Restart tested by you 11 Nov; laptop Stop/Restart tested 11 Nov (pass after a helper restart; HA 42/42 after) | ✅ |
-| A77 | Remember people's voices; a rename sticks | not yet: P4 | ⬜ |
+| A77 | Remember people's voices; a rename sticks | 2 › Speakers in a transcript — Remember voice and rename you tested 13 Nov; a new recording you uploaded afterwards named its speakers automatically from the saved voices (you confirmed 13 Nov). Voices scoring under 65% stay unnamed → #83 proposal | ✅ |
 | A78 | Calendar link + calendars for title and attendees | not yet: P5 | ⬜ |
 | A79 | Offer "Record this call?" when a call starts, with a consent notice | not yet: P5 — the mini app detects the call (owner, 9 Nov) | ⬜ |
 | A80 | OpenCode Go works from this app | 3 › Document provider | ✅ |
@@ -289,6 +296,7 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | A84 | Home Assistant voice through Wyoming | 7 › Home Assistant speech-to-text | ✅ |
 | A85 | Parakeet v2 for fast English on both machines | 1 › Parakeet v2 on the laptop; 1 › Parakeet on the Mac | ✅ |
 | A86 | Arabic dialect model (oddadmix Turbo) for Arabic; each listener expects its own language only | 7 › Arabic dialect model for Assist AR | ✅ |
+| A87 | Name speakers from their self-introductions ("I'm Jon…") | 2 › Names from introductions (you tested 13 Nov) | ✅ |
 
 ## Not yet / planned
 
@@ -300,12 +308,10 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 | Assistant key | — | Press ⌃⌥A and ask: "summarise my last recording", "what did we say about the budget", translate/copy the last transcript, generate documents (asks first), open; answer card with Copy/Open; uses your Text model (local or cloud); own Assistant settings tile; answers in Dictation history with Ask again ; built and live 11 Nov (2eb4674); you tested 11 Nov | P8.1 item 4, #75 approved 10 Nov | Done & tested |
 | Streaming preview | — | words appear in the pill while you speak (~1.35 s to first words with a set language, ~2.3–2.7 s on auto); the document changes once at release; Live preview switch in the console, "Show words while speaking" on the Mac | P8.1 item 5, #76 approved 10 Nov; built and live 11 Nov; you tested 11 Nov | Done & tested |
 | Mini app on a remote server | APP_URL in a config file only; password only; self-signed https rejected | Settings → Server: pair with a code (or key/password) + Test; certificate pinned on first use, a changed certificate stops recording; console Pair panel, "Paired" keys, device name on entries; `make dictate-zip` installer (QA 19/19, reviewed; pushed 11 Nov; laptop certificate trust and pairing Mac → laptop tested by you 11 Nov (pair direct to the laptop, not via Caddy); Revoke, "Already removed", pair again and Unpair tested by you 11 Nov after the Mac's fixes; certificate change not tested) | P8.1 item 6 (#77) | Done & tested |
-| Speakers | — | Count and name speakers, remember voices, echo removal, "this is me" | P4 | Planned |
+| Speakers, what's left | — | Name people from saved voices in a new recording when the score is 50–65% (#83 "Maybe <name>? 61%", awaiting your yes/no); lines where two people talk at once (splitting a line is not built); echo tuning on a real call; laptop CPU speed run | P4 follow-ups | Planned |
 | Notes & Collaboration | — | Notes workspace, AI Summary tab, ask your note, follow-up email draft, Share link, consent notice, resume a recording, connectors (Slack, Linear/GitHub) after approval | P9 | Planned |
 | Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?" from the dictation mini app, which detects the meeting (mic in use by Zoom/Teams/Meet, calendar event); documents with attendees and action-item owners | P5 | Planned |
 | Small items | — | "thinking" level per task (refusals remembered only after a retry works), keys checked as you type (format at once, then a free live check; link-local/metadata blocked), a visible far-field boost switch, laptop Restart/Stop (QA + 2 reviews; merged 318eb8a; you tested on the Mac 11 Nov; laptop Stop/Restart tested 11 Nov) | OpenWhispr sweep, #70, A64/A65/A76 | Done & tested |
-| Laptop Restart/Stop button | Shows "Set up" when the worker already runs | Restart / Stop, plus a warning when the app is open on the network | small follow-up · **after P8.1, before the next phase (owner, 10 Nov)** | Planned |
-| Mac as a remote worker | Setup from another app fails on a Mac ("no checkout"; wrong "CPU" message; port bugs) | Pair this Mac's existing worker with its own token on port 9002 (local app untouched); a Mac with no worker downloads the worker from the app (no repo), runs at login; correct Apple Silicon / Intel messages | #50 fix, plan docs/WORKER-MAC-PAIRING-PLAN.md · **after P8.1, before the next phase (owner, 10 Nov)** | Planned |
 | Linux mini app in GTK 4 | Linux mini app in GTK 3 (Breeze-GTK look, hand-built pickers, last take only) | GTK 4 + libadwaita: settings pages that save at once, History, Welcome/pairing with the certificate check, own tray; dark pill on layer-shell and KDE shortcuts with hold to talk (part 2); KDE Plasma only, GNOME dropped for now (owner, 11 Nov) | P8.2 — you tested on KDE 11 Nov | Done & tested |
 | Desktop app | Console in a browser tab | Console in its own window on the Mac and Linux | P12 (parked) | Planned |
 
@@ -326,7 +332,7 @@ Score: 70 done · 0 partly · 20 not yet (90 requests)
 ## Open items
 
 **For you (the owner):**
-1. P6 + Mac Parakeet: test them (cloud worker, one job, Run on This Mac; an English job on Parakeet). Then add your Groq/OpenAI keys and OK one ≤ 30 s real call per provider (a few cents).
+1. P6: done — you added Groq, tested it and ran a real job (9 Nov, confirmed again 13 Nov). Optional only: Run on This Mac (shows only on a failed/waiting cloud job), one OpenAI call, an English job on Mac Parakeet.
 2. Were any of the remaining "Done (live)" features already tested by you? (P1.5, P1.6 and P3.4–P3.8 confirmed tested 6 Nov.)
 5. Arabic dialect model + fixed language per listener: answer the plan's questions when the laptop sends them.
 

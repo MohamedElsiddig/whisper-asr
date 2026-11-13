@@ -188,14 +188,14 @@ describe("G2-S2: the Mac card", () => {
 });
 
 describe("#58f: the Clean up row", () => {
-  it("on: the style, the model and the timeout, with a Wording link", async () => {
+  it("on: the style, the model and the timeout, with a Text model link", async () => {
     const { textModel } = mount([mac()]);
     await flush();
     expect(textModel).toHaveBeenCalledTimes(1);
     const row = dd("Clean up")!;
     expect(within(row).getByText("On · Light")).toHaveClass("pill", "ok");
     expect(row).toHaveTextContent("lfm3-1.7b · as spoken after 15 s");
-    expect(within(row).getByRole("link", { name: "Wording" })).toHaveAttribute("href", "#/system?tab=text");
+    expect(within(row).getByRole("link", { name: "Text model" })).toHaveAttribute("href", "#/system?tab=text");
   });
 
   it("off (the default): says where to change it, and reads no text model", async () => {
@@ -208,12 +208,12 @@ describe("#58f: the Clean up row", () => {
   it("no text model / a cloud source / only the translate key", async () => {
     const a = mount([mac()], "darwin", tm({ model: "" }));
     await flush();
-    expect(dd("Clean up")).toHaveTextContent("No text modelpasted as spoken until one is setSet up in Wording");
+    expect(dd("Clean up")).toHaveTextContent("No text modelpasted as spoken until one is setSet up in Text model");
     a.unmount();
     vi.restoreAllMocks();
     const b = mount([mac()], "darwin", tm({ source: "cloud", model: "gpt" }));
     await flush();
-    expect(dd("Clean up")).toHaveTextContent("Cloud not useddictation needs a local text modelOpen Wording");
+    expect(dd("Clean up")).toHaveTextContent("Cloud not useddictation needs a local text modelOpen Text model");
     b.unmount();
     vi.restoreAllMocks();
     mount([mac({ cleanup: { mode: "translate-only", style: "formal", timeout_sec: 20 } })]);

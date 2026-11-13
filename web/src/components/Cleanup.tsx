@@ -405,7 +405,7 @@ export function useCleanup(job: JobDetail): CleanupController {
       return {
         tone: "err",
         lead: "No text model yet.",
-        text: "Set one up in Wording to clean up a transcript.",
+        text: "Set one up in System → Text model to clean up a transcript.",
         actions: ["setUp", "dismiss"],
       };
     if (notice?.kind === "blocked")

@@ -2,6 +2,7 @@ import type { SearchHit } from "../api/types";
 import { fmtChip } from "../lib/format";
 import { hrefFor } from "../lib/router";
 import { markedSnippet, rememberJump, viaOf } from "../lib/search";
+import { hitClass, hitName } from "../lib/speakers";
 import { textDir } from "./Transcript";
 
 /** Change 35b (approved): 3 snippets per recording; the rest behind "Show N more". */
@@ -25,7 +26,9 @@ export function Snippet({ hit, query, mixed }: { hit: SearchHit; query: string; 
   const via = viaOf(hit);
   // The link's name carries the line itself: a bare "Open {file} at 13:32" would tell a screen
   // reader nothing about the match it just searched for. With badges it also says why it is here.
-  const label = `Open ${hit.filename} at ${at}${mixed ? `, ${BADGE[via].hint.toLowerCase()}` : ""}: ${parts.map((p) => p.text).join("")}`;
+  // 78-14: who said it — a name chip before the words (and in the link's name).
+  const who = hitName(hit.speaker);
+  const label = `Open ${hit.filename} at ${at}${mixed ? `, ${BADGE[via].hint.toLowerCase()}` : ""}: ${who ? `${who} — ` : ""}${parts.map((p) => p.text).join("")}`;
   return (
     <a
       className="snip"
@@ -42,6 +45,7 @@ export function Snippet({ hit, query, mixed }: { hit: SearchHit; query: string; 
       )}
       <span className="tchip" aria-hidden="true">{at}</span>
       <span className="stxt" dir={dir} lang={dir === "rtl" ? "ar" : undefined}>
+        {who && <span className={`spk snspk ${hitClass(who)}`} dir="ltr" aria-hidden="true">{who}</span>}
         {parts.map((p, i) => (p.mark ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))}
       </span>
     </a>

@@ -490,6 +490,12 @@ class CleanupService:
         except ValueError:
             log.error("clean-up %s: unreadable segments", job_id)
             return None
+        # P4: the copy stores no speaker names (a rename must show at once): read them from the live segments
+        spk = {x["idx"]: x for x in self.store.segments(job_id) if "speaker_key" in x} if rows else {}
+        for row in rows:
+            if row.get("idx") in spk:
+                x = spk[row["idx"]]
+                row.update(speaker_key=x["speaker_key"], speaker_name=x["speaker_name"])
         return rows or None
 
     def segments_for_export(self, job_id: str, cleaned: bool | None) -> tuple[list[dict], bool]:
@@ -672,7 +678,7 @@ class CleanupService:
         # and both come after the pick's own validation, so an unknown provider is a 422, not a 409
         if cfg["source"] == "cloud":
             if not saved["cloud_allowed"]:
-                raise CleanupError(409, "Cloud clean-up is off. Turn it on in System → Wording first.")
+                raise CleanupError(409, "Cloud clean-up is off. Turn it on in System → Text model first.")
             if not confirm_cloud:
                 raise CleanupError(409, "Confirm sending the transcript to the cloud provider first.")
         segs = self.store.segments(job_id)
@@ -996,7 +1002,7 @@ def build_router() -> APIRouter:
         picks the model for this run only (#46c); `base_url` is refused per run (422)."""
         body = body or CleanupRequest()
         if body.base_url is not None:
-            return _err(422, "base_url can't be changed for one run; change it in System → Wording")
+            return _err(422, "base_url can't be changed for one run; change it in System → Text model")
         try:
             job = await _svc(request).cleanup.start(
                 job_id, confirm_cloud=bool(body.confirm_cloud), source=body.source, model=body.model,

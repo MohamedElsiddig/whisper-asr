@@ -1,4 +1,4 @@
-import type { CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderKind, ProviderModels, KeyCheck, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState, DictatePairing, DictatePairingStatus, TlsInfo, Dictation, DictationCleanupBody, DictationEditBody, DictationList, DictationQuery, DictationRetranscribeBody, ToneAnswer, ToneResolve, ToneSettings, AssistantReply, AssistantSettings } from "./types";
+import type { JobSpeaker, Person, Segment, VoiceMatch, CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderKind, ProviderModels, KeyCheck, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState, DictatePairing, DictatePairingStatus, TlsInfo, Dictation, DictationCleanupBody, DictationEditBody, DictationList, DictationQuery, DictationRetranscribeBody, ToneAnswer, ToneResolve, ToneSettings, AssistantReply, AssistantSettings } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 import { isTurboArRefusal } from "../lib/turboAr";
 
@@ -356,6 +356,34 @@ export const api = {
   updateVocabularyTerm: (id: string, patch: VocabularyPatch) =>
     req<VocabularyTerm>(`/api/vocabulary/${encodeURIComponent(id)}`, json("PATCH", patch)),
   importVocabulary: (text: string) => req<VocabularyImportResult>("/api/vocabulary/import", json("POST", { text })),
+  /** P4 (docs/API-CONTRACT.md "Speakers"): a recording's speakers. 409 `no_engine` until the engine is installed. */
+  speakers: {
+    run: (id: string, hint: { num?: number } = {}) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/speakers/run`, json("POST", hint)),
+    patch: (id: string, key: string, b: { label?: string | null; person_id?: string | null; person_name?: string }) =>
+      req<JobSpeaker>(`/api/jobs/${encodeURIComponent(id)}/speakers/${encodeURIComponent(key)}`, json("PATCH", b)),
+    merge: (id: string, from: string[], into: string) => req<JobSpeaker[]>(`/api/jobs/${encodeURIComponent(id)}/speakers/merge`, json("POST", { from, into })),
+    line: (id: string, idx: number, key: string | null) => req<Segment>(`/api/jobs/${encodeURIComponent(id)}/segments/${idx}/speaker`, json("PATCH", { key })),
+    suggestion: (id: string, key: string, action: "accept" | "dismiss") =>
+      req<JobSpeaker>(`/api/jobs/${encodeURIComponent(id)}/speakers/${encodeURIComponent(key)}/suggestion/${action}`, { method: "POST" }),
+  },
+  people: {
+    list: () => req<Person[]>("/api/people"),
+    create: (name: string, is_me = false) => req<Person>("/api/people", json("POST", { name, is_me })),
+    patch: (id: string, b: { name?: string; is_me?: boolean; recognise?: boolean; recognise_ha?: boolean; consent?: boolean }) =>
+      req<Person>(`/api/people/${encodeURIComponent(id)}`, json("PATCH", b)),
+    remove: (id: string) => req<void>(`/api/people/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    enrol: (id: string, job_id: string, key: string) => req<Person>(`/api/people/${encodeURIComponent(id)}/voiceprints`, json("POST", { job_id, key })),
+    /** S4: a recorded or uploaded voice sample (multipart `file`); 409 no_consent / no_engine / too_short, 422 bad_audio. */
+    sample: (id: string, file: Blob, filename: string) => {
+      const fd = new FormData();
+      fd.append("file", file, filename);
+      return req<Person>(`/api/people/${encodeURIComponent(id)}/voiceprints/sample`, { method: "POST", body: fd });
+    },
+    /** S4 "Find in past recordings": suggestions only — apply one with `speakers.patch(job_id, key, {person_id})`. */
+    match: (id: string) => req<{ matches: VoiceMatch[] }>(`/api/people/${encodeURIComponent(id)}/match`, { method: "POST" }),
+    removeVoice: (id: string, vid: string) => req<void>(`/api/people/${encodeURIComponent(id)}/voiceprints/${encodeURIComponent(vid)}`, { method: "DELETE" }),
+    forgetAll: () => req<{ voiceprints: number; centroids: number }>("/api/voices/forget", json("POST", { confirm: true })),
+  },
   // P3.8 · S3 (change 35): search every indexed transcript line.
   search: (b: SearchQuery) => req<SearchResponse>("/api/search", json("POST", b)),
   // P3.8 · S7 (change 41): the local meaning index. The bodies are read by lib/localIndex.ts, which accepts
@@ -573,6 +601,10 @@ export const api = {
 
 export const urls = {
   audio: (id: string) => `/api/jobs/${encodeURIComponent(id)}/audio`,
+  /** S4: a speaker's longest turn (≤ 8 s mp3); 404 `audio_gone`. */
+  speakerClip: (id: string, key: string) => `/api/jobs/${encodeURIComponent(id)}/speakers/${encodeURIComponent(key)}/clip`,
+  /** S4: the clip a recording's voiceprint came from; 404 `no_source` / `audio_gone`. */
+  voiceClip: (pid: string, vid: string) => `/api/people/${encodeURIComponent(pid)}/voiceprints/${encodeURIComponent(vid)}/clip`,
   /**
    * Change 38 (D9): `cleaned` exports the cleaned copy and names the file `…_cleaned.txt`. The flag is
    * **always explicit** (`1` or `0`): with no flag the backend follows the job's stored mode, and the

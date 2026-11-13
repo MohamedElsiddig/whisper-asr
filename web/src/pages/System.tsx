@@ -60,7 +60,7 @@ function SystemTileDefaults() {
       ? providersError
         ? { tone: "bad", word: "Couldn't load" }
         : { loading: true }
-      : { tone: keyed ? "ok" : "off", word: keyed ? `${keyed} keyed` : "No keys", value: plural(providers.length, "provider") },
+      : { tone: keyed ? "ok" : "off", word: keyed ? `${keyed} key${keyed === 1 ? "" : "s"}` : "No keys", value: plural(providers.length, "provider") },
   );
 
   return null;

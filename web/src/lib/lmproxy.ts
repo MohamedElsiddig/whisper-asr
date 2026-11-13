@@ -23,7 +23,7 @@ export function reasonStrip(reason: ProxyReason, o: { port: number; host: string
       // S5: a bind on every address (0.0.0.0 / ::) is said in words, never as 0.0.0.0.
       return { b: `Not listening: port ${p} couldn't be opened ${isAllHost(o.host) ? "on every address" : `on ${o.host}`}.`, rest: " Check Network access above, then try again.", action: "retry" };
     case "port_is_lmstudio":
-      return { b: `Not listening: ${p} is LM Studio's own port`, rest: " (the port in System → Wording). Change LM Studio's address there.", action: "wording" };
+      return { b: `Not listening: ${p} is LM Studio's own port`, rest: " (the port in System → Text model). Change LM Studio's address there.", action: "wording" };
     case "port_reserved":
       return { b: `Not listening: port ${p} is inside the listener ports.`, rest: ` Pick a Network access range that leaves ${p} free.`, action: "network" };
     case "needs_allowlist":
