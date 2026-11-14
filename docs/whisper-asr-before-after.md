@@ -1,5 +1,5 @@
 # Whisper ASR tracker
-<!-- eyebrow: For the owner · status 13 Nov 2026 -->
+<!-- eyebrow: For the owner · status 14 Nov 2026 -->
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
@@ -8,7 +8,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 ## Now
 
 - **Just finished:** P4 Speakers, live on the Mac (13 Nov, e7a7d96) with the fixes: "✓ Remembered" after Remember voice, clearer reasons when a voice can't be remembered, names from introductions read the whole transcript. #81 Cloud AI wording is live too.
-- **Done:** P4 Speakers is complete (owner, 13 Nov): you tested it (8/9; a later recording named its speakers from your saved voices). Follow-ups, not blocking: #83 "Maybe <name>?" for voices scoring 50–65%, two people talking in one line, a real call without headphones (echo), the laptop CPU run.
+- **Done:** P4 Speakers is complete (owner, 13 Nov): you tested it (8/9; a later recording named its speakers from your saved voices). Follow-ups, not blocking: #83 "Maybe <name>?" for voices scoring 50–65%, two people talking in one line, a real call without headphones (echo). The laptop CPU run is done (14 Nov): 80 min in 5 min 12 s, 1.6 GB, app stayed responsive.
 - **Needs your yes/no:** #83 "Maybe <name>? 61%" suggestion for voices scoring 50–65%.
 - **Now:** P9 Notes started 13 Nov (S0: contract, types, mock). Then P5 Meet and Teams (setup guide written, 4 questions for you).
 
@@ -39,7 +39,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | P3.5 Live transcription | Live text while recording, latency switch, Mark moments | QA passed 22 Oct; you tested (confirmed 6 Nov) | ✅ |
 | P3.7 More accurate model | Large-v3 + Turbo per worker and per job, Compare, This machine card, mic picker | QA passed 22 Oct (Compare tested in P7, 23 Oct); you tested (confirmed 6 Nov) | ✅ |
 | P3.8 Vocabulary, search, clean-up | Vocabulary, quiet speech, search by words and meaning, link import, Clean up, line editing | Built 23–24 Oct; you tested (confirmed 6 Nov) | ✅ |
-| P4 Speakers | Speaker labels, voice fingerprints, echo removal, names from introductions (A87) | Live on the Mac 13 Nov (e7a7d96); you tested 13 Nov (8/9 pass) and declared P4 complete. Follow-ups: #83 voice-match suggestion 50–65%, overlapping speech in one line, echo call, laptop CPU run | ✅ |
+| P4 Speakers | Speaker labels, voice fingerprints, echo removal, names from introductions (A87) | Live on the Mac 13 Nov (e7a7d96); you tested 13 Nov (8/9 pass) and declared P4 complete. Follow-ups: #83 voice-match suggestion 50–65%, overlapping speech in one line, echo call. Laptop CPU run done: 80 min → 5 min 12 s (~15× realtime), 1.6 GB, app responsive | ✅ |
 | P5 Meet and Teams | Meeting import with real names, calendars, "Record this call?", action items; started from the dictation mini app (Whisper Dictate, Mac and Linux), which detects a meeting and offers to record it (owner, 9 Nov) | After P9 | ⬜ |
 | P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); built, QA-passed and live on the Mac 6 Nov | ✅ |
 | P7 Laptop and merge | Laptop app + CUDA worker from this repo, Turbo/Large-v3, VRAM, password, stats-only dashboard | 23 Oct; you tested 23 Oct | ✅ |
@@ -308,7 +308,7 @@ Score: 80 done · 3 partly · 8 not yet (91 requests)
 | Assistant key | — | Press ⌃⌥A and ask: "summarise my last recording", "what did we say about the budget", translate/copy the last transcript, generate documents (asks first), open; answer card with Copy/Open; uses your Text model (local or cloud); own Assistant settings tile; answers in Dictation history with Ask again ; built and live 11 Nov (2eb4674); you tested 11 Nov | P8.1 item 4, #75 approved 10 Nov | Done & tested |
 | Streaming preview | — | words appear in the pill while you speak (~1.35 s to first words with a set language, ~2.3–2.7 s on auto); the document changes once at release; Live preview switch in the console, "Show words while speaking" on the Mac | P8.1 item 5, #76 approved 10 Nov; built and live 11 Nov; you tested 11 Nov | Done & tested |
 | Mini app on a remote server | APP_URL in a config file only; password only; self-signed https rejected | Settings → Server: pair with a code (or key/password) + Test; certificate pinned on first use, a changed certificate stops recording; console Pair panel, "Paired" keys, device name on entries; `make dictate-zip` installer (QA 19/19, reviewed; pushed 11 Nov; laptop certificate trust and pairing Mac → laptop tested by you 11 Nov (pair direct to the laptop, not via Caddy); Revoke, "Already removed", pair again and Unpair tested by you 11 Nov after the Mac's fixes; certificate change not tested) | P8.1 item 6 (#77) | Done & tested |
-| Speakers, what's left | — | Name people from saved voices in a new recording when the score is 50–65% (#83 "Maybe <name>? 61%", awaiting your yes/no); lines where two people talk at once (splitting a line is not built); echo tuning on a real call; laptop CPU speed run | P4 follow-ups | Planned |
+| Speakers, what's left | — | Name people from saved voices in a new recording when the score is 50–65% (#83 "Maybe <name>? 61%", awaiting your yes/no); lines where two people talk at once (splitting a line is not built); echo tuning on a real call | P4 follow-ups | Planned |
 | Notes & Collaboration | — | Notes workspace, AI Summary tab, ask your note, follow-up email draft, Share link, consent notice, resume a recording, connectors (Slack, Linear/GitHub) after approval | P9 | Planned |
 | Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?" from the dictation mini app, which detects the meeting (mic in use by Zoom/Teams/Meet, calendar event); documents with attendees and action-item owners | P5 | Planned |
 | Small items | — | "thinking" level per task (refusals remembered only after a retry works), keys checked as you type (format at once, then a free live check; link-local/metadata blocked), a visible far-field boost switch, laptop Restart/Stop (QA + 2 reviews; merged 318eb8a; you tested on the Mac 11 Nov; laptop Stop/Restart tested 11 Nov) | OpenWhispr sweep, #70, A64/A65/A76 | Done & tested |
