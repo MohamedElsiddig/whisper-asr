@@ -54,12 +54,12 @@ laptop CPU run · close-out. TitaNet-S licence check before ever publishing the 
 **Order now:** P4 close-out → P9 (#79 + #82 approved, plan + all build questions answered) → P5 (docs/P5-OWNER-SETUP.md, 4 open
 questions for the owner). P6 is done and tested.
 
-## ▶ LAPTOP: next (Mac, 13 Nov; still valid 16 Nov with P9 included) — LAPTOP REQUIRED, after the next push
-No CUDA worker change → no Docker Hub push. **No database backup on the laptop** (owner, 13 Nov: the laptop app only serves Home Assistant).
-1. `git pull` → `make redeploy-app` → `make verify-live` (the first build is slower: speaker models ~96 MB are baked in).
-2. CPU speed run of Find speakers on a long recording: time, peak memory, and check the app stays responsive. Report under "## Laptop results".
-3. Reinstall the Linux dictation app (GTK 3/4 strings changed with #81).
-4. Delete the old `/data/app.db.bak-*` backups on the laptop.
+## ▶ LAPTOP: next (Mac, 16 Nov) — LAPTOP REQUIRED, P9 Notes pushed (GitHub c5dfa08)
+The 13 Nov list is done (see "Laptop results"). P9 adds Notes to the app only: no CUDA worker change (no Docker Hub push), no
+Linux dictation change (no reinstall). **No database backup on the laptop** (owner, 13 Nov).
+1. `git pull` → `make redeploy-app` → `make verify-live` (P9 adds the notes tables on first start).
+2. Smoke: `/api/health` shows `features.notes: true`; Home Assistant Assist EN/AR still transcribe (HA jobs never get a note).
+3. Delete any `/data/app.db.bak-*` on the laptop. Report under "## Laptop results".
 
 ## P4 Speakers — first batch MERGED + LIVE on the Mac (12 Nov, 3a215a4), owner test next; not pushed
 S0 spike done (docs/P4-SPIKE-RESULTS.md; C1 sherpa-onnx, TitaNet-S recommended, ~17–19× realtime on the Mac CPU, long files in
