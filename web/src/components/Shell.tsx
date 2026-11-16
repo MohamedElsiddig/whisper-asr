@@ -13,17 +13,20 @@ import type { Theme } from "../lib/theme";
 import { builtinLoaded } from "../lib/vram";
 import { Icon, type IconName } from "./Icons";
 import { LiveChip, useLiveView } from "./LiveChip";
+import { useNoteCrumb } from "./NoteBar";
 import { NetworkPill } from "./NetworkOpen";
 import { EndedEarlyNotice, GlobalRecordingBar, RecoveryCard } from "./RecordingBar";
 
 /**
  * Change 52a (approved 2026-10-27): two pages for the work — **Transcribe** and **History** — then a `Settings`
  * micro-label over **System** and **API**. The Search page folded into History (52b); the open transcript is
- * `#/job/{id}` and lights **History** (52c). `Notes` (P9) joins the first group when it ships — not before.
+ * `#/job/{id}` and lights **History** (52c); a note page (`#/note/{id}`) lights **Notes** (P9).
  */
-const NAV: { page: Exclude<Page, "job">; label: string; icon: IconName }[] = [
+const NAV: { page: Exclude<Page, "job" | "note">; label: string; icon: IconName }[] = [
   { page: "transcribe", label: "Transcribe", icon: "mic" },
   { page: "history", label: "History", icon: "hist" },
+  // P9 79-1M + 78-12T (owner, 11 Nov): Notes after History; seven phone tabs in one sideways row.
+  { page: "notes", label: "Notes", icon: "notes" },
   // #72-1 (option B, owner 9 Nov): every dictation take, under History; the phone's 3rd of 5 tabs.
   { page: "dictation", label: "Dictation", icon: "dict" },
   // #78-11 C + 78-12T (owner, 11 Nov): People after Dictation; the phone tab row scrolls sideways.
@@ -31,14 +34,16 @@ const NAV: { page: Exclude<Page, "job">; label: string; icon: IconName }[] = [
   { page: "system", label: "System", icon: "srv" },
   { page: "api", label: "API", icon: "code" },
 ];
-const SETTINGS_FROM = 4; // System and API sit under the micro-label
+const SETTINGS_FROM = 5; // System and API sit under the micro-label
 
-/** A transcript is part of History, not a page of its own in the nav. */
-const navPage = (page: Page): Exclude<Page, "job"> => (page === "job" ? "history" : page);
+/** A transcript is part of History, not a page of its own in the nav; a note page is part of Notes. */
+const navPage = (page: Page): Exclude<Page, "job" | "note"> => (page === "job" ? "history" : page === "note" ? "notes" : page);
 
 export const TITLES: Record<Page, [string, string]> = {
   transcribe: ["Transcribe", "/ new"],
   history: ["History", "/ all recordings"],
+  notes: ["Notes", "/ all notes"],
+  note: ["Notes", "/ note"],
   dictation: ["Dictation", "/ every take"],
   people: ["People", "/ who the app can name"],
   // Change 52c: the top bar reads `History / <file name>`; the crumb is filled from the open job.
@@ -121,7 +126,9 @@ export function TopBar({ page, theme, onToggleTheme }: { page: Page; theme: Them
   // Change 52c: `History / <file name>` — the hub names the recording it shows.
   const jobName = route.page === "job" ? openJob?.filename ?? jobs.find((j) => j.id === route.jobId)?.filename : undefined;
   const sysCrumb = useSystemCrumb();
-  const crumb = jobName ? `/ ${jobName}` : page === "system" && sysCrumb ? `/ ${sysCrumb}` : fixedCrumb;
+  // P9 79-2 A: a note page reached from Notes reads `Notes / <folder> / <title>`.
+  const noteCrumb = useNoteCrumb();
+  const crumb = page === "note" && noteCrumb ? noteCrumb : jobName ? `/ ${jobName}` : page === "system" && sysCrumb ? `/ ${sysCrumb}` : fixedCrumb;
   const dark = theme === "dark";
   const linux = platform === "linux";
   const [unloading, setUnloading] = useState(false);

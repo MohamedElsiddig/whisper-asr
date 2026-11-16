@@ -92,6 +92,8 @@ public enum PillAction: Equatable, Sendable {
     case openServerSettings
     /// P8.1 item 6 (#77-12): `Certificate changed` / `Approve the server` → the certificate window (77-9).
     case reviewCertificate
+    /// P9 (#79-13 A, #79-15): `Added to Notes` → Undo (8 s) / Open the note in the console; the note card's Done.
+    case undoNote, openNote, dismissCard
 
     public var label: String {
         switch self {
@@ -112,6 +114,9 @@ public enum PillAction: Equatable, Sendable {
         case .confirmGo: return "Go"
         case .confirmCancel: return "Cancel"
         case let .choose(n): return "\(n)"
+        case .undoNote: return "Undo"
+        case .openNote: return "Open"
+        case .dismissCard: return "Done"
         }
     }
 
@@ -141,6 +146,9 @@ public enum PillAction: Equatable, Sendable {
         case .confirmCancel: return "Cancel — nothing is done"
         case let .choose(n): return "Pick \(n)"
         case .openAssistantSettings: return "Open the Assistant settings in Whisper ASR"
+        case .undoNote: return "Undo — take it out of the note"
+        case .openNote: return "Open the note in Whisper ASR"
+        case .dismissCard: return "Done"
         }
     }
 }

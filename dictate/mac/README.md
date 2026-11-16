@@ -254,6 +254,15 @@ the settings already loaded.
   cleared on any successful upload (the json is removed first and written last, so new audio is never paired with an
   old id). A later take that fails without keeping audio (nothing heard, too large) leaves it in place. At launch it becomes **Retry Last Take** in the menu
   (the icon stays idle) and Retry re-sends it with the **same** id.
+- **Add Last Dictation to Notes (P9, #79-13 A / #79-14):** after Copy Last Transcript, always enabled. `POST
+  /v1/notes/append {text, dictation_id}` (the take's id: a second click appends once) adds a `**HH:MM**` line to the
+  Inbox note in Personal; the pill says `Added to Notes · Inbox · Personal · 13:02` with **Undo** (8 s, `DELETE
+  /v1/notes/append/{entry_id}`; refused after the note was edited; `entry_not_found` = already removed) and **Open**
+  (`<APP_URL>/#/note/<id>`). A 404 without a code is an older server (`… has no Notes yet`). The assistant's `note_add`
+  (#79-15): a done reply's `note` gives the card `Added to your Inbox note` · `Inbox · Personal · N entries ↗` · Undo (8 s) ·
+  Open Note · Done ↩; a model-picked one asks `Add this to your notes?` (Cancel · Add); an older server that refuses
+  "add to my notes …" (`GET /api/health` without `features.notes`) shows `Couldn't add to notes` (Try Again · Copy ↩). A remote server needs the paired key, as every call. **Open Notes** (under Open
+  Whisper ASR) opens `<APP_URL>/#/notes`. `--render-p79 <dir>` draws the pills and the three `note_add` cards.
 - **Recent Dictations › (#72-4):** `GET /v1/dictations?limit=5` when the menu opens (kept until the next take ends or
   a minute passes; the old rows stay while it refreshes). `Click to copy` · 5 rows `13:21  <one line, 48 chars>  Mail`
   (app name, `Linux`, or nothing; Arabic lines read right to left in a bidi isolate) · a failed take is a disabled row

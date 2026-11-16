@@ -31,6 +31,7 @@ export type SystemSectionId =
   | "prompts"
   | "retention"
   | "transcription"
+  | "notes"
   | "access"
   | "api-keys"
   | "home-assistant"
@@ -90,6 +91,8 @@ export const SYSTEM_LAYOUT: readonly SystemTabDef[] = [
         sections: [
           { id: "retention", title: "Retention" },
           { id: "transcription", title: "Transcription defaults" },
+          // #79-12 (owner, 11 Nov): the Notes tile after Transcription defaults.
+          { id: "notes", title: "Notes" },
           { id: "access", title: "Access password" },
           { id: "api-keys", title: "API keys" },
         ],

@@ -179,7 +179,7 @@ async def test_stats_and_settings(h, wav):
     assert st["throughput"]["window_jobs"] == 1 and len(st["speed_series"]) == 1
     assert (await h.client.get("/api/settings")).json() == {
         "audio_retention_days": 7, "transcript_retention_days": None, "document_retention_days": None,
-        "model_idle_unload_min": 5, "default_language": "auto", "filler_filter": True, "filler_call_rule": True, "echo_filter": True,
+        "model_idle_unload_min": 5, "notes_auto_create": True, "default_language": "auto", "filler_filter": True, "filler_call_rule": True, "echo_filter": True,
             "live_default": False, "live_latency": "balanced",
             "final_model": "turbo", "live_model": "turbo", "access_password_set": False,
             "parakeet_fallback_model": "large-v3", "parakeet_min_en_prob": 0.8,    # P11 MR

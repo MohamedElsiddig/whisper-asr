@@ -1334,6 +1334,13 @@ public struct TakeResult: Equatable, Sendable {
                 return finishAssistant(.failed)
             case let .reply(r):
                 assistantReply = r
+                if r.status == .refused, AssistantRules.isNoteAdd(assistantCommand ?? ""), await client.notesSupported() == false {
+                    // P9 #79-15: an older server doesn't know note_add — say so (Try Again · Copy), not "I can't do that".
+                    guard gen == generation else { return }
+                    log("assistant: refused (the server has no Notes)")
+                    assistantFailure = AssistantFailure(code: "no_notes", detail: "")
+                    return finishAssistant(.failed)
+                }
                 guard r.status == .running else { return showReply(r) }
                 changed()                                     // the pill shows the progress step
                 if clock.now() - started > assistantBudget {
@@ -1421,7 +1428,9 @@ public struct TakeResult: Equatable, Sendable {
     /// Copy (↩ on the answer card): the answer on the clipboard, never pasted. True = copied.
     @discardableResult
     public func copyAnswer() -> Bool {
-        guard let text = assistantReply?.copyText, !text.isEmpty else { return false }
+        // P9: an older server's note_add card copies the words that were not added.
+        let words = assistantFailure?.code == "no_notes" ? assistantCommand.map(AssistantRules.noteContent) : nil
+        guard let text = words ?? assistantReply?.copyText, !text.isEmpty else { return false }
         do { try paster.copy(text) } catch {
             log("assistant: the clipboard refused the answer")
             return false

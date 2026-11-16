@@ -16,6 +16,8 @@ export interface RecSessionMeta {
   prompt: string;
   workerId: string | null;
   marks?: { t: number; note: string }[];
+  /** #82-2: the note this recording goes into (a recovered take still goes there). */
+  noteId?: string | null;
 }
 
 export interface RecoveredRecording {

@@ -98,7 +98,7 @@ describe("52c: the transcript hub", () => {
       scroller.scrollTop = 700;
       document.documentElement.scrollTop = 300;
       await act(async () => {
-        fireEvent.click(within(tabs()).getByRole("tab", { name: "Summary" }));
+        fireEvent.click(within(tabs()).getByRole("tab", { name: "AI Summary" }));
       });
       expect(scroller.scrollTop).toBe(0);
       expect(document.documentElement.scrollTop).toBe(0);
@@ -126,7 +126,7 @@ describe("52c: the transcript hub", () => {
       expect(scroller.scrollTop).toBe(0);
       expect(document.documentElement.scrollTop).toBe(0);
       expect(focus).toHaveBeenCalledWith({ preventScroll: true });
-      expect(document.activeElement).toBe(within(tabs()).getByRole("tab", { name: "Compare models" }));
+      expect(document.activeElement).toBe(within(tabs()).getByRole("tab", { name: "AI Summary" }));
     } finally {
       focus.mockRestore();
       scroller.remove();
@@ -143,7 +143,7 @@ describe("52c: the transcript hub", () => {
       scroller.scrollTop = 700;
       document.documentElement.scrollTop = 300;
       await act(async () => {
-        fireEvent.click(within(tabs()).getByRole("tab", { name: "Summary" }));
+        fireEvent.click(within(tabs()).getByRole("tab", { name: "AI Summary" }));
       });
       expect(scroller.scrollTop).toBe(0);
       expect(document.documentElement.scrollTop).toBe(0);
@@ -163,7 +163,7 @@ describe("52c: the transcript hub", () => {
     expect(within(container.querySelector(".kpis") as HTMLElement).getByText("Audio processed")).toBeInTheDocument();
     expect(container.querySelector(".runtime")).not.toBeNull();
     expect(container.querySelector(".jh .fn")).toHaveTextContent("Weekly sync.m4a");
-    expect(within(tabs()).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Transcript", "Compare models", "Clean up", "Summary"]);
+    expect(within(tabs()).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Transcript", "AI Summary", "Compare models", "Clean up"]);
     // P4/P5 tabs appear only when their phase ships — never as disabled placeholders
     expect(within(tabs()).queryByRole("tab", { name: /Speakers/ })).toBeNull();
     expect(within(tabs()).queryByRole("tab", { name: /Action items/ })).toBeNull();
@@ -183,18 +183,19 @@ describe("52c: the transcript hub", () => {
   });
 
   it("arrow keys move between tabs (one Tab stop, selection follows focus) and the URL follows", async () => {
-    stub();
+    // End now lands on Clean up (P9: AI Summary moved next to Your notes), whose panel reads the job and its runs.
+    stub((url) => (url === "/api/jobs/j1" ? json(job()) : url.includes("/cleanup") ? json({ runs: [], runs_total: 0 }) : json({})));
     mount();
     const transcript = within(tabs()).getByRole("tab", { name: "Transcript" });
     transcript.focus();
     fireEvent.keyDown(tabs(), { key: "ArrowRight" });
-    expect(window.location.hash).toBe("#/job/j1?tab=compare");
+    expect(window.location.hash).toBe("#/job/j1?tab=summary");
     // the route change re-renders the hub, so the selected tab follows focus
-    await waitFor(() => expect(within(tabs()).getByRole("tab", { name: "Compare models" })).toHaveAttribute("aria-selected", "true"));
-    expect(within(tabs()).getByRole("tab", { name: "Compare models" })).toHaveFocus();
+    await waitFor(() => expect(within(tabs()).getByRole("tab", { name: "AI Summary" })).toHaveAttribute("aria-selected", "true"));
+    expect(within(tabs()).getByRole("tab", { name: "AI Summary" })).toHaveFocus();
     fireEvent.keyDown(tabs(), { key: "End" });
-    await waitFor(() => expect(window.location.hash).toBe("#/job/j1?tab=summary"));
-    await waitFor(() => expect(within(tabs()).getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true"));
+    await waitFor(() => expect(window.location.hash).toBe("#/job/j1?tab=cleanup"));
+    await waitFor(() => expect(within(tabs()).getByRole("tab", { name: "Clean up" })).toHaveAttribute("aria-selected", "true"));
     fireEvent.keyDown(tabs(), { key: "ArrowRight" });
     // wraps to the first tab
     await waitFor(() => expect(within(tabs()).getByRole("tab", { name: "Transcript" })).toHaveAttribute("aria-selected", "true"));
@@ -204,15 +205,14 @@ describe("52c: the transcript hub", () => {
   it("a tab is a deep link: ?tab=summary opens the panel with a roving tabindex", () => {
     stub();
     mount("summary");
-    expect(within(tabs()).getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
-    expect(within(tabs()).getByRole("tab", { name: "Summary" })).toHaveAttribute("tabindex", "0");
+    expect(within(tabs()).getByRole("tab", { name: "AI Summary" })).toHaveAttribute("aria-selected", "true");
+    expect(within(tabs()).getByRole("tab", { name: "AI Summary" })).toHaveAttribute("tabindex", "0");
     expect(within(tabs()).getByRole("tab", { name: "Transcript" })).toHaveAttribute("tabindex", "-1");
     const panel = screen.getByRole("tabpanel");
     expect(panel).toHaveAttribute("aria-labelledby", "jtab-summary");
     expect(within(panel).getByText("No summary yet")).toBeInTheDocument();
-    // P9 is not built: the primary is honest about it
-    expect(within(panel).getByRole("button", { name: /Write summary/ })).toBeDisabled();
-    expect(within(panel).getByText(/P9/)).toBeInTheDocument();
+    // P9 F3: a recording without a note can still Write summary (it makes the note first, Q5)
+    expect(within(panel).getByRole("button", { name: /Write summary/ })).toBeEnabled();
   });
 
   it("every tab's aria-controls resolves to its own persistent panel (52 · D1)", async () => {
@@ -221,9 +221,9 @@ describe("52c: the transcript hub", () => {
     const all = within(tabs()).getAllByRole("tab");
     expect(all.map((t) => t.getAttribute("aria-controls"))).toEqual([
       "jpanel-transcript",
+      "jpanel-summary",
       "jpanel-compare",
       "jpanel-cleanup",
-      "jpanel-summary",
     ]);
     for (const t of all) {
       const panel = document.getElementById(t.getAttribute("aria-controls")!);
@@ -239,7 +239,7 @@ describe("52c: the transcript hub", () => {
     }
 
     // …and it still resolves after a tab change
-    fireEvent.click(all[3]);
+    fireEvent.click(all[1]);
     await waitFor(() => expect(document.getElementById("jpanel-summary")).not.toHaveAttribute("hidden"));
     expect(document.getElementById("jpanel-transcript")).toHaveAttribute("hidden");
     for (const t of within(tabs()).getAllByRole("tab")) {

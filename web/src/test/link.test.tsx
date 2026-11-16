@@ -52,6 +52,8 @@ const health = { ytdlp_version: "2026.10.10", limits: { max_upload_mb: 5120 }, w
 beforeEach(() => {
   localStorage.clear();
   window.history.replaceState(null, "", "#/transcribe");
+  // P9 79-8: the card reads the recording notice; keep it off the stubbed fetch these tests count.
+  vi.spyOn(api, "consent").mockRejectedValue(new Error("not in this test"));
 });
 
 afterEach(() => {

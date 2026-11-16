@@ -86,7 +86,7 @@ async def test_summary_reports_jobs_recordings_transcripts_documents_and_bytes(h
     audio_bytes = os.path.getsize(h.svc.store.row(a["id"])["audio_path"])
 
     s = (await h.client.get("/api/history/summary")).json()
-    assert set(s) == {"jobs", "recordings", "transcripts", "documents", "bytes"}
+    assert set(s) == {"jobs", "recordings", "transcripts", "documents", "bytes", "notes"}
     assert s["jobs"] == 2
     assert s["recordings"] == 1
     assert s["transcripts"] == 1
@@ -354,7 +354,7 @@ async def test_a_second_clear_deletes_nothing_and_still_reports_done(h, wav):
 
     body, second = await _clear(h)
     assert body["started"] is True
-    assert body["summary"] == {"jobs": 0, "recordings": 0, "transcripts": 0, "documents": 0, "bytes": 0}
+    assert body["summary"] == {"jobs": 0, "recordings": 0, "transcripts": 0, "documents": 0, "bytes": 0, "notes": 0}
     assert second["state"] == "done"
     assert second["done"] == 0 and second["total"] == 0 and second["per_kind"] == ZERO
     assert second["bytes_freed"] == 0 and second["error"] is None

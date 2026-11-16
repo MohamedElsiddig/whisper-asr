@@ -52,6 +52,8 @@ export interface SessionOpts {
   workerId: string | null;
   /** P3.7: model for the final transcript; null/omitted = the default. */
   model?: string | null;
+  /** #82-2: the note this recording goes into (sent with the final upload; Live takes none). */
+  noteId?: string | null;
 }
 
 export interface EndedEarly {
@@ -65,6 +67,8 @@ export interface RecorderCtx {
   rec: Recorder;
   /** True from the mic prompt until Stop/Discard (also while the share dialog is open). */
   active: boolean;
+  /** #82-3: the note the current recording goes into (meaningful while `active`). */
+  noteId: string | null;
   start: (mode: RecMode, opts: SessionOpts) => void;
   stopAndUpload: () => Promise<void>;
   /** Explicit discard; asks first when more than 10 s were recorded. Returns false if the user kept it. */
@@ -182,6 +186,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
       model: sess.opts.model ?? null,
       channels: r.channels,
       marks: m.length ? m : undefined,
+      noteId: sess.opts.noteId ?? null,
     });
     // Keep the backup until the server has it; a failed upload stays recoverable.
     if (job) {
@@ -233,7 +238,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
       if (s) {
         const meta: RecSessionMeta = {
           sid: s.sid, startedAt: s.startedAt, updatedAt: Date.now(), mime: info.mime, ext: info.ext, channels: info.channels,
-          durationSec: info.elapsedSec, language: s.opts.language, prompt: s.opts.prompt, workerId: s.opts.workerId, marks: marksRef.current,
+          durationSec: info.elapsedSec, language: s.opts.language, prompt: s.opts.prompt, workerId: s.opts.workerId, marks: marksRef.current, noteId: s.opts.noteId ?? null,
         };
         void backupChunk(meta, info.seq, blob).then(() => {
           if (discarded.current.has(meta.sid)) void clearSession(meta.sid);
@@ -261,6 +266,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
     },
   });
 
+  const [noteId, setNoteId] = useState<string | null>(null);
   const active = rec.st.phase === "mic" || rec.st.phase === "picking" || rec.st.phase === "recording";
 
   // Crash safety: offer an unfinished recording left in IndexedDB (only when nothing is recording now).
@@ -292,6 +298,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
       setEditingMark(null);
       graphRef.current = null;
       session.current = { sid: newSessionId(), startedAt: Date.now(), opts };
+      setNoteId(opts.noteId ?? null);
       // Live off → no /api/live calls at all.
       if (liveOn) beginLive(opts, mode === "call" ? 2 : 1, rec.getElapsed);
       else setLive(null);
@@ -337,6 +344,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
       workerId: r.meta.workerId,
       channels: r.meta.channels,
       marks: r.meta.marks?.length ? r.meta.marks : undefined,
+      noteId: r.meta.noteId ?? null,
     });
     if (job) await clearSession(r.meta.sid);
     else setRecovery(r); // still recoverable
@@ -409,13 +417,13 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
 
   const value = useMemo<RecorderCtx>(
     () => ({
-      rec, active, start, stopAndUpload, discard, endedEarly, dismissEndedEarly: () => setEndedEarly(null),
+      rec, active, noteId, start, stopAndUpload, discard, endedEarly, dismissEndedEarly: () => setEndedEarly(null),
       recovery: active ? null : recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks,
       liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, live, marks, editingMark, addMark, setMarkNote, closeMarkNote: () => setEditingMark(null),
       draftFor: (id: string) => drafts.current.get(id) ?? null,
       micId: mic.id, micLabel: mic.label, setMic, micPickerWanted, setMicPickerWanted,
     }),
-    [rec, active, start, stopAndUpload, discard, endedEarly, recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks, liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, live, marks, editingMark, addMark, setMarkNote, mic, setMic, micPickerWanted],
+    [rec, active, noteId, start, stopAndUpload, discard, endedEarly, recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks, liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, live, marks, editingMark, addMark, setMarkNote, mic, setMic, micPickerWanted],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -141,11 +141,11 @@ export function PeoplePage() {
   );
 }
 
-function NameForm({ label, submit, initial = "", busy, onSave, onCancel }: { label: string; submit: string; initial?: string; busy: boolean; onSave: (name: string) => void; onCancel: () => void }) {
+export function NameForm({ label, submit, initial = "", busy, onSave, onCancel, max = 80 }: { label: string; submit: string; initial?: string; busy: boolean; onSave: (name: string) => void; onCancel: () => void; max?: number }) {
   const [name, setName] = useState(initial);
   return (
     <form className="pplform" onSubmit={(e) => { e.preventDefault(); if (name.trim()) onSave(name.trim()); }}>
-      <input className="spname" aria-label={label} placeholder={label} value={name} maxLength={80} autoFocus onChange={(e) => setName(e.target.value)}
+      <input className="spname" aria-label={label} placeholder={label} value={name} maxLength={max} autoFocus onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => e.key === "Escape" && onCancel()} />
       <button type="submit" className="btn sm primary" disabled={busy || !name.trim()}>{submit}</button>
       <button type="button" className="btn sm" onClick={onCancel}>Cancel</button>

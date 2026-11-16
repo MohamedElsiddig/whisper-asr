@@ -82,7 +82,7 @@ describe("clear all history (change 43)", () => {
     expect(screen.getByText("Clear all history")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Deletes every recording, transcript and document, and clears both search indexes. Kept: workers, settings, vocabulary, providers.",
+        "Deletes every recording, transcript and document, and clears both search indexes. Kept: notes (unless you tick them), workers, settings, vocabulary, providers.",
       ),
     ).toBeInTheDocument();
     const btn = screen.getByRole("button", { name: "Clear history…" });
@@ -101,7 +101,7 @@ describe("clear all history (change 43)", () => {
       "Delete all recordings, transcripts and documents? This can't be undone.",
     );
     expect(dlg).toHaveTextContent(
-      "Search and the meaning index are cleared too. Workers, settings, vocabulary and providers stay.",
+      "Search and the meaning index are cleared too. Notes, workers, settings, vocabulary and providers stay.",
     );
     const cancel = screen.getByRole("button", { name: "Cancel" });
     expect(cancel).toHaveFocus(); // Cancel, not Delete everything

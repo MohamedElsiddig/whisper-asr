@@ -1313,3 +1313,22 @@ Owner, 13 Nov (P9 build Q3): A61 is in the P9 build and needs a design first. Sp
 Open questions: (1) 82-3 A or B? (2) 82-2: next upload / link also into the note (proposed) or Record only? (3) 82-5: a removed part stays without a note (proposed) or gets its own note? (4) Mixed-language notes: summary language = the first part's (proposed)? (5) Mini app / Mac "record into a note" left out of P9 (P5) — OK?
 
 **#82 owner decisions (13 Nov):** all nine approved — 82-3 **A** (Parts row) · 82-2 includes upload + link · 82-4 mixed-language note → summary in part 1's language · 82-5 a removed part stays in History without a note · 82-1, 82-6, 82-7, 82-8, 82-9 approved ("approve the rest as well", which also accepts the designer's recommendation to leave "record into a note" in the Mac/Linux mini app to P5, reusing 82-2's `note_id`). Builds as P9 stage S8 (A61); `POST /api/jobs` and `/api/live/sessions` gain optional `note_id` (contract first).
+
+**79-13 modified (owner, 13 Nov, during M1):** the Mac pill after "Add Last Dictation to Notes" keeps an **[Undo]** button next to [Open] ("Added to Notes · Inbox · Personal [Undo] [Open]", 8 s; removes the entry if the note wasn't edited), like the 79-15 assistant card.
+
+## #84 Auto-drafted My notes from the owner's own voice (owner, 16 Nov) — plan docs/P9-AUTO-NOTES-PLAN.md
+- Scope: owner chose **all three** — a "Draft from what I said" button on an empty My notes, an automatic draft after each recording, and the owner's to-dos as checkboxes.
+- 84-Q1 Automatic draft: **on by default** (switch in Settings → Notes). Local model; cloud only while Cloud allowed is on.
+- 84-Q2 My notes already has the owner's text (or part 2): **append "My to-dos" / "مهامي" at the end** (forced version, Undo works); the "What I said" section only goes into an empty note. Never rewrite the owner's text.
+- 84-Q3 Owner voice = **only a real match (65%+)** or a manual "This is me"; "Maybe" 50–65% does not count (#83 still open separately).
+- 84-1/84-2/84-3 mockups (button + states, drafted note with badge/Undo EN+AR, Notes tile switch): pending design-review.
+
+### #84 UI — mockups 16 Nov — **approved 16 Nov (84-1, 84-2, 84-3)**
+Spec + build checklist `mockups/p84-auto-draft-spec.md`, prototype `changes/84-auto-draft.js` (injected into the live console), captures `review-out/p84/` (`tools/p84-review.cjs`; 2560×1440 + 390×844, 2×, light + dark, read-only: non-GET aborted). CURRENT = the live app (the two empty notes are real); drafted/owner text, speaker numbers and % are **[sample]**; model name = the live text-model setting.
+
+| # | Change | Effort · impact | Status | Owner |
+|---|---|---|---|---|
+| 84-1 | **Draft from what I said** strip above an empty Your notes editor (editor width): who you are + model/cloud line + primary button; states drafting (spinner, no cancel), failed (red, one line, Try again), not found × 4 each with its fix (no This is me → Open Speakers · no speakers → Find speakers · no 65 %+ match → Open Speakers · too little speech → no action). Images `p84-1-*`, `p84-1S-*`. | S · high | **approved** (owner, 16 Nov: "approve for the new design") | |
+| 84-2 | **Drafted note**: violet-tinted strip "Drafted from what you said · not used by the AI summary until you edit it" + Undo; body `## What I said` + `## My to-dos` checkboxes (AR `ما قلته` / `مهامي`, RTL); append case "3 to-dos added at the end from what you said · model" + Undo (restores the version before). Images `p84-2-*`. | S · high | **approved** (owner, 16 Nov) | |
+| 84-3 | **Notes tile**: row "Draft my notes automatically" (switch, on), one sub line; tile summary "a note per recording · drafts on · Trash 30 d". Images `p84-3-*`. | S · medium | **approved** (owner, 16 Nov: "consider approved for all") | |
+- #84 small defaults (proposed with 84-1, owner "consider approved for all", 16 Nov): the "too little speech" strip is hidden (no-match strip still shows); no manual "Add my to-dos" button on written notes for now; `[MM:SS]` in a drafted note stays plain text. The "nobody is marked This is me" strip in the captures is sample — the owner's This is me is set.

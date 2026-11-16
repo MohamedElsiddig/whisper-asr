@@ -34,6 +34,7 @@ from .dictations import MAX_TEXT, cap_text
 from .docs_gen.service import DocsConflict, DocsNotFound
 from .exports import to_text
 from .ids import parse_iso, ulid
+from .notes import NoteError
 from .text_models import LABELS, TextModelError, thinking_task
 from .translate import MAX_TEXT_CHARS, NAMES, _engine, _model, _terms, clean_reply
 from .translate import system_prompt as translate_prompt
@@ -75,6 +76,12 @@ def is_cloud_provider(row) -> bool:
     except ValueError:
         return True
     return not (ip.is_private or ip.is_loopback or ip.is_link_local)
+
+
+def _source(h: dict) -> dict:
+    """A hit as an answer source; a note hit (ask scope notes) also carries its `note_id`."""
+    return {"job_id": h["job_id"], "title": h["title"], "t": h["t"], "path": h["path"],
+            **({"note_id": h["note_id"]} if h.get("note_id") else {})}
 
 
 class AssistantError(Exception):
@@ -170,6 +177,7 @@ class Task:
     cloud: bool = False
     provider: str | None = None
     gpu: dict | None = None
+    note: dict | None = None            # P9 B5: a done note_add: {note_id, entry_id, title, folder, entries}
     speech: dict = field(default_factory=lambda: {"available": False, "model": None, "voice": None,
                                                   "reason": "no_voice"})
     speak_now: bool = False
@@ -375,6 +383,7 @@ class Assistant:
             "choices": task.choices, "speech": task.speech, "speak": task.speak_now, "error": task.error,
             "model": task.model, "engine": task.engine, "cloud": task.cloud, "provider": task.provider,
             "sec": round((task.ended or self.clock()) - task.created, 2), "gpu": task.gpu,
+            **({"note": task.note} if task.note else {}),
         }
 
     @staticmethod
@@ -582,7 +591,8 @@ class Assistant:
         task.understood = self._describe(intent, task.lang)
         run = {"summarise": self._summarise, "ask": self._ask_history, "copy_transcript": self._copy,
                "translate_transcript": self._translate, "documents": self._documents, "open": self._open,
-               "record": self._record, "speak": self._speak, "status": self._status, "help": self._help}[intent.name]
+               "record": self._record, "speak": self._speak, "status": self._status, "help": self._help,
+               "note_add": self._note_add}[intent.name]
         await run(task, intent, job_id, confirmed)
         await self._done(task)
 
@@ -728,8 +738,7 @@ class Assistant:
         if not hits:
             task.answer, task.answer_lang = t("no_hits", lang, q=" ".join(words)), lang
             return
-        task.sources = [{"job_id": h["job_id"], "title": h["title"], "t": h["t"], "path": h["path"]} for h in hits
-                        if h["job_id"]]
+        task.sources = [_source(h) for h in hits if h["job_id"] or h.get("note_id")]
         ready, _ = self.svc.text_models.ready()
         if not ready:
             lines = [f"[{n}] {h['title']} — {h['text']}" for n, h in enumerate(hits, 1)]
@@ -754,12 +763,11 @@ class Assistant:
             task.answer, task.answer_lang = out, lang
             cited = sorted({int(n) for n in re.findall(r"\[(\d+)\]", out) if 1 <= int(n) <= len(hits)})
             if cited:
-                task.sources = [{"job_id": hits[n - 1]["job_id"], "title": hits[n - 1]["title"],
-                                 "t": hits[n - 1]["t"], "path": hits[n - 1]["path"]} for n in cited
-                                if hits[n - 1]["job_id"]]
+                task.sources = [_source(hits[n - 1]) for n in cited if hits[n - 1]["job_id"] or hits[n - 1].get("note_id")]
         task.actions = [{"kind": "copy", "label": "Copy", "text": task.answer}]
         for s in task.sources[:2]:
-            task.actions.append({"kind": "open", "label": "Open recording", "path": s["path"]})
+            task.actions.append({"kind": "open", "label": "Open note" if "note_id" in s else "Open recording",
+                                 "path": s["path"]})
 
     def _since_iso(self, since: str | None) -> str | None:
         if not since:
@@ -804,6 +812,11 @@ class Assistant:
                                 "text": html.unescape(_TAG.sub("", h["snippet"]))[:SNIPPET_CHARS]})
                 if out:
                     break
+        if scope == "notes":
+            found = await asyncio.to_thread(svc.notes_mac.search, words, SNIPPETS)
+            out += [{"job_id": None, "note_id": n["note_id"], "title": n["title"], "t": None,
+                     "path": f"/#/notes?sel={quote(n['note_id'], safe='')}", "when": n["when"],
+                     "text": n["snippet"][:SNIPPET_CHARS]} for n in found]
         if scope in ("dictations", "all") and len(out) < SNIPPETS:
             items, _ = svc.dictations.search(q=max(words, key=len), since=since, limit=SNIPPETS - len(out),
                                           key_id=key_id)
@@ -952,6 +965,24 @@ class Assistant:
         task.answer = t("status", lang, worker=t("online" if w["online"] else "offline", lang),
                         model=f" ({model})" if model else "", queued=q.get("waiting", 0), running=q.get("running", 0))
         task.answer_lang = lang
+
+    async def _note_add(self, task, intent, job_id, confirmed):
+        text = intent.args["text"]
+        if not text:
+            self._refuse(task, "no_content", t("note_empty", task.lang))
+        if intent.source == "model" and not confirmed:                 # a model-picked side effect always confirms
+            self._ask_confirm(task, intent, "", t("note_confirm", task.lang, text=text[:200]))
+        try:        # the command's take id makes a retry of the same command add once
+            note = self.svc.notes_mac.append(text, key_id=task.key_id, dictation_id=task.take_id)
+        except NoteError as e:
+            if e.code == "too_long":
+                self._refuse(task, "too_long", t("note_too_long", task.lang))
+            log.warning("assistant: could not add to notes (%s)", e.code)
+            self._fail(task, "note_failed", t("note_failed", task.lang))
+            raise _Stop from e
+        task.note = note
+        task.answer, task.answer_lang = text, task.lang
+        task.actions = [{"kind": "open", "label": "Open in Notes", "path": f"/#/note/{quote(note['note_id'], safe='')}"}]
 
     async def _help(self, task, intent, job_id, confirmed):
         task.answer, task.answer_lang = t("help", task.lang), task.lang

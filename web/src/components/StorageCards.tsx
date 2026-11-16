@@ -18,10 +18,11 @@ import { StatusChip } from "./StatusChip";
 import { SkeletonRows, SysError } from "./SysStates";
 import { Switch } from "./Switch";
 import { useTileReport, type TileSummary } from "./SystemLayout";
-import { deletionSummary } from "../lib/format";
+import { deletionSummary, plural } from "../lib/format";
+import { hrefFor } from "../lib/router";
 import { fmtDb, QUIET_HINT, quietNumbers } from "../lib/quiet";
 import { hoursLabel, sizeLabel } from "../lib/link";
-import type { QuietMode, Settings, TlsInfo } from "../api/types";
+import type { Consent, QuietMode, Settings, TlsInfo } from "../api/types";
 
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 const RET_ROWS: { key: RetKey; label: string; note?: string }[] = [
@@ -322,6 +323,15 @@ export function TranscriptionDefaultsCard() {
     setEcho(b.echo_filter ?? true);
   });
   const settingsErr = useStore((x) => x.settingsError);
+  // #79-8: the one-time recording notice; undefined = reading or an older server (no row).
+  const [consent, setConsent] = useState<Consent>();
+  useEffect(() => {
+    let live = true;
+    api.consent().then((c) => live && setConsent(c), () => {});
+    return () => {
+      live = false;
+    };
+  }, []);
   useTileReport("transcription", s ? { value: transcriptionSummary(s) } : pendingTile(settingsErr));
 
   const qnums = quietNumbers(s);
@@ -435,6 +445,24 @@ export function TranscriptionDefaultsCard() {
               {f.elsewhere("echo_filter")}
               <span id="set-echo-h" className="sub">on calls, hide lines your mic picked up from the speakers · each call can show them again</span>
             </dd>
+            {consent && (
+              <>
+                <dt>Recording notice</dt>
+                <dd>
+                  {consent.acknowledged_at ? (
+                    <StatusChip tone="ok" word={`Acknowledged ${new Date(consent.acknowledged_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`} />
+                  ) : (
+                    <StatusChip tone="off" word="Not shown yet" />
+                  )}
+                  <span className="sub">the one-time “Recording other people?” notice</span>
+                  {consent.acknowledged_at && (
+                    <button type="button" className="btn sm" onClick={() => api.resetConsent().then(setConsent, (e) => f.setMsg({ tone: "err", text: errText(e) }))}>
+                      Show it again
+                    </button>
+                  )}
+                </dd>
+              </>
+            )}
           </dl>
         )}
       </form>
@@ -641,6 +669,74 @@ export function AccessPasswordCard() {
         </form>
       )}
       <div className="sysline">This computer (loopback) is always trusted.</div>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------------------------------------ Notes
+
+/**
+ * #79-12 (approved 11 Nov): the Notes tile. "Note for each recording" (`notes_auto_create`) saves on toggle like
+ * Dictation history; Trash is fixed at 30 days; the counts come from the folder list (Trash excluded).
+ */
+export function NotesCard() {
+  const s = useStore((x) => x.settings);
+  const settingsErr = useStore((x) => x.settingsError);
+  const [draft, setDraft] = useState<boolean | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [count, setCount] = useState<{ notes: number; folders: number } | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.noteFolders().then(
+      (f) => live && setCount({ notes: f.reduce((n, x) => n + x.count, 0), folders: f.length }),
+      () => {
+        /* the link still works without the counts */
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const on = draft ?? s?.notes_auto_create !== false;
+  useTileReport("notes", !s ? pendingTile(settingsErr) : on ? { tone: "ok", word: "On", value: "a note per recording · Trash 30 d" } : { tone: "off", word: "Off", value: "no automatic notes · Trash 30 d" });
+
+  async function toggle(next: boolean) {
+    setDraft(next);
+    setErr(null);
+    try {
+      setSettings(await api.saveSettings({ notes_auto_create: next }));
+    } catch (e) {
+      setErr(`Couldn't save: ${errText(e)}`);
+    } finally {
+      setDraft(null);
+    }
+  }
+
+  return (
+    <section className="card sysnotes" aria-labelledby="h-notes">
+      <div className="ch"><h2 id="h-notes">Notes</h2></div>
+      {!s ? (
+        <SettingsPending rows={3} />
+      ) : (
+        <dl className="kv">
+          <dt id="set-notes-l">Note for each recording</dt>
+          <dd className="nsw">
+            <Switch id="set-notes" checked={on} disabled={draft !== null} labelledBy="set-notes-l" describedBy="set-notes-h" onChange={(v) => void toggle(v)} />
+            <span id="set-notes-h" className="sub">
+              Recordings you make, upload or import from a link get a note (links → Videos, the rest → Meetings). Dictation, API, MCP and
+              Home Assistant never do. Older recordings: <b>Add to notes</b> on their page.
+            </span>
+            {err && <span className="msg bad" role="alert">{err}</span>}
+          </dd>
+          <dt>Trash</dt>
+          <dd><span>30 days</span><span className="sub">then deleted for good</span></dd>
+          <dt>Where notes live</dt>
+          <dd>
+            <a href={hrefFor.notes}>Open Notes</a>
+            {count && <span className="sub">{plural(count.notes, "note")} · {plural(count.folders, "folder")}</span>}
+          </dd>
+        </dl>
+      )}
     </section>
   );
 }

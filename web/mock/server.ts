@@ -148,7 +148,7 @@ function job(p: Partial<Job> & { filename: string; created: number; dur: number 
 
 // ------------------------------------------------------------------ state
 function defaultSettings() {
-  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, speakers_auto: true, speakers_min_sec: 60, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false, dictation_history: true, dictation_live_preview: true };
+  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, speakers_auto: true, speakers_min_sec: 60, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false, dictation_history: true, dictation_live_preview: true, notes_auto_create: true };
 }
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 
@@ -164,7 +164,7 @@ function sweep(next: Record<RetKey, number | null>, apply: boolean) {
     audio.forEach((j) => (j.audio_available = false));
     docs.forEach((j) => (j.documents = { status: "none", error: null, files: [], provider_label: null, model: null }));
     S.jobs = S.jobs.filter((j) => !goneJobs.includes(j));
-    goneJobs.forEach((j) => emit("job_deleted", { id: j.id }));
+    goneJobs.forEach((j) => (noteJobGone(j.id), emit("job_deleted", { id: j.id })));
   }
   return { audio: audio.length, transcripts: goneJobs.length, documents: docs.length };
 }
@@ -430,11 +430,11 @@ function renumberQueue() {
 
 const pub = (j: Job) => {
   const { segments: _s, _speed: _p, _hidden: _h, _spk: _k, ...rest } = j;
-  return rest;
+  return { ...rest, note: jobNote(j.id) };
 };
 const detail = (j: Job, includeFiltered = false) => {
   const { _speed: _p, _hidden: _h, _spk: _k, ...rest } = j;
-  const out = { ...rest, segments: spkSegs(j, j.segments), speakers_list: spkList(j) };
+  const out = { ...rest, note: jobNote(j.id), segments: spkSegs(j, j.segments), speakers_list: spkList(j) };
   if (!includeFiltered) return out;
   const all = [...j.segments.map((x) => ({ ...x, filtered: false, filter_reason: null })), ...(j._hidden ?? [])].sort((a, b) => a.start - b.start);
   return { ...out, segments: spkSegs(j, all) };
@@ -712,6 +712,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     seed(url.searchParams.get("scenario") ?? "running");
     spkState.engine = url.searchParams.get("engine") === "1";
     seedSpeakers();
+    seedNotes();
     seedProviders(url.searchParams.get("providers") ?? "all");
     S.loaded = url.searchParams.get("loaded") !== "0";
     S.freeze = url.searchParams.get("freeze") === "1";
@@ -873,6 +874,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       if ("dictation_live_preview" in b) {
         if (typeof b.dictation_live_preview !== "boolean") return send(res, 422, { error: "dictation_live_preview must be a boolean" }), true;
         next.dictation_live_preview = b.dictation_live_preview;
+      }
+      // P9 (79-12): automatic notes
+      if ("notes_auto_create" in b) {
+        if (typeof b.notes_auto_create !== "boolean") return send(res, 422, { error: "notes_auto_create must be a boolean" }), true;
+        next.notes_auto_create = b.notes_auto_create;
       }
       if (typeof b.live_default === "boolean") next.live_default = b.live_default;
       if (["faster", "balanced", "accurate"].includes(b.live_latency)) next.live_latency = b.live_latency;
@@ -1227,6 +1233,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     if (S.lowDisk) return send(res, 507, { error: "insufficient_storage", detail: "need 1.5 × file size free on /data" }), true;
     const f = multipart(buf, String(req.headers["content-type"] ?? ""));
     if (!f.file?.filename) return send(res, 422, { error: "file is required" }), true;
+    if (noteTargetError(res, f.note_id?.value)) return true; // #82-2: no job is made
+
     if (!/\.(ogg|oga|opus|aac|wav|m4a|mp3|flac|webm|mp4|m4v|mov|mkv)$/i.test(f.file.filename)) return send(res, 415, { error: `Unsupported file type: ${f.file.filename}` }), true;
     const lang = (f.language?.value || "ar") as Job["language_req"];
     const j = job({ filename: f.file.filename, created: Date.now(), dur: null, status: "queued", lang: lang === "en" ? "en" : "ar", speed: 20 + Math.random() * 5 });
@@ -1252,6 +1260,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     }
     j.audio_sec = j.source === "record" ? Math.max(2, Math.round(f.file.size / 4000)) : 30 + Math.round(Math.random() * 60);
     S.jobs.push(j);
+    noteAttach(j.id, f.note_id?.value);
     renumberQueue();
     emit("job", pub(j));
     return send(res, 201, pub(j)), true;
@@ -1366,6 +1375,16 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       next_cursor: one ? null : off + limit < matches.length ? String(off + limit) : null,
     }), true;
   }
+  // Change 43 + #79-11: what Clear all history would remove (the confirm's notes count). shortcut: no POST, the
+  // mock never clears; add one if a preview has to run the delete.
+  if (path === "/api/history/summary" && M === "GET")
+    return send(res, 200, { jobs: S.jobs.length, recordings: S.jobs.filter((j) => j.audio_available).length, transcripts: S.jobs.length, documents: S.jobs.reduce((n, j) => n + j.documents.files.length, 0), bytes: 0, notes: NOTE.notes.filter((n) => !n.deleted_at).length }), true;
+  if (path === "/api/history/clear" && M === "GET")
+    return send(res, 200, { state: "idle", done: 0, total: 0, per_kind: { recordings: 0, transcripts: 0, documents: 0 }, bytes_freed: 0, error: null, started_at: null, finished_at: null }), true;
+  // P9 (#79 + #82): notes, folders, chats, consent — docs/API-CONTRACT.md "P9 — Notes & Collaboration".
+  if (path === "/api/consent" || path.startsWith("/api/notes")) {
+    if (await noteRoutes(req, res, url, M)) return true;
+  }
   // P4 (#78): a recording's speakers, people and voiceprints.
   if (path.startsWith("/api/people") || path === "/api/voices/forget" || /^\/api\/jobs\/[^/]+\/(speakers|segments\/\d+\/speaker)/.test(path)) return speakerRoutes(req, res, path, M);
   // #77 (P8.1 item 6): API keys, the Dictation card's state, pairing codes and this machine's certificate.
@@ -1401,6 +1420,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     if (!sub) {
       if (M === "DELETE") {
         S.jobs = S.jobs.filter((x) => x !== j);
+        noteJobGone(j.id);
         renumberQueue();
         emit("job_deleted", { id: j.id });
         return send(res, 204), true;
@@ -1450,7 +1470,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       const [type, body] = exportFile(j, ex[1], url.searchParams.get("timestamps") === "1");
       const stem = encodeURIComponent(j.filename.replace(/\.[^.]+$/, ""));
       const ts = ex[1] === "txt" && url.searchParams.get("timestamps") === "1";
-      res.setHeader("Content-Disposition", `attachment; filename="${stem}_transcript${ts ? "_timestamps" : ""}.${ex[1]}"`);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `attachment; filename="${stem}_transcript${ts ? "_timestamps" : ""}.${ex[1]}"`);
       return send(res, 200, body, type), true;
     }
     if (sub === "documents" && M === "POST") {
@@ -2177,6 +2198,7 @@ export function mockApi(): Plugin {
   seedWorkers();
   seed("running");
   seedSpeakers();
+  seedNotes();
   seedProviders("all");
   S.dictations = seedDictations();
   startLoops();
@@ -2451,4 +2473,442 @@ function pairingRoutes(_req: IncomingMessage, res: ServerResponse, path: string,
   if (!p) return send(res, 404, { error: "not found", detail: "not found", code: "not_found" }), true;
   const status = pairState(p);
   return send(res, 200, { id: p.id, status, expires_at: iso(p.at + 600_000), device: p.device }), true;
+}
+
+// ------------------------------------------------------------------ P9 notes + chat + consent ([sample] data)
+// docs/API-CONTRACT.md "P9 — Notes & Collaboration". Every note, summary, answer and email below is [sample].
+// Shortcuts: a version is stored on every body change (no 2-minute coalescing); search is substring, not FTS;
+// summaries, answers and emails "write" for 2 s and then resolve on the next read; the AI always succeeds
+// (no 409 no_text_model / cloud_off / 429 busy here); `/api/jobs/from-url` is not mocked (the mock has no from-url); Live sessions take no `note_id`.
+interface MSummary { lang: "auto" | "en"; at: number; parts: string[]; body: string; marks: number }
+interface MEmail { at: number; tone: "formal" | "casual"; subject: string; body: string; edited: boolean; to: string[] }
+interface MNote {
+  id: string; title: string; folder_id: string; pinned: boolean; origin: "manual" | "job"; body: string;
+  created_at: string; updated_at: string; deleted_at: string | null; lang: "ar" | "en" | null;
+  /** Job ids in `note_sources.position` order. */
+  parts: string[];
+  recording_deleted_at: string | null; part_deleted_at: string | null;
+  versions: { n: number; title: string; body: string; created_at: string }[];
+  summaries: { auto?: MSummary; en?: MSummary }; email: MEmail | null;
+}
+interface MChat { id: string; note_id: string | null; folder_id: string | null; title: string; updated_at: string; messages: any[] }
+const NOTE = {
+  folders: [] as { id: string; name: string; system: "personal" | "meetings" | "videos" | null; position: number }[],
+  notes: [] as MNote[],
+  chats: [] as MChat[],
+  consent: null as string | null,
+  v: 0,
+};
+const NOTE_WRITE_MS = 2000;
+const bumpNotes = () => emit("change", { topic: "notes", v: ++NOTE.v });
+const noteErr = (res: ServerResponse, code: number, c: string, error = c.replace(/_/g, " ")) => send(res, code, { error, code: c, detail: error });
+const findNote = (id: string) => NOTE.notes.find((n) => n.id === id);
+
+function seedNotes() {
+  const now = Date.now(), D = 86400_000;
+  NOTE.folders = [
+    { id: "personal", name: "Personal", system: "personal", position: 0 },
+    { id: "meetings", name: "Meetings", system: "meetings", position: 1 },
+    { id: "videos", name: "Videos", system: "videos", position: 2 },
+  ];
+  const mk = (p: Partial<MNote> & { id: string; title: string; folder_id: string; body: string; ago: number }): MNote => ({
+    pinned: false, origin: "manual", deleted_at: null, lang: "en", parts: [], recording_deleted_at: null, part_deleted_at: null, versions: [], summaries: {}, email: null,
+    created_at: iso(now - p.ago * D), updated_at: iso(now - p.ago * D + 3600_000), ...p,
+  });
+  NOTE.notes = [
+    // the two-part note of design #82: the two seeded recordings are its parts
+    mk({ id: "01JMOCKNOTE0001", title: "Thursday standup [sample]", folder_id: "meetings", origin: "job", pinned: true, ago: 2, parts: ["01JMOCKCONV", "01JMOCKCALL"],
+      body: "[sample] Agenda\n\n- Deployment timeline\n- API compatibility\n\n**Action:** Sara sends the schedule.", summaries: { auto: { lang: "auto", at: now - 2 * D + 7200_000, parts: ["01JMOCKCONV", "01JMOCKCALL"], body: "[sample] Agenda\n\n- Deployment timeline\n- API compatibility\n\n**Action:** Sara sends the schedule.", marks: 0 } } }),
+    mk({ id: "01JMOCKNOTE0002", title: "Site visit [sample]", folder_id: "meetings", origin: "job", ago: 5, parts: ["01JMOCKCLIP20"], body: "[sample] Bring the pricing sheet." }),
+    mk({ id: "01JMOCKNOTE0003", title: "Errands [sample]", folder_id: "personal", ago: 1, body: "[sample] Pharmacy, post office, call the plumber." }),
+    mk({ id: "01JMOCKNOTE0004", title: "ملاحظات المشروع [sample]", folder_id: "personal", lang: "ar", ago: 3, body: "[sample] نقاط للمراجعة قبل يوم الأحد." }),
+    mk({ id: "01JMOCKNOTE0005", title: "Talk: onboarding [sample]", folder_id: "videos", ago: 9, body: "" }),
+    mk({ id: "01JMOCKNOTE0006", title: "Old draft [sample]", folder_id: "personal", ago: 12, body: "[sample] Nothing important.", deleted_at: iso(now - 2 * D) }),
+  ];
+  NOTE.chats = [];
+  NOTE.consent = null;
+}
+
+const noteJobs = (n: MNote) => n.parts.map((id) => S.jobs.find((j) => j.id === id)).filter((j): j is Job => !!j);
+const noteParts = (n: MNote) => noteJobs(n).map((j, i) => ({
+  id: j.id, n: i + 1, filename: j.filename, created_at: j.created_at, audio_sec: j.audio_sec, status: j.status, progress: j.progress,
+  audio_available: j.audio_available, speakers: j.speakers?.count ?? null,
+}));
+/** Why a summary is out of date, from what it was written against (never regenerated automatically). */
+function staleReasons(n: MNote, s: MSummary): string[] {
+  const cur = noteJobs(n).map((j) => j.id);
+  const r: string[] = [];
+  if (cur.some((id) => !s.parts.includes(id))) r.push("part_added");
+  if (s.parts.some((id) => !cur.includes(id))) r.push("part_removed");
+  if (n.body !== s.body || (n.parts.length ? noteJobs(n).reduce((a, j) => a + (j.marks?.length ?? 0), 0) : 0) !== s.marks) r.push("notes");
+  return r;
+}
+const sumStatus = (s: MSummary) => (Date.now() - s.at < NOTE_WRITE_MS ? "running" : "done");
+function noteSummary(n: MNote, lang: "auto" | "en") {
+  const s = n.summaries[lang];
+  if (!s) return null;
+  const parts = noteJobs(n);
+  const running = sumStatus(s) === "running";
+  const reasons = running ? [] : staleReasons(n, s);
+  const ref = (i: number, t: number) => ({ t: parts[i] ? t : null, job_id: parts[i]?.id ?? null });
+  return {
+    lang, status: running ? "running" : "done", stale: reasons.length > 0, stale_reasons: reasons,
+    inputs: { notes: !!s.body, marks: s.marks, parts: s.parts.length, audio_sec: Math.round(parts.reduce((a, j) => a + (j.audio_sec ?? 0), 0)) },
+    progress: running ? { step: "Reading", done: 1, total: 2 } : null, error: null,
+    model: "qwen3-8b", engine: "local", cloud: false, provider: null, created_at: iso(s.at), flags: [],
+    purpose: lang === "en" && n.lang === "ar" ? "[sample] Review the project points before Sunday." : "[sample] Align on the deployment timeline and the API.",
+    subjects: ["[sample] Deployment timeline", "[sample] OpenAI-compatible API", "[sample] Retention"],
+    outcomes: ["[sample] The API stays OpenAI-compatible.", "[sample] Audio is kept seven days."],
+    next_steps: [{ text: "[sample] Sara sends the schedule", owner: "Sara", ...ref(0, 9) }, { text: "[sample] Omar checks the worker", owner: "Omar", ...ref(1, 15) }],
+    discussion: [{ text: "[sample] The timeline was agreed.", ...ref(0, 4) }, { text: "[sample] The worker is stable.", ...ref(1, 15) }],
+  };
+}
+function noteItem(n: MNote) {
+  const jobs = noteParts(n);
+  const sum = noteSummary(n, "auto");
+  return {
+    id: n.id, title: n.title, folder_id: n.folder_id, pinned: n.pinned, origin: n.origin,
+    preview: n.body.replace(/[#*\-\n]+/g, " ").trim().slice(0, 160), created_at: n.created_at, updated_at: n.updated_at,
+    lang: n.lang, jobs, total_sec: jobs.some((j) => j.audio_sec != null) ? Math.round(jobs.reduce((a, j) => a + (j.audio_sec ?? 0), 0)) : null,
+    summary: !sum ? "none" : sum.status === "running" ? "running" : sum.stale ? "stale" : "done",
+    recording_deleted_at: n.recording_deleted_at, part_deleted_at: n.part_deleted_at, deleted_at: n.deleted_at,
+  };
+}
+function noteEmail(n: MNote) {
+  const e = n.email;
+  if (!e) return null;
+  const enc = encodeURIComponent;
+  const mailto = `mailto:${e.to.map(enc).join(",")}?subject=${enc(e.subject)}&body=${enc(e.body)}`;
+  return {
+    status: Date.now() - e.at < NOTE_WRITE_MS ? "running" : "done", subject: e.subject, body: e.body, tone: e.tone,
+    mailto: mailto.length > 1800 ? null : mailto, gmail_url: mailto.length > 1800 ? null : `https://mail.google.com/mail/?view=cm&fs=1&to=${enc(e.to.join(","))}&su=${enc(e.subject)}&body=${enc(e.body)}`,
+    model: "qwen3-8b", engine: "local", cloud: false, provider: null, created_at: iso(e.at), flags: [],
+  };
+}
+const noteFull = (n: MNote) => ({
+  ...noteItem(n), body: n.body,
+  marks: noteJobs(n).flatMap((j) => (j.marks ?? []).map((m) => ({ job_id: j.id, t: m.t, note: m.note }))),
+  summary_detail: noteSummary(n, "auto"), email: noteEmail(n), versions: n.versions.length,
+});
+/** The `note` field every Job answer carries (79-10, #82-6). */
+const jobNote = (jobId: string) => {
+  const n = NOTE.notes.find((x) => x.parts.includes(jobId)); // Trash keeps the parts
+  if (!n) return null;
+  const ids = noteJobs(n).map((j) => j.id);
+  return { id: n.id, title: n.title, part: ids.indexOf(jobId) + 1, parts: ids.length, in_trash: !!n.deleted_at };
+};
+/** A recording left the app (delete / retention): its part goes, the others renumber (#82-5). */
+function noteJobGone(jobId: string) {
+  for (const n of NOTE.notes.filter((x) => x.parts.includes(jobId))) {
+    n.parts = n.parts.filter((id) => id !== jobId);
+    if (n.parts.length) n.part_deleted_at = iso(Date.now());
+    else if (n.origin === "job" && !n.body) NOTE.notes = NOTE.notes.filter((x) => x !== n);
+    else n.recording_deleted_at = iso(Date.now());
+  }
+  bumpNotes();
+}
+/** `note_id` on a job create / live session: null = fine, else the refusal (no job is made). */
+function noteTargetError(res: ServerResponse, id: string | undefined): boolean {
+  if (!id) return false;
+  const n = findNote(id);
+  if (!n) return noteErr(res, 404, "note_not_found"), true;
+  if (n.deleted_at) return noteErr(res, 409, "note_in_trash"), true;
+  return false;
+}
+function noteAttach(jobId: string, noteId: string | undefined) {
+  const n = noteId ? findNote(noteId) : undefined;
+  if (!n) return;
+  n.parts.push(jobId);
+  n.recording_deleted_at = n.part_deleted_at = null;
+  n.updated_at = iso(Date.now());
+  bumpNotes();
+}
+
+const chatScope = (c: MChat) => (c.note_id ? `n:${c.note_id}` : c.folder_id ? `f:${c.folder_id}` : "all");
+function chatView(c: MChat, full: boolean) {
+  const messages = c.messages.map((m) => (m.role === "assistant" && m.status === "running" && Date.now() >= m._ready ? { ...m, status: "done" } : m)).map(({ _ready, ...m }) => m);
+  const item = { id: c.id, note_id: c.note_id, folder_id: c.folder_id, title: c.title, updated_at: c.updated_at, message_count: messages.length };
+  return full ? { ...item, messages } : item;
+}
+function chatAnswer(c: MChat, text: string) {
+  const n = c.note_id ? findNote(c.note_id) ?? undefined : NOTE.notes.find((x) => !x.deleted_at && x.parts.length);
+  const none = /zzz|nothing|unknown/i.test(text) || !n;
+  const j0 = n ? noteJobs(n)[0] : undefined;
+  const meta = { model: "qwen3-8b", engine: "local", cloud: false, provider: null, created_at: iso(Date.now()), flags: [] };
+  return {
+    id: ulid(), role: "assistant", status: "running", _ready: Date.now() + NOTE_WRITE_MS, ...meta, error: null,
+    text: none ? "I couldn't find that in your notes." : "[sample] The API stays OpenAI-compatible so existing scripts keep working [1].",
+    citations: none ? [] : [{ n: 1, kind: j0 ? "transcript" : "notes", note_id: n!.id, job_id: j0?.id ?? null, t: j0 ? 9 : null, quote: "[sample] We agreed the API stays OpenAI-compatible." }],
+  };
+}
+
+const CONSENT_EN = "Recording other people? Tell everyone on the call or in the room that you're recording, and get their OK before you start. Recording laws differ by country and state — in some places everyone has to agree. A reminder, not legal advice. Shown once; dictation never asks.";
+const CONSENT_AR = "هل تسجّل أشخاصًا آخرين؟ أخبر كل من في المكالمة أو في الغرفة أنك تسجّل، واحصل على موافقتهم قبل البدء. تختلف قوانين التسجيل من بلد لآخر، وفي بعض الأماكن يجب أن يوافق الجميع. هذا تذكير وليس استشارة قانونية. يظهر مرة واحدة، ولا يظهر عند الإملاء.";
+const consentView = () => ({ acknowledged_at: NOTE.consent, version: 1, text: { en: CONSENT_EN, ar: CONSENT_AR } });
+
+const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const markWords = (text: string, q: string) => esc(text).replace(new RegExp(esc(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), (m) => `<mark>${m}</mark>`);
+function noteSearch(q: string, folder: string | undefined) {
+  const lq = q.toLowerCase();
+  const items = [];
+  for (const n of NOTE.notes.filter((x) => !x.deleted_at && (!folder || x.folder_id === folder)).sort((a, b) => b.updated_at.localeCompare(a.updated_at))) {
+    const hits: { kind: string; snippet: string; job_id: string | null; t: number | null }[] = [];
+    if (n.title.toLowerCase().includes(lq)) hits.push({ kind: "title", snippet: markWords(n.title, q), job_id: null, t: null });
+    if (n.body.toLowerCase().includes(lq)) hits.push({ kind: "body", snippet: markWords(n.body.slice(0, 160), q), job_id: null, t: null });
+    const sp = noteSummary(n, "auto")?.purpose;
+    if (sp?.toLowerCase().includes(lq)) hits.push({ kind: "summary", snippet: markWords(sp, q), job_id: null, t: null });
+    for (const j of noteJobs(n)) for (const s of j.segments) if (hits.length < 3 && s.text.toLowerCase().includes(lq)) hits.push({ kind: "transcript", snippet: markWords(s.text, q), job_id: j.id, t: s.start });
+    if (hits.length) items.push({ note: noteItem(n), hits: hits.slice(0, 3) });
+  }
+  return items;
+}
+
+async function noteRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M: string): Promise<boolean> {
+  const path = url.pathname;
+  const b = M === "GET" || M === "DELETE" ? {} : await readJson(req);
+  const now = () => iso(Date.now());
+  if (path === "/api/consent") {
+    if (M === "POST") NOTE.consent ??= now();
+    if (M === "DELETE") NOTE.consent = null;
+    return send(res, 200, consentView()), true;
+  }
+  if (path === "/api/notes/folders" && M === "GET") return send(res, 200, NOTE.folders.map((f) => ({ ...f, count: NOTE.notes.filter((n) => n.folder_id === f.id && !n.deleted_at).length }))), true;
+  if (path === "/api/notes/folders" && M === "POST") {
+    const name = String(b.name ?? "").trim();
+    if (!name || name.length > 60) return noteErr(res, 422, "invalid_name"), true;
+    if (NOTE.folders.some((f) => f.name.toLowerCase() === name.toLowerCase())) return noteErr(res, 409, "name_taken"), true;
+    const f = { id: `fld-${ulid()}`, name, system: null, position: NOTE.folders.length };
+    NOTE.folders.push(f);
+    bumpNotes();
+    return send(res, 201, { ...f, count: 0 }), true;
+  }
+  let m = path.match(/^\/api\/notes\/folders\/([^/]+)$/);
+  if (m) {
+    const f = NOTE.folders.find((x) => x.id === m![1]);
+    if (!f) return noteErr(res, 404, "folder_not_found"), true;
+    if (M === "PATCH") {
+      const name = b.name === undefined ? f.name : String(b.name).trim();
+      if (!name || name.length > 60) return noteErr(res, 422, "invalid_name"), true;
+      if (NOTE.folders.some((x) => x !== f && x.name.toLowerCase() === name.toLowerCase())) return noteErr(res, 409, "name_taken"), true;
+      f.name = name;
+      if (Number.isInteger(b.position)) {
+        // the folder moves to that 0-based place in the order; the others shift (as B1)
+        const order = [...NOTE.folders].sort((x, y) => x.position - y.position).filter((x) => x !== f);
+        order.splice(Math.max(0, Math.min(b.position, order.length)), 0, f);
+        order.forEach((x, i) => (x.position = i));
+      }
+      bumpNotes();
+      return send(res, 200, { ...f, count: NOTE.notes.filter((n) => n.folder_id === f.id && !n.deleted_at).length }), true;
+    }
+    if (M === "DELETE") {
+      if (f.system) return noteErr(res, 409, "system_folder"), true;
+      const inside = NOTE.notes.filter((n) => n.folder_id === f.id);
+      const to = url.searchParams.get("move_to");
+      if (inside.length && !to) return noteErr(res, 409, "folder_not_empty"), true;
+      if (to && !NOTE.folders.some((x) => x.id === to && x !== f)) return noteErr(res, 404, "folder_not_found"), true;
+      inside.forEach((n) => (n.folder_id = to!));
+      NOTE.folders = NOTE.folders.filter((x) => x !== f);
+      bumpNotes();
+      return send(res, 204), true;
+    }
+  }
+  if (path === "/api/notes/trash/empty" && M === "POST") {
+    const gone = NOTE.notes.filter((n) => n.deleted_at);
+    NOTE.notes = NOTE.notes.filter((n) => !n.deleted_at);
+    bumpNotes();
+    return send(res, 200, { deleted: gone.length }), true;
+  }
+  if (path === "/api/notes/search" && M === "POST") {
+    const q = String(b.q ?? "").trim();
+    if (!q) return noteErr(res, 422, "empty_query"), true;
+    const limit = Math.min(50, Number(b.limit ?? 20) || 20);
+    return send(res, 200, { items: noteSearch(q, b.folder).slice(0, limit), next_cursor: null }), true;
+  }
+  // chats (before /api/notes/{id}, which would read "chats" as an id)
+  if (path === "/api/notes/chats" && M === "GET") {
+    const nid = url.searchParams.get("note_id"), fid = url.searchParams.get("folder");
+    const all = url.searchParams.get("all") === "1"; // every workspace chat: all-notes and folder chats
+    const scope = nid ? `n:${nid}` : `f:${fid}`;
+    return send(res, 200, NOTE.chats.filter((c) => (all ? !c.note_id : chatScope(c) === scope)).sort((a, b2) => b2.updated_at.localeCompare(a.updated_at)).map((c) => chatView(c, false))), true;
+  }
+  if (path === "/api/notes/chats" && M === "POST") {
+    if (b.note_id && !findNote(b.note_id)) return noteErr(res, 404, "note_not_found"), true;
+    if (b.note_id && findNote(b.note_id)!.deleted_at) return noteErr(res, 409, "note_in_trash"), true;
+    if (b.folder_id && !NOTE.folders.some((f) => f.id === b.folder_id)) return noteErr(res, 404, "folder_not_found"), true;
+    const c: MChat = { id: `chat-${ulid()}`, note_id: b.note_id ?? null, folder_id: b.note_id ? null : b.folder_id ?? null, title: "New chat", updated_at: now(), messages: [] };
+    // 50 kept per note and 50 for the workspace (folders count with it); the oldest is dropped
+    const same = NOTE.chats.filter((x) => (c.note_id ? x.note_id === c.note_id : !x.note_id)).sort((a, b2) => b2.updated_at.localeCompare(a.updated_at));
+    same.slice(49).forEach((x) => (NOTE.chats = NOTE.chats.filter((y) => y !== x)));
+    NOTE.chats.push(c);
+    bumpNotes();
+    return send(res, 201, chatView(c, true)), true;
+  }
+  m = path.match(/^\/api\/notes\/chats\/([^/]+)(\/messages)?$/);
+  if (m) {
+    const c = NOTE.chats.find((x) => x.id === m![1]);
+    if (!c) return noteErr(res, 404, "chat_not_found"), true;
+    if (M === "GET" && !m[2]) return send(res, 200, chatView(c, true)), true;
+    if (M === "DELETE" && !m[2]) {
+      NOTE.chats = NOTE.chats.filter((x) => x !== c);
+      bumpNotes();
+      return send(res, 204), true;
+    }
+    if (M === "POST" && m[2]) {
+      const text = String(b.text ?? "").trim();
+      if (!text || text.length > 500) return noteErr(res, 422, "too_long"), true;
+      if (c.note_id && findNote(c.note_id)?.deleted_at) return noteErr(res, 409, "note_in_trash"), true;
+      if (c.messages.some((x) => x.status === "running" && Date.now() < x._ready)) return noteErr(res, 409, "running"), true;
+      const meta = { model: null, engine: null, cloud: false, provider: null, created_at: now(), flags: [] };
+      c.messages.push({ id: ulid(), role: "user", text, status: "done", citations: [], error: null, ...meta }, chatAnswer(c, text));
+      if (c.title === "New chat") c.title = text.slice(0, 40);
+      c.updated_at = now();
+      bumpNotes();
+      return send(res, 202, chatView(c, true)), true;
+    }
+  }
+  if (path === "/api/notes" && M === "GET") {
+    const q = (url.searchParams.get("q") ?? "").toLowerCase(), folder = url.searchParams.get("folder");
+    const trash = url.searchParams.get("trash") === "1", pinned = url.searchParams.get("pinned") === "1";
+    const limit = Math.min(100, Number(url.searchParams.get("limit") ?? 50) || 50), off = Number(url.searchParams.get("cursor") ?? 0) || 0;
+    const all = NOTE.notes
+      .filter((n) => !!n.deleted_at === trash && (!folder || n.folder_id === folder) && (!pinned || n.pinned) && (!q || (n.title + " " + n.body).toLowerCase().includes(q)))
+      .sort((a, b2) => Number(b2.pinned) - Number(a.pinned) || b2.updated_at.localeCompare(a.updated_at));
+    return send(res, 200, { items: all.slice(off, off + limit).map(noteItem), next_cursor: off + limit < all.length ? String(off + limit) : null }), true;
+  }
+  if (path === "/api/notes" && M === "POST") {
+    const j = b.job_id ? S.jobs.find((x) => x.id === b.job_id) : undefined;
+    if (b.job_id && !j) return noteErr(res, 404, "job_not_found"), true;
+    const had = b.job_id ? NOTE.notes.find((n) => n.parts.includes(b.job_id)) : undefined;
+    if (had) return send(res, 409, { error: "job has note", code: "job_has_note", detail: "job has note", note_id: had.id, in_trash: !!had.deleted_at }), true;
+    if (String(b.title ?? "").length > 200 || String(b.body ?? "").length > 200_000) return noteErr(res, 413, "too_long"), true;
+    if (b.folder_id !== undefined && !NOTE.folders.some((f) => f.id === b.folder_id)) return noteErr(res, 404, "folder_not_found"), true;
+    const folder = NOTE.folders.some((f) => f.id === b.folder_id) ? b.folder_id : j ? (j.source === "upload" || j.source === "record" ? "meetings" : "videos") : "personal";
+    const n: MNote = {
+      id: `note-${ulid()}`, title: String(b.title ?? "").trim() || (j ? j.filename.replace(/\.[^.]+$/, "") : "Untitled note"), folder_id: folder, pinned: false,
+      origin: j ? "job" : "manual", body: String(b.body ?? ""), created_at: now(), updated_at: now(), deleted_at: null, lang: (j?.language as "ar" | "en") ?? "en",
+      parts: j ? [j.id] : [], recording_deleted_at: null, part_deleted_at: null, versions: [], summaries: {}, email: null,
+    };
+    NOTE.notes.push(n);
+    bumpNotes();
+    return send(res, 201, noteFull(n)), true;
+  }
+  m = path.match(/^\/api\/notes\/([^/]+)(?:\/(restore|versions|summary|email|export|jobs)(?:\/([^/]+)(?:\/(restore))?)?)?$/);
+  if (!m) return false;
+  const n = findNote(m[1]);
+  if (!n) return noteErr(res, 404, "note_not_found"), true;
+  const [, , sub, arg] = m;
+  // Trash keeps the parts and is read-only: only GET, restore and delete are allowed
+  if (n.deleted_at && sub !== "restore" && !(M === "GET" && (!sub || sub === "versions" || sub === "summary")) && !(!sub && M === "DELETE")) return noteErr(res, 409, "note_in_trash"), true;
+  if (!sub) {
+    if (M === "GET") return send(res, 200, noteFull(n)), true;
+    if (M === "PATCH") {
+      if (b.base_updated_at && b.base_updated_at !== n.updated_at) return send(res, 409, { error: "edited elsewhere", code: "edited_elsewhere", detail: "edited elsewhere", note: noteFull(n) }), true;
+      if ("title" in b && (typeof b.title !== "string" || !b.title.trim())) return noteErr(res, 422, "invalid"), true;
+      if ("body" in b && typeof b.body !== "string") return noteErr(res, 422, "invalid"), true;
+      if ("pinned" in b && typeof b.pinned !== "boolean") return noteErr(res, 422, "invalid"), true;
+      if (typeof b.title === "string" && b.title.length > 200) return noteErr(res, 413, "too_long"), true;
+      if (b.folder_id !== undefined && !NOTE.folders.some((f) => f.id === b.folder_id)) return noteErr(res, 404, "folder_not_found"), true;
+      if (typeof b.title === "string") n.title = b.title;
+      if (typeof b.body === "string") {
+        if (b.body.length > 200_000) return noteErr(res, 413, "too_long"), true;
+        if (b.body !== n.body) n.versions = [{ n: (n.versions[0]?.n ?? 0) + 1, title: n.title, body: n.body, created_at: now() }, ...n.versions].slice(0, 20);
+        n.body = b.body;
+      }
+      if (typeof b.folder_id === "string") n.folder_id = b.folder_id;
+      if (typeof b.pinned === "boolean") n.pinned = b.pinned;
+      n.updated_at = now();
+      bumpNotes();
+      return send(res, 200, noteFull(n)), true;
+    }
+    if (M === "DELETE") {
+      if (url.searchParams.get("forever") === "1") NOTE.notes = NOTE.notes.filter((x) => x !== n);
+      else n.deleted_at = now();
+      NOTE.chats = url.searchParams.get("forever") === "1" ? NOTE.chats.filter((c) => c.note_id !== n.id) : NOTE.chats;
+      bumpNotes();
+      return send(res, 204), true;
+    }
+  }
+  if (sub === "restore" && M === "POST") {
+    if (!n.deleted_at) return noteErr(res, 409, "not_in_trash"), true;
+    n.deleted_at = null;
+    bumpNotes();
+    return send(res, 200, noteFull(n)), true;
+  }
+  if (sub === "versions" && !arg && M === "GET") return send(res, 200, n.versions.map((v) => ({ n: v.n, title: v.title, chars: v.body.length, created_at: v.created_at }))), true;
+  if (sub === "versions" && arg && !m[4] && M === "GET") {
+    const v = n.versions.find((x) => x.n === Number(arg));
+    return v ? send(res, 200, { n: v.n, title: v.title, body: v.body, created_at: v.created_at }) : noteErr(res, 404, "version_not_found"), true;
+  }
+  if (sub === "versions" && m[4] === "restore" && M === "POST") {
+    const v = n.versions.find((x) => x.n === Number(arg));
+    if (!v) return noteErr(res, 404, "version_not_found"), true;
+    n.versions = [{ n: (n.versions[0]?.n ?? 0) + 1, title: n.title, body: n.body, created_at: now() }, ...n.versions].slice(0, 20);
+    n.title = v.title;
+    n.body = v.body;
+    n.updated_at = now();
+    bumpNotes();
+    return send(res, 200, noteFull(n)), true;
+  }
+  if (sub === "jobs" && arg && M === "DELETE") {
+    if (!n.parts.includes(arg)) return noteErr(res, 404, "part_not_found"), true;
+    n.parts = n.parts.filter((id) => id !== arg);
+    n.updated_at = now();
+    bumpNotes();
+    if (!n.parts.length) {
+      if (n.origin === "job" && !n.body) {
+        NOTE.notes = NOTE.notes.filter((x) => x !== n);
+        return send(res, 204), true;
+      }
+      n.recording_deleted_at = now();
+    }
+    return send(res, 200, noteFull(n)), true;
+  }
+  if (sub === "summary") {
+    const lang = url.searchParams.get("lang") === "en" ? "en" : "auto";
+    if (M === "POST") {
+      const l = b.lang === "en" ? "en" : "auto";
+      if (n.summaries[l] && sumStatus(n.summaries[l]!) === "running") return noteErr(res, 409, "running"), true;
+      if (!n.body && !noteJobs(n).length) return noteErr(res, 422, "empty_note"), true;
+      n.summaries[l] = { lang: l, at: Date.now(), parts: noteJobs(n).map((j) => j.id), body: n.body, marks: noteJobs(n).reduce((a, j) => a + (j.marks?.length ?? 0), 0) };
+      setTimeout(bumpNotes, NOTE_WRITE_MS + 50);
+      bumpNotes();
+      return send(res, 202, noteSummary(n, l)), true;
+    }
+    if (M === "DELETE") {
+      delete n.summaries[lang];
+      bumpNotes();
+      return send(res, 204), true;
+    }
+    const s = noteSummary(n, lang);
+    return s ? send(res, 200, s) : noteErr(res, 404, "no_summary"), true;
+  }
+  if (sub === "email") {
+    if (M === "POST") {
+      const tone = b.tone === "casual" ? "casual" : "formal";
+      const to: unknown[] = Array.isArray(b.to) ? b.to : [];
+      if (to.length > 20 || to.some((a) => typeof a !== "string" || a.length > 254 || !/^[^\s<>,;@]+@[^\s<>,;@]+$/.test(a))) return noteErr(res, 422, "bad_recipient"), true;
+      n.email = { at: Date.now(), tone, subject: `[sample] Follow-up: ${n.title.replace(" [sample]", "")}`, body: tone === "casual" ? "[sample] Hi, quick recap of what we agreed." : "[sample] Dear all, please find the recap of what we agreed.", edited: false, to: to as string[] };
+      setTimeout(bumpNotes, NOTE_WRITE_MS + 50);
+      bumpNotes();
+      return send(res, 202, noteEmail(n)), true;
+    }
+    if (M === "PATCH" && n.email) {
+      if (typeof b.subject === "string") n.email.subject = b.subject;
+      if (typeof b.body === "string") n.email.body = b.body;
+      n.email.edited = true;
+      bumpNotes();
+      return send(res, 200, noteEmail(n)), true;
+    }
+    return noteErr(res, 404, "no_email"), true;
+  }
+  if (sub === "export" && M === "POST") {
+    const parts: string[] = Array.isArray(b.parts) ? b.parts : [];
+    if (!parts.length) return noteErr(res, 422, "no_part"), true;
+    const fmt = b.format === "pdf" || b.format === "html" ? b.format : "md";
+    const text = `# ${n.title}\n\n${parts.includes("notes") ? n.body : ""}\n`;
+    const stem = encodeURIComponent(n.title.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "note");
+    res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${stem}.${fmt}`);
+    return fmt === "pdf" ? send(res, 200, Buffer.from("%PDF-1.4\n% [sample]\n"), "application/pdf") : send(res, 200, fmt === "html" ? `<!doctype html><meta charset=utf-8><title>${esc(n.title)}</title><pre>${esc(text)}</pre>` : text, fmt === "html" ? "text/html" : "text/markdown"), true;
+  }
+  return send(res, 405, { error: "method not allowed" }), true;
 }

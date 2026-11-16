@@ -197,9 +197,10 @@ test: init  ## pytest inside the app image (no live paid API calls) + the Parade
 	docker run --rm --network none whisper-asr-tts-paradee-test
 
 # The web UI: vitest + the TypeScript check in the pinned Node image (node:22.23.4; never host Node).
+# `npm run lint` = `tsc -b --force --noEmit`: a warm incremental cache (node_modules/.tmp) must not hide errors.
 web-test:  ## web UI tests (vitest) + tsc, in Docker
 	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR)/web":/w -w /w node:22.23.4 sh -c \
-	  "{ [ -d node_modules/.bin ] || npm ci; } && npx --no vitest run && npx --no tsc -b --noEmit"
+	  "{ [ -d node_modules/.bin ] || npm ci; } && npx --no vitest run && npm run lint"
 
 # The host helper and its installers (shell, everything scratch + stubbed: no real launchd, ~/Applications or worker).
 # Linux: natively (test_host_helper.sh also runs worker/test_dictate_install.sh and scripts/test_install_helper_service.sh).

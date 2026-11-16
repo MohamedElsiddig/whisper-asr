@@ -128,6 +128,7 @@ class HistoryClear:
         self._started_at: str | None = None
         self._finished_at: str | None = None
         self._indexes_clear = True
+        self._include_notes = False
 
     # --- state ---
     @property
@@ -164,8 +165,9 @@ class HistoryClear:
         return await asyncio.to_thread(self._summary)
 
     # --- run ---
-    def start(self) -> bool:
+    def start(self, include_notes: bool = False) -> bool:
         """Start the clear in the background. False when one is already running (the caller answers 409).
+        `include_notes` (P9, 79-11): also delete the notes, their folders, versions, AI rows, chats and index.
 
         The check and the task creation happen without an `await` in between, so two `POST`s can never both
         start a clear.
@@ -173,6 +175,7 @@ class HistoryClear:
         if self.running:
             return False
         with self._lock:
+            self._include_notes = include_notes
             self._state = "running"
             self._done = {k: 0 for k in KINDS}
             self._staged = {k: 0 for k in KINDS}
@@ -292,12 +295,13 @@ class HistoryClear:
             recordings = self.db.one("SELECT COUNT(*) AS n FROM jobs WHERE audio_available=1"
                                      " AND audio_path IS NOT NULL")["n"]
             transcripts = self.db.one("SELECT COUNT(*) AS n FROM (SELECT 1 FROM segments GROUP BY job_id)")["n"]
+            notes = self.db.one("SELECT COUNT(*) AS n FROM notes")["n"]
         uploads = os.path.join(self.settings.data_dir, "uploads")
         docs = os.path.join(self.settings.data_dir, "docs")
         _audio_files, audio_bytes = self._walk(uploads)
         documents, doc_bytes = self._walk(docs)
         return {"jobs": jobs, "recordings": recordings, "transcripts": transcripts,
-                "documents": documents, "bytes": audio_bytes + doc_bytes}
+                "documents": documents, "bytes": audio_bytes + doc_bytes, "notes": notes}
 
     @staticmethod
     def _walk(root: str) -> tuple[int, int]:
@@ -338,6 +342,8 @@ class HistoryClear:
             self._delete_documents()
             self._delete_transcripts()
             self._delete_audio()
+            if self._include_notes:
+                self._delete_notes()       # before the jobs: the note_sources trigger then has nothing left to edit
             self._delete_jobs()
             self._clear_indexes()
             self._delete_leftovers()
@@ -410,6 +416,12 @@ class HistoryClear:
                     continue
                 self._count_bytes(freed)
                 self._stage("recordings")
+
+    def _delete_notes(self) -> None:
+        """P9: every note (versions, AI rows, parts and chats cascade), the non-seeded folders, the all-notes chats
+        and the notes index. The index goes first so the per-note delete trigger scans nothing."""
+        self.db.transaction([("DELETE FROM notes_fts", ()), ("DELETE FROM notes", ()), ("DELETE FROM note_chats", ()),
+                             ("DELETE FROM note_folders WHERE system IS NULL", ())])
 
     def _delete_jobs(self) -> None:
         """Every `jobs` row, paged by id: cleanups/variants/embeddings rows go with it (ON DELETE CASCADE).

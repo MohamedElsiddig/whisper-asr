@@ -147,7 +147,7 @@ async def test_quiet_keys_and_job_writes_emit_nothing(h, wav):
         job = await h.upload(wav)
         await h.wait_status(job["id"])
         # the worker loading its model for the job is a real change (a later probe says so); nothing else is
-        assert {c["topic"] for c in await sse.quiet()} <= {"workers", "models"}
+        assert {c["topic"] for c in await sse.quiet()} <= {"workers", "models", "notes"}
         assert any(n.startswith("job") for n, _ in sse.events)       # jobs keep their own events
 
 

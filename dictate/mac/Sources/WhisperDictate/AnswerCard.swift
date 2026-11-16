@@ -35,10 +35,13 @@ struct AnswerCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            if !card.body.isEmpty { answer }
+            if !card.body.isEmpty && card.quote { quoted } else if !card.body.isEmpty { answer }
             if !card.choices.isEmpty { choices }
             if !card.sources.isEmpty { sources }
             if let note = card.cloudNote { cloud(note) }
+            if let n = card.note {
+                Text(n).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             buttons
         }
         .padding(.horizontal, Self.inset)
@@ -65,6 +68,9 @@ struct AnswerCardView: View {
     }
 
     var direction: LayoutDirection { card.rtl ? .rightToLeft : .leftToRight }
+    /// P9 #79-15 (approved mockup): a note card keeps its header and note line left to right; only the quote follows the text.
+    var chromeRTL: Bool { card.rtl && !card.quote }
+    var chromeDirection: LayoutDirection { chromeRTL ? .rightToLeft : .leftToRight }
 
     var header: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -74,17 +80,18 @@ struct AnswerCardView: View {
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
-                    .multilineTextAlignment(card.rtl ? .trailing : .leading)
-                    .frame(maxWidth: .infinity, alignment: card.rtl ? .trailing : .leading)
+                    .multilineTextAlignment(chromeRTL ? .trailing : .leading)
+                    .frame(maxWidth: .infinity, alignment: chromeRTL ? .trailing : .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 if !card.meta.isEmpty {
                     Text(card.meta)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: card.rtl ? .trailing : .leading)
+                        .lineLimit(card.metaLines)
+                        .truncationMode(card.metaLines > 1 ? .tail : .middle)
+                        .fixedSize(horizontal: false, vertical: card.metaLines > 1)
+                        .frame(maxWidth: .infinity, alignment: chromeRTL ? .trailing : .leading)
                 }
             }
             Button(action: onDismiss) {
@@ -108,6 +115,12 @@ struct AnswerCardView: View {
         case .list:
             Image(systemName: "list.bullet").font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Theme.assistantInk.color).accessibilityLabel("Choose one")
+        case .added:
+            Image(systemName: "checkmark.bubble").font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Theme.assistantInk.color).accessibilityLabel("Added")
+        case .problem:
+            Image(systemName: "questionmark.bubble").font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Theme.stopRed.color).accessibilityLabel("Couldn't add")
         }
     }
 
@@ -130,10 +143,17 @@ struct AnswerCardView: View {
         }
     }
 
+    /// P9 #79-15: the body as a quote — a teal bar on the leading edge (the right one in Arabic).
+    var quoted: some View {
+        answer.padding(.leading, 10)
+            .overlay(alignment: .leading) { Capsule(style: .circular).fill(Theme.assistantInk.color).frame(width: 3) }
+            .environment(\.layoutDirection, direction)
+    }
+
     var sources: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(card.sourcesLabel).font(.system(size: 11)).foregroundStyle(.secondary)
-            VStack(alignment: card.rtl ? .trailing : .leading, spacing: 3) {
+            VStack(alignment: chromeRTL ? .trailing : .leading, spacing: 3) {
                 ForEach(Array(card.sources.enumerated()), id: \.offset) { _, s in
                     Button(action: { onAction(.openLink(s.path)) }) {
                         Text("\(s.label) ↗").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.link.color)
@@ -146,7 +166,7 @@ struct AnswerCardView: View {
             }
             Spacer(minLength: 0)
         }
-        .environment(\.layoutDirection, direction)
+        .environment(\.layoutDirection, chromeDirection)
     }
 
     func cloud(_ note: String) -> some View {
@@ -200,15 +220,15 @@ struct AnswerCardView: View {
             HStack(spacing: 4) {
                 Text(b.label).font(.system(size: 13, weight: .medium))
                 if b.isDefault { Text("↩").font(.system(size: 11)).opacity(0.8) }
-                if b.commandReturn { Text("⌘↩").font(.system(size: 10)).foregroundStyle(.secondary) }
+                if b.commandReturn { Text("⌘↩").font(.system(size: 10)).foregroundStyle(b.filled ? Color.white.opacity(0.8) : Color.secondary) }
                 if b.escHint { Text("esc").font(.system(size: 10)).foregroundStyle(.secondary) }
             }
-            .foregroundStyle(b.isDefault ? Color.white : (b.enabled ? Color.primary : Color.secondary))
+            .foregroundStyle(b.isDefault || b.filled ? Color.white : (b.enabled ? Color.primary : Color.secondary))
             .fixedSize()
             .padding(.horizontal, 12)
             .frame(height: 30)
-            .background(Capsule(style: .circular).fill(b.isDefault ? Theme.defaultButton.color : Theme.pillButton.color))
-            .overlay(Capsule(style: .circular).strokeBorder(b.isDefault ? .clear : Theme.hudRim.color, lineWidth: 1))
+            .background(Capsule(style: .circular).fill(b.isDefault || b.filled ? Theme.defaultButton.color : Theme.pillButton.color))
+            .overlay(Capsule(style: .circular).strokeBorder(b.isDefault || b.filled ? .clear : Theme.hudRim.color, lineWidth: 1))
             .opacity(b.enabled ? 1 : 0.55)
             .contentShape(Capsule(style: .circular))
         }

@@ -29,11 +29,11 @@ afterEach(() => {
 });
 
 describe("#71-8 / #71-9 tile sets", () => {
-  it("Storage & access is exactly Retention · Transcription defaults · Access password · API keys; Text & documents exactly Text model · Tone per app · Cloud AI · Prompts", () => {
+  it("Storage & access is exactly Retention · Transcription defaults · Notes · Access password · API keys; Text & documents exactly Text model · Tone per app · Cloud AI · Prompts", () => {
     act(() => setStateForTests({ settings: SETTINGS }));
     render(<SystemPage />);
     fireEvent.click(screen.getByRole("tab", { name: /^Storage & access/ }));
-    expect(tileNames()).toEqual(["Retention", "Transcription defaults", "Access password", "API keys"]);
+    expect(tileNames()).toEqual(["Retention", "Transcription defaults", "Notes", "Access password", "API keys"]);
     // one card per section, and no leftovers of the old Settings card
     expect(document.querySelector("#sysd-retention #h-set")).toHaveTextContent("Retention");
     expect(document.querySelector("#sysd-transcription #h-trans")).not.toBeNull();

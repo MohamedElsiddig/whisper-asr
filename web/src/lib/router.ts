@@ -8,7 +8,7 @@ import { parseSystemQuery, systemUrl, tabOfSection, type SystemSectionId, type S
  * History — it lights **History** in the nav. Compare and Clean up are tabs of it, not pages; the Search page
  * folded into History. The old hashes keep working through `legacyRedirect`.
  */
-export type Page = "transcribe" | "history" | "dictation" | "people" | "job" | "system" | "api";
+export type Page = "transcribe" | "history" | "notes" | "note" | "dictation" | "people" | "job" | "system" | "api";
 
 /**
  * Design change 32a: the System page's sections (`#/system?tab=<id>`); #33 appended `text`.
@@ -33,7 +33,7 @@ export const isSystemTab = (v: string | null | undefined): v is SystemTab =>
  * Change 52c: the tabs under a finished recording's header. `Speakers` (P4) and `Action items` (P5) join this
  * list when their phase ships — never rendered as disabled placeholders.
  */
-export const JOB_TABS = ["transcript", "speakers", "compare", "cleanup", "summary"] as const;
+export const JOB_TABS = ["transcript", "speakers", "notes", "compare", "cleanup", "summary"] as const;
 export type JobTab = (typeof JOB_TABS)[number];
 export const isJobTab = (v: string | null | undefined): v is JobTab =>
   v != null && (JOB_TABS as readonly string[]).includes(v);
@@ -61,6 +61,31 @@ export interface Route {
   by?: boolean;
   /** #72: the Dictation page's filters (`#/dictation?q=…&client=…&status=…&mode=…&range=…`). */
   dictation?: Partial<DictationFilters>;
+  /** P9 79-1M: the Notes page's folder (a folder id or "trash"; absent = All notes) and selected row. */
+  folder?: string;
+  sel?: string;
+  /** P9 Q2: `#/note/{id}` — the page of a note without a recording. #82-2: on Transcribe, the note the next job goes into. */
+  noteId?: string;
+  /** P9 79-2 A: `&from=notes` — a recording opened from Notes lights Notes (from History it lights History). */
+  fromNotes?: boolean;
+}
+
+/** P9 79-1M: the note page opens on the tab used last (default Your notes). */
+const LAST_NOTE_TAB = "notes.lastTab";
+export function rememberNoteTab(t: JobTab) {
+  try {
+    localStorage.setItem(LAST_NOTE_TAB, t);
+  } catch {
+    /* private mode: the default stays */
+  }
+}
+function lastNoteTab(): JobTab {
+  try {
+    const t = localStorage.getItem(LAST_NOTE_TAB);
+    return isJobTab(t) ? t : "notes";
+  } catch {
+    return "notes";
+  }
 }
 
 const parseAt = (raw: string | null): number | null => {
@@ -81,6 +106,7 @@ export function parseHash(hash: string): Route {
       page: "job",
       jobId: decodeURIComponent(m[1]),
       ...(isJobTab(tab) ? { jobTab: tab } : {}),
+      ...(params.get("from") === "notes" ? { fromNotes: true } : {}),
       t: parseAt(params.get("t")),
     };
   }
@@ -98,6 +124,17 @@ export function parseHash(hash: string): Route {
   if (path === "/dictation" || path.startsWith("/dictation/")) {
     return { page: "dictation", jobId: null, t: null, dictation: parseDictationFilters(rawQuery) };
   }
+  // P9 79-1M: `#/notes?folder=&sel=` (the selection lives in the URL so ← Notes and a reload restore it); `#/note/{id}`.
+  if (path === "/notes") {
+    const folder = params.get("folder") || undefined, sel = params.get("sel") || undefined;
+    return { page: "notes", jobId: null, t: null, ...(folder ? { folder } : {}), ...(sel ? { sel } : {}) };
+  }
+  const nm = path.match(/^\/note\/([^/]+)/);
+  if (nm) {
+    // 79-2 A: a note without a recording has only `Your notes · AI Summary`.
+    const tab = params.get("tab");
+    return { page: "note", jobId: null, t: null, noteId: decodeURIComponent(nm[1]), ...(tab === "summary" || tab === "notes" ? { jobTab: tab } : {}) };
+  }
   // #78-11 C (owner, 11 Nov): People & voices is its own page.
   if (path === "/people") return { page: "people", jobId: null, t: null };
   if (path.startsWith("/system")) {
@@ -105,7 +142,9 @@ export function parseHash(hash: string): Route {
     return { page: "system", jobId: null, t: null, ...(q.tab ? { tab: q.tab } : {}), ...(q.sec ? { sec: q.sec } : {}) };
   }
   if (path.startsWith("/api-docs")) return { page: "api", jobId: null, t: null };
-  return { page: "transcribe", jobId: null, t: null };
+  // #82-2: `#/transcribe?note=<id>` — the next recording, upload or link goes into that note.
+  const into = params.get("note");
+  return { page: "transcribe", jobId: null, t: null, ...(into ? { noteId: into } : {}) };
 }
 
 /** `?t=` keeps one decimal ("812.4"), like the segment chips. */
@@ -114,6 +153,24 @@ const atQuery = (t: number) => `?t=${Number(t.toFixed(1))}`;
 export const hrefFor = {
   transcribe: "#/",
   history: "#/history",
+  notes: "#/notes",
+  /** P9 79-1M: the Notes page with a folder ("trash" = Trash) and a selected note. */
+  notesAt: (folder?: string | null, sel?: string | null) => {
+    const q = new URLSearchParams();
+    if (folder) q.set("folder", folder);
+    if (sel) q.set("sel", sel);
+    return q.size ? `#/notes?${q}` : "#/notes";
+  },
+  /** P9 79-2 A / Q2: a note opens on its first recording's page, or on `#/note/{id}` when it has none — on the tab used
+   *  last (default Your notes; a note without a recording has only Your notes · AI Summary). */
+  note: (n: { id: string; jobs: { id: string }[] }) => {
+    const t = lastNoteTab();
+    if (n.jobs[0]) return `#/job/${encodeURIComponent(n.jobs[0].id)}?tab=${t}&from=notes`;
+    return t === "summary" ? `#/note/${encodeURIComponent(n.id)}?tab=summary` : `#/note/${encodeURIComponent(n.id)}`;
+  },
+  /** #82-1 Record more: Transcribe set to this note. */
+  transcribeInto: (noteId: string) => `#/transcribe?note=${encodeURIComponent(noteId)}`,
+  noteTab: (id: string, tab: JobTab) => `#/note/${encodeURIComponent(id)}?tab=${tab}`,
   /** #72: the Dictation page; `filteredDictation` keeps its filters. */
   dictation: "#/dictation",
   filteredDictation: (f: Partial<DictationFilters>) => dictationHref(f),
@@ -124,8 +181,8 @@ export const hrefFor = {
   job: (id: string, at?: number | null) =>
     `#/job/${encodeURIComponent(id)}${at != null && isFinite(at) && at >= 0 ? atQuery(at) : ""}`,
   /** Change 52c: one tab of the transcript hub; `at` keeps the search jump on the Transcript tab. */
-  jobTab: (id: string, tab: JobTab, at?: number | null) =>
-    `#/job/${encodeURIComponent(id)}?tab=${tab}${at != null && isFinite(at) && at >= 0 ? `&t=${Number(at.toFixed(1))}` : ""}`,
+  jobTab: (id: string, tab: JobTab, at?: number | null, fromNotes?: boolean) =>
+    `#/job/${encodeURIComponent(id)}?tab=${tab}${at != null && isFinite(at) && at >= 0 ? `&t=${Number(at.toFixed(1))}` : ""}${fromNotes ? "&from=notes" : ""}`,
   /** Change 52b: the History page's own URL, filters included. */
   filtered: (f: Partial<HistoryFilters>) => historyHref(f),
   /** Deep link to one System section. `hrefFor.system` stays bare on purpose: the nav link always opens
@@ -153,6 +210,14 @@ export function legacyRedirect(hash: string): string | null {
   if (cl) return `#/job/${cl[1]}?tab=cleanup`;
   if (path === "/search" || path.startsWith("/search/")) return historyHref(parseHistoryFilters(rawQuery));
   return null;
+}
+
+/** #82-2: drop the Transcribe note target from this history entry (Back must not re-arm it); `rerender` tells useRoute. */
+export function dropNoteTarget(rerender = false) {
+  const r = parseHash(location.hash);
+  if (r.page !== "transcribe" || !r.noteId) return;
+  history.replaceState(null, "", hrefFor.transcribe);
+  if (rerender) window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
 
 export function navigate(href: string) {

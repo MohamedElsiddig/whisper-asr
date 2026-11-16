@@ -23,6 +23,17 @@
 > **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
+## P9 Notes — live a62f073 (container 7a3d1919aeaa), owner-tested 16 Nov 13/13; not pushed
+Everything in docs/P9-BUILD-PLAN.md is merged and live (verify-live PASS); Whisper Dictate reinstalled (Add Last Dictation to Notes).
+Owner test page (private test page): 13/13 pass (notes, editor/versions, folders/pin/Trash, search,
+AI summary + time links, ask a note / all notes, email draft, PDF export, Record more → part 2, remove a part, Mac Add to Notes, settings).
+After the test: the English hint in an empty Arabic note sat on the right → fixed (a62f073, absolutely positioned, phone padding).
+Local LM Studio run passed (nemotron-3.5-bolt-e4b); model quality caveats only (a common noun read as a name, "from 12 to 2" → "12:00").
+**Next (owner, 16 Nov — "i want them all"):** auto-drafted My notes from the owner's own voice: a "Draft from what I said" button,
+an automatic draft after each recording (local model), and the owner's to-dos as checkboxes. Plan: docs/P9-AUTO-NOTES-PLAN.md (architect).
+Out of P9: share links (dropped, export only), templates + connectors (P9.2). Open: "Recording deleted" wording after removing the
+last part; #83. Push of P4 + P9 waits for the owner's OK.
+
 ## P4 Speakers — live e7a7d96, owner-tested 13 Nov 8/9; not pushed
 **Live on the Mac:** commit e7a7d96, container aa335793c1bb, `make verify-live` PASS; Whisper Dictate reinstalled (#81 strings).
 Merged since b715036: #81 option A (Cloud AI card/tile/group, Text model note, every hint "System → Text model / Cloud AI",
@@ -43,7 +54,7 @@ laptop CPU run · close-out. TitaNet-S licence check before ever publishing the 
 **Order now:** P4 close-out → P9 (#79 + #82 approved, plan + all build questions answered) → P5 (docs/P5-OWNER-SETUP.md, 4 open
 questions for the owner). P6 is done and tested.
 
-## ▶ LAPTOP: next (Mac, 13 Nov) — LAPTOP REQUIRED, after the next push
+## ▶ LAPTOP: next (Mac, 13 Nov; still valid 16 Nov with P9 included) — LAPTOP REQUIRED, after the next push
 No CUDA worker change → no Docker Hub push. **No database backup on the laptop** (owner, 13 Nov: the laptop app only serves Home Assistant).
 1. `git pull` → `make redeploy-app` → `make verify-live` (the first build is slower: speaker models ~96 MB are baked in).
 2. CPU speed run of Find speakers on a long recording: time, peak memory, and check the app stays responsive. Report under "## Laptop results".

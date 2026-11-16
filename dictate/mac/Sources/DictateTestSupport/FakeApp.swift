@@ -4,7 +4,7 @@
 // GET/PUT /api/gpu-share, and (P8.1) GET /v1/dictations + POST /v1/dictations/{id}/report with the `X-Dictation-Id`
 // answer header, and (P8.1 item 5, opt-in with `preview`) the streaming preview's open / audio / close / status routes,
 // and (P8.1 item 4) the assistant: POST /v1/assistant, GET /v1/assistant/{id}, POST …/{id}/cancel, POST
-// /v1/assistant/confirm, GET /api/dictation/assistant and POST /v1/audio/speech —
+// /v1/assistant/confirm, GET /api/dictation/assistant and POST /v1/audio/speech, and (P9) POST /v1/notes/append + DELETE /v1/notes/append/{id} —
 // scripted answers only, no model is ever called. Used by the test suite and, from S2, by the app's
 // `--self-test` (the Linux `FakeApp` in dictate_core.py is the model). Never touches the live app.
 import DictateCore
@@ -150,6 +150,13 @@ public final class FakeApp: @unchecked Sendable {
         public var assistantEnabled: Bool? = true
         /// `POST /v1/audio/speech`: 200 answers a short silent WAV.
         public var speechStatus = 200
+        /// P9 Mac notes: `POST /v1/notes/append` + `DELETE /v1/notes/append/{entry_id}`. Off = 404 (an older app).
+        /// A status other than 200 / 204 answers the OpenAI-style error with `notesCode` / `undoCode`.
+        public var notes = false
+        public var notesStatus = 200
+        public var notesCode = "too_long"
+        public var undoStatus = 204
+        public var undoCode = "edited"
         public init() {}
     }
 
@@ -295,6 +302,17 @@ public final class FakeApp: @unchecked Sendable {
         }
         if req.path.hasPrefix("/v1/assistant") || req.path == "/api/dictation/assistant" || req.path == "/v1/audio/speech" {
             return assistantRoute(req, s, json)
+        }
+        if s.notes, req.path.hasPrefix(AppClient.notesAppendPath) {
+            func err(_ status: Int, _ code: String) -> HTTPResponse {
+                json(status, #"{"error": {"message": "refused by the fake", "type": "invalid_request_error", "code": "\#(code)"}}"#)
+            }
+            if req.method == "POST", req.path == AppClient.notesAppendPath {
+                return s.notesStatus == 200
+                    ? json(200, #"{"note_id": "note-inbox-1", "entry_id": "entry-0001", "title": "Inbox", "folder": "Personal", "entries": 7}"#)
+                    : err(s.notesStatus, s.notesCode)
+            }
+            if req.method == "DELETE" { return s.undoStatus == 204 ? HTTPResponse(status: 204) : err(s.undoStatus, s.undoCode) }
         }
         if req.method == "POST", req.path.hasPrefix("/v1/dictations/"), req.path.hasSuffix("/report") {
             let status = s.reportStatus ?? (s.dictationHistory ? 200 : 404)

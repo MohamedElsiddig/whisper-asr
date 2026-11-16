@@ -269,7 +269,7 @@ describe("nav and phone tabs (change 52a)", () => {
         <MobileTabs page="history" />
       </>,
     );
-    const labels = ["Transcribe", "History", "Dictation", "People", "System", "API"]; // 78-11 C + 78-12T
+    const labels = ["Transcribe", "History", "Notes", "Dictation", "People", "System", "API"]; // 78-11 C + 78-12T
     const nav = screen.getByRole("navigation", { name: "Pages" });
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(labels);
     expect(nav).toHaveTextContent("Settings");
@@ -279,7 +279,7 @@ describe("nav and phone tabs (change 52a)", () => {
     expect(grp.nextElementSibling).toHaveAttribute("href", "#/system");
     const tabs = screen.getByRole("navigation", { name: "Pages (compact)" });
     expect(within(tabs).getAllByRole("link").map((a) => a.textContent)).toEqual(labels);
-    expect(within(tabs).getAllByRole("link")).toHaveLength(6);
+    expect(within(tabs).getAllByRole("link")).toHaveLength(7);
     expect(within(tabs).getByRole("link", { name: "Dictation" })).toHaveAttribute("href", "#/dictation");
     expect(within(tabs).getByRole("link", { name: "History" })).toHaveAttribute("aria-current", "page");
   });

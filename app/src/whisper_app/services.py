@@ -40,6 +40,10 @@ from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES
 from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
+from .notes import NoteError, Notes
+from .notes_mac import NotesMac
+from .notes_ai import NotesAi
+from .notes_chat import NotesChat
 from .people import PeopleService
 from .search import SearchIndex
 from .speaker_names import SpeakerNames
@@ -206,7 +210,7 @@ class Services:
         # P3.8 S6: saved line edits — the stored text, the search index, learning and the clean-up's stale mark.
         self.edits = EditService(self.db, self.store, self.search, self.vocabulary, self.cleanup,
                                  self.runner.publish, self.broker)
-        self.health.features_fn = self.text_models.features
+        self.health.features_fn = lambda: {**self.text_models.features(), "notes": True}   # P9: older servers lack it
         self.docs = DocumentService(self.store, self.providers, self.provider_clients,
                                     data_dir=settings.data_dir, output_dir=settings.output_dir,
                                     host_output_dir=settings.host_output_path, chromium=settings.chromium_path,
@@ -253,6 +257,11 @@ class Services:
                                     embeddings=self.embeddings, broker=self.broker, docs=self.docs,
                                     cleanup=self.cleanup, runner=self.runner, fetch=self.fetch,
                                     health=self.health)
+        self.notes = Notes(self.db)             # P9 B1: notes, folders, Trash (its schema runs here)
+        self.notes_mac = NotesMac(self.db, self.notes)   # P9 B5: the Mac's Inbox append + Undo
+        self.notes.search = self.search         # P9 B2b: transcript + meaning hits in notes search
+        self.notes_ai = NotesAi(self.db, self.notes, self.store, self.text_models)   # P9 B2a: AI summary
+        self.notes_chat = NotesChat(self.db, self.notes, self.notes_ai, self.store, self.text_models)   # P9 B3: chat
         self.dictations = Dictations(self)      # P8.1 item 1: the dictation history (a side table of the jobs)
         self.assistant = Assistant(self)        # P8.1 item 4: the assistant key (tasks live in memory)
         # P10 MW2: Wyoming listeners for Home Assistant (one table for speech-to-text and text-to-speech).
@@ -400,6 +409,7 @@ class Services:
         # first — before the meaning index stops and before the DB closes underneath it.
         await self.speakers.stop()
         await self.speaker_names.stop()
+        await self.notes_ai.stop()
         await self.history.close()
         await self.dictations.close()                       # P8.1: console re-transcribe runs stop before the DB closes
         # A completion index write runs in a thread: let it finish (and swallow its error) before the DB closes.
@@ -432,6 +442,10 @@ class Services:
             log.exception("variants: completion hook failed for %s", job_id)
         self.speakers.on_complete(job_id)
         self._index_soon(job_id)
+        try:
+            self.notes.auto_create(job_id)                  # P9 B1: one note per finished console recording
+        except Exception:                                   # noqa: BLE001 - a note problem never fails a job
+            log.exception("notes: auto-create failed for %s", job_id)
         # P3.8 S5: `cleanup_auto` (off by default, D8) — a background hook that never raises and never uses cloud.
         # Not a take a dictation translation holds: its English replaces these segments (and needs the text model).
         if self.runtime_settings()["cleanup_auto"] and job_id not in self.runner.held_ids():
@@ -550,7 +564,8 @@ class Services:
                      # P8.1 item 5: the console master switch of the streaming preview (owner 10 Nov: on)
                      dictation_live_preview=True,
                      # P4 S1: find speakers after every upload / recording / link over `speakers_min_sec` (owner 10 Nov)
-                     speakers_auto=True, speakers_min_sec=60)
+                     speakers_auto=True, speakers_min_sec=60,
+                     notes_auto_create=True)                       # P9: one note per finished recording
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -621,6 +636,7 @@ class Services:
                    job_default_worker=self.db.get_setting("job_default_worker"),
                    dictation_history=bool(self.db.get_setting("dictation_history", True)),
                    dictation_live_preview=bool(self.db.get_setting("dictation_live_preview", True)),
+                   notes_auto_create=bool(self.db.get_setting("notes_auto_create", True)),
                    speakers_auto=bool(self.db.get_setting("speakers_auto", True)),
                    speakers_min_sec=self.db.get_setting("speakers_min_sec", 60),
                    speakers_engine=self.speakers.engine is not None,   # read-only: models are in the image
@@ -701,10 +717,15 @@ class Services:
         return await self.pool.default_client().text_custom_delete(model_id)
 
     def sweep_now(self) -> dict[str, list[str]]:
-        return retention.sweep(self.store, self.runtime_settings(), data_dir=self.settings.data_dir,
-                               delete_job=self.delete, publish=self.runner.publish,
-                               # a dictation translation, or a speakers step still due, needs that audio
-                               skip=self.runner.held_ids() | self.speakers.pending_ids())
+        swept = retention.sweep(self.store, self.runtime_settings(), data_dir=self.settings.data_dir,
+                                delete_job=self.delete, publish=self.runner.publish,
+                                # a dictation translation, or a speakers step still due, needs that audio
+                                skip=self.runner.held_ids() | self.speakers.pending_ids())
+        try:
+            self.notes.purge_trash()            # P9: notes that sat in Trash for 30 days; never fails the sweep
+        except Exception:                       # noqa: BLE001
+            log.exception("notes: Trash purge failed")
+        return swept
 
     def retention_preview(self, changes: dict) -> dict:
         windows = {**self.runtime_settings(), **changes}
@@ -751,6 +772,15 @@ class Services:
         if task not in TASKS:
             raise IngestError(422, f"task must be one of {', '.join(TASKS)}")
         return task
+
+    def _check_note(self, note_id: str | None) -> None:
+        """P9: a job started into a note needs a live one (404 `note_not_found`, 409 `note_in_trash`)."""
+        if note_id is None:
+            return
+        try:
+            self.notes.check_target(note_id)
+        except NoteError as e:
+            raise IngestError(e.status, str(e), e.code) from e
 
     def _assert_can_ingest(self) -> None:
         """change 43 (clear all history): no new job while the archive is being deleted — 503.
@@ -881,7 +911,8 @@ class Services:
                         language: str, prompt: str, recorded_at: str | None, worker_id: str | None = None,
                         channels: int = 1, marks: list[dict] | None = None, model: str | None = None,
                         vocabulary: bool = True, task: str = TASK_TRANSCRIBE, language_source: str | None = None,
-                        failed: tuple[str, str] | None = None, speakers: dict | None = None) -> dict:
+                        failed: tuple[str, str] | None = None, speakers: dict | None = None,
+                        note_id: str | None = None) -> dict:
         """`speakers` (P4): the upload form's own request (speakers.parse_upload_fields); `failed=(error, code)` (P8.1): the take is kept as a failed job with its audio (a dictation while the
         worker is offline) and never queued."""
         try:
@@ -898,7 +929,8 @@ class Services:
                           audio_path=dest, audio_mime=EXT_MIME.get(ext, "application/octet-stream"),
                           recorded_at=recorded_at, worker_req=worker_id, marks=marks,
                           model_req=model or self.runtime_settings()["final_model"], vocabulary=vocabulary,
-                          task=task, language_source=language_source, status="failed" if failed else "queued")
+                          task=task, language_source=language_source, status="failed" if failed else "queued",
+                          note_id=note_id)
         self.speakers.init_job(job_id, speakers)
         if failed:
             self.store.update(job_id, error=failed[0], error_code=failed[1], finished_at=now_iso())
@@ -917,13 +949,15 @@ class Services:
                             source: str, worker_id: str | None = None, channels=1, marks=None,
                             model=None, vocabulary: bool = True, task: str = TASK_TRANSCRIBE,
                             display_name: str | None = None, failed: tuple[str, str] | None = None,
-                            speakers: dict | None = None) -> dict:
-        """`vocabulary=False` for /v1 and /openai/v1: an API client keeps its own prompt (P3.8 D5).
+                            speakers: dict | None = None, note_id: str | None = None) -> dict:
+        """`note_id` (P9 S8): the new job becomes a part of that note, checked before any audio is stored.
+        `vocabulary=False` for /v1 and /openai/v1: an API client keeps its own prompt (P3.8 D5).
         `task='translate'` for /v1/audio/translations: Whisper translates the speech to English (P8).
         P8.1: `display_name` is the job's file name when it is not the upload's (a dictation take); `failed=(error,
         code)` stores the audio as a failed job without choosing a worker (the worker is offline)."""
         try:
             self._assert_can_ingest()          # change 43: 503 while the history is being cleared
+            self._check_note(note_id)
             language, prompt = self._validate(language, prompt)
             task = self._task(task)
             asked = bool(model)               # P6: a cloud worker with no model asked for never gets `final_model`
@@ -954,7 +988,7 @@ class Services:
                                     source=source, size=up.size, language=language, prompt=prompt, recorded_at=None,
                                     worker_id=worker_id, channels=channels, marks=marks, model=model,
                                     vocabulary=vocabulary, task=task, language_source=lang_source, failed=failed,
-                                    speakers=speakers)
+                                    speakers=speakers, note_id=note_id)
 
     async def ingest_path(self, real_path: str, *, language: str | None, prompt: str | None,
                           source: str = "mcp", worker_id: str | None = None, model: str | None = None,
@@ -991,9 +1025,10 @@ class Services:
     # --- link import (P3.8 S4) ---
     async def create_link_job(self, *, url: str, language: str | None = None, prompt: str | None = None,
                               model: str | None = None, worker_id: str | None = None,
-                              apply_default: bool = True) -> dict:
+                              apply_default: bool = True, note_id: str | None = None) -> dict:
         """POST /api/jobs/from-url: validate everything, then start the fetch as a `fetching` job."""
         self._assert_can_ingest()              # change 43: before any URL lookup, 503 while a clear is running
+        self._check_note(note_id)
         if not self.runtime_settings()["import_enabled"]:
             raise LinkError(403, "disabled", DISABLED_MESSAGE)
         language, prompt = self._validate(language, prompt)
@@ -1006,7 +1041,7 @@ class Services:
         await self.check_installed(model, worker_id, language=language)      # don't fetch 1 GB for a model that isn't there
         url = await self.fetch.check_url(url)             # SSRF guard (scheme, addresses, redirects)
         return self.fetch.start(url=url, language=language, prompt=prompt, model=model, worker_id=worker_id,
-                                language_source=lang_source)
+                                language_source=lang_source, note_id=note_id)
 
     async def import_fetched(self, job_id: str, path: str, filename: str, size: int, duration: float) -> dict | None:
         """FetchManager handoff: move the download into uploads and queue it like a dropped file."""

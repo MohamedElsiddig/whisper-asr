@@ -103,6 +103,7 @@ class SettingsPatch(BaseModel):
     live_default: bool | None = None
     dictation_history: StrictBool | None = None            # P8.1: keep every dictation take (a non-boolean is a 422)
     dictation_live_preview: StrictBool | None = None       # P8.1 item 5: the streaming preview's master switch
+    notes_auto_create: StrictBool | None = None            # P9: one note per finished console recording
     speakers_auto: StrictBool | None = None                # P4: find speakers after every upload / recording / link
     speakers_min_sec: int | None = Field(None, ge=0, le=36000)   # P4: ...longer than this (default 60)
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
@@ -208,6 +209,7 @@ class HistoryClearRequest(BaseModel):
     """
     model_config = ConfigDict(extra="forbid")
     confirm: StrictBool = False
+    include_notes: StrictBool = False        # P9 (79-11): also delete notes, folders, versions, AI rows, chats
 
 
 def build_router() -> APIRouter:
@@ -231,7 +233,8 @@ def build_router() -> APIRouter:
                                           marks=up.fields.get("marks") or None,
                                           model=up.fields.get("model") or None,
                                           task=up.fields.get("task") or None,
-                                          speakers=parse_upload_fields(up.fields))
+                                          speakers=parse_upload_fields(up.fields),
+                                          note_id=up.fields.get("note_id") or None)     # P9 S8
         except IngestError as e:
             return _err(e.status, str(e), e.code)
         except SpeakerError as e:
@@ -257,6 +260,7 @@ def build_router() -> APIRouter:
         items, nxt = _svc(request).store.list(q=q, status=status, language=language, since=since, limit=limit,
                                               cursor=cursor, source=source or None,
                                               exclude_sources=(exclude_source,) if exclude_source else ())
+        _svc(request).notes.attach(items)              # P9: Job.note, one joined query for the page
         return {"items": items, "next_cursor": nxt}
 
     @r.get("/jobs/{job_id}")
@@ -264,6 +268,7 @@ def build_router() -> APIRouter:
         d = _svc(request).store.detail(job_id, include_filtered=bool(include_filtered))
         if d is None:
             raise HTTPException(404, "job not found")
+        _svc(request).notes.attach([d])
         return d
 
     @r.patch("/jobs/{job_id}")
@@ -483,7 +488,7 @@ def build_router() -> APIRouter:
             msg = (f"{active} job(s) are queued, running or fetching; clear the history once they finish")
             return JSONResponse({"error": msg, "detail": msg, "running_jobs": active}, status_code=409)
         summary = await svc.history.summary()
-        if not svc.history.start():               # lost a race with another POST while the summary was read
+        if not svc.history.start(include_notes=body.include_notes):               # lost a race with another POST while the summary was read
             return _err(409, "a clear is already running")
         return JSONResponse({"started": True, "summary": summary}, status_code=202)
 
@@ -515,7 +520,7 @@ def build_router() -> APIRouter:
                   "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db",
                   "import_enabled", "import_max_minutes", "import_max_mb",
                   "search_semantic", "search_embed_model", "wyoming_enhance", "wyoming_denoise", "dictation_history",
-                  "dictation_live_preview"):
+                  "dictation_live_preview", "notes_auto_create"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
         if changes.get("job_default_worker"):

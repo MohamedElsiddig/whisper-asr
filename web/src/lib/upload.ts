@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { uploadJob, ApiError } from "../api/client";
 import { loadDetail, upsertJob } from "../api/store";
 import type { Job, Lang } from "../api/types";
-import { hrefFor, navigate } from "./router";
+import { dropNoteTarget, hrefFor, navigate } from "./router";
 import { turboArErrorText } from "./turboAr";
 
 /** The one in-flight upload (shown as a card in the job area). */
@@ -32,6 +32,24 @@ export function useUpload() {
   );
 }
 
+/** #82-2: the target note was deleted (404) or is in Trash (409) — no job was made, so the request is sent again without it. */
+export const noteGone = (e: unknown) =>
+  e instanceof ApiError && ["note_not_found", "note_in_trash"].includes((e.body as { code?: string } | null)?.code ?? "");
+
+// #82-2: the job that fell back to its own note; its page says so once (the app has no toasts).
+let goneJob: string | null = null;
+const goneSubs = new Set<() => void>();
+export function setNoteGoneJob(id: string | null) {
+  goneJob = id;
+  goneSubs.forEach((f) => f());
+}
+export const useNoteGoneJob = () =>
+  useSyncExternalStore(
+    (f) => (goneSubs.add(f), () => void goneSubs.delete(f)),
+    () => goneJob,
+    () => goneJob,
+  );
+
 export function cancelUpload() {
   ctrl?.abort();
   ctrl = null;
@@ -42,24 +60,34 @@ export function dismissUpload() {
 }
 
 /** Resolves with the created job, or null when the upload failed or was cancelled (the card shows why). */
-export async function startUpload(blob: Blob, name: string, opts: { language: Lang; prompt: string; source: "upload" | "record"; workerId?: string | null; model?: string | null; channels?: 1 | 2; marks?: { t: number; note: string }[] }): Promise<Job | null> {
+export async function startUpload(blob: Blob, name: string, opts: { language: Lang; prompt: string; source: "upload" | "record"; workerId?: string | null; model?: string | null; channels?: 1 | 2; marks?: { t: number; note: string }[]; noteId?: string | null }): Promise<Job | null> {
   ctrl?.abort();
   const c = new AbortController();
   ctrl = c;
   set({ name, loaded: 0, total: blob.size, startedAt: performance.now(), error: null });
   let last = 0;
   try {
-    const job = await uploadJob(blob, name, {
-      ...opts,
-      signal: c.signal,
-      onProgress: (loaded, total) => {
-        const now = performance.now();
-        if (now - last < 120 && loaded < total) return; // throttle renders
-        last = now;
-        if (cur && ctrl === c) set({ ...cur, loaded, total });
-      },
+    const send = (noteId?: string | null) =>
+      uploadJob(blob, name, {
+        ...opts,
+        noteId,
+        signal: c.signal,
+        onProgress: (loaded, total) => {
+          const now = performance.now();
+          if (now - last < 120 && loaded < total) return; // throttle renders
+          last = now;
+          if (cur && ctrl === c) set({ ...cur, loaded, total });
+        },
+      });
+    let gone = false;
+    const job = await send(opts.noteId).catch((e) => {
+      if (!opts.noteId || !noteGone(e) || ctrl !== c) throw e;
+      gone = true;
+      return send(null);
     });
     if (ctrl !== c) return null;
+    if (gone) setNoteGoneJob(job.id);
+    if (opts.noteId) dropNoteTarget(); // used: only now, so a failed upload keeps it
     ctrl = null;
     set(null);
     upsertJob(job);

@@ -258,6 +258,8 @@ export interface Job {
   timestamps_approx?: boolean;
   /** The worker that was asked for (null = the default). */
   worker_requested?: string | null;
+  /** P9 (79-10, #82-6): the note this recording belongs to (`part` of `parts`); null = none. Absent on an older server and on SSE `job` events. */
+  note?: JobNote | null;
   /** P6 review W8: why a cloud job failed (null on a local job or an older backend; then the text is matched). */
   error_code?: CloudErrorCode | null;
   /** P6 review W8: a queued cloud job waits for the provider until this time (epoch seconds; null = not waiting). */
@@ -715,6 +717,8 @@ export interface Settings {
   speakers_min_sec?: number;
   /** P4: a speaker engine is installed on this server (read-only). */
   speakers_engine?: boolean;
+  /** P9 (79-12): make a note for every finished console recording. Default on; absent on an older server. */
+  notes_auto_create?: boolean;
   /** P3.5 Live transcription defaults. */
   live_default?: boolean;
   live_latency?: "faster" | "balanced" | "accurate";
@@ -1254,6 +1258,8 @@ export interface LinkPreview {
 }
 export interface LinkJobInput {
   url: string;
+  /** #82-2: put the recording into this note as its next part. */
+  note_id?: string;
   language?: Lang;
   prompt?: string;
   model?: string | null;
@@ -1263,6 +1269,8 @@ export interface LinkJobInput {
 // ---- P8 · S1 (change 43): clear all history. GET /api/history/summary + GET/POST /api/history/clear.
 /** What a clear would remove: the row and the confirm read it before anything is deleted. */
 export interface HistorySummary {
+  /** P9 (79-11): notes a clear removes when `include_notes` is ticked. Absent on an older server. */
+  notes?: number;
   jobs: number;
   recordings: number;
   transcripts: number;
@@ -2313,4 +2321,217 @@ export interface TlsInfo {
   short: string;
   names: string[];
   not_after: string | null;
+}
+
+// ---- P9 · Notes & Collaboration (contract S0, 13 Nov; docs/API-CONTRACT.md "P9 — Notes & Collaboration"; designs #79 + #82).
+export type NoteStatus = "none" | "running" | "done" | "failed" | "stale";
+export type NoteOrigin = "manual" | "job" | "mac" | "linux" | "calendar";
+export interface NoteFolder {
+  id: string;
+  name: string;
+  system: "personal" | "meetings" | "videos" | null;
+  position: number;
+  /** Notes in the folder, Trash excluded. */
+  count: number;
+}
+/** One recording of a note (#82-3). `n` is its 1-based place in `note_sources.position` order and renumbers when a part goes. */
+export interface NotePart {
+  /** The job id: `#/job/{id}` is the part's page. */
+  id: string;
+  n: number;
+  filename: string;
+  created_at: string;
+  audio_sec: number | null;
+  status: JobStatus;
+  progress: number;
+  audio_available: boolean;
+  speakers: number | null;
+}
+/** `Job.note` (79-10, #82-6). */
+export interface JobNote {
+  id: string;
+  title: string;
+  part: number;
+  parts: number;
+  /** Trash keeps the parts: the note is in Trash (read-only until restored). */
+  in_trash: boolean;
+}
+export interface NoteListItem {
+  id: string;
+  title: string;
+  folder_id: string;
+  pinned: boolean;
+  origin: NoteOrigin;
+  preview: string;
+  created_at: string;
+  updated_at: string;
+  /** The first part's language, or detected from the body (#82-4). */
+  lang: "ar" | "en" | null;
+  /** [] = a note without a recording; 2 or more = a note with parts. */
+  jobs: NotePart[];
+  total_sec: number | null;
+  /** State of the `auto` summary row only. */
+  summary: NoteStatus;
+  /** The last part's recording was deleted; the note stays (it has the owner's text). */
+  recording_deleted_at: string | null;
+  /** A part's recording was deleted while others remain (#82-5). Not set by "Remove from this note". */
+  part_deleted_at: string | null;
+  /** Trash. */
+  deleted_at: string | null;
+}
+export interface NoteMark {
+  job_id: string;
+  t: number;
+  note: string;
+}
+export type NoteFlag = "numbers_unchecked" | "owner_dropped" | "cite_dropped" | "truncated" | "uncited";
+export interface AiMeta {
+  model: string | null;
+  engine: "local" | "builtin" | "cloud" | null;
+  cloud: boolean;
+  provider: string | null;
+  created_at: string;
+  flags: NoteFlag[];
+}
+export type StaleReason = "notes" | "transcript" | "part_added" | "part_removed";
+export interface SummaryRef {
+  text: string;
+  /** A part-qualified time ref: `job_id` + `t` (null = no ref). A job_id no longer in the note = "part removed". */
+  t: number | null;
+  job_id: string | null;
+}
+export interface NoteSummary extends AiMeta {
+  /** "auto" = the note's language (first part's); "en" = English. One row per language, both kept. */
+  lang: "auto" | "en";
+  status: "running" | "done" | "failed";
+  stale: boolean;
+  stale_reasons: StaleReason[];
+  inputs: { notes: boolean; marks: number; parts: number; audio_sec: number };
+  progress: { step: string; done: number; total: number } | null;
+  error: { code: string; detail: string } | null;
+  purpose: string;
+  subjects: string[];
+  outcomes: string[];
+  next_steps: (SummaryRef & { owner: string | null })[];
+  discussion: SummaryRef[];
+}
+export interface NoteEmail extends AiMeta {
+  status: "running" | "done" | "failed";
+  subject: string;
+  body: string;
+  tone: "formal" | "casual";
+  /** null when over 1 800 characters (Copy only). */
+  mailto: string | null;
+  gmail_url: string | null;
+}
+export interface Note extends NoteListItem {
+  body: string;
+  /** Marks of every part, part order then `t`. */
+  marks: NoteMark[];
+  summary_detail: NoteSummary | null;
+  email: NoteEmail | null;
+  versions: number;
+}
+export interface NoteList {
+  items: NoteListItem[];
+  next_cursor: string | null;
+}
+export interface NoteQuery {
+  folder?: string;
+  q?: string;
+  pinned?: boolean;
+  trash?: boolean;
+  limit?: number;
+  cursor?: string;
+}
+export interface NoteCreate {
+  title?: string;
+  body?: string;
+  folder_id?: string;
+  /** "Add to notes" on an existing recording. */
+  job_id?: string;
+}
+export interface NotePatch {
+  title?: string;
+  body?: string;
+  folder_id?: string;
+  pinned?: boolean;
+  /** A mismatch with the stored `updated_at` answers 409 `edited_elsewhere`. */
+  base_updated_at?: string;
+}
+export interface NoteVersion {
+  n: number;
+  title: string;
+  chars: number;
+  created_at: string;
+}
+/** GET /api/notes/{id}/versions/{n}: one version's text, for the read-only preview. */
+export interface NoteVersionText {
+  n: number;
+  title: string;
+  body: string;
+  created_at: string;
+}
+export interface NoteSearchHit {
+  kind: "title" | "body" | "summary" | "transcript";
+  /** HTML-escaped text with `<mark>` around the match (as POST /api/search). */
+  snippet: string;
+  job_id: string | null;
+  t: number | null;
+}
+export interface NoteSearchGroup {
+  note: NoteListItem;
+  hits: NoteSearchHit[];
+}
+export interface NoteSearchQuery {
+  q: string;
+  mode?: "words" | "meaning";
+  folder?: string;
+  limit?: number;
+  cursor?: string;
+}
+export interface NoteSearchResponse {
+  items: NoteSearchGroup[];
+  next_cursor: string | null;
+}
+export interface ChatCitation {
+  n: number;
+  kind: "notes" | "transcript" | "summary";
+  note_id: string;
+  job_id: string | null;
+  t: number | null;
+  quote: string;
+}
+export interface ChatMessage extends AiMeta {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  status: "running" | "done" | "failed";
+  citations: ChatCitation[];
+  error: { code: string; detail: string } | null;
+}
+export interface ChatItem {
+  id: string;
+  /** note_id set = a chat about one note · folder_id set = a folder · both null = all notes. */
+  note_id: string | null;
+  folder_id: string | null;
+  title: string;
+  updated_at: string;
+  message_count: number;
+}
+export interface Chat extends ChatItem {
+  /** Oldest first. */
+  messages: ChatMessage[];
+}
+/** The query of GET /api/notes/chats and the body of POST /api/notes/chats (`{}` = all notes). */
+export type ChatScope = { note_id: string } | { folder_id: string } | Record<string, never>;
+export interface NoteExportBody {
+  format: "html" | "pdf" | "md";
+  parts: ("notes" | "summary" | "transcript" | "timestamps")[];
+  save_copy?: boolean;
+}
+export interface Consent {
+  acknowledged_at: string | null;
+  version: 1;
+  text: { en: string; ar: string };
 }

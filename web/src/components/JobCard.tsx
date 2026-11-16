@@ -773,6 +773,7 @@ function DoneCard({
   tabs,
   tab = "transcript",
   panels,
+  bar,
 }: {
   job: JobDetail;
   onNew: (a: NewAction) => void;
@@ -781,6 +782,8 @@ function DoneCard({
   tabs?: React.ReactNode;
   tab?: JobTab;
   panels?: Partial<Record<JobTab, React.ReactNode>>;
+  /** P9 79-2 A: the note bar, on top of the hub card when the recording has a note. */
+  bar?: React.ReactNode;
 }) {
   const [view, setView] = useTranscriptView();
   const retention = useStore((s) => s.settings?.audio_retention_days);
@@ -898,6 +901,7 @@ function DoneCard({
           {audioDeletedNote(retention)} · the transcript is kept
         </div>
       )}
+      {(job.note?.part ?? 0) > 1 && <PartSpeakers job={job} />}
       {shown.length ? (
         <>
           {/* #68: this model returns ~30 s blocks; the app spreads each block's time over its sentences */}
@@ -950,6 +954,7 @@ function DoneCard({
   if (tabs)
     return (
       <section className="card job done hub" aria-labelledby={`h-job-${job.id}`}>
+        {bar}
         <JobHeader job={job}>
           <RerunButton job={job} />
           <UploadAnother onNew={onNew} />
@@ -975,6 +980,25 @@ function DoneCard({
   );
 }
 
+/** #82-7: speakers are found per part (P4); on part 2+ one line says who was named from a remembered voice and who is new. */
+function PartSpeakers({ job }: { job: JobDetail }) {
+  const list = job.speakers_list ?? [];
+  if (!list.length) return null;
+  const named = list.filter((s) => s.person && s.match === "auto" && !s.person.is_me).map((s) => s.person!.name);
+  const fresh = list.filter((s) => !s.person && !s.label && s.lane !== "you").map((s) => s.name);
+  const names = (xs: string[]) => xs.map((x, i) => <span key={x}>{i ? (i === xs.length - 1 ? " and " : ", ") : ""}<b>{x}</b></span>);
+  return (
+    <div className="spstrip" role="note">
+      <Icon name="people" />
+      <span>
+        Speakers are found in each part on its own.
+        {named.length > 0 && <> {names(named)} {named.length === 1 ? "was" : "were"} named from a remembered voice{fresh.length ? ";" : "."}</>}
+        {fresh.length > 0 && <> {names(fresh)} {fresh.length === 1 ? "is" : "are"} new in this part — name {fresh.length === 1 ? "it" : "them"} here.</>}
+      </span>
+    </div>
+  );
+}
+
 export function JobCard({
   job,
   onNew,
@@ -982,6 +1006,7 @@ export function JobCard({
   tabs,
   tab = "transcript",
   panels,
+  bar,
 }: {
   job: JobDetail;
   onNew: (a: NewAction) => void;
@@ -991,6 +1016,7 @@ export function JobCard({
   /** The open tab; every tab still gets its own panel element (hidden unless open). */
   tab?: JobTab;
   panels?: Partial<Record<JobTab, React.ReactNode>>;
+  bar?: React.ReactNode;
 }) {
   switch (job.status) {
     case "fetching":
@@ -1000,7 +1026,7 @@ export function JobCard({
     case "queued":
       return <QueuedCard job={job} />;
     case "done":
-      return <DoneCard job={job} onNew={onNew} at={at} tabs={tabs} tab={tab} panels={panels} />;
+      return <DoneCard job={job} onNew={onNew} at={at} tabs={tabs} tab={tab} panels={panels} bar={bar} />;
     default:
       return <EndedCard job={job} onNew={onNew} />;
   }

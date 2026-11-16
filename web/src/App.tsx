@@ -6,6 +6,7 @@ import { ApiDocsPage } from "./pages/ApiDocs";
 import { DictationPage } from "./pages/Dictation";
 import { HistoryPage } from "./pages/History";
 import { JobPage } from "./pages/Job";
+import { NotePage, NotesPage } from "./pages/Notes";
 import { PeoplePage } from "./pages/People";
 import { SystemPage } from "./pages/System";
 import { TranscribePage } from "./pages/Transcribe";
@@ -33,12 +34,15 @@ export function App() {
     // P3.4: the recorder lives above the router, so switching pages never stops a recording.
     <RecorderProvider>
       <IconSprite />
-      <Layout page={route.page} theme={theme} onToggleTheme={toggle}>
+      {/* P9 79-2 A: a recording opened from Notes (`&from=notes`) lights Notes; from History it lights History. */}
+      <Layout page={route.page === "job" && route.fromNotes ? "note" : route.page} theme={theme} onToggleTheme={toggle}>
         {route.page === "transcribe" && <TranscribePage />}
         {route.page === "history" && <HistoryPage />}
+        {route.page === "notes" && <NotesPage folder={route.folder} sel={route.sel} />}
+        {route.page === "note" && route.noteId && <NotePage key={route.noteId} id={route.noteId} tab={route.jobTab} />}
         {route.page === "dictation" && <DictationPage />}
         {route.page === "people" && <PeoplePage />}
-        {route.page === "job" && route.jobId && <JobPage key={route.jobId} jobId={route.jobId} tab={route.jobTab ?? "transcript"} at={route.t} />}
+        {route.page === "job" && route.jobId && <JobPage key={route.jobId} jobId={route.jobId} tab={route.jobTab ?? "transcript"} at={route.t} fromNotes={route.fromNotes} />}
         {route.page === "system" && <SystemPage tab={route.tab} />}
         {route.page === "api" && <ApiDocsPage />}
       </Layout>

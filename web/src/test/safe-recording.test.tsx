@@ -90,7 +90,7 @@ function installFakes() {
   vi.spyOn(performance, "now").mockImplementation(() => now);
 }
 
-const OPTS = { language: "auto" as const, prompt: "", workerId: null };
+const OPTS = { language: "auto" as const, prompt: "", workerId: null, noteId: "n1" }; // #82-2: a take into a note
 function Controls() {
   const c = useRecorderCtx();
   return (
@@ -246,6 +246,7 @@ describe("P3.4 safe recording", () => {
     expect(upload).toHaveBeenCalledTimes(1);
     expect(upload.mock.calls[0][0].size).toBe(16);
     expect(upload.mock.calls[0][1]).toMatch(/-recovered\.webm$/);
+    expect(upload.mock.calls[0][2]).toMatchObject({ noteId: "n1" }); // the backup meta keeps the note (#82-2)
     await waitFor(async () => expect(await findUnfinished()).toBeNull());
   });
 

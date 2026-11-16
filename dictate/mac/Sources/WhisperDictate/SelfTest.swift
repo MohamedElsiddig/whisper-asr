@@ -303,11 +303,15 @@ final class LineBox: @unchecked Sendable {
         let menu = StatusMenu()
         let titles = menu.menu.items.map(\.title)
         // #74-4: Copy Last Edit Original sits between them (hidden until an edit gave a result).
-        check("the menu has Recent Dictations › after Copy Last Transcript (and Last Answer…, Copy Last Edit Original), no Last transcript quote",
+        check("the menu has Recent Dictations › after Copy Last Transcript (and Add Last Dictation to Notes, Last Answer…, Copy Last Edit Original), no Last transcript quote",
               menu.recent.submenu === menu.recentMenu && !titles.contains("Last transcript")
-                && (titles.firstIndex(of: MenuContent.lastAnswerTitle) ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 1
-                && (titles.firstIndex(of: "Copy Last Edit Original") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 2
-                && (titles.firstIndex(of: "Recent Dictations") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 3, "\(titles)")
+                && (titles.firstIndex(of: "Add Last Dictation to Notes") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 1
+                && (titles.firstIndex(of: MenuContent.lastAnswerTitle) ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 2
+                && (titles.firstIndex(of: "Copy Last Edit Original") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 3
+                && (titles.firstIndex(of: "Recent Dictations") ?? -1) == (titles.firstIndex(of: "Copy Last Transcript") ?? -9) + 4, "\(titles)")
+        check("#79-13 A: Add Last Dictation to Notes is always enabled (Q7); #79-14: Open Notes follows Open Whisper ASR",
+              menu.addToNotes.isEnabled && menu.addToNotes.target === menu
+                && (titles.firstIndex(of: "Open Notes") ?? -1) == (titles.firstIndex(of: "Open Whisper ASR") ?? -9) + 1, "\(titles)")
         check("#74-4: Edit Selection by Voice follows Translate", (titles.firstIndex(of: MenuContent.editTitle) ?? -1)
                 == (titles.firstIndex(of: "Translate into English") ?? -9) + 1, "\(titles)")
         check("#75-5: Ask Assistant follows Edit Selection by Voice", (titles.firstIndex(of: MenuContent.assistantTitle) ?? -1)

@@ -351,7 +351,7 @@ export function useDialogKeys(dlg: React.RefObject<HTMLDivElement | null>, onClo
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") return (e.preventDefault(), close.current());
       if (e.key !== "Tab") return;
-      const items = [...(dlg.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not([hidden])") ?? [])];
+      const items = [...(dlg.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not([hidden]):not(:disabled), select:not(:disabled), a[href]") ?? [])];
       const first = items[0], last = items[items.length - 1];
       if (e.shiftKey && document.activeElement === first) (e.preventDefault(), last?.focus());
       else if (!e.shiftKey && document.activeElement === last) (e.preventDefault(), first?.focus());

@@ -397,6 +397,8 @@ export const TOPICS = [
   "assistant",
   // P4: a person or voiceprint changed (the People page and the rename popover re-read GET /api/people).
   "people",
+  // P9: a note, folder, chat or summary changed (the Notes page reads its lists again).
+  "notes",
 ] as const;
 export type Topic = (typeof TOPICS)[number];
 

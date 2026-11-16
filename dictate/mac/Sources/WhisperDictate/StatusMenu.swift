@@ -1,6 +1,7 @@
 // Whisper Dictate (macOS) — #55a (approved 29 Oct): the status item (seven Voice-bars template icons) and its
 // menu — `Whisper Dictate · <state>`, Start Dictation ⌃⌥D, Translate into <target> ⌃⌥T, Copy Last Transcript +
-// Recent Dictations › (#72-4, 9 Nov: replaces the "Last transcript" quote), Shortcut Mode ›, Open Whisper ASR, Settings… ⌘,, Quit Whisper Dictate ⌘Q; Stop and
+// Add Last Dictation to Notes (#79-13 A) + Recent Dictations › (#72-4, 9 Nov: replaces the "Last transcript" quote), Shortcut Mode ›,
+// Open Whisper ASR, Open Notes (#79-14), Settings… ⌘,, Quit Whisper Dictate ⌘Q; Stop and
 // Transcribe + Cancel esc while recording; Can't reach the app + Try Again while the app does not answer. The
 // words come from DictateUI.MenuContent; the items are kept and updated in place, so an open menu ticks.
 import AppKit
@@ -20,6 +21,9 @@ import DictateUI
         var cancel: () -> Void = {}
         var tryAgain: () -> Void = {}
         var copyLast: () -> Void = {}
+        /// P9 (#79-13 A, #79-14): Add Last Dictation to Notes · Open Notes.
+        var addToNotes: () -> Void = {}
+        var openNotes: () -> Void = {}
         var retryLast: () -> Void = {}
         var pasteAsSpoken: () -> Void = {}
         var setMode: (ShortcutMode) -> Void = { _ in }
@@ -58,6 +62,8 @@ import DictateUI
     let lastSep = NSMenuItem.separator()
     let copyEditOriginal = NSMenuItem(title: "Copy Last Edit Original", action: #selector(onCopyEditOriginal), keyEquivalent: "")
     let copyLast = NSMenuItem(title: "Copy Last Transcript", action: #selector(onCopyLast), keyEquivalent: "")
+    /// P9 #79-13 A: shown with Copy Last Transcript and always enabled (Q7: an older server answers with a pill).
+    let addToNotes = NSMenuItem(title: "Add Last Dictation to Notes", action: #selector(onAddToNotes), keyEquivalent: "")
     /// Owner B2 (B): while a failed take can be retried.
     let retryLast = NSMenuItem(title: "Retry Last Take", action: #selector(onRetryLast), keyEquivalent: "")
     /// #72-4: `Recent Dictations ›` (last 5, click copies, never pastes).
@@ -74,6 +80,7 @@ import DictateUI
     let restartSep = NSMenuItem.separator()
     let restart = NSMenuItem(title: MenuContent.restartTitle, action: #selector(onRestart), keyEquivalent: "")
     let console = NSMenuItem(title: "Open Whisper ASR", action: #selector(onConsole), keyEquivalent: "")
+    let openNotes = NSMenuItem(title: "Open Notes", action: #selector(onOpenNotes), keyEquivalent: "")
     let settings = NSMenuItem(title: "Settings…", action: #selector(onSettings), keyEquivalent: ",")
     let quit = NSMenuItem(title: "Quit Whisper Dictate", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
@@ -88,8 +95,8 @@ import DictateUI
                                                                        .foregroundColor: NSColor.secondaryLabelColor]))
         cancel.attributedTitle = title
         cancel.setAccessibilityLabel("Cancel, esc")
-        for i in [tryAgain, dictate, cancel, pasteAsSpoken, translate, edit, assistant, copyEditOriginal, copyLast, lastAnswer, retryLast,
-                  modeToggle, modeHold, restart, console, settings] { i.target = self }
+        for i in [tryAgain, dictate, cancel, pasteAsSpoken, translate, edit, assistant, copyEditOriginal, copyLast, addToNotes, lastAnswer, retryLast,
+                  modeToggle, modeHold, restart, console, openNotes, settings] { i.target = self }
         for i in [header, serverLine, offlineTitle, offlineDetail] { i.isEnabled = false }
         serverLine.isHidden = true
         recentMenu.autoenablesItems = false
@@ -106,8 +113,8 @@ import DictateUI
         modeKeySep.isHidden = true
         mode.submenu = sub
         for i in [header, serverLine, offlineTitle, offlineDetail, tryAgain, NSMenuItem.separator(), dictate, cancel, pasteAsSpoken, translate, edit,
-                  assistant, lastSep, retryLast, copyLast, lastAnswer, copyEditOriginal, recent, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
-                  console, settings, NSMenuItem.separator(), quit] {
+                  assistant, lastSep, retryLast, copyLast, addToNotes, lastAnswer, copyEditOriginal, recent, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
+                  console, openNotes, settings, NSMenuItem.separator(), quit] {
             menu.addItem(i)
         }
     }
@@ -197,6 +204,7 @@ import DictateUI
         pasteAsSpoken.isHidden = !c.showPasteAsSpoken
         // #72-4: the quote is gone; Copy Last Transcript stays (the fast path) and Recent Dictations › is always there.
         copyLast.isHidden = c.lastQuote == nil
+        addToNotes.isHidden = c.lastQuote == nil
         retryLast.isHidden = !c.showRetry
         lastSep.isHidden = false
         modeSep.isHidden = !c.showShortcutMode
@@ -338,6 +346,8 @@ import DictateUI
         if let c = content, let b = Self.block(c), let a = b.alert, a != .tryAgain { handlers.alert(a) } else { handlers.tryAgain() }
     }
     @objc private func onCopyLast() { handlers.copyLast() }
+    @objc private func onAddToNotes() { handlers.addToNotes() }
+    @objc private func onOpenNotes() { handlers.openNotes() }
     @objc private func onRetryLast() { handlers.retryLast() }
     @objc private func onPasteAsSpoken() { handlers.pasteAsSpoken() }
     @objc private func onModeToggle() { handlers.setMode(.toggle) }

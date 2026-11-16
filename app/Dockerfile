@@ -88,7 +88,7 @@ COPY worker/cuda/idletimers.py ./worker-bundle/worker/cuda/
 # P10 MW2: the Wyoming publish override, so the test suite can check it (not read at runtime).
 COPY deploy/compose.wyoming.yml ./deploy/compose.wyoming.yml
 # Item 6: the shared client vectors and the TLS script, so the test suite can check them (not read at runtime).
-COPY dictate/testdata/tls_pins.json dictate/testdata/server_url_policy.json ./dictate/testdata/
+COPY dictate/testdata/tls_pins.json dictate/testdata/server_url_policy.json dictate/testdata/notes.json ./dictate/testdata/
 COPY scripts/tls.sh ./scripts/tls.sh
 COPY --from=web /web/dist ./static
 # Stage MT: /tts-models = the voice-model volume (owned by the app user, so a fresh named volume is writable)

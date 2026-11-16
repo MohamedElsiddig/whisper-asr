@@ -538,7 +538,8 @@ class Database:
             cur = self.conn.execute(sql, tuple(params))      # autocommit: the statement is committed here
         table = write_table(sql)
         if table and cur.rowcount != 0:
-            self._notify((table,))
+            # P9: deleting a recording cascades to note_sources (a trigger then edits the note), which no statement names
+            self._notify((table, "note_sources") if table == "jobs" and sql.lstrip()[:6].upper() == "DELETE" else (table,))
         return cur
 
     def one(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Row | None:

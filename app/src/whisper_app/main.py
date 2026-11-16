@@ -11,7 +11,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import (__version__, api, api_keys_api, assistant_api, cleanup, dictate_api, dictate_remote, dictate_remote_api, dictation_tones_api, dictations_api, edits, gpu_share_api, host_api, imports, lm_proxy_api,
-               openai_api, search_api, speakers_api, textmodel_api, tts_api, vocabulary_api, worker_dashboard, worker_setup,
+               notes_ai, notes_api, notes_chat, notes_export, notes_mac_api, openai_api, search_api, speakers_api, textmodel_api, tts_api, vocabulary_api, worker_dashboard, worker_setup,
                workers_api, wyoming_api)
 from .auth import AccessAuthMiddleware, is_loopback
 from .client_ip import ProxyTrust
@@ -109,12 +109,18 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     for router in tts_api.build_speech_routers():      # stage MT: /v1/audio/speech (+ /openai/v1)
         app.include_router(router)
     app.include_router(cleanup.build_router())      # P3.8 S5: /api/jobs/{id}/cleanup
+    app.include_router(notes_chat.build_router())    # P9 B3: /api/notes/chats (before /api/notes/{id})
+    app.include_router(notes_api.build_router())     # P9 B1: /api/notes, /api/consent
+    app.include_router(notes_ai.build_router())      # P9 B2a: /api/notes/{id}/summary
+    app.include_router(notes_export.build_router())  # P9 B4: /api/notes/{id}/export
     app.include_router(speakers_api.build_router())  # P4 S1: /api/jobs/{id}/speakers, /api/people, /api/voices
     app.include_router(edits.build_router())        # P3.8 S6: /api/jobs/{id}/segments/{idx}, /api/jobs/{id}/edits
     app.include_router(api.build_router())
     for router in openai_api.build_routers():   # /v1 and /openai/v1 (Groq layout)
         app.include_router(router)
     for router in assistant_api.build_routers():   # P8.1 item 4: /v1/assistant (+ /openai/v1)
+        app.include_router(router)
+    for router in notes_mac_api.build_routers():   # P9 B5: /v1/notes/append (+ /openai/v1)
         app.include_router(router)
     for router in dictate_remote_api.build_routers():   # item 6: /v1/dictate/state, /v1/dictate/pair
         app.include_router(router)

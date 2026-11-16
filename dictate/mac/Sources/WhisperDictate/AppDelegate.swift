@@ -36,6 +36,8 @@ import Foundation
     private var cleanupPoller: CleanupPoller? = nil
     /// #72-4: the menu's Recent Dictations › (GET /v1/dictations?limit=5 when the menu opens).
     private var recent: RecentDictationsLoader? = nil
+    /// P9 #79-13 A: the last append (the pill's Undo / Open; memory only).
+    private var lastNote: NoteAppend? = nil
     /// P8.1 item 6 (#77): Settings → Server's model + Test, the certificate window, the first-run Connect step and the
     /// login item (Login Items when the helper's LaunchAgent is absent).
     private var server: ServerSettings? = nil
@@ -382,6 +384,8 @@ import Foundation
             cancel: { [weak self] in _ = self?.session?.take.cancel() },
             tryAgain: { [weak self] in self?.testConnection() },
             copyLast: { [weak self] in self?.copy(self?.model?.lastText ?? "") },
+            addToNotes: { [weak self] in self?.addLastToNotes() },
+            openNotes: { [weak self] in self?.openNote(nil) },
             retryLast: { [weak self] in if let take = self?.session?.take { self?.retry(take) } },
             pasteAsSpoken: { [weak self] in _ = self?.session?.take.pasteAsSpoken() },
             setMode: { [weak self] m in self?.shortcuts?.setMode(m) },
@@ -677,6 +681,17 @@ import Foundation
             if !take.answerConfirm(false) { take.dismissAssistant() }      // a choose card: Cancel declines it
         case let .choose(n):
             _ = take.choose(n)
+        // #79-15: the card's Undo / Open Note act on the card's own entry; the pill's on the menu's last append.
+        case .undoNote:
+            let card = take.assistantShown == .done ? take.assistantReply?.note : nil
+            if take.assistantShown != nil { take.dismissAssistant() }     // the card closes, the pill says what happened
+            if let n = card ?? lastNote { undoNote(n) }
+        case .openNote:
+            let card = take.assistantShown == .done ? take.assistantReply?.note : nil
+            if take.assistantShown != nil { take.dismissAssistant() }
+            openNote((card ?? lastNote)?.noteID)
+        case .dismissCard:
+            take.dismissAssistant()
         case .openAssistantSettings:
             // Review S5: through the same rule as every assistant link (a console path under APP_URL only).
             if let url = AssistantRules.openURL(appURL: take.config.appURL, path: "/#/system") { NSWorkspace.shared.open(url) }
@@ -757,6 +772,53 @@ import Foundation
         let mode = take.last?.mode ?? take.mode
         take.settle()
         take.pressed(.menu(mode))
+    }
+
+    // MARK: P9 #79-13 A Add Last Dictation to Notes
+
+    private func notesClient() -> AppClient? {
+        session.map { AppClient(config: $0.take.config, configPath: $0.paths.config, secrets: secrets) }
+    }
+
+    /// Appends the last text to the Inbox note; the take's id (when the app knows it) makes a second click a no-op.
+    private func addLastToNotes() {
+        guard let take = session?.take, let client = notesClient(), let text = model?.lastText, !text.isEmpty else { return }
+        // shortcut: without the take's id (an older take, history off) a second click appends twice; upgrade if the
+        // dictation history ever returns ids for older takes.
+        let id = take.last?.text == text ? take.serverID : nil
+        Task { [weak self] in
+            let r = await client.appendToNotes(text, dictationID: id)
+            guard let self else { return }
+            switch r {
+            case let .success(n):
+                lastNote = n
+                logger("notes: appended \(text.count) characters")
+                if let take = session?.take, take.assistantShown != nil { take.dismissAssistant() }   // the pill's Undo is this entry's
+                pill?.notice(NotesPill.added(n))
+            case let .failure(f):
+                logger("notes: append failed (\(f.kind))")
+                pill?.notice(NotesPill.failed(f, appURL: client.appURL))
+            }
+        }
+    }
+
+    private func undoNote(_ n: NoteAppend) {
+        guard let client = notesClient() else { return }
+        lastNote = nil
+        Task { [weak self] in
+            let f = await client.undoNoteAppend(n.entryID)
+            guard let self else { return }
+            logger("notes: undo \(f?.kind ?? "done")")
+            // Only done / gone / an older server end it; otherwise the pill's Undo (or Open after an edit) is this entry's.
+            if let f, f != .entryGone, f != .olderServer { lastNote = n }
+            pill?.notice(f.map { NotesPill.failed($0, appURL: client.appURL, undo: true) } ?? NotesPill.undone(n))
+        }
+    }
+
+    private func openNote(_ id: String?) {
+        if let url = NotesPill.url(appURL: session?.take.config.appURL ?? DictateConfig.defaultAppURL, noteID: id) {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     // MARK: #72-4 Recent Dictations ›

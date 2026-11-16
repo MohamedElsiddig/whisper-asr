@@ -7,10 +7,10 @@ import type { HistoryClearStatus, HistorySummary } from "../api/types";
 /** P8 · S1 (change 43, approved): the delete is polled once a second while it runs. */
 export const HISTORY_POLL_MS = 1000;
 
-/** The approved copy (design 43 · "Exact copy"), kept verbatim. */
+/** The approved copy (design 43 · "Exact copy"; #79-11 adds notes), kept verbatim. */
 const DESCRIPTION =
   "Deletes every recording, transcript and document, and clears both search indexes. " +
-  "Kept: workers, settings, vocabulary, providers.";
+  "Kept: notes (unless you tick them), workers, settings, vocabulary, providers.";
 
 /** A job that is still using the app (or fetching a link) blocks the delete — the backend's own rule. */
 const isActive = (status: string) => status === "queued" || status === "running" || status === "fetching";
@@ -49,6 +49,8 @@ export function HistoryBlock() {
   /** The 409's own count, until the shared job list has caught up with it. */
   const [blocked, setBlocked] = useState<number | null>(null);
   const [err, setErr] = useState("");
+  /** #79-11: "Also delete notes", unticked every time the confirm opens. */
+  const [withNotes, setWithNotes] = useState(false);
   /**
    * Polling only starts once POST /api/history/clear has answered 202: a GET issued before that can be
    * served by the previous clear's finished state, which would stop the poll and show the wrong result.
@@ -137,7 +139,7 @@ export function HistoryBlock() {
     setArmed(false);
     setPhase("running");
     try {
-      const r = await api.clearHistory();
+      const r = await api.clearHistory(withNotes);
       if (r?.summary) setSummary(r.summary);
       setArmed(true);
     } catch (e) {
@@ -229,7 +231,9 @@ export function HistoryBlock() {
               aria-disabled={busy || runningJobs > 0 ? true : undefined}
               aria-describedby={runningJobs > 0 && !busy ? "hist-busy" : undefined}
               onClick={() => {
-                if (!busy && runningJobs === 0) setPhase("confirm");
+                if (busy || runningJobs > 0) return;
+                setWithNotes(false);
+                setPhase("confirm");
               }}
             >
               Clear history…
@@ -260,9 +264,17 @@ export function HistoryBlock() {
           <p id="hist-confirm-t">
             Delete all recordings, transcripts and documents? This can't be undone.
             <span className="sub" id="hist-confirm-d">
-              Search and the meaning index are cleared too. Workers, settings, vocabulary and providers stay.
+              Search and the meaning index are cleared too. {withNotes ? "Workers" : "Notes, workers"}, settings, vocabulary and providers stay.
             </span>
           </p>
+          <label className="spck clrnotes">
+            <input type="checkbox" checked={withNotes} onChange={(e) => setWithNotes(e.target.checked)} />
+            <b>Also delete notes</b>
+            <small>
+              {summary?.notes != null ? things(summary.notes, "note") : "Your notes"} with their summaries, questions and versions, the
+              Trash and your folders. Unticked: notes stay and lose their recording.
+            </small>
+          </label>
           <div className="cbtns">
             <button type="button" className="btn sm" autoFocus onClick={cancel}>Cancel</button>
             <button type="button" className="btn sm dangerfill" onClick={startClear}>Delete everything</button>

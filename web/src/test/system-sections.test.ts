@@ -18,7 +18,7 @@ describe("#71 System sections registry", () => {
       ["machine", ["this-machine", "dictation", "assistant", "workers", "models", "voices"]],
       ["dictionary", ["dictionary"]],
       ["text", ["text-model", "tone-per-app", "documents", "prompts"]],
-      ["storage", ["retention", "transcription", "access", "api-keys"]],
+      ["storage", ["retention", "transcription", "notes", "access", "api-keys"]],
       ["connections", ["home-assistant", "lm-proxy"]],
     ]);
     expect(firstSection("storage")).toBe("retention");

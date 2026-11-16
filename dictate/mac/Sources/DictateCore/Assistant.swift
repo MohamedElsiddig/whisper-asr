@@ -164,6 +164,8 @@ public struct AssistantReply: Equatable, Sendable {
     public var cloud = false
     public var provider: String?
     public var sec: Double?
+    /// P9: a `done` `note_add` reply's `note` (Undo / Open Note on the card).
+    public var note: NoteAppend?
 
     public init(id: String, status: Status) {
         self.id = id
@@ -245,6 +247,7 @@ public struct AssistantReply: Equatable, Sendable {
         r.cloud = (o["cloud"] as? Bool) ?? false || r.engine == "cloud"
         r.provider = str(o["provider"])
         r.sec = num(o["sec"])
+        r.note = (o["note"] as? [String: Any]).flatMap(AppClient.noteAppend)
         return r
     }
 }

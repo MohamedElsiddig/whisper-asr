@@ -6,13 +6,12 @@
 > Owner decisions override the plan; where they differ this file follows the decision and says so.
 > Placeholders only: `<note-id>`, `<job-id>`, `/Users/you`.
 
-**In scope:** Notes workspace (79-1M), note page on the transcript hub (79-2 A), editor + 20 versions (79-3 A), AI Summary
+**In scope (13 Nov):** **A61 resume a recording into the same note (S8, #82 approved 13 Nov, owner Q3)**, Notes workspace (79-1M), note page on the transcript hub (79-2 A), editor + 20 versions (79-3 A), AI Summary
 (79-4), chat about a note + across notes (79-5 A → 79-16), follow-up email (79-6 A), Share → Export (79-7), consent notice
 (79-8 A), search (79-9), History ↔ Notes (79-10), Clear all history tick (79-11), Notes tile (79-12), Mac 79-13 A / 79-14 /
 79-15, assistant "ask my notes" (plan owner addition (3)).
 **Out (not approved / later):** share links (plan S6b — owner chose export only), templates & connectors (P9.2), Gmail/Outlook
-APIs (P5), attendees and calendar notes (P5), note-body meaning search, Linux GTK parity (LAPTOP-B later), **A61 resume
-recording (plan S8) — approved as "last stage after v1 is tested" but has no #79 mockup → OQ-3**.
+APIs (P5), attendees and calendar notes (P5), note-body meaning search, Linux GTK parity (LAPTOP-B later).
 
 ## Changes to the plan's design (decided here; follow the approvals)
 
@@ -25,7 +24,7 @@ recording (plan S8) — approved as "last stage after v1 is tested" but has no #
 | `attendees` column, `body_updated_at` | dropped | P5 adds attendees; `updated_at` is enough |
 | `notes_trash_days` setting | constant 30 | 79-12 shows a fixed "30 days" |
 | `GET /api/jobs/{id}/note` | additive `note: {id, title} \| null` on every `Job` (list + detail) | 79-10 needs it on every History row (no N calls) |
-| hooks in job delete / retention / clear for orphan notes | SQLite triggers on `note_sources` / `notes` | Cascades fire triggers: one rule for every delete path, no edits to `api.py` / `retention.py` |
+| hooks in job delete / retention / clear for orphan notes | SQLite triggers on `note_sources` / `notes` | Every path ends in `DELETE FROM jobs` (`jobs.py` `JobStore.delete`, `history.py` batch) with `foreign_keys=ON` + cascades: one rule, no edits to `api.py` / `retention.py` |
 | summary hits not indexed | `notes_fts` gets a `summary` column | 79-9 shows "Summary" hits |
 | no undo for the Mac append | `DELETE /v1/notes/append/{entry_id}` | 79-15 shows Undo |
 
@@ -74,6 +73,7 @@ change topic **`notes`**, logs never carry note text, transcript, questions or a
 | B4 | `POST /api/notes/{id}/export` `{format: "html"\|"pdf"\|"md", parts[], save_copy?}` | file download; `save_copy` → `OUTPUT_DIR` |
 | B5 | `POST /v1/notes/append` `{text, dictation_id?}` → `{note_id, entry_id, title, folder, entries}` · `DELETE /v1/notes/append/{entry_id}` | scope `v1` (a `wak_` key can append/undo, never read); Undo removes the entry only if still unedited |
 | B5 | assistant intent `note_add`; `ask` scope `notes` | plan §5 |
+| S8 | optional `note_id` on `POST /api/jobs` (upload + record), `POST /api/jobs/from-url` (Live creates no job: its final upload carries it); `DELETE /api/notes/{id}/jobs/{job_id}`; `Note.jobs[]` = ordered parts; summary `stale_reasons` (`part_added` / `part_removed`); `Job.note.part/parts` | #82; contract = `docs/API-CONTRACT.md` "P9 — Notes & Collaboration" → Parts |
 
 ## Stages
 
@@ -192,6 +192,32 @@ with providers stubbed. Arabic and RTL in every stage that shows text.
   "older server" on 404), `FakeApp.swift` replies, `--render-p79`; reinstall the Mac app after verify (standing rule).
 - Tests: core tests for the shared intent vectors, `FakeApp` flows, self-test; design check vs `review-out/p79` captures.
 
+### S8 — resume a recording into the same note (A61 / #82, all nine changes approved 13 Nov) — BE after B4-email (it edits `notes_ai.py`, one owner at a time), FE after F5
+Contract is in S0 (`note_id`, remove-part, `stale_reasons`, part-qualified refs). The schema needs nothing new
+(`note_sources.position`, unique `job_id`). Spec + checklist: `design/whisper-ui/mockups/p82-resume-recording-spec.md`.
+- **Backend (backend-dev; M).** Files: `notes.py` (attach with `position = max + 1`, `parts(note_id)` ordered, remove-part,
+  `total_sec`, `part_deleted_at` on a job delete, input fingerprint gains the part list → `stale_reasons`), `notes_api.py`
+  (`DELETE /api/notes/{id}/jobs/{job_id}`; `Job.note.part/parts`), `api.py` (`POST /api/jobs` field `note_id`,
+  `POST /api/jobs/from-url` field; 404 `note_not_found` / 409 `note_in_trash`, no job made),
+  `services.py` (the auto-create hook already skips a job with a `note_sources` row and a job whose note is in Trash),
+  `notes_ai.py` (one transcript with `--- part 2 (<date>) ---`, `Speaker 3 (part 2)` prefix for unnamed speakers of part 2+,
+  citations keep `job_id`; language = part 1's), export transcript `Part n · date` headings, `jobs.py` (`note` with part/parts).
+  Tests (`test_notes_parts.py`): attach on create (record, upload, link), attach clears `recording_deleted_at` / `part_deleted_at`, position order, 404/409 with no job made,
+  remove keeps the job and no note, last part gone → existing trigger (untouched
+  auto note 204, edited note kept), job delete (`JobStore.delete`: History + retention) and Clear all (`history.py` batch delete) renumber + set `part_deleted_at` through the one `note_sources` trigger (`NOT EXISTS jobs`), summary stale after attach and
+  detach with the reason, cites per part, separators, Arabic part in an English note, `include_notes` unaffected.
+- **Frontend (frontend-dev; M).** Files: `NoteBar.tsx` (Record more → `#/transcribe?note=<id>`, also in ⋯), `router.ts`
+  (`note` param on transcribe), `NewTranscription.tsx` (chip, ✕, send `note_id` with the next job only — Record, Upload, link;
+  fall back without it on 404/409 + toast; 82-8 line EN/AR), new `components/NoteParts.tsx` (≥ 2 parts, `?part=` = the job
+  page, ⋯ menu Open part / Show in History / Remove from this note… / Delete recording…, recording · transcribing · audio
+  deleted states, phone scroll, arrow keys), `NoteSummary.tsx` / `NoteChat.tsx` / notes search (`P{n} MM:SS` labels, "part
+  removed" chip, out-of-date reasons), `Notes.tsx` row + preview chip, `History.tsx` suffix "part n of m", `NoteEditor.tsx`
+  marks grouped per part, `ExportDialog` unchanged (server adds headings). Tests: parts row only at ≥ 2, current part,
+  390 px no overflow, chip set and cleared after one job, Don't add, 82-8 line, P-labels, removed-part chip, remove confirm
+  wording, Arabic RTL.
+- **Parallel:** BE and FE run side by side against the S0 mock. Live check needs the BE half. Owner decisions: none left
+  (#82 all approved); the Mac / Linux mini app stays out (P5 reuses `note_id`).
+
 ### S9 — close-out (qa-engineer, code-reviewer; M)
 - Real recordings from `~/Downloads` (EN, AR, a two-channel call, one > 60 min) on an isolated instance with the fake model
   for structure; **one** run on the owner's local text model only with the owner's yes (OQ-6). README, HANDOFF, tracker.
@@ -205,6 +231,7 @@ with providers stubbed. Arabic and RTL in every stage that shows text.
 | B2a + B2b | B3 ‖ B4-export | F4 | — |
 | B3 | B4-email | F5 | — |
 | #81 merged | B5 | F6 | M1 live check after B5 |
+| B4-email + F5 | S8 backend | S8 frontend | — |
 
 **File ownership (no two agents on one file at once):**
 - BE only: `notes.py`, `notes_api.py`, `notes_ai.py`, `services.py`, `events.py`, `api.py`, `history.py`, `jobs.py`,
@@ -220,7 +247,7 @@ with providers stubbed. Arabic and RTL in every stage that shows text.
 
 ## Open questions — ANSWERED (owner, 13 Nov; see decisions.md "P9 build questions")
 
-Q1 keep both · Q2 OK · **Q3 A61 IN this build (needs #82 mockup + owner yes first)** · Q4 OK · Q5 OK · Q6 yes, local only · Q7 OK.
+Q1 keep both · Q2 OK · **Q3 A61 IN this build (#82 approved 13 Nov → stage S8)** · Q4 OK · Q5 OK · Q6 yes, local only · Q7 OK.
 
 
 1. **Summary language switch (79-4, Q6):** keep the recording-language and the English summary side by side (one run each,

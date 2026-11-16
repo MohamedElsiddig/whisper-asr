@@ -1,0 +1,236 @@
+<title>P9 notes test</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* Layout: one reading column; sticky progress bar; steps grouped by screen, each a row with Pass / Fail / Skip and a note. */
+:root{
+  --bg:#f5f6f9; --surface:#ffffff; --fg:#141a26; --muted:#5b6477; --line:#dde1ea;
+  --accent:#1f5fd6; --accent-soft:#e7eefc;
+  --pass:#13804b; --pass-soft:#e3f4ea; --fail:#c22f2f; --fail-soft:#fbe7e7; --skip:#8a6a12; --skip-soft:#f8f0d9;
+  --f-display:"Space Grotesk",system-ui,sans-serif; --f-body:"Inter",system-ui,sans-serif; --f-mono:"JetBrains Mono",ui-monospace,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0f131b; --surface:#171d28; --fg:#e7ebf3; --muted:#9aa3b5; --line:#2a3242;
+  --accent:#7aa5ff; --accent-soft:#1d2a45;
+  --pass:#5fd39a; --pass-soft:#163326; --fail:#ff8a8a; --fail-soft:#3a1c1f; --skip:#e6c35c; --skip-soft:#352d14; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0f131b; --surface:#171d28; --fg:#e7ebf3; --muted:#9aa3b5; --line:#2a3242;
+  --accent:#7aa5ff; --accent-soft:#1d2a45;
+  --pass:#5fd39a; --pass-soft:#163326; --fail:#ff8a8a; --fail-soft:#3a1c1f; --skip:#e6c35c; --skip-soft:#352d14; color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--f-body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--bg)}
+.wrap{max-width:860px;margin:0 auto;padding-block:28px 64px;display:flex;flex-direction:column;gap:22px}
+h1{font:600 28px/1.15 var(--f-display);margin:0;text-wrap:balance}
+h2{font:600 17px/1.3 var(--f-display);margin:0;text-wrap:balance}
+.lede{color:var(--muted);margin:6px 0 0;max-width:65ch}
+.links{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:13px;color:var(--muted)}
+.links code,.acct{font:500 12.5px var(--f-mono)}
+a{color:var(--accent)}
+.bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);padding-block:10px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px}
+.track{flex:1 1 200px;height:8px;border-radius:99px;background:var(--line);overflow:hidden;display:flex}
+.track span{height:100%}
+.counts{display:flex;gap:12px;font-size:13px;font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.counts b{font-weight:600}
+.c-pass{color:var(--pass)}.c-fail{color:var(--fail)}.c-skip{color:var(--skip)}
+.sync{font-size:12px;color:var(--muted)}
+details.accounts{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+details.accounts summary{cursor:pointer;font-weight:600}
+.acct-table{width:100%;border-collapse:collapse;margin-top:8px;font-size:13.5px}
+.acct-table td{padding:5px 8px 5px 0;border-top:1px solid var(--line);vertical-align:top}
+.group{display:flex;flex-direction:column;gap:10px}
+.group-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.group-head .who{font-size:13px;color:var(--muted)}
+.step{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:grid;grid-template-columns:34px 1fr;gap:4px 12px}
+.step[data-s="pass"]{border-color:color-mix(in srgb,var(--pass) 45%,var(--line))}
+.step[data-s="fail"]{border-color:color-mix(in srgb,var(--fail) 55%,var(--line))}
+.step[data-s="skip"]{border-color:color-mix(in srgb,var(--skip) 45%,var(--line))}
+.num{font:600 15px/1.5 var(--f-mono);color:var(--muted)}
+.body{min-width:0;display:flex;flex-direction:column;gap:10px}
+.text{margin:0}
+.text .acct{background:var(--accent-soft);color:var(--accent);padding:1px 6px;border-radius:5px;white-space:nowrap}
+.expect{color:var(--muted);font-size:14px;margin:0}
+.ctrl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{font:500 13.5px var(--f-body);background:var(--surface);color:var(--fg);border:0;padding:7px 14px;cursor:pointer;min-height:36px}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"][data-v="pass"]{background:var(--pass-soft);color:var(--pass);font-weight:600}
+.seg button[aria-pressed="true"][data-v="fail"]{background:var(--fail-soft);color:var(--fail);font-weight:600}
+.seg button[aria-pressed="true"][data-v="skip"]{background:var(--skip-soft);color:var(--skip);font-weight:600}
+button:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.when{font-size:12px;color:var(--muted)}
+textarea{width:100%;min-height:42px;resize:vertical;font:14px/1.5 var(--f-body);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.finish{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.primary{font:600 14px var(--f-body);background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 18px;cursor:pointer;min-height:40px}
+.primary[disabled]{opacity:.5;cursor:default}
+.note{font-size:13px;color:var(--muted);margin:0}
+.warn{background:var(--skip-soft);color:var(--fg);border-radius:8px;padding:10px 12px;font-size:13.5px}
+@media (prefers-reduced-motion:no-preference){.track span{transition:width .25s ease}}
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>P9 Notes test run: notes, AI summary, chat, email, export, parts, Mac</h1>
+    <p class="lede">Mark each step Pass, Fail or Skip and add a note when something looks wrong. Your answers save as you go, so Claude sees them live and you can stop and come back.</p>
+  </header>
+  <div class="links">
+    <span>App on this Mac <a href="http://127.0.0.1:9000" target="_blank" rel="noopener"><code>http://127.0.0.1:9000</code></a></span><span>AI steps need a text model: LM Studio with the model loaded, or System → Text model → Cloud allowed on</span>
+  </div>
+
+  <div class="bar" role="status" aria-live="polite">
+    <div class="track" aria-hidden="true"><span id="t-pass" style="background:var(--pass)"></span><span id="t-fail" style="background:var(--fail)"></span><span id="t-skip" style="background:var(--skip)"></span></div>
+    <div class="counts"><span><b id="n-done">0</b> of <b id="n-all">0</b> done</span><span class="c-pass"><b id="n-pass">0</b> pass</span><span class="c-fail"><b id="n-fail">0</b> fail</span><span class="c-skip"><b id="n-skip">0</b> skip</span></div>
+    <span class="sync" id="sync">Connecting…</span>
+  </div>
+  <div class="warn" id="offline" hidden>Answers can't be saved in this view. Open the page on claude.ai, signed in, so Claude receives them.</div>
+
+  <main id="groups"></main>
+
+  <section class="finish">
+    <div>
+      <h2>Finished?</h2>
+      <p class="note" id="finish-note">Press when you're done; Claude then reads every result and fixes the failures.</p>
+    </div>
+    <button class="primary" id="finish" type="button">Mark test run finished</button>
+  </section>
+</div>
+
+<script>
+// Keep ids stable once published: answers are stored by id.
+const GROUPS = [
+  { title: "Notes", who: "Transcribe, then Notes in the sidebar", steps: [
+    ["s1", "Record or upload a short recording (a minute is enough).", "When it finishes, Notes → Meetings has a note with its name; History shows 'Note · <name>' under it."],
+    ["s2", "Open the note → <b>Your notes</b>. Type a heading, a checklist item and a line of text. Then open <b>Versions</b>, view an older one and Restore it.", "'Saved hh:mm' appears; after a reload the text is still there; the old version shows read-only and Restore brings it back."],
+    ["s3", "On the Notes page: <b>+ New folder</b>, move the note there with its ⋯ menu, pin it, then Move to Trash and Restore it from <b>Trash</b>.", "The note moves, shows pinned at the top, goes to Trash (30 days) and comes back."],
+    ["s4", "Search the Notes page for a word you said in the recording (Arabic or English).", "The note shows a Transcript hit with a time; clicking it opens that moment."],
+  ]},
+  { title: "AI (summary, chat, email, export)", who: "on the note page", steps: [
+    ["s5", "<b>AI Summary</b> → Write summary. Click one of its time links.", "Sections (purpose, subjects, outcomes, next steps, discussion) in the recording's language; the link jumps to that moment. Tell me in the note if anything is invented."],
+    ["s6", "Ask the note a question in its chat ('Ask this note').", "An answer with small source chips; a chip jumps to the line or opens the summary."],
+    ["s7", "Notes page → <b>Chat</b> → ask something across all your notes.", "An answer naming the note it came from, or 'I couldn't find that' if nothing matches."],
+    ["s8", "AI Summary → <b>Follow-up email</b>. Type an address in To, then Copy or Open in mail app (don't send unless you want to).", "A draft appears (formal; Casual rewrites it); nothing is sent by the app; the mail app opens with To, subject and body."],
+    ["s9", "<b>Share</b> → Export PDF with Your notes + AI summary.", "A PDF downloads named after the note; your heading and checklist keep their formatting."],
+  ]},
+  { title: "Continue a recording (#82)", who: "on the note page", steps: [
+    ["s10", "Click <b>● Record more</b>, then record or upload a short second part.", "Transcribe shows 'Goes into note … as part 2'; after it finishes the note has a Parts row with 1 and 2; the summary says it's out of date because a part was added."],
+    ["s11", "On part 2's ⋯ → <b>Remove from this note</b>.", "Part 2 leaves the note but stays in History with no note; the note is back to one part."],
+  ]},
+  { title: "Mac and settings", who: "Whisper Dictate + System", steps: [
+    ["s12", "Dictate a sentence with Whisper Dictate, then menu bar → <b>Add Last Dictation to Notes</b>, then Undo on the pill. Do it again and press Open.", "Pill 'Added to Notes · Inbox · Personal' with Undo and Open; Undo removes it; Open shows the Inbox note with the line and its time."],
+    ["s13", "System → Storage &amp; access → <b>Notes</b> tile, then History → Clear history… (open the dialog only, don't confirm).", "The Notes card has the 'Note for each recording' switch; the Clear dialog says notes are kept and has an unticked 'Also delete notes'."],
+  ]},
+];
+
+const ALL = GROUPS.flatMap(g => g.steps.map(s => s[0]));
+const state = {};          // id -> {status, note, updatedAt}
+let db = null, finished = false;
+
+function esc(s){ const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+function render(){
+  const main = document.getElementById("groups");
+  main.innerHTML = "";
+  for (const g of GROUPS){
+    const sec = document.createElement("section");
+    sec.className = "group";
+    sec.innerHTML = `<div class="group-head"><h2>${esc(g.title)}</h2><span class="who">${esc(g.who)}</span></div>`;
+    for (const [id, text, expect] of g.steps){
+      const n = ALL.indexOf(id) + 1;
+      const el = document.createElement("article");
+      el.className = "step"; el.id = "step-" + id;
+      el.innerHTML = `<div class="num">${n}</div><div class="body">
+        <p class="text">${text}</p>
+        <p class="expect"><strong>Expected:</strong> ${esc(expect)}</p>
+        <div class="ctrl">
+          <div class="seg" role="group" aria-label="Result for step ${n}">
+            <button type="button" data-v="pass" aria-pressed="false">Pass</button>
+            <button type="button" data-v="fail" aria-pressed="false">Fail</button>
+            <button type="button" data-v="skip" aria-pressed="false">Skip</button>
+          </div>
+          <span class="when"></span>
+        </div>
+        <label class="note" for="note-${id}">Note (what you saw, if anything is off)</label>
+        <textarea id="note-${id}" rows="2" placeholder="Optional"></textarea>
+      </div>`;
+      el.querySelectorAll(".seg button").forEach(b => b.addEventListener("click", () => setStatus(id, b.dataset.v)));
+      const ta = el.querySelector("textarea");
+      let t;
+      ta.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => saveNote(id, ta.value), 700); });
+      ta.addEventListener("blur", () => { clearTimeout(t); saveNote(id, ta.value); });
+      sec.appendChild(el);
+    }
+    main.appendChild(sec);
+  }
+  paint();
+}
+
+function paint(){
+  let p=0,f=0,s=0;
+  for (const id of ALL){
+    const r = state[id] || {};
+    const el = document.getElementById("step-" + id);
+    if (!el) continue;
+    el.dataset.s = r.status || "";
+    el.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === r.status)));
+    const ta = el.querySelector("textarea");
+    if (document.activeElement !== ta && typeof r.note === "string" && ta.value !== r.note) ta.value = r.note;
+    el.querySelector(".when").textContent = r.updatedAt ? "Saved " + new Date(r.updatedAt).toLocaleString([], {hour:"2-digit", minute:"2-digit", day:"numeric", month:"short"}) : "";
+    if (r.status === "pass") p++; else if (r.status === "fail") f++; else if (r.status === "skip") s++;
+  }
+  const all = ALL.length, done = p+f+s;
+  for (const [k,v] of [["n-all",all],["n-done",done],["n-pass",p],["n-fail",f],["n-skip",s]]) document.getElementById(k).textContent = v;
+  document.getElementById("t-pass").style.width = (p/all*100)+"%";
+  document.getElementById("t-fail").style.width = (f/all*100)+"%";
+  document.getElementById("t-skip").style.width = (s/all*100)+"%";
+  const btn = document.getElementById("finish");
+  btn.textContent = finished ? "Test run marked finished" : "Mark test run finished";
+  btn.disabled = finished || !db;
+  document.getElementById("finish-note").textContent = finished
+    ? "Claude has been told the run is finished. You can still change answers; Claude reads the latest."
+    : `Press when you're done (${done} of ${all} answered). Claude then reads every result and fixes the failures.`;
+}
+
+let pending = Promise.resolve();
+function write(id, patch){
+  const prev = state[id] || {};
+  state[id] = { ...prev, ...patch, updatedAt: Date.now() };
+  paint();
+  if (!db) return;
+  const body = { status: state[id].status || "", note: state[id].note || "", updatedAt: state[id].updatedAt, step: ALL.indexOf(id) + 1 };
+  setSync("Saving…");
+  pending = pending.then(() => db.collection("results").doc(id).set(body))
+    .then(() => setSync("All answers saved"))
+    .catch(e => setSync("Not saved: " + (e && e.code ? e.code : "error") + ". Try again."));
+}
+function setStatus(id, v){ write(id, { status: (state[id] && state[id].status === v) ? "" : v }); }
+function saveNote(id, v){ if ((state[id]?.note || "") !== v) write(id, { note: v }); }
+function setSync(t){ document.getElementById("sync").textContent = t; }
+
+document.getElementById("finish").addEventListener("click", async () => {
+  if (!db) return;
+  finished = true; paint();
+  try { await db.collection("run").doc("status").set({ finished: true, finishedAt: Date.now() }); setSync("Run marked finished"); }
+  catch(e){ finished = false; paint(); setSync("Couldn't mark finished. Try again."); }
+});
+
+render();
+
+(async () => {
+  const timer = setTimeout(() => { if (!db) { setSync("Not connected"); document.getElementById("offline").hidden = false; } }, 10000);
+  const c = window.claude && await window.claude.use("db");
+  if (!c) { clearTimeout(timer); setSync("Not connected"); document.getElementById("offline").hidden = false; paint(); return; }
+  db = c;
+  db.collection("results").onSnapshot(snap => {
+    clearTimeout(timer);
+    for (const d of snap.docs){
+      const v = d.data(); if (!v) continue;
+      const mine = state[d.id];
+      if (!mine || (v.updatedAt || 0) >= (mine.updatedAt || 0)) state[d.id] = { status: v.status || "", note: v.note || "", updatedAt: v.updatedAt };
+    }
+    setSync("All answers saved"); paint();
+  }, () => setSync("Lost connection. Reload the page."));
+  db.collection("run").doc("status").onSnapshot(s => { finished = !!(s.exists && s.data()?.finished); paint(); }, () => {});
+  paint();
+})();
+</script>

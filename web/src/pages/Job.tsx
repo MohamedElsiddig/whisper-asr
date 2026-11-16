@@ -1,31 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { loadDetail, useStore } from "../api/store";
+import { useChange } from "../api/changes";
 import { Icon } from "../components/Icons";
 import { JobCard } from "../components/JobCard";
 import { Kpis, RuntimeLine } from "../components/Kpis";
 import { TabStrip, type SectionTab } from "../components/SectionTabs";
 import { type NewAction } from "../components/ExportBar";
 import { requestNew } from "../lib/newIntent";
-import { hrefFor, navigate, type JobTab } from "../lib/router";
+import { hrefFor, navigate, rememberNoteTab, type JobTab } from "../lib/router";
 import { scrollPageTop } from "../lib/scroll";
 import { CleanupPanel } from "./CleanupPage";
 import { ComparePanel } from "./Compare";
 import { SpeakersPanel } from "../components/Speakers";
-
-/** P9 owns the summary; the tab exists so the page has a home for it, with an honest placeholder. */
-function SummaryPanel() {
-  return (
-    <div className="sempty">
-      <div className="ic"><Icon name="spark" /></div>
-      <h3>No summary yet</h3>
-      <p>A short summary, decisions and next steps from this transcript, written by your text model.</p>
-      <button type="button" className="btn primary" disabled title="Not built yet — planned for P9">
-        <Icon name="spark" />Write summary
-      </button>
-      <p className="hint2">This arrives with notes (P9) — nothing is written yet.</p>
-    </div>
-  );
-}
+import { AddToNotes, NoteBar, useNote } from "../components/NoteBar";
+import { NoteEditor } from "../components/NoteEditor";
+import { NoteParts } from "../components/NoteParts";
+import { setNoteGoneJob, useNoteGoneJob } from "../lib/upload";
+import { NoteChat } from "../components/NoteChat";
+import { NoteSummary } from "../components/NoteSummary";
+import { SkeletonRows, SysError } from "../components/SysStates";
 
 /**
  * Change 52c (approved 2026-10-27): **the transcript page is the hub.** `#/job/{id}` shows one recording:
@@ -34,7 +27,7 @@ function SummaryPanel() {
  * their phase ships, never as disabled placeholders. The KPI cards and the runtime line stay at the top
  * (owner modification: f2 rejected — they are never removed or collapsed, on any page or width).
  */
-export function JobPage({ jobId, tab, at }: { jobId: string; tab: JobTab; at: number | null }) {
+export function JobPage({ jobId, tab, at, fromNotes = false }: { jobId: string; tab: JobTab; at: number | null; fromNotes?: boolean }) {
   const job = useStore((s) => s.details[jobId]);
   const [missing, setMissing] = useState(false);
   const pageRef = useRef<HTMLElement>(null);
@@ -76,31 +69,65 @@ export function JobPage({ jobId, tab, at }: { jobId: string; tab: JobTab; at: nu
     ...(showSpeakers
       ? [{ id: "speakers" as const, label: "Speakers", count: finding ? null : job?.speakers_list?.length, dot: finding, ...(finding ? { a11y: "Speakers, running" } : {}) }]
       : []),
+    // P9 79-2 A: `Your notes · AI Summary` after the transcript; an older server (no `Job.note`) has no notes tab.
+    ...(job?.note !== undefined ? [{ id: "notes" as const, label: "Your notes" }] : []),
+    { id: "summary", label: "AI Summary" },
     { id: "compare", label: "Compare models", short: "Compare" },
     { id: "cleanup", label: "Clean up", dot: cleaning, ...(cleaning ? { a11y: "Clean up, running" } : {}) },
-    { id: "summary", label: "Summary" },
   ];
-  const active: JobTab = tab;
+  // An older server has no notes: `?tab=notes` falls back to the transcript.
+  const active: JobTab = tab === "notes" && job && job.note === undefined ? "transcript" : tab;
 
   // Owner request (29 Oct 2026): a tab click lands at the top of the page, like the nav and the System tabs.
   const go = (next: JobTab) => {
     scrollPageTop();
-    navigate(hrefFor.jobTab(jobId, next));
+    if (fromNotes) rememberNoteTab(next); // 79-1M: the note page opens on the tab used last
+    navigate(hrefFor.jobTab(jobId, next, null, fromNotes));
   };
 
   // One element per tab lives in the card; only the open one is given content, so the heavy panels are
   // still mounted lazily (nothing hidden behind the tabs is fetching or polling).
+  const nt = useNote(job?.note?.id);
+  const noteGone = useNoteGoneJob() === jobId;
+  // A recording without a note may get one (auto-create on finish, Add to notes in another tab): `Job.note` is not on
+  // SSE job events, so the detail is read again on the `notes` topic while it has none.
+  useChange("notes", () => loadDetail(jobId), { enabled: job?.note === null });
   const panels = {
+    notes: job?.note === null ? (
+      <AddToNotes jobId={jobId} onAdded={() => void loadDetail(jobId)} />
+    ) : nt.err ? (
+      <SysError onRetry={() => void nt.load()}>Couldn't load this note. {nt.err}</SysError>
+    ) : nt.note ? (
+      <NoteEditor key={nt.note.id} note={nt.note} onNote={nt.setNote} />
+    ) : (
+      <SkeletonRows rows={3} label="Loading the note…" />
+    ),
     speakers: job ? <SpeakersPanel job={job} /> : null,
     compare: <ComparePanel jobId={jobId} />,
     cleanup: <CleanupPanel jobId={jobId} />,
-    summary: <SummaryPanel />,
+    // Q5: a recording without a note (or an older server) still offers Write summary; it makes the note first.
+    // The panel stays mounted while the note loads (`noteId`), so a refusal right after Q5's create is kept.
+    summary: job?.note && nt.err ? (
+      <SysError onRetry={() => void nt.load()}>Couldn't load this note. {nt.err}</SysError>
+    ) : (
+      <div className="nsplit">
+        <NoteSummary note={nt.note} noteId={job?.note?.id} jobId={jobId} onCreated={() => void loadDetail(jobId)} />
+        {nt.note && <NoteChat key={nt.note.id} noteId={nt.note.id} notes={[nt.note]} ro={!!nt.note.deleted_at} />}
+      </div>
+    ),
   };
 
   return (
     <main className="page" id="p-job" ref={pageRef}>
       <Kpis />
       <RuntimeLine />
+      {/* #82-2: the target note went away before this job was made, so it got its own note */}
+      {noteGone && (
+        <div className="spstrip amb" role="status">
+          <Icon name="alert" /><span>The note was deleted — this recording got its own note.</span>
+          <button type="button" className="iconbtn" aria-label="Dismiss" onClick={() => setNoteGoneJob(null)}><Icon name="x" /></button>
+        </div>
+      )}
       {missing ? (
         <section className="card emptycard">
           <div className="sempty">
@@ -125,6 +152,12 @@ export function JobPage({ jobId, tab, at }: { jobId: string; tab: JobTab; at: nu
           at={active === "transcript" ? at : null}
           tab={active}
           panels={done ? panels : undefined}
+          bar={done && nt.note ? (
+            <>
+              <NoteBar note={nt.note} onNote={nt.setNote} />
+              <NoteParts note={nt.note} jobId={jobId} tab={active} fromNotes={fromNotes} onNote={nt.setNote} />
+            </>
+          ) : undefined}
           tabs={
             done ? (
               <div className="jtabs">

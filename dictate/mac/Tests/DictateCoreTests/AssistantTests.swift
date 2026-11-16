@@ -30,7 +30,7 @@ struct AssistantVectorTests {
 
     @Test func theIntentsAreTheContractsList() {
         let known: Set<String> = ["summarise", "ask", "copy_transcript", "translate_transcript", "documents", "open", "record",
-                                  "speak", "status", "help", "none"]   // none = the refusal
+                                  "speak", "status", "help", "note_add", "none"]   // none = the refusal
         for c in AssistantData.commands {
             if let i = c["intent"] as? String { #expect(known.contains(i), "\(i)") }
         }
@@ -360,6 +360,34 @@ struct AssistantTakeTests {
         rig.take.settle()
         await ask(rig)
         #expect(rig.take.phase == .answered(.failed) && rig.take.canRetryAssistant)
+    }
+
+    /// P9 #79-15: an older server refuses "add to my notes …" — `GET /api/health` has no `features.notes`, so the take
+    /// fails with `no_notes` (Try Again · Copy, the words copied); a server with Notes keeps its own refusal.
+    @Test func anOlderServerRefusingANoteAddSaysNoNotes() async throws {
+        let refused = FakeApp.assistantReply(status: "refused", intent: nil, answer: "I can't do that.")
+        let (rig, app) = try await setup([refused]) { $0.transcript = "add to my notes ask Omar about the deposit" }
+        defer { app.stop() }
+        await ask(rig)
+        #expect(rig.take.phase == .answered(.failed) && rig.take.assistantFailure?.code == "no_notes" && rig.take.canRetryAssistant)
+        #expect(rig.take.copyAnswer() && rig.paster.copied == ["ask Omar about the deposit"], "the words, not the command")
+        app.update { $0.healthBody = #"{"status": "ok", "features": {"notes": true}}"# }
+        rig.take.settle()
+        await ask(rig)
+        #expect(rig.take.phase == .answered(.refused), "a server with Notes refused it for its own reason")
+        app.update { $0.healthBody = #"{"status": "ok"}"#; $0.transcript = Self.heard }
+        rig.take.settle()
+        await ask(rig)
+        #expect(rig.take.phase == .answered(.refused), "not a notes command: today's refusal")
+    }
+
+    @Test func aNoteAddReplyCarriesTheNote() async throws {
+        let note: [String: Any] = ["note_id": "note-inbox-1", "entry_id": "entry-0001", "title": "Inbox", "folder": "Personal", "entries": 7]
+        let (rig, app) = try await setup([FakeApp.assistantReply(status: "done", intent: "note_add", answer: "Ask Omar.", extra: ["note": note])])
+        defer { app.stop() }
+        await ask(rig)
+        #expect(rig.take.phase == .answered(.done)
+                && rig.take.assistantReply?.note == NoteAppend(noteID: "note-inbox-1", entryID: "entry-0001", entries: 7))
     }
 
     @Test func copyCopiesOnPressOnlyAndReports() async throws {

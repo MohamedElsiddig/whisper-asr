@@ -5,7 +5,8 @@ import { loadDetail, upsertJob, useStore } from "../api/store";
 import type { Lang, LinkErrorCode, LinkJobInput, LinkPreview } from "../api/types";
 import { errorCopy, isRetryable, looksLikeUrl, measuredFromMessage, previewMeta, siteLabel } from "../lib/link";
 import { turboArErrorText } from "../lib/turboAr";
-import { hrefFor, navigate } from "../lib/router";
+import { noteGone, setNoteGoneJob } from "../lib/upload";
+import { dropNoteTarget, hrefFor, navigate } from "../lib/router";
 import { Icon } from "./Icons";
 
 interface Err {
@@ -24,6 +25,8 @@ export interface LinkDialogProps {
   prompt: string;
   workerId: string | null;
   model: string | null;
+  /** #82-2: the note the job goes into (its next part); null = none. */
+  noteId?: string | null;
   onClose: () => void;
 }
 
@@ -34,7 +37,7 @@ export interface LinkDialogProps {
  * (250 ms debounce) and on Enter; every failure is inline copy from `lib/link.errorCopy`, with the URL
  * kept in the field so a typo can be fixed instead of re-pasted.
  */
-export function LinkDialog({ language, prompt, workerId, model, onClose }: LinkDialogProps) {
+export function LinkDialog({ language, prompt, workerId, model, noteId = null, onClose }: LinkDialogProps) {
   const [url, setUrl] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
   const [preview, setPreview] = useState<LinkPreview | null>(null);
@@ -189,8 +192,15 @@ export function LinkDialog({ language, prompt, workerId, model, onClose }: LinkD
     if (prompt) body.prompt = prompt;
     if (workerId) body.worker_id = workerId;
     if (model) body.model = model;
+    if (noteId) body.note_id = noteId;
     try {
-      const job = await api.fromUrl(body);
+      // #82-2: the note went away meanwhile (404 / 409, no job made): the link gets its own note, and its page says so.
+      const job = await api.fromUrl(body).catch((e) => {
+        if (!body.note_id || !noteGone(e)) throw e;
+        delete body.note_id;
+        return api.fromUrl(body).then((j) => (setNoteGoneJob(j.id), j));
+      });
+      if (noteId) dropNoteTarget(); // the target is used: Back doesn't bring it back
       upsertJob(job);
       loadDetail(job.id);
       navigate(hrefFor.job(job.id));

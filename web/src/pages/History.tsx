@@ -789,6 +789,12 @@ function JobRow({ j, matches, onDeleted, retention }: { j: Job; matches: number;
           <a href={hrefFor.job(j.id)}><span>{j.filename}</span></a>
           {matches > 0 && <span className="mchip">{matches} {matches === 1 ? "match" : "matches"}</span>}
         </div>
+        {/* P9 79-10: the note this recording belongs to. */}
+        {j.note && (
+          <a className="nlink" href={hrefFor.jobTab(j.id, "notes")}>
+            <Icon name="notes" />Note · <bdi>{j.note.title}</bdi>{j.note.parts > 1 ? ` · part ${j.note.part} of ${j.note.parts}` : ""}{j.note.in_trash ? " (in Trash)" : ""}
+          </a>
+        )}
         {!j.audio_available && j.status !== "failed" && j.status !== "fetching" && !(j.source === "link" && !j.audio_sec) && <small className="mnote">{audioDeletedNote(retention)}</small>}
         {/* The phone's second line; the columns above say the same on a desktop. */}
         <small className="hmeta">{rowMeta(j)}</small>

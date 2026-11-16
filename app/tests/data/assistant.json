@@ -648,6 +648,41 @@
     "name": "Delete me",
     "length": "short"
    }
+  },
+  {
+   "say": "add to my notes ask Omar about the venue deposit",
+   "intent": "note_add",
+   "args": {
+    "text": "ask Omar about the venue deposit"
+   }
+  },
+  {
+   "say": "Please add this to my notes: call the bank",
+   "intent": "note_add",
+   "args": {
+    "text": "call the bank"
+   }
+  },
+  {
+   "say": "أضف إلى ملاحظاتي اتصل بالبنك يوم الأحد",
+   "intent": "note_add",
+   "args": {
+    "text": "اتصل بالبنك يوم الأحد"
+   }
+  },
+  {
+   "say": "من فضلك أضف هذا إلى ملاحظاتي موعد الدفعة يوم الجمعة",
+   "intent": "note_add",
+   "args": {
+    "text": "موعد الدفعة يوم الجمعة"
+   }
+  },
+  {
+   "say": "add to my notes",
+   "intent": "note_add",
+   "args": {
+    "text": ""
+   }
   }
  ]
 }

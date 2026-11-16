@@ -369,7 +369,7 @@ class FetchManager:
         return await validate_url(url, transport=transport)
 
     def start(self, *, url: str, language: str, prompt: str, model: str, worker_id: str | None,
-              language_source: str | None = None) -> dict:
+              language_source: str | None = None, note_id: str | None = None) -> dict:
         """Create the `fetching` job and spawn its fetch. The URL must already be validated."""
         if len(self._active) >= self.max_concurrent:
             raise LinkError(429, "too_many", f"{self.max_concurrent} downloads are already running. Wait for one to "
@@ -378,7 +378,7 @@ class FetchManager:
         self.store.create(job_id=job_id, filename=url_filename(url), source="link", size_bytes=0, audio_sec=None,
                           language_req=language, prompt=prompt, audio_path=None, audio_mime=None,
                           worker_req=worker_id, model_req=model, status="fetching", source_url=url,
-                          fetch_status="pending", language_source=language_source)
+                          fetch_status="pending", language_source=language_source, note_id=note_id)
         entry = _Entry(job_id=job_id, url=url)
         self._active[job_id] = entry
         entry.task = asyncio.create_task(self._run(entry), name=f"fetch-{job_id}")
@@ -735,6 +735,7 @@ class FromUrl(LinkResolve):
     prompt: str | None = None
     model: str | None = Field(None, max_length=200)
     worker_id: str | None = Field(None, max_length=64)
+    note_id: str | None = Field(None, max_length=64)      # P9 S8: the link becomes a part of this note
 
 
 def _svc(request: Request):
@@ -763,11 +764,12 @@ def build_router() -> APIRouter:
         """Create the `fetching` job; the audio joins the normal queue when the download finishes."""
         try:
             job = await _svc(request).create_link_job(url=body.url, language=body.language, prompt=body.prompt,
-                                                      model=body.model, worker_id=body.worker_id)
+                                                      model=body.model, worker_id=body.worker_id, note_id=body.note_id)
         except LinkError as e:
             return _err(e)
         except IngestError as e:
-            return JSONResponse({"error": str(e), "detail": str(e)}, status_code=e.status)
+            return JSONResponse({"error": str(e), "detail": str(e), **({"code": e.code} if e.code else {})},
+                                status_code=e.status)
         return JSONResponse(job, status_code=201)
 
     return router

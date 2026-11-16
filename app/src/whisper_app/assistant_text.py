@@ -64,6 +64,12 @@ MSG = {
     "declined": ("Okay, not doing it.", "حسناً، لن أنفّذ."),
     "see_rest": ("…see the rest on screen.", "…راجع بقية النص على الشاشة."),
     "no_help_model": ("", ""),
+    "note_confirm": ("Add this to your notes: “{text}”?", "إضافة هذا إلى ملاحظاتك: «{text}»؟"),
+    "note_empty": ("What should I add to your notes?", "ماذا أضيف إلى ملاحظاتك؟"),
+    "note_too_long": ("Your Inbox note is full — open Notes to make room.",
+                      "ملاحظة الوارد ممتلئة — افتح الملاحظات لإفراغ مساحة."),
+    "note_failed": ("I couldn't add that to your notes — nothing changed.",
+                    "تعذّرت إضافته إلى ملاحظاتك — لم يتغير شيء."),
     "help": (
         "You can ask: summarise my last recording · what did I say about the budget? · copy my last transcript · "
         "translate my last dictation to Arabic · generate the documents for my last recording · open my last "
@@ -98,6 +104,7 @@ UNDERSTOOD = {
     "speak": ("Read the last answer aloud", "قراءة آخر إجابة بصوت عالٍ"),
     "status": ("Check the worker", "فحص العامل"),
     "help": ("Show what I can do", "عرض ما أستطيع فعله"),
+    "note_add": ("Add to your notes", "الإضافة إلى ملاحظاتك"),
 }
 
 

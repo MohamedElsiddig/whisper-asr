@@ -99,7 +99,8 @@ interface Health {
   queue: { waiting: number; running: number };
   limits: { max_upload_mb: number };
   ytdlp_version: string | null;   // P3.8 S4: "2026.10.21" (the dialog footer); null when yt-dlp is missing
-  features: { builtin_text_model: boolean; cloud_text_model: boolean; text_model_source: string };
+  features: { builtin_text_model: boolean; cloud_text_model: boolean; text_model_source: string;
+              notes?: boolean };   // P9: true once the Notes routes exist (absent on older servers)
                                   // P3.8 S5: Built-in needs a positive MLX signal (false for a CUDA worker,
                                   // even one whose /health has no `backend` key); cloud = a saved provider with
                                   // a key and a model. Read without any request.
@@ -5565,3 +5566,216 @@ interface Person { id: string; name: string; is_me: boolean; recognise: boolean;
   `segments.speaker_key` / `speaker_manual`. An older build ignores them.
 - **Not in S1:** the real engine (ONNX, after S0), (S4 added samples, match and clips; the engine interface gained `embed(pcm) -> Embedding`, which the real engine must implement), the text-model
   part of A87 (S4b writes the suggestion with `set_suggestion`), call echo (S5), Home Assistant (S6), word timestamps (S1b).
+
+## P9 — Notes & Collaboration (contract S0 13 Nov; built at B1–B5 + S8 (A61, #82); UI = designs #79 + #82; plans = docs/P9-NOTES-PLAN.md, docs/P9-BUILD-PLAN.md)
+
+A **note** is the owner's own text, optionally attached to one or more recordings (**parts**). Owner answers (10 and 13 Nov):
+one auto note per finished console recording (switch, no backfill); notes without audio; 20 versions; Trash 30 days; a
+note and its summary, chats and email survive the recording's deletion; Share = export (no links); chat saved as
+threads. Placeholders only: `<note-id>`, `<job-id>`, `<chat-id>`.
+
+**Rules for every route below:** under `/api`, behind the access password; every write refuses a cross-site browser
+request (`check_origin`, 403); errors are `{error, code, detail}`; the SSE `change` topic **`notes`** (refetch) fires after
+each committed write to a notes table (names only, #69 rules); logs carry ids, lengths, timings and status codes only —
+never note text, transcript, questions or answers. Nothing here is on `/v1` or MCP except the two Mac routes at the end
+(scope `v1`: a `wak_` key can append and undo, never read).
+
+### Types
+
+```ts
+interface Folder { id: string; name: string; system: "personal"|"meetings"|"videos"|null; position: number; count: number; }
+
+// One recording of a note (a "part"). Order = note_sources.position (time added); `n` is its 1-based place in that
+// order and renumbers when a part goes. A part is the recording, so `#/job/{id}` is its page.
+interface NotePart { id: string /* job id */; n: number; filename: string; created_at: string; audio_sec: number | null;
+  status: JobStatus; progress: number; audio_available: boolean; speakers: number | null; }
+
+interface NoteListItem { id: string; title: string; folder_id: string; pinned: boolean;
+  origin: "manual"|"job"|"mac"|"linux"|"calendar";
+  preview: string;                        // first ~160 chars of the body, else of the summary purpose, else ""
+  created_at: string; updated_at: string; lang: "ar"|"en"|null;   // the FIRST part's language (#82-4), or detected from the body
+  jobs: NotePart[];                       // [] = a note without a recording; 2+ = a note with parts (#82-3)
+  total_sec: number | null;               // sum of the parts' audio_sec (null when none known)
+  summary: "none"|"running"|"done"|"failed"|"stale";   // state of the `auto` row only
+  recording_deleted_at: string|null;      // the last part's recording was deleted; the note stays because it has the owner's text
+  part_deleted_at: string|null;           // a part's recording was deleted while others remain (#82-5 quiet line); NOT set by "Remove from note"
+  deleted_at: string|null; }              // Trash
+interface NoteMark { job_id: string; t: number; note: string; }
+interface Note extends NoteListItem { body: string; marks: NoteMark[];     // marks of every part, part order then t
+  summary_detail: NoteSummary|null; email: NoteEmail|null; versions: number; }
+
+interface AiMeta { model: string|null; engine: "local"|"builtin"|"cloud"|null; cloud: boolean; provider: string|null;
+  created_at: string; flags: ("numbers_unchecked"|"owner_dropped"|"cite_dropped"|"truncated"|"uncited")[]; }
+
+type StaleReason = "notes" | "transcript" | "part_added" | "part_removed";   // why a summary is out of date (#82-4)
+interface NoteSummary extends AiMeta {
+  lang: "auto"|"en";                      // "auto" = the first part's / the note's language; "en" = English. One row per lang, both kept (owner Q1)
+  status: "running"|"done"|"failed"; stale: boolean; stale_reasons: StaleReason[];   // [] unless stale
+  inputs: { notes: boolean; marks: number; parts: number; audio_sec: number };      // "from your notes, 3 marks and 2 parts (24 min)"
+  progress: { step: string; done: number; total: number }|null;
+  error: { code: string; detail: string }|null;            // on failed; the previous good summary stays in the other fields
+  purpose: string; subjects: string[]; outcomes: string[];
+  next_steps: { text: string; owner: string|null; t: number|null; job_id: string|null }[];
+  discussion: { text: string; t: number|null; job_id: string|null }[]; }
+  // `t` + `job_id` = a part-qualified time ref: the UI shows `P{n} MM:SS` when the note has 2+ parts and links
+  // `#/job/{job_id}?t={t}`; a job_id no longer in note.jobs is shown as a grey "part removed" chip. t null = no ref.
+  // Unnamed speakers of part 2+ read "Speaker 3 (part 2)" inside the text.
+interface NoteEmail extends AiMeta { status: "running"|"done"|"failed"; subject: string; body: string;
+  tone: "formal"|"casual"; mailto: string|null; gmail_url: string|null; }   // null when over 1 800 chars (Copy only)
+
+interface ChatCitation { n: number; kind: "notes"|"transcript"|"summary"; note_id: string; job_id: string|null; t: number|null; quote: string; }
+  // part-qualified like a summary ref: job_id + t → `P2 00:15`, opens that part at that time
+interface ChatMessage extends AiMeta { id: string; role: "user"|"assistant"; text: string; status: "running"|"done"|"failed";
+  citations: ChatCitation[]; error: { code: string; detail: string }|null; }
+interface ChatItem { id: string; note_id: string|null; folder_id: string|null; title: string; updated_at: string; message_count: number; }
+interface Chat extends ChatItem { messages: ChatMessage[]; }   // oldest first
+  // scope: note_id set = chat about one note (79-16a) · folder_id set = a folder · both null = all notes (79-16b)
+  // "I couldn't find that" = status "done", citations [], never a failure.
+
+interface Consent { acknowledged_at: string|null; version: 1; text: { en: string; ar: string }; }   // 79-8 wording verbatim
+// Job (existing type) gains, on every list and detail answer (not on SSE `job` events; refetch on topic `notes`):
+//   note: { id: string; title: string; part: number; parts: number; in_trash: boolean } | null   // part = this recording's n, parts = how many the note has
+// Trash keeps the parts: a trashed note's recordings keep `Job.note` (with `in_trash: true`); they are not offered "Add to notes".
+// The Job answers fill `note` from ONE joined query over `note_sources` + `notes` (never one query per job).
+// Settings gains `notes_auto_create: boolean` (default true). History: POST /api/history/clear gains
+// `include_notes: boolean` (StrictBool, default false) and GET /api/history/summary gains `notes: number` (79-11).
+```
+
+### Folders
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/notes/folders` | | `Folder[]` (seeded `personal`, `meetings`, `videos` first; `count` excludes Trash) |
+| POST | `/api/notes/folders` | `{name}` (1–60, unique case-insensitive) | `Folder` 201; 409 `name_taken`; 422 |
+| PATCH | `/api/notes/folders/{id}` | `{name?, position?}` | `Folder`; 404 `folder_not_found`; 409 `name_taken`. `position` = the folder's new 0-based index in the whole folder order (system folders move too; the others shift, one transaction; past the end = last) |
+| DELETE | `/api/notes/folders/{id}` | `?move_to=<folder-id>` | 204; 409 `folder_not_empty` without `move_to`; 409 `system_folder` (the 3 seeded can be renamed, not deleted) |
+
+### Notes
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/notes` | `folder`, `q` (title/body words), `pinned=1`, `trash=1`, `limit` (1–100, default 50), `cursor` | `{items: NoteListItem[], next_cursor: string\|null}` — pinned first, then `updated_at` desc |
+| POST | `/api/notes` | `{title?, body?, folder_id?, job_id?}` — title ≤ 200 (default "Untitled note" / the recording's title stem), body ≤ 200 000, folder default Personal (`job_id` of a link → Videos, else Meetings). `job_id` = **Add to notes** | `Note` 201; 404 `job_not_found`; 409 `job_has_note` (`{note_id, in_trash}` in the body); 413 `too_long` |
+| GET | `/api/notes/{id}` | | `Note`; 404 `note_not_found` (a Trashed note is readable) |
+| PATCH | `/api/notes/{id}` | `{title?, body?, folder_id?, pinned?, base_updated_at?}` | `Note`. A body change stores a version (coalesced: one per 2 min of typing; 20 kept) and refreshes the search index. `base_updated_at` ≠ the stored `updated_at` → 409 `edited_elsewhere` (body `{note: Note}` = theirs). Also: 422 `invalid` (empty title, wrong types), 413 `too_long` (title > 200, body > 200 000), 404 `folder_not_found` (unknown `folder_id`), 409 `note_in_trash` |
+| DELETE | `/api/notes/{id}` | `?forever=1` | 204. Default = Trash (30 days, then purged by the daily sweep); `forever` purges now. The recordings are **never** deleted |
+| POST | `/api/notes/{id}/restore` | | `Note` (from Trash); 409 `not_in_trash` |
+| POST | `/api/notes/trash/empty` | | `{deleted: number}` |
+| GET | `/api/notes/{id}/versions` | | `{n, title, chars, created_at}[]` newest first (≤ 20) |
+| GET | `/api/notes/{id}/versions/{n}` | | `{n, title, body, created_at}` (read-only preview, "Viewing the version from …"); 404 `version_not_found` |
+| POST | `/api/notes/{id}/versions/{n}/restore` | | `Note` (the restore itself saves a version); 404 `version_not_found` |
+
+**Trashed notes are read-only.** `PATCH`, summary, chat, email, export, remove-part (`DELETE /api/notes/{id}/jobs/{job_id}`) on a note in Trash answer 409 `note_in_trash`; only restore and delete-forever are allowed. (The Mac append never targets a trashed note: it always writes to the Inbox note and creates a new one when the Inbox is in Trash.) The auto-create hook skips a job whose note is in Trash (it neither attaches nor makes a new note).
+
+**Reserved path words:** `folders`, `search`, `trash`, `chats` are never note ids (ids are ULIDs); the routes with these words match first. `cursor` values are opaque strings (the client never parses them).
+
+### Parts — notes with several recordings (A61, #82)
+
+A recording belongs to **one** note (`note_sources.job_id` is unique). Parts are added only by starting a job **into** a
+note (`note_id`, below) or by **Add to notes** on an existing recording (`POST /api/notes {job_id}`, a new note). There is
+no re-attach route: a part removed from a note stays in History without a note and is offered "Add to notes" (#82-5).
+
+- **`note_id` on job creation** — optional on `POST /api/jobs` (multipart field; Record **and** Upload, `source` `record` | `upload`),
+  and `POST /api/jobs/from-url` (JSON field; a link). **`POST /api/live/sessions` takes no `note_id`**: Live creates no job; the final recording is uploaded with `POST /api/jobs` (`source: "record"`), which carries it. In the same
+  transaction as the job: `note_sources(note_id, job_id, position = max + 1)`. The auto-create hook skips a job that already
+  has a `note_sources` row. Errors, **no job is created**: 404 `note_not_found`, 409 `note_in_trash` — the web retries the
+  request without `note_id` (Live: the final upload) and shows "The note was deleted — this recording got its own note." (#82-2).
+  Attaching a part clears the note's `recording_deleted_at` and `part_deleted_at`.
+- `DELETE /api/notes/{id}/jobs/{job_id}` = **Remove from this note**. → `Note` 200 (the part leaves `jobs`, the others
+  renumber, the summary becomes stale with reason `part_removed`); 404 `part_not_found`. If it was the last part: an
+  untouched auto note (origin `job`, empty body) is deleted with it → **204**; any other note stays with `recording_deleted_at`
+  set. The recording, its transcript and audio are untouched; `Job.note` becomes null.
+  The job is remembered (`note_part_removed`) so the auto-create hook never gives it a note later; "Add to notes" still can.
+- **Deleting a recording** (History delete, the retention sweep, Clear all history) removes its part the same way (mechanism below): the others renumber, `part_deleted_at` is
+  set (the quiet "a part was deleted 12 Nov" line), the summary goes stale with `part_removed`; the last part gone follows the
+  rule above (`recording_deleted_at`). Audio retention changes nothing but `NotePart.audio_available`.
+- **Summary / chat input** = one transcript with `--- part 2 (<date>) ---` separators; citations keep the part's `job_id`.
+  A note's language is its first part's (`lang`), also for a later Arabic part in an English note (#82-4).
+- **Speakers (#82-7):** found per part (P4). A remembered voice is named in every part; an unnamed one of part 2+ is
+  `Speaker 3 (part 2)` in the summary and chats. Nothing is merged across parts.
+- **Marks (#82-9):** `Note.marks` carries `job_id`, so the editor groups them `Part 1 · date` / `Part 2 · date`.
+- **Export (79-7):** the transcript section gets a `Part n · <date>` heading per part, same order.
+
+### Consent
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/consent` | | `Consent` |
+| POST | `/api/consent` | `{acknowledged: true, client?: "console"\|"mac"\|"linux"}` | `Consent`; idempotent (keeps the first `acknowledged_at`) |
+| DELETE | `/api/consent` | | `Consent` with `acknowledged_at: null` (Settings → Recording notice → Show it again) |
+
+Shown once ever, for console call audio and Live only, never dictation. "Continuing" a note (82-2 chip) shows no new
+dialog; the web only changes the line under Record (#82-8). **Not enforced server-side**: the console shows it, recording works without it. Stored as setting `recording_consent` `{acknowledged_at, version: 1}`.
+
+### AI summary
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| POST | `/api/notes/{id}/summary` | `{lang?: "auto"\|"en"}` (default `auto`) | `NoteSummary` **202** `running`. Replaces that language's row only after the new one passes its checks |
+| GET | `/api/notes/{id}/summary` | `?lang=auto\|en` | `NoteSummary` (poll 1 s while running; the `notes` topic fires on finish); 404 `no_summary` |
+| DELETE | `/api/notes/{id}/summary` | `?lang=` | 204; cancels a running one (the previous good summary stays); nothing running → 409 `not_running` (never deletes a finished summary) |
+
+- **Write summary on a recording without a note** (Q5): the web first `POST /api/notes {job_id}` (Meetings), then writes. One summary per **note**.
+- **Both languages are kept** (Q1): one row per `lang`; switching back is free. `GET /api/notes/{id}` returns the `auto` row as `summary_detail`.
+- **Out of date** (`stale: true`, never regenerated automatically): the stored input fingerprint differs; `stale_reasons` lists
+  why: `notes` (body or marks edited), `transcript` (a line edit or re-run), `part_added`, `part_removed`.
+- Errors: 409 `no_text_model` · 409 `cloud_off` (a Cloud text model while the "cloud allowed" setting is off) · 409 `running`
+  · 422 `empty_note` (no body, marks or transcript) · 413 `too_long` (> 60 map parts) · 429 `busy` (2 note AI runs app-wide).
+  A failed run is `status: "failed"` with `error.code` (`bad_summary`, `bad_structure`, `model_error`, `model_load_error` (LM Studio refused to load the model), `cancelled`).
+- Runs under `gpu_share.for_text(task="notes-summary")`; every answer carries `cloud` / `provider`.
+
+### Chat (saved threads)
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/notes/chats` | exactly one of `note_id=<id>` · `folder=<id>` · `all=1` (all=1 = every workspace chat: all-notes and folder chats) | `ChatItem[]` newest first |
+| POST | `/api/notes/chats` | `{note_id?}` or `{folder_id?}` or `{}` (all notes) | `Chat` 201 (empty); 404 `note_not_found` / `folder_not_found` |
+| GET | `/api/notes/chats/{chat_id}` | | `Chat`; 404 `chat_not_found` |
+| DELETE | `/api/notes/chats/{chat_id}` | | 204 |
+| POST | `/api/notes/chats/{chat_id}/messages` | `{text}` (1–500) | `Chat` **202** with the user message and a `running` assistant message; poll `GET` / the `notes` topic |
+
+- **50 chats kept per note and 50 for the workspace** (Q4; folder scopes count with the workspace): creating the 51st deletes the oldest by `updated_at`. Deleting a note deletes its chats.
+- Follow-ups send the last 6 turns. Answers use only the note's own text, summary and transcript (workspace scope: the top notes found by search; a folder scope never cites another folder; Trash excluded) and cite `[n]`. Nothing found = "I couldn't find that", `status: "done"`, no citations.
+- Errors on POST messages: 409 `no_text_model` / `cloud_off` / `running` (one answer at a time per chat), 422 `too_long`, 429 `busy`. `task="notes-ask"`.
+  Creating a chat on a trashed note (and asking in one) answers 409 `note_in_trash`; reading and **deleting** a chat there is allowed (deleting a chat does not edit the note). A failed answer is a `ChatMessage` with `status: "failed"` and `error.code` `bad_answer` (the checks refused it, e.g. an echoed marker) · `bad_structure` (not the expected JSON) · `model_error` (the model failed, was switched mid-run, or the run was cancelled) · `model_load_error` (LM Studio refused to load the model, e.g. not enough memory). Only a `[n]` marker present in the answer text becomes a citation; a marker for a passage that was not sent is removed and flagged `cite_dropped`. The 51st chat of a scope also stops an answer still being written in the chat it drops.
+
+### Search
+
+`POST /api/notes/search` `{q, mode?: "words"|"meaning", folder?, limit?: 1–50 (20), cursor?}` →
+`{items: {note: NoteListItem, hits: {kind: "title"|"body"|"summary"|"transcript", snippet: string /* HTML-escaped text with <mark> around the match, as POST /api/search */, job_id: string|null, t: number|null}[]}[], next_cursor}`.
+≤ 3 hits per note, newest first, Trash excluded. `transcript` hits come from the note's parts (`job_id` + `t` → `P2 00:15`, 82-4).
+`ChatCitation.quote`, summary text and chat text are **plain text** (the web escapes them). `meaning` mode uses the existing transcript embeddings (note text is not embedded); 409 `index_off` when the index is off. 422 on an empty `q`.
+
+### Email and export
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/api/notes/{id}/email` | `{tone?: "formal"\|"casual", to?: string[]}` | `NoteEmail` **202**; same 409 / 413 / 422 / 429 as the summary. `to` is only what the owner typed; the model never invents recipients. `to` is only checked: the server's links (`Note.email`, PATCH) are built without it. `to` ≤ 20 entries, each ≤ 254 chars, one plain address (no CR / LF / comma / semicolon / `<>`); otherwise 422 `bad_recipient`. `mailto` / `gmail_url` are built server-side with every part percent-encoded (`to`, subject, body); `gmail_url` is always `https://mail.google.com/mail/?view=cm&fs=1&…` (fixed host) |
+| PATCH | `/api/notes/{id}/email` | `{subject?, body?}` | `NoteEmail` (the owner's edits; `mailto` / `gmail_url` rebuilt, null over 1 800 chars) |
+| POST | `/api/notes/{id}/export` | `{format: "html"\|"pdf"\|"md", parts: ("notes"\|"summary"\|"transcript"\|"timestamps")[], save_copy?: bool}` | the file (`Content-Disposition`); `save_copy` also writes under `OUTPUT_DIR` only. Never audio. 502 `pdf_failed` leaves html / md working; 422 `no_part` on an empty `parts`. File name `<title slug>-<YYYY-MM-DD>.<ext>`: control characters, `/ \ : * ? " < > |` removed, ≤ 100 chars; `Content-Disposition: attachment; filename="<ascii>"; filename*=UTF-8''<percent-encoded>` (never raw user text in the header); `X-Content-Type-Options: nosniff`; html is escaped, self-contained and makes no network request; pdf renders offline; output > 25 MB → 413 `too_long` |
+
+- `to` is session-only: it is checked and used for that answer's links, never stored (PATCH has no `to`). Clients may build the `mailto` / Gmail links themselves from what is on screen with the same rules (every part percent-encoded, the fixed Gmail host, none over 1 800 chars); the console does (F5).
+- The subject is one line: CR / LF are removed from it in both links.
+
+### Mac (scope `v1`; web does not call these)
+
+- Gate: from loopback (the Mac app on the same machine) the routes use the same gate as `/v1` today; from the LAN a paired `wak_` key is required even in open mode. Errors use the OpenAI-style shape like the rest of `/v1` (`{"error": {"message", "type", "code"}}`).
+- When the app is opened to the LAN (`APP_BIND=0.0.0.0`) the Docker gateway is no longer trusted as local, so the Mac app on that machine must be paired too. A bare "add to my notes" (no content) is answered `refused` / `no_content` ("What should I add to your notes?"); nothing is saved. Unknown JSON keys in the append body are ignored; a body over 1 MB is 413 `too_long`.
+- `POST /v1/notes/append` `{text, dictation_id?}` → `{note_id, entry_id, title, folder, entries}`: appends `**HH:MM** text` to the one **Inbox** note in Personal (created on first use, after it was deleted, or when it is in Trash: a new Inbox note is created). `text` ≥ 1 char; the note body cap (200 000) applies: 413 `too_long`. `dictation_id` is idempotent as in the dictation history (the same id appends once and returns the same entry).
+- `DELETE /v1/notes/append/{entry_id}` → 204 (Undo, 8 s on the card): only entries created by the same key; "unedited" = the note body still ends with the appended text, else 409 `edited`; 404 with code `entry_not_found` for an unknown entry or another key's (a 404 **without** that code means the route is missing: an older server).
+- The Mac treats a 404 on either route as an older server (79-15 "older server" pill, Q7); its menu item is always enabled.
+- Assistant: new intent `note_add`; `ask` gains scope `notes` (plan §5). A `done` `note_add` reply carries `note: {note_id, entry_id, title, folder, entries}` (the same fields as the append answer) so the #75 card can show "Added to your Inbox note · Inbox · Personal · N entries" with Undo (the same `DELETE /v1/notes/append/{entry_id}`) · Open Note · Done. An older server answers the intent as unknown; the Mac detects it from `GET /api/health` → `features.notes` (absent or false = older server), not from the error text.
+
+### Limits and error codes
+
+Title 200 · body 200 000 · folder name 1–60 · versions 20 · Trash 30 days · chat message 500 · chats 50 per note / 50 workspace ·
+summary 60 map parts · note AI runs 2 app-wide · mailto 1 800 chars · list limit ≤ 100 · search limit ≤ 50. Codes:
+`note_not_found` `folder_not_found` `job_not_found` `part_not_found` `chat_not_found` `version_not_found` `no_summary`
+`name_taken` `folder_not_empty` `system_folder` `job_has_note` `note_in_trash` `not_in_trash` `edited_elsewhere` `edited`
+`no_text_model` `cloud_off` `running` `not_running` `busy` `empty_note` `too_long` `index_off` `pdf_failed` `invalid` `invalid_name` `bad_recipient` `no_part` `empty_query` `no_email`.
+
+### Storage, settings, migration
+
+- New tables only (`note_folders`, `notes`, `note_sources` (ordered parts), `note_versions`, `note_ai` (PK `note_id, kind, lang`), `note_chats`, `note_chat_messages`, `notes_fts`); no change to `jobs` / `segments`. `CREATE … IF NOT EXISTS`, seeds `INSERT OR IGNORE`. Back up `/data/app.db` once before the first deploy (`app.db.bak-pre-p9`); rollback = the previous image.
+- Triggers (one mechanism, no hook in app code): the three delete paths are `JobStore.delete` (`jobs.py`, used by History delete and the retention sweep through `JobService.delete`) and the batch `DELETE FROM jobs` in `history.py` (Clear all). All end in `DELETE FROM jobs`, and `db.py` runs `PRAGMA foreign_keys=ON` with `ON DELETE CASCADE` children, so `note_sources` rows cascade. `AFTER DELETE ON note_sources` runs for every cascade and for Remove-from-note; its job-gone branch is `WHEN NOT EXISTS (SELECT 1 FROM jobs WHERE id = OLD.job_id)` (sets `part_deleted_at`, or when no part is left applies the last-part rule below); the Remove-from-note branch (job still exists) never sets `part_deleted_at`. Last part gone: an untouched auto note (origin `job`, empty body) is deleted, else `recording_deleted_at`. `AFTER DELETE ON notes` removes the index row. Backend test: all three paths, plus the cascade ordering of the trigger on SQLite.
+- Settings: `notes_auto_create`. Clear all history keeps notes unless `include_notes` is true (then notes, non-seeded folders, versions, AI rows, chats, index).

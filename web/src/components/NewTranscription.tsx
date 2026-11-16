@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "../api/store";
-import type { Lang, ModelKey } from "../api/types";
+import type { Consent, Lang, ModelKey } from "../api/types";
 import { ACCEPT_AUDIO, ACCEPT_RE, FALLBACK, FORMATS_LABEL } from "../lib/constants";
 import { fmtBytes, fmtLimit } from "../lib/format";
 import { useMediaQuery } from "../lib/media";
@@ -17,7 +17,8 @@ import { cloudOptionNote, cloudUsable, fmtUsdHour, isCloud, providerLabel, provi
 import { LiveModelSeg, liveModelHint, ModelSelect, parakeetLiveHint } from "./Models";
 import { fallbackOf, isEnglishOnly, isInstalled, isOffered, MODELS, setupMissing, turboArJobUsable, useWorkerModels } from "../lib/models";
 import { TURBO_AR, TURBO_AR_NAME, TURBO_AR_NO_WORDS, turboArPick, turboArRefusalText } from "../lib/turboAr";
-import { hrefFor } from "../lib/router";
+import { dropNoteTarget, hrefFor, useRoute } from "../lib/router";
+import { dirOf, useNote } from "./NoteBar";
 import { isLinux, useHostPlatform } from "../lib/platform";
 import { isQuietTake } from "../lib/quiet";
 import { api } from "../api/client";
@@ -25,6 +26,7 @@ import { setSettings } from "../api/store";
 import { QuietHint } from "./Quiet";
 import { LatencySeg, LivePanel, LiveReason, LiveSwitch, MarksStrip } from "./Live";
 import { LinkDialog } from "./LinkDialog";
+import { useDialogKeys } from "./Speakers";
 
 const LANGS: { v: Lang; label: string }[] = [
   { v: "auto", label: "Auto" },
@@ -41,6 +43,53 @@ export interface NewTranscriptionHandle {
 }
 
 const CALL_OK = supportsCallAudio();
+
+/** #79-8 A (owner, 11 Nov): the one-time recording notice, verbatim EN + AR; the language follows the browser. */
+const CONSENT = navigator.language.toLowerCase().startsWith("ar")
+  ? {
+      ar: true,
+      h: "هل تسجّل أشخاصًا آخرين؟",
+      p: "أخبر كل من في المكالمة أو في الغرفة أنك تسجّل، واحصل على موافقتهم قبل البدء. تختلف قوانين التسجيل من بلد لآخر، وفي بعض الأماكن يجب أن يوافق الجميع.",
+      l: "هذا تذكير وليس استشارة قانونية. يظهر مرة واحدة، ولا يظهر عند الإملاء.",
+      cancel: "إلغاء",
+      ok: "فهمت — ابدأ التسجيل",
+      line: "تسجّل آخرين؟ أخبرهم واحصل على موافقتهم.",
+      again: "تسجّل آخرين مجددًا؟ أخبر الجميع، ومنهم من انضم بعد ذلك.",
+    }
+  : {
+      ar: false,
+      h: "Recording other people?",
+      p: "Tell everyone on the call or in the room that you're recording, and get their OK before you start. Recording laws differ by country and state — in some places everyone has to agree.",
+      l: "A reminder, not legal advice. Shown once; dictation never asks.",
+      cancel: "Cancel",
+      ok: "I understand — start recording",
+      line: "Recording others? Tell them and get their OK.",
+      again: "Recording others again? Tell everyone, including anyone who joined since.",
+    };
+
+function ConsentDialog({ onCancel, onOk }: { onCancel: () => void; onOk: () => void }) {
+  const dlg = useRef<HTMLDivElement>(null);
+  useDialogKeys(dlg, onCancel);
+  const ar = CONSENT.ar ? { dir: "rtl", lang: "ar" } : {};
+  return createPortal(
+    <>
+      <div className="li-back" aria-hidden="true" onMouseDown={onCancel} />
+      <div className="li-dlg consdlg" role="alertdialog" aria-modal="true" aria-labelledby="cons-h" aria-describedby="cons-p" ref={dlg} {...ar}>
+        <div className="lb">
+          <div className="consic"><Icon name="alert" /></div>
+          <h3 id="cons-h">{CONSENT.h}</h3>
+          <p id="cons-p">{CONSENT.p}</p>
+          <p className="legal">{CONSENT.l}</p>
+        </div>
+        <div className="lf">
+          <button type="button" className="btn" onClick={onCancel}>{CONSENT.cancel}</button>
+          <button type="button" className="btn primary" onClick={onOk}>{CONSENT.ok}</button>
+        </div>
+      </div>
+    </>,
+    document.body,
+  );
+}
 
 /** "3 terms" — how many names/terms the transcript will be taught, from the one field. */
 function termsOf(prompt: string): string {
@@ -113,12 +162,38 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
     setModeState(m);
     saveRecMode(m);
   };
+  // #79-8 A: shown once ever, before the first call-audio or Live recording (never mic-only without Live, never
+  // dictation). Not enforced: unknown (still reading, older server) records straight away.
+  const [consent, setConsent] = useState<Consent>();
+  const [asking, setAsking] = useState<RecMode | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.consent().then((c) => live && setConsent(c), () => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  // #82-2: `#/transcribe?note=<id>` — the next recording, upload or link goes into that note as its next part. The target
+  // clears once a job was made with it (lib/upload, LinkDialog), so a refused upload or a denied mic keeps it. A note in
+  // Trash is no target.
+  const into = useNote(useRoute().noteId).note;
+  const tgtNote = into && !into.deleted_at ? into : null;
+  const begin = (m: RecMode) =>
+    recCtx.start(m === "call" && CALL_OK ? "call" : "mic", { language: lang, prompt: prompt.trim(), workerId: workerId || null, model: modelOut, noteId: tgtNote?.id ?? null });
   const startRec = (m: RecMode) => {
     setError(arBlock);
     if (arBlock) return;
     setRecMenu(false);
     setOptions(false);
-    recCtx.start(m === "call" && CALL_OK ? "call" : "mic", { language: lang, prompt: prompt.trim(), workerId: workerId || null, model: modelOut });
+    if (consent && !consent.acknowledged_at && ((m === "call" && CALL_OK) || recCtx.liveOn)) setAsking(m);
+    else begin(m);
+  };
+  const acknowledge = () => {
+    const m = asking!;
+    setAsking(null);
+    setConsent({ ...consent!, acknowledged_at: new Date().toISOString() });
+    begin(m); // first, inside the click: call audio's screen picker needs the user gesture
+    api.acknowledgeConsent().then(setConsent, () => {});
   };
   // Change 52d: the settings drawer / sheet, and the Record ▾ mode menu.
   const [options, setOptions] = useState(false);
@@ -202,7 +277,7 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
       setError(`${name} isn't a supported format. Use ${FORMATS_LABEL}.`);
       return;
     }
-    startUpload(blob, name, { language: lang, prompt: prompt.trim(), source, workerId: workerId || null, model: modelOut, channels });
+    startUpload(blob, name, { language: lang, prompt: prompt.trim(), source, workerId: workerId || null, model: modelOut, channels, noteId: tgtNote?.id ?? null });
   }
 
   function onFiles(files: FileList | null) {
@@ -453,6 +528,16 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
             <h3>Record, upload, or drop a file here</h3>
             <p>{FORMATS_LABEL} &nbsp;—&nbsp; {fmtLimit(maxMb)} max</p>
             {/* Change 52d: one row, one filled primary (Record), and the mode in its ▾. */}
+            {tgtNote && (
+              <div className="ntgt" role="status">
+                <Icon name="notes" />
+                <span className="tx">
+                  Goes into note <b><bdi {...dirOf(tgtNote.lang)}>{tgtNote.title}</bdi></b> as part {tgtNote.jobs.length + 1}
+                  <span className="nt-sub">the next recording, upload or link only</span>
+                </span>
+                <button type="button" className="btn sm ghost" aria-label="Don't add to this note" onClick={() => dropNoteTarget(true)}><Icon name="x" />Don't add</button>
+              </div>
+            )}
             <div className={`row acts-r${linkOn ? " li-3" : ""}`}>
               <span className="split primary" ref={menuRef}>
                 <button ref={pickRef} type="button" className="btn primary recbtn" disabled={uploading} onClick={() => startRec(mode)}>
@@ -518,6 +603,9 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
                 </button>
               )}
             </div>
+            {consent?.acknowledged_at && (
+              <div className="consline" {...(CONSENT.ar ? { dir: "rtl", lang: "ar" } : {})}><Icon name="alert" />{tgtNote ? CONSENT.again : CONSENT.line}</div>
+            )}
             {/* One line says what will be used; the details are one disclosure away. */}
             <div className="sum" aria-live="polite">
               <b>{langLabel}</b> · {workerLabel} · {modelLabel} · {termsOf(prompt.trim())} · {sourceLabel} · {liveLabel}
@@ -567,12 +655,22 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
           </>,
           document.body,
         )}
+      {asking && (
+        <ConsentDialog
+          onCancel={() => {
+            setAsking(null);
+            pickRef.current?.focus();
+          }}
+          onOk={acknowledge}
+        />
+      )}
       {linkOpen && (
         <LinkDialog
           language={lang}
           prompt={prompt.trim()}
           workerId={workerId || null}
           model={modelOut}
+          noteId={tgtNote?.id ?? null}
           onClose={() => {
             setLinkOpen(false);
             // Focus goes back to the control that opened the dialog, not to the top of the page.

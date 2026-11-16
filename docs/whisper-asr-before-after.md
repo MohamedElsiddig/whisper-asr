@@ -1,5 +1,5 @@
 # Whisper ASR tracker
-<!-- eyebrow: For the owner · status 14 Nov 2026 -->
+<!-- eyebrow: For the owner · status 16 Nov 2026 -->
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
@@ -10,20 +10,21 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 - **Just finished:** P4 Speakers, live on the Mac (13 Nov, e7a7d96) with the fixes: "✓ Remembered" after Remember voice, clearer reasons when a voice can't be remembered, names from introductions read the whole transcript. #81 Cloud AI wording is live too.
 - **Done:** P4 Speakers is complete (owner, 13 Nov): you tested it (8/9; a later recording named its speakers from your saved voices). Follow-ups, not blocking: #83 "Maybe <name>?" for voices scoring 50–65%, two people talking in one line, a real call without headphones (echo). The laptop CPU run is done (14 Nov): 80 min in 5 min 12 s, 1.6 GB, app stayed responsive.
 - **Needs your yes/no:** #83 "Maybe <name>? 61%" suggestion for voices scoring 50–65%.
-- **Now:** P9 Notes started 13 Nov (S0: contract, types, mock). Then P5 Meet and Teams (setup guide written, 4 questions for you).
+- **Just finished:** P9 Notes, live on the Mac (16 Nov, a62f073). You tested it 16 Nov: 13/13 pass. Fixed after your test: the English hint in an empty Arabic note now sits on the left.
+- **Now:** auto-drafted My notes from your own voice (you chose all three: a "Draft from what I said" button, an automatic draft after each recording, and your to-dos), being planned. Then P5 Meet and Teams (setup guide written, 4 questions for you).
 
 ## Status legend
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 82 |
+| Done & tested | Live, and your test is recorded | 83 |
 | Done (live) | Live and checked by QA, no owner test recorded | 24 |
 | Built – awaiting owner test | Built and deployed, your test still owed | 0 |
 | In progress | Being built, designed or investigated now | 0 |
 | Designed – not built | Mockup approved, no code yet | 0 |
-| Planned | In the plan, nothing built | 4 |
+| Planned | In the plan, nothing built | 5 |
 | Dropped | Dropped or parked by your decision | 9 |
-| **Total** |  | **119** |
+| **Total** |  | **121** |
 
 ## Phase plan
 
@@ -45,7 +46,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | P7 Laptop and merge | Laptop app + CUDA worker from this repo, Turbo/Large-v3, VRAM, password, stats-only dashboard | 23 Oct; you tested 23 Oct | ✅ |
 | P8 Dictation anywhere | Whisper Dictate on the Mac and Linux: hotkey, hold-to-talk, translate, clean-up | Mac you tested 1 Nov; Linux you tested 2 Nov | ✅ |
 | P8.1 Dictation extras | Dictation history, tone per app, edit by voice, assistant key, streaming; item 6 mini app on a remote server | Mac items 1–5 you tested 9–11 Nov; Linux items 1–5 you tested on KDE 11 Nov (GTK 4 app); item 6 pairing, revoke and unpair you tested 11 Nov (certificate rotation not tested) | ✅ |
-| P9 Notes & Collaboration | Notes workspace, AI Summary, ask your note, follow-up email, Share, consent notice, resume a recording into the same note (A61) | Started 13 Nov — designs #79 + #82 approved, build plan ready | 🔵 |
+| P9 Notes & Collaboration | Notes workspace, AI Summary, ask your note, follow-up email, Share, consent notice, resume a recording into the same note (A61) | Built 13–16 Nov, live on the Mac (a62f073); you tested 16 Nov (13/13 pass). Share links dropped (export only, your Q8); templates and connectors moved to P9.2. Next: auto-drafted My notes from your voice | ✅ |
 | P10 Home Assistant | Wyoming speech-to-text and text-to-speech, LM Studio proxy, GPU hand-over | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (laptop) | Parakeet v2 for English on the laptop, in jobs and Home Assistant | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker | Built and live on the Mac 6 Nov; you tested 9 Nov | ✅ |
@@ -270,8 +271,8 @@ Score: 80 done · 3 partly · 8 not yet (91 requests)
 | A58 | Clean up never pastes a dictionary list; says when no text model | 6 › Dictation clean-up | ✅ |
 | A59 | Echo detection on calls without headphones | P4 S5 — live on the Mac, awaiting a real call without headphones (to tune it) | 🟡 |
 | A60 | "This is me" and several people around one mic | 2 › Speakers in a transcript — "This is me" is built; you saved your own voice 13 Nov and it matched your speaker at 82% in a new recording. Several people around one mic are split into speakers, but when two talk at once the line goes to one of them | 🟡 |
-| A61 | Resume recording into the same transcript after a break | not yet: P9 | ⬜ |
-| A62 | Connectors: Slack, Linear/GitHub issues, after my approval | not yet: P9 | ⬜ |
+| A61 | Resume recording into the same transcript after a break | P9 Record more → part 2 — you tested 16 Nov | ✅ |
+| A62 | Connectors: Slack, Linear/GitHub issues, after my approval | not yet: P9.2 | ⬜ |
 | A63 | API keys per client, revocable one by one | 7 › API keys per client | ✅ |
 | A64 | A "thinking" level per task | Clean-up batch — you tested 11 Nov | ✅ |
 | A65 | Provider keys checked as I type | Clean-up batch — you tested 11 Nov | ✅ |
@@ -309,7 +310,9 @@ Score: 80 done · 3 partly · 8 not yet (91 requests)
 | Streaming preview | — | words appear in the pill while you speak (~1.35 s to first words with a set language, ~2.3–2.7 s on auto); the document changes once at release; Live preview switch in the console, "Show words while speaking" on the Mac | P8.1 item 5, #76 approved 10 Nov; built and live 11 Nov; you tested 11 Nov | Done & tested |
 | Mini app on a remote server | APP_URL in a config file only; password only; self-signed https rejected | Settings → Server: pair with a code (or key/password) + Test; certificate pinned on first use, a changed certificate stops recording; console Pair panel, "Paired" keys, device name on entries; `make dictate-zip` installer (QA 19/19, reviewed; pushed 11 Nov; laptop certificate trust and pairing Mac → laptop tested by you 11 Nov (pair direct to the laptop, not via Caddy); Revoke, "Already removed", pair again and Unpair tested by you 11 Nov after the Mac's fixes; certificate change not tested) | P8.1 item 6 (#77) | Done & tested |
 | Speakers, what's left | — | Name people from saved voices in a new recording when the score is 50–65% (#83 "Maybe <name>? 61%", awaiting your yes/no); lines where two people talk at once (splitting a line is not built); echo tuning on a real call | P4 follow-ups | Planned |
-| Notes & Collaboration | — | Notes workspace, AI Summary tab, ask your note, follow-up email draft, Share link, consent notice, resume a recording, connectors (Slack, Linear/GitHub) after approval | P9 | Planned |
+| Notes & Collaboration | No notes; the AI only wrote the two documents | Notes workspace (folders, pin, Trash, versions, search), AI Summary with time links, ask a note or all notes, follow-up email draft (never sent by the app), PDF/Markdown export, consent notice, Record more into the same note, Mac "Add Last Dictation to Notes"; you tested 16 Nov (13/13) | P9, #79, #82 | Done & tested |
+| Auto-drafted My notes | My notes were typed by hand only | Draft My notes from what you said (your saved voice): a button, an automatic draft after each recording (local model), and your to-dos as checkboxes | Owner, 16 Nov | Planned |
+| Connectors | — | Slack, Linear/GitHub issues, after your approval; note templates | P9.2 | Planned |
 | Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?" from the dictation mini app, which detects the meeting (mic in use by Zoom/Teams/Meet, calendar event); documents with attendees and action-item owners | P5 | Planned |
 | Small items | — | "thinking" level per task (refusals remembered only after a retry works), keys checked as you type (format at once, then a free live check; link-local/metadata blocked), a visible far-field boost switch, laptop Restart/Stop (QA + 2 reviews; merged 318eb8a; you tested on the Mac 11 Nov; laptop Stop/Restart tested 11 Nov) | OpenWhispr sweep, #70, A64/A65/A76 | Done & tested |
 | Linux mini app in GTK 4 | Linux mini app in GTK 3 (Breeze-GTK look, hand-built pickers, last take only) | GTK 4 + libadwaita: settings pages that save at once, History, Welcome/pairing with the certificate check, own tray; dark pill on layer-shell and KDE shortcuts with hold to talk (part 2); KDE Plasma only, GNOME dropped for now (owner, 11 Nov) | P8.2 — you tested on KDE 11 Nov | Done & tested |

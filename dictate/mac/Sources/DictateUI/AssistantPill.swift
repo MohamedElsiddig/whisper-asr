@@ -34,6 +34,8 @@ public struct AssistantCardButton: Equatable, Sendable {
     public var escHint = false
     /// Review W1: a documents / cloud (paid) Go is never the plain Return — `⌘↩` (or a click) only.
     public var commandReturn = false
+    /// P9 #79-15: drawn filled like the default button, but still ⌘↩ only (`Add ⌘↩` on the note_add confirm).
+    public var filled = false
     public var help: String
     public init(action: PillAction, label: String, enabled: Bool = true, isDefault: Bool = false, escHint: Bool = false,
                 commandReturn: Bool = false, help: String) {
@@ -50,7 +52,8 @@ public struct AssistantCardButton: Equatable, Sendable {
 /// The 360 pt card (#75-4 A states 4–9).
 public struct AssistantCard: Equatable, Sendable {
     public enum Kind: Equatable, Sendable { case answer, confirm, choose }
-    public enum Glyph: Equatable, Sendable { case ask, warning, list }
+    /// P9 #79-15: `added` = the teal check bubble (added to a note), `problem` = the red question bubble (couldn't add).
+    public enum Glyph: Equatable, Sendable { case ask, warning, list, added, problem }
 
     public struct Link: Equatable, Sendable {
         public var label: String
@@ -80,6 +83,12 @@ public struct AssistantCard: Equatable, Sendable {
     public var choices: [Choice]
     /// `Press 1–3` (choose).
     public var footer: String?
+    /// P9 #79-15: a wrapped line above the buttons (`Your words are kept — …`).
+    public var note: String? = nil
+    /// P9 #79-15: the body is a quote (a teal bar on its leading edge).
+    public var quote = false
+    /// The meta line wraps to this many lines (#79-15's older-server line wraps; elsewhere one line, cut in the middle).
+    public var metaLines = 1
     /// Review W1: a Return within this long of the card showing is ignored (a stray key from the app you were in).
     public static let returnGuard = 0.6
 
@@ -171,7 +180,7 @@ extension PillContent {
         case .done:
             var c = PillContent(title: r.understood ?? "Answer", subtitle: "", glyph: .symbol(.ask), action: .copyAnswer,
                                 dwell: AssistantRules.answerDwell)
-            c.card = answerCard(r, a)
+            c.card = r.intent == "note_add" && r.note != nil ? noteCard(r, a) : answerCard(r, a)
             c.assistant = true
             c.resetsDwellOnHover = true
             return c
@@ -265,6 +274,23 @@ extension PillContent {
         case "timeout", "client_timeout":
             let waited = UIText.mmss(AssistantRules.timeoutSec + AssistantRules.clientSlack).dropLeadingZero
             return notice("The answer took too long", "Nothing changed · \(waited)", action: retry, tone: .error)
+        case "no_notes":
+            var c = notice("Couldn't add to notes", NotesPill.olderServer(NotesPill.host(i.appURL)), action: .copyAnswer, tone: .error)
+            c.card = AssistantCard(kind: .answer, glyph: .problem, title: "Couldn't add to notes",
+                                   meta: NotesPill.olderServer(NotesPill.host(i.appURL)),
+                                   body: AssistantRules.noteContent(a.command ?? ""),
+                                   rtl: PreviewRules.direction(AssistantRules.noteContent(a.command ?? "")) == .rtl, sourcesLabel: "", sources: [],
+                                   cloudNote: nil, buttons: [
+                                       AssistantCardButton(action: .retryAssistant, label: "Try Again", help: "Ask again (after the update)"),
+                                       AssistantCardButton(action: .copyAnswer, label: "Copy", isDefault: true,
+                                                           help: "Copy your words — nothing is pasted (Return)"),
+                                   ], choices: [], footer: nil)
+            c.card?.note = "Your words are kept — copy them or try again after the update."
+            c.card?.metaLines = 2
+            c.card?.quote = true
+            c.dwell = AssistantRules.answerDwell
+            c.resetsDwellOnHover = true
+            return c
         case "no_assistant_endpoint":
             return notice("No assistant in this app", "Update Whisper ASR to ask questions", tooltip: detail)
         case "text_too_long", "text_required", "bad_request":
@@ -306,7 +332,54 @@ extension PillContent {
                              cloudNote: cloud, buttons: buttons, choices: [], footer: nil)
     }
 
+    /// P9 #79-15: a `done` `note_add` — `Added to your Inbox note`, the words, `Inbox · Personal · 7 entries` (opens the
+    /// note), Undo (the first 8 s) · Open Note · Done ↩.
+    static func noteCard(_ r: AssistantReply, _ a: AssistantPillInput) -> AssistantCard {
+        let n = r.note!
+        let at = RecentDictationsMenu.clock(Date().addingTimeInterval(-a.shownFor), timeZone: .current)
+        var buttons: [AssistantCardButton] = []
+        if a.shownFor < NotesPill.undoSeconds {
+            buttons.append(AssistantCardButton(action: .undoNote, label: "Undo", help: "Undo — take it out of the note"))
+        }
+        buttons.append(AssistantCardButton(action: .openNote, label: "Open Note", help: "Open the note in Whisper ASR"))
+        buttons.append(AssistantCardButton(action: .dismissCard, label: "Done", isDefault: true, help: "Done (Return)"))
+        let path = DictationID.isValid(n.noteID) ? "/#/note/\(n.noteID)" : "/#/notes"
+        // An Arabic understood line sits in a bidi isolate so `· 13:05` stays after it in the left-to-right header.
+        let said = (r.understood ?? a.command.map { UIText.quote($0) })
+            .map { PreviewRules.direction($0) == .rtl ? "\u{2068}\($0)\u{2069}" : $0 }
+        var card = AssistantCard(kind: .answer, glyph: .added, title: "Added to your \(n.title) note",
+                                 meta: [said, at].compactMap { $0 }.joined(separator: " · "), body: r.answer?.text ?? "",
+                                 rtl: r.rtl, sourcesLabel: "\(n.title) · \(n.folder) · \(n.entries) entries ·",
+                                 sources: [AssistantCard.Link(label: "Open in Notes", path: path)],
+                                 cloudNote: nil, buttons: buttons, choices: [], footer: nil)
+        card.quote = true
+        return card
+    }
+
+    /// P9 #79-15: a model-picked `note_add` asks first — teal `?`, the words as a quote, `Goes to Inbox · Personal`,
+    /// Cancel esc · Add ⌘↩ (a side effect: never on a plain Return).
+    static func noteConfirmCard(_ r: AssistantReply, _ a: AssistantPillInput) -> AssistantCard {
+        let prompt = r.confirm?.prompt ?? r.answer?.text ?? ""
+        let left = max(0, (r.confirm?.expiresSec ?? AssistantRules.tokenSeconds) - a.shownFor)
+        var add = AssistantCardButton(action: .confirmGo, label: "Add", commandReturn: true,
+                                      help: "Add to your Inbox note — click or press ⌘Return")
+        add.filled = true
+        var card = AssistantCard(kind: .confirm, glyph: .ask, title: "Add this to your notes?",
+                                 meta: "the model picked “add to notes” · expires in \(AssistantRules.clock(left))",
+                                 body: prompt, rtl: PreviewRules.direction(prompt) == .rtl, sourcesLabel: "", sources: [],
+                                 cloudNote: nil, buttons: [
+                                     AssistantCardButton(action: .confirmCancel, label: "Cancel", escHint: true,
+                                                         help: "Cancel — nothing is added (esc)"),
+                                     add,
+                                 ], choices: [], footer: nil)
+        card.quote = true
+        card.note = "Goes to Inbox · Personal"
+        card.metaLines = 2
+        return card
+    }
+
     static func confirmCard(_ r: AssistantReply, _ a: AssistantPillInput) -> AssistantCard {
+        if r.intent == "note_add" { return noteConfirmCard(r, a) }
         let prompt = r.confirm?.prompt ?? r.answer?.text ?? ""
         let left = max(0, (r.confirm?.expiresSec ?? AssistantRules.tokenSeconds) - a.shownFor)
         let (question, go): (String, String)

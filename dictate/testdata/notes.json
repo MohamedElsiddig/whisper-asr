@@ -1,0 +1,63 @@
+{
+ "about": "P9 Mac notes client vectors (docs/API-CONTRACT.md 'P9 — Notes & Collaboration' -> Mac, design #79-13 A, build question Q7). Read by the Mac suite (dictate/mac/Tests/DictateUITests/NotesTests.swift) and by the Linux client when it gains Add to Notes. Sample texts only. `request`: the append body (`dictation_id` only when it is a valid take id). `answers`: an append or undo reply -> the client's `kind` (added | undone | older_server | entry_gone | edited | too_long | sign_in | failed) and the pill. A 404 without the code `entry_not_found` is an older server (the menu item stays enabled). `health`: GET /api/health -> features.notes (absent or false = older). `note_commands`: commands the client treats as add-to-notes when an older server refuses them (a LEADING phrase only, optionally after \"please\"; a few fixed phrases; the server decides the intent) and `content`, the words the card shows and Copy copies; `server_text` (when present) is what the server keeps: an empty string means a bare phrase, which the server refuses with a question (What should I add to your notes?, code no_content) instead of saving the phrase. `assistant_reply`: a done note_add reply -> the #79-15 card.",
+ "request": [
+  {"text": "Ask Omar about the venue deposit", "dictation_id": "3f1c2a9e-0b7d-4c55-9e21-7d4a1f0c8b26",
+   "body": {"text": "Ask Omar about the venue deposit", "dictation_id": "3f1c2a9e-0b7d-4c55-9e21-7d4a1f0c8b26"}},
+  {"text": "اتصل بالبنك يوم الأحد", "dictation_id": null, "body": {"text": "اتصل بالبنك يوم الأحد"}},
+  {"text": "no id", "dictation_id": "bad id!", "body": {"text": "no id"}}
+ ],
+ "answers": [
+  {"name": "added", "route": "append", "status": 200,
+   "body": {"note_id": "note-inbox-1", "entry_id": "entry-0001", "title": "Inbox", "folder": "Personal", "entries": 7},
+   "kind": "added", "pill": {"title": "Added to Notes"}},
+  {"name": "an older server", "route": "append", "status": 404, "body": {"detail": "Not Found"},
+   "kind": "older_server", "pill": {"title": "Couldn't add to notes"}},
+  {"name": "the Inbox note is full", "route": "append", "status": 413,
+   "body": {"error": {"message": "The note is too long.", "type": "invalid_request_error", "code": "too_long"}},
+   "kind": "too_long", "pill": {"title": "Couldn't add to notes"}},
+  {"name": "a LAN call without a paired key", "route": "append", "status": 401,
+   "body": {"error": {"message": "invalid password", "type": "authentication_error", "code": "invalid_api_key"}},
+   "kind": "sign_in", "pill": {"title": "Couldn't add to notes"}},
+  {"name": "an empty text", "route": "append", "status": 422,
+   "body": {"error": {"message": "text is required", "type": "invalid_request_error", "code": "invalid"}},
+   "kind": "failed", "pill": {"title": "Couldn't add to notes"}},
+  {"name": "a 200 that is not an entry", "route": "append", "status": 200, "body": {"ok": true},
+   "kind": "failed", "pill": {"title": "Couldn't add to notes"}},
+  {"name": "undone", "route": "undo", "status": 204, "body": null,
+   "kind": "undone", "pill": {"title": "Removed from Notes"}},
+  {"name": "the note was edited after the append", "route": "undo", "status": 409,
+   "body": {"error": {"message": "The note was edited.", "type": "invalid_request_error", "code": "edited"}},
+   "kind": "edited", "pill": {"title": "Couldn't undo"}},
+  {"name": "the entry is gone or another key's", "route": "undo", "status": 404,
+   "body": {"error": {"message": "Entry not found.", "type": "invalid_request_error", "code": "entry_not_found"}},
+   "kind": "entry_gone", "pill": {"title": "Couldn't undo", "subtitle": "Already removed from the note"}},
+  {"name": "a 404 without entry_not_found is an older server", "route": "undo", "status": 404,
+   "body": {"detail": "Not Found"},
+   "kind": "older_server", "pill": {"title": "Couldn't undo"}}
+ ],
+ "health": [
+  {"name": "Notes routes exist", "body": {"status": "ok", "features": {"builtin_text_model": false, "cloud_text_model": false, "text_model_source": "lmstudio", "notes": true}}, "notes": true},
+  {"name": "notes false", "body": {"status": "ok", "features": {"notes": false}}, "notes": false},
+  {"name": "an older server: no notes key", "body": {"status": "ok", "features": {"builtin_text_model": true, "cloud_text_model": false, "text_model_source": "builtin"}}, "notes": false},
+  {"name": "an older server: no features", "body": {"status": "ok"}, "notes": false}
+ ],
+ "note_commands": [
+  {"say": "add to my notes ask Omar about the venue deposit", "note_add": true, "content": "ask Omar about the venue deposit"},
+  {"say": "Note that the deposit is due Friday", "note_add": true, "content": "the deposit is due Friday"},
+  {"say": "please add this to my notes: call the bank", "note_add": true, "content": "call the bank"},
+  {"say": "أضف إلى ملاحظاتي اتصل بالبنك يوم الأحد", "note_add": true, "content": "اتصل بالبنك يوم الأحد"},
+  {"say": "summarise my last recording", "note_add": false},
+  {"say": "I wanted to note that the deposit is due", "note_add": false, "content": "I wanted to note that the deposit is due"},
+  {"say": "Ask Omar to add this to my notes tomorrow", "note_add": false, "content": "Ask Omar to add this to my notes tomorrow"},
+  {"say": "please, add to my notes: call the bank", "note_add": true, "content": "call the bank"},
+  {"say": "add to my notes", "note_add": true, "content": "add to my notes", "server_text": ""},
+  {"say": "what did we decide about the notes for the launch", "note_add": false}
+ ],
+ "assistant_reply": {
+  "body": {"id": "task-1", "status": "done", "intent": "note_add", "source": "pattern", "understood": "“add to my notes …”",
+           "answer": {"text": "Ask Omar about the venue deposit before Friday.", "lang": "en", "truncated": false},
+           "note": {"note_id": "note-inbox-1", "entry_id": "entry-0001", "title": "Inbox", "folder": "Personal", "entries": 7}},
+  "card": {"title": "Added to your Inbox note", "line": "Inbox · Personal · 7 entries ·", "link": "Open in Notes", "path": "/#/note/note-inbox-1",
+           "buttons": ["Undo", "Open Note", "Done"], "buttons_after_8s": ["Open Note", "Done"]}
+ }
+}

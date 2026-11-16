@@ -15,7 +15,7 @@ import { TextModelCard } from "../components/TextModel";
 import { TonePerAppCard } from "../components/TonePerApp";
 import { HomeAssistantCard } from "../components/HomeAssistant";
 import { ApiKeysCard } from "../components/ApiKeys";
-import { AccessPasswordCard, RetentionCard, TranscriptionDefaultsCard } from "../components/StorageCards";
+import { AccessPasswordCard, NotesCard, RetentionCard, TranscriptionDefaultsCard } from "../components/StorageCards";
 import { SectionLayout, SystemSectionPicker, TileReportProvider, useTileReport, useTileReports, visibleSections, type SectionSpec } from "../components/SystemLayout";
 import { shownWorkers } from "../lib/models";
 import { isSystemTab, type SystemTab } from "../lib/router";
@@ -118,9 +118,10 @@ function SystemBody({ tab }: { tab?: SystemTab }) {
       { id: "prompts", content: <PromptsCard /> },
     ],
     storage: [
-      // #71-8: four tiles, one job and one button each (every card reports its own tile).
+      // #71-8: four tiles (#79-12: five with Notes), one job and one button each (every card reports its own tile).
       { id: "retention", content: <RetentionCard /> },
       { id: "transcription", content: <TranscriptionDefaultsCard /> },
+      { id: "notes", content: <NotesCard /> },
       { id: "access", content: <AccessPasswordCard /> },
       { id: "api-keys", content: <ApiKeysCard /> },
     ],

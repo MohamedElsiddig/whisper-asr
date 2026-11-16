@@ -62,6 +62,17 @@ def parse_marks(raw) -> list[dict]:
     return sorted(out, key=lambda m: m["t"])
 
 
+def note_attach_stmts(note_id: str, job_id: str) -> list[tuple]:
+    """P9: the job's part row (position = max + 1), run in the job's own transaction; attaching clears both
+    "recording deleted" marks. Attaches nothing when the note is gone or trashed since the caller checked."""
+    at = now_iso()
+    return [("INSERT INTO note_sources(note_id, job_id, position, added_at)"
+             " SELECT n.id, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM note_sources WHERE note_id=n.id), ?"
+             " FROM notes n WHERE n.id=? AND n.deleted_at IS NULL", (job_id, at, note_id)),
+            ("UPDATE notes SET recording_deleted_at=NULL, part_deleted_at=NULL WHERE id=? AND deleted_at IS NULL",
+             (note_id,))]
+
+
 class JobStore:
     def __init__(self, db: Database, default_speed_x: float):
         self.db = db
@@ -77,7 +88,7 @@ class JobStore:
                marks: list[dict] | None = None, model_req: str | None = None, parent_id: str | None = None,
                vocabulary: bool = True, status: str = "queued", source_url: str | None = None,
                fetch_status: str | None = None, task: str = "transcribe", created_at: str | None = None,
-               language_source: str | None = None) -> str:
+               language_source: str | None = None, note_id: str | None = None) -> str:
         """`parent_id`: an A/B compare run (hidden from lists; its result becomes a variant of the parent).
         `vocabulary`: 0 = an external API call (/v1, /openai/v1), which keeps its own prompt (P3.8 D5).
         `status="fetching"` (P3.8 S4): a link job that has no audio yet — the queue never picks it.
@@ -85,9 +96,10 @@ class JobStore:
         `audio_available` follows `audio_path`, so a fetching job cannot be played or retried as a file.
         `created_at`: the queue order (oldest first); a dictation translation's Large-v3 backup inherits its take's,
         so it runs next instead of waiting behind uploads that arrived meanwhile.
-        `language_source`: 'model' when Auto was turned into Arabic by the dialect Turbo (#68); else set by the runner."""
+        `language_source`: 'model' when Auto was turned into Arabic by the dialect Turbo (#68); else set by the runner.
+        `note_id` (P9): the job's part row joins the note in this same transaction."""
         job_id = job_id or ulid()
-        self.db.execute(
+        self.db.transaction([(
             "INSERT INTO jobs(id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at,"
             " recorded_at, audio_path, audio_mime, worker_req, channels, marks, model_req, parent_id, vocabulary,"
             " audio_available, source_url, fetch_status, task, language_source)"
@@ -95,7 +107,8 @@ class JobStore:
             (job_id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at or now_iso(),
              recorded_at, audio_path, audio_mime, worker_req, channels, json.dumps(marks or [], ensure_ascii=False),
              model_req, parent_id, int(bool(vocabulary)), int(bool(audio_path)), source_url, fetch_status,
-             TASK_TRANSLATE if task == TASK_TRANSLATE else TASK_TRANSCRIBE, language_source))
+             TASK_TRANSLATE if task == TASK_TRANSLATE else TASK_TRANSCRIBE, language_source)
+        )] + (note_attach_stmts(note_id, job_id) if note_id else []))
         return job_id
 
     def create_finished(self, *, job_id: str, filename: str, source: str, size_bytes: int, audio_sec: float,

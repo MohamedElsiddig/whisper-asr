@@ -1,4 +1,5 @@
 import type { JobSpeaker, Person, Segment, VoiceMatch, CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderKind, ProviderModels, KeyCheck, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState, DictatePairing, DictatePairingStatus, TlsInfo, Dictation, DictationCleanupBody, DictationEditBody, DictationList, DictationQuery, DictationRetranscribeBody, ToneAnswer, ToneResolve, ToneSettings, AssistantReply, AssistantSettings } from "./types";
+import type { Chat, ChatItem, ChatScope, Consent, Note, NoteCreate, NoteEmail, NoteExportBody, NoteFolder, NoteList, NotePatch, NoteQuery, NoteSearchQuery, NoteSearchResponse, NoteSummary, NoteVersion, NoteVersionText } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 import { isTurboArRefusal } from "../lib/turboAr";
 
@@ -184,7 +185,8 @@ async function linkReq<T>(path: string, init?: RequestInit): Promise<T> {
     }
     // #68: a model refusal (`language_unsupported`, `model_not_installed`…) is not a link problem: keep its body so the
     // dialog words it (lib/turboAr `turboArErrorText`) instead of reading a 422 as "that isn't a link".
-    if (isTurboArRefusal(body?.code)) {
+    // #82-2: a refused `note_id` (404 note_not_found / 409 note_in_trash) keeps its code too, so the caller retries without it.
+    if (isTurboArRefusal(body?.code) || body?.code === "note_not_found" || body?.code === "note_in_trash") {
       const e = { message: messageOf(body), detail: typeof body?.detail === "string" ? body.detail : typeof body?.error === "string" ? body.error : null };
       throw new ApiError(res.status, e.message ?? `${res.status} ${res.statusText || "request failed"}`, e.detail, body);
     }
@@ -201,8 +203,9 @@ async function linkReq<T>(path: string, init?: RequestInit): Promise<T> {
  * POST /api/history/clear (change 43). Like `linkReq` it keeps a field the UI needs: the 409 body's
  * `running_jobs`, so the row can say "2 jobs are running" instead of a bare error.
  */
-async function startHistoryClear(): Promise<HistoryClearStart> {
-  const res = await fetch("/api/history/clear", withClientId(json("POST", { confirm: true })));
+async function startHistoryClear(includeNotes = false): Promise<HistoryClearStart> {
+  // P9 (79-11): `include_notes` only goes out when ticked, so an older server never sees an unknown field.
+  const res = await fetch("/api/history/clear", withClientId(json("POST", includeNotes ? { confirm: true, include_notes: true } : { confirm: true })));
   if (res.status === 401) {
     authListener?.(true);
     throw new AuthRequiredError(await errorMessage(res));
@@ -490,7 +493,7 @@ export const api = {
   // P8 · S1 (change 43): clear all history. The summary feeds the row and the bar's denominator; the
   // POST starts the delete (409 + `running_jobs` while jobs run) and GET is the progress polled once a second.
   historySummary: () => req<HistorySummary>("/api/history/summary"),
-  clearHistory: () => startHistoryClear(),
+  clearHistory: (includeNotes = false) => startHistoryClear(includeNotes),
   historyClear: () => req<HistoryClearStatus>("/api/history/clear"),
   // P8 · S4 (change 42i): the local dictation app (Linux). The state carries the newest action, so the
   // card's poll is one request; the POST answers 202 {id}, 409 while another action runs, 503 helper offline.
@@ -597,7 +600,80 @@ export const api = {
     }
     return res.blob();
   },
+
+  // ---- P9 · Notes & Collaboration (docs/API-CONTRACT.md "P9 — Notes & Collaboration"). Errors keep `{code}` in `ApiError.body`.
+  noteFolders: () => req<NoteFolder[]>("/api/notes/folders", { cache: "no-store" }),
+  createNoteFolder: (name: string) => req<NoteFolder>("/api/notes/folders", json("POST", { name })),
+  patchNoteFolder: (id: string, b: { name?: string; position?: number }) => req<NoteFolder>(`/api/notes/folders/${encodeURIComponent(id)}`, json("PATCH", b)),
+  deleteNoteFolder: (id: string, moveTo?: string) =>
+    req<void>(`/api/notes/folders/${encodeURIComponent(id)}${moveTo ? `?move_to=${encodeURIComponent(moveTo)}` : ""}`, { method: "DELETE" }),
+  notes: (q: NoteQuery = {}) => req<NoteList>(`/api/notes${queryString({ ...q, pinned: q.pinned ? 1 : undefined, trash: q.trash ? 1 : undefined })}`, { cache: "no-store" }),
+  note: (id: string) => req<Note>(`/api/notes/${encodeURIComponent(id)}`, { cache: "no-store" }),
+  /** `job_id` = Add to notes; 409 `job_has_note` carries the existing `note_id` in `ApiError.body`. */
+  createNote: (b: NoteCreate = {}) => req<Note>("/api/notes", json("POST", b)),
+  /** 409 `edited_elsewhere` carries `{note}` (theirs) in `ApiError.body`. */
+  patchNote: (id: string, b: NotePatch) => req<Note>(`/api/notes/${encodeURIComponent(id)}`, json("PATCH", b)),
+  deleteNote: (id: string, forever = false) => req<void>(`/api/notes/${encodeURIComponent(id)}${forever ? "?forever=1" : ""}`, { method: "DELETE" }),
+  restoreNote: (id: string) => req<Note>(`/api/notes/${encodeURIComponent(id)}/restore`, { method: "POST" }),
+  emptyNotesTrash: () => req<{ deleted: number }>("/api/notes/trash/empty", { method: "POST" }),
+  noteVersions: (id: string) => req<NoteVersion[]>(`/api/notes/${encodeURIComponent(id)}/versions`, { cache: "no-store" }),
+  noteVersion: (id: string, n: number) => req<NoteVersionText>(`/api/notes/${encodeURIComponent(id)}/versions/${n}`, { cache: "no-store" }),
+  restoreNoteVersion:(id: string, n: number) => req<Note>(`/api/notes/${encodeURIComponent(id)}/versions/${n}/restore`, { method: "POST" }),
+  /** #82-5 Remove from this note: the Note, or `undefined` (204) when an untouched auto note went with its last part. */
+  removeNotePart: (id: string, jobId: string) => req<Note | undefined>(`/api/notes/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" }),
+  consent: () => req<Consent>("/api/consent", { cache: "no-store" }),
+  acknowledgeConsent: (client: "console" | "mac" | "linux" = "console") => req<Consent>("/api/consent", json("POST", { acknowledged: true, client })),
+  resetConsent: () => req<Consent>("/api/consent", { method: "DELETE" }),
+  /** 202 running; poll `noteSummary`. 404 `no_summary` on the GET means none was written. */
+  writeNoteSummary: (id: string, lang: "auto" | "en" = "auto") => req<NoteSummary>(`/api/notes/${encodeURIComponent(id)}/summary`, json("POST", { lang })),
+  noteSummary: (id: string, lang: "auto" | "en" = "auto") => req<NoteSummary>(`/api/notes/${encodeURIComponent(id)}/summary?lang=${lang}`, { cache: "no-store" }),
+  cancelNoteSummary: (id: string, lang: "auto" | "en" = "auto") => req<void>(`/api/notes/${encodeURIComponent(id)}/summary?lang=${lang}`, { method: "DELETE" }),
+  noteChats: (scope: ChatScope) => req<ChatItem[]>(`/api/notes/chats${chatScopeQuery(scope)}`, { cache: "no-store" }),
+  createNoteChat: (scope: ChatScope = {}) => req<Chat>("/api/notes/chats", json("POST", scope)),
+  noteChat: (cid: string) => req<Chat>(`/api/notes/chats/${encodeURIComponent(cid)}`, { cache: "no-store" }),
+  deleteNoteChat: (cid: string) => req<void>(`/api/notes/chats/${encodeURIComponent(cid)}`, { method: "DELETE" }),
+  /** 202 with the user message and a running assistant message; poll `noteChat`. */
+  askNoteChat: (cid: string, text: string) => req<Chat>(`/api/notes/chats/${encodeURIComponent(cid)}/messages`, json("POST", { text })),
+  searchNotes: (b: NoteSearchQuery) => req<NoteSearchResponse>("/api/notes/search", json("POST", b)),
+  writeNoteEmail: (id: string, b: { tone?: "formal" | "casual"; to?: string[] } = {}) => req<NoteEmail>(`/api/notes/${encodeURIComponent(id)}/email`, json("POST", b)),
+  patchNoteEmail: (id: string, b: { subject?: string; body?: string }) => req<NoteEmail>(`/api/notes/${encodeURIComponent(id)}/email`, json("PATCH", b)),
+  /** POST /api/notes/{id}/export → the file and the name the server gave it (`Content-Disposition`). */
+  exportNote: async (id: string, b: NoteExportBody): Promise<{ blob: Blob; filename: string | null }> => {
+    const res = await fetch(`/api/notes/${encodeURIComponent(id)}/export`, withClientId(json("POST", b)));
+    if (res.status === 401) {
+      authListener?.(true);
+      throw new AuthRequiredError(await errorMessage(res));
+    }
+    if (!res.ok) {
+      const e = await readError(res);
+      throw new ApiError(res.status, e.message, e.detail, e.body);
+    }
+    // The contract sends both: `filename="<ascii>"; filename*=UTF-8''<encoded>`; the UTF-8 one keeps an Arabic title.
+    const cd = res.headers.get("Content-Disposition") ?? "";
+    const ascii = /filename="?([^";]+)"?/i.exec(cd)?.[1] ?? null;
+    const utf = /filename\*=UTF-8''([^;\s]+)/i.exec(cd)?.[1];
+    let filename = ascii;
+    try {
+      if (utf) filename = decodeURIComponent(utf);
+    } catch {
+      filename = ascii ?? utf ?? null; // a malformed %-escape falls back to the ASCII name
+    }
+    return { blob: await res.blob(), filename };
+  },
 };
+
+/** `?a=1&b=x` from the defined, non-empty values (`""` when none). */
+function queryString(q: Record<string, string | number | undefined>): string {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== "") p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+/** GET /api/notes/chats takes exactly one of `note_id` · `folder` · `all=1`. */
+function chatScopeQuery(s: ChatScope): string {
+  return "note_id" in s ? queryString({ note_id: s.note_id }) : "folder_id" in s ? queryString({ folder: s.folder_id }) : "?all=1";
+}
 
 export const urls = {
   audio: (id: string) => `/api/jobs/${encodeURIComponent(id)}/audio`,
@@ -630,6 +706,8 @@ export interface UploadOpts {
   channels?: 1 | 2;
   /** P3.5: marks taken while recording, [{t, note}] (sent as JSON). */
   marks?: { t: number; note: string }[];
+  /** #82-2: put the recording into this note as its next part (404 `note_not_found` / 409 `note_in_trash`: no job is made; retry without it). */
+  noteId?: string | null;
   onProgress?: (loaded: number, total: number) => void;
   signal?: AbortSignal;
 }
@@ -646,6 +724,7 @@ export function uploadJob(file: Blob, filename: string, o: UploadOpts): Promise<
     if (o.model) fd.append("model", o.model);
     if (o.channels === 2) fd.append("channels", "2");
     if (o.marks?.length) fd.append("marks", JSON.stringify(o.marks));
+    if (o.noteId) fd.append("note_id", o.noteId);
     const x = new XMLHttpRequest();
     x.open("POST", "/api/jobs");
     x.setRequestHeader("Accept", "application/json");

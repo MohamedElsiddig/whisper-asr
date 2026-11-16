@@ -100,7 +100,7 @@ buttons grow to 44 px there). Contrast reuses the #79 tokens (primary-soft, ambe
 ## 5. Build checklist (backend-dev + frontend-dev; after the owner's decisions)
 
 **Backend (`notes.py`, `notes_api.py`, `api.py` job create, `notes_ai.py`):**
-1. `POST /api/jobs` (upload, record, link) and `POST /api/live/sessions` (Live) accept an optional `note_id`; on create, insert `note_sources(note_id,
+1. `POST /api/jobs` (upload, record, link) accept an optional `note_id` (Live creates no job: its final upload carries it); on create, insert `note_sources(note_id,
    job_id, position = max+1)` in the same transaction; 404 `note_not_found` / 409 `note_in_trash` → the client falls back to
    a normal job (toast). The auto-create hook already skips jobs that have a `note_sources` row.
 2. `DELETE /api/notes/{id}/jobs/{job_id}` (plan S8) = Remove from note; marks the summary stale (`input_hash` changes).
