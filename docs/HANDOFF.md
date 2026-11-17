@@ -23,11 +23,18 @@
 > **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
+
+> **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac 2e1c63e → GitHub ee4e8b3 (17 Nov).**
+
 ## 17 Nov midday — moved to Kiri (Docker Desktop removed); data recovered from the 12:31 snapshot
 - The owner switched the Mac to **Kiri** (runkiri.com) and asked to remove Docker Desktop. Another session's migration loaded images into Kiri but Docker Desktop's data (incl. the `whisper-asr_whisper-data` volume) was gone before our volumes were moved.
 - Recovered from `ownertest-base.db` (read-only snapshot of the live DB at ~12:31, made for the #84 test copy): 178 jobs, 3835 segments, 4 notes, 7 people + voiceprints, 173 dictations, integrity ok. Lost: all audio files (44 jobs marked audio unavailable), the cloud provider key and Wyoming/HA listener settings (removed in that snapshot), calendar accounts, anything 12:31→move. Safety copies: scratchpad `incident/`, and `/data/app.db.bak-restored-1231` in the new volume.
 - Now on Kiri: app 72cf0e2 (container 086e6fa7ad50, verify-live PASS), tts-paradee healthy, helper re-registered with ~/.kiri/bin on PATH, Whisper Dictate unchanged. `docker` = ~/.kiri/bin/docker (context kiri); credsStore osxkeychain (helper copied to ~/.local/bin). Docker Desktop app + Library data + its ~/.docker parts deleted (owner OK); no privileged helpers existed.
 - **Owner to redo:** cloud provider key (System → providers) and the Home Assistant / Wyoming listeners (System → Home Assistant) if used; re-upload any recording whose audio is needed. The #84 test copy (port 9300) lived in Docker Desktop and must be re-seeded on Kiri.
+
+## 17 Nov — #84 owner test passed
+- Owner ran the #84 test page on the test copy: 13/13 pass, no notes. Tracker row → Done & tested.
+- Test copy torn down: ownertest containers, volumes, `ownertest:test` image and the `record-transcript-ownertest` worktree removed. Live app untouched (healthy).
 
 ## 17 Nov — P5 Integrations + #84 old recordings live (c9f72fe)
 - Live on the Mac: c9f72fe (container 2d78b3034554, verify-live PASS; full backend 5842 passed (2 load/timing flakes, both pass alone; one real fix: calendars no longer silence httpx app-wide), web 2586, Mac dictate-test OK). DB backups /data/app.db.bak-pre-p84-past, /data/app.db.bak-pre-p5. Whisper Dictate 0.2.0 (202611170659) reinstalled + restarted (same certificate).
