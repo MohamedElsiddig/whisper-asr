@@ -34,7 +34,16 @@ import DictateUI
         var alert: (MenuAlert.Action) -> Void = { _ in }
         /// #72-4: the Recent Dictations submenu (copy a row, Open Dictation History…, Turn On…, Try Again).
         var recent: (RecentDictationsAction) -> Void = { _ in }
+        /// P5 S4 (#80-4): Record a Call · Ask to Record Calls · Add Mark · Stop Recording Call · a kept call's
+        /// Retry Upload / Show in Finder / Delete Recording… (by PendingCall.id).
+        var recordCall: () -> Void = {}
+        var askToRecord: (Bool) -> Void = { _ in }
+        var addMark: () -> Void = {}
+        var stopCall: () -> Void = {}
+        var pendingCall: (_ action: PendingAction, _ id: String) -> Void = { _, _ in }
     }
+
+    enum PendingAction { case retry, reveal, delete }
 
     let menu = NSMenu()
     var handlers = Handlers()
@@ -83,6 +92,14 @@ import DictateUI
     let openNotes = NSMenuItem(title: "Open Notes", action: #selector(onOpenNotes), keyEquivalent: "")
     let settings = NSMenuItem(title: "Settings…", action: #selector(onSettings), keyEquivalent: ",")
     let quit = NSMenuItem(title: "Quit Whisper Dictate", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    // P5 S4 (#80-4)
+    let addMark = NSMenuItem(title: MenuContent.addMarkTitle, action: #selector(onAddMark), keyEquivalent: "")
+    let stopCall = NSMenuItem(title: MenuContent.stopCallTitle, action: #selector(onStopCall), keyEquivalent: "")
+    let callSep = NSMenuItem.separator()
+    let recordCall = NSMenuItem(title: MenuContent.recordCallTitle, action: #selector(onRecordCall), keyEquivalent: "")
+    let askToRecord = NSMenuItem(title: MenuContent.askToRecordTitle, action: #selector(onAskToRecord), keyEquivalent: "")
+    let pending = NSMenuItem(title: MenuContent.pendingTitle(0), action: nil, keyEquivalent: "")
+    let pendingMenu = NSMenu()
 
     override init() {
         super.init()
@@ -96,7 +113,9 @@ import DictateUI
         cancel.attributedTitle = title
         cancel.setAccessibilityLabel("Cancel, esc")
         for i in [tryAgain, dictate, cancel, pasteAsSpoken, translate, edit, assistant, copyEditOriginal, copyLast, addToNotes, lastAnswer, retryLast,
-                  modeToggle, modeHold, restart, console, openNotes, settings] { i.target = self }
+                  modeToggle, modeHold, restart, console, openNotes, settings, addMark, stopCall, recordCall, askToRecord] { i.target = self }
+        pendingMenu.autoenablesItems = false
+        pending.submenu = pendingMenu
         for i in [header, serverLine, offlineTitle, offlineDetail] { i.isEnabled = false }
         serverLine.isHidden = true
         recentMenu.autoenablesItems = false
@@ -112,8 +131,8 @@ import DictateUI
         modeKey.isHidden = true
         modeKeySep.isHidden = true
         mode.submenu = sub
-        for i in [header, serverLine, offlineTitle, offlineDetail, tryAgain, NSMenuItem.separator(), dictate, cancel, pasteAsSpoken, translate, edit,
-                  assistant, lastSep, retryLast, copyLast, addToNotes, lastAnswer, copyEditOriginal, recent, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
+        for i in [header, serverLine, offlineTitle, offlineDetail, tryAgain, addMark, stopCall, NSMenuItem.separator(), dictate, cancel, pasteAsSpoken,
+                  translate, edit, assistant, callSep, recordCall, askToRecord, pending, lastSep, retryLast, copyLast, addToNotes, lastAnswer, copyEditOriginal, recent, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
                   console, openNotes, settings, NSMenuItem.separator(), quit] {
             menu.addItem(i)
         }
@@ -167,6 +186,26 @@ import DictateUI
         let block = Self.block(c)
         header.isHidden = c.header == nil || block != nil
         header.title = c.header ?? ""
+        if c.callRecording {
+            // #80-4: `● Recording call · 12:04` — the red dot never alone (the words say it).
+            let t = NSMutableAttributedString(string: "● ", attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.systemRed])
+            t.append(NSAttributedString(string: c.header ?? "", attributes: [.font: NSFont.menuFont(ofSize: 0),
+                                                                             .foregroundColor: NSColor.secondaryLabelColor]))
+            header.attributedTitle = t
+        } else if header.attributedTitle != nil {
+            header.attributedTitle = nil
+            header.title = c.header ?? ""
+        }
+        addMark.isHidden = !c.callRecording
+        stopCall.isHidden = !c.callRecording
+        recordCall.isHidden = c.recordCall == nil
+        recordCall.isEnabled = c.recordCall?.enabled ?? false
+        askToRecord.isHidden = c.askToRecord == nil
+        askToRecord.state = c.askToRecord == true ? .on : .off
+        callSep.isHidden = c.recordCall == nil && c.pendingCalls.isEmpty
+        pending.isHidden = c.pendingCalls.isEmpty
+        pending.title = MenuContent.pendingTitle(c.pendingCalls.count)
+        updatePending(c.pendingCalls)
         serverLine.isHidden = c.serverLine == nil || block != nil
         if let line = c.serverLine {
             serverLine.attributedTitle = NSAttributedString(string: line, attributes: [
@@ -253,6 +292,40 @@ import DictateUI
             item.setAccessibilityLabel(nil)
         }
     }
+
+    // MARK: #80-4 Calls Not Uploaded ›
+
+    private var pendingRows: [PendingCallRow] = []
+
+    /// Per kept call: its line, Retry Upload, Show in Finder, Delete Recording… (red; AppDelegate confirms first).
+    func updatePending(_ rows: [PendingCallRow]) {
+        guard rows != pendingRows else { return }
+        pendingRows = rows
+        pendingMenu.removeAllItems()
+        for (n, r) in rows.enumerated() {
+            if n > 0 { pendingMenu.addItem(.separator()) }
+            let line = NSMenuItem(title: r.line, action: nil, keyEquivalent: "")
+            line.isEnabled = false
+            pendingMenu.addItem(line)
+            for (title, a) in [("Retry Upload", PendingAction.retry), ("Show in Finder", .reveal)] {
+                pendingMenu.addItem(CallItem(title, a, r.id, target: self))
+            }
+            pendingMenu.addItem(.separator())
+            let del = CallItem("Delete Recording…", .delete, r.id, target: self)
+            del.attributedTitle = NSAttributedString(string: del.title, attributes: [.font: NSFont.menuFont(ofSize: 0),
+                                                                                     .foregroundColor: NSColor.systemRed])
+            pendingMenu.addItem(del)
+        }
+    }
+
+    @objc fileprivate func onPending(_ sender: NSMenuItem) {
+        guard let i = sender as? CallItem else { return }
+        handlers.pendingCall(i.pendingAction, i.callID)
+    }
+    @objc private func onAddMark() { handlers.addMark() }
+    @objc private func onStopCall() { handlers.stopCall() }
+    @objc private func onRecordCall() { handlers.recordCall() }
+    @objc private func onAskToRecord() { handlers.askToRecord(askToRecord.state != .on) }
 
     // MARK: #72-4 Recent Dictations ›
 
@@ -362,6 +435,18 @@ import DictateUI
     func menuNeedsUpdate(_ menu: NSMenu) { onOpen() }
     func menuWillOpen(_ menu: NSMenu) { onWillOpen() }
     func menuDidClose(_ menu: NSMenu) { onDidClose() }
+}
+
+/// A `Calls Not Uploaded ›` item: which call, which action.
+final class CallItem: NSMenuItem {
+    var pendingAction = StatusMenu.PendingAction.retry
+    var callID = ""
+    @MainActor convenience init(_ title: String, _ a: StatusMenu.PendingAction, _ id: String, target: StatusMenu) {
+        self.init(title: title, action: #selector(StatusMenu.onPending(_:)), keyEquivalent: "")
+        self.target = target
+        pendingAction = a
+        callID = id
+    }
 }
 
 /// A submenu item that knows what it does.

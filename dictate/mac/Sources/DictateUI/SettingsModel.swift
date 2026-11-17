@@ -239,6 +239,15 @@ public enum SettingsField: String, CaseIterable, Sendable {
         return true
     }
 
+    // P5 S4 Settings → Calls (#80-6 A): switches and pickers only, so each saves at once through `updateServer` (on top of
+    // the file, like the server keys). `ids` turns several apps at once (the Browsers row).
+    public func setMeetingDetect(_ on: Bool) { updateServer { $0.meetingDetect = on } }
+    public func setMeetingTap(_ tap: String) { updateServer { $0.meetingTap = tap } }
+    public func setAppleCalendar(_ id: String) { updateServer { $0.appleCalendar = id } }
+    public func setMeetingApps(_ ids: [String], on: Bool) {
+        updateServer { c in c.meetingApps = MeetingApps.allIDs.filter { ids.contains($0) ? on : c.meetingApps.contains($0) } }
+    }
+
     /// Check and write. `only` = the fields to take from the window (a switch, a picker, the field you pressed
     /// Return in); the others stay as the file has them, so a half-typed address is never written by another
     /// change (QA B6). nil = every field (closing the window, a page switch). A field that doesn't check keeps the

@@ -23,6 +23,9 @@ import Foundation
     private var model: DictateModel? = nil
     private var connection: ConnectionMonitor? = nil
     private var pill: PillController? = nil
+    /// P5 S4 (#80-1 A): `Record this call?` under the status item.
+    private let callPrompt = CallPromptController()
+    private var calls: CallController? = nil
     private var settingsWindow: SettingsWindowController? = nil
     private var permissionsWindow: PermissionsWindowController? = nil
     private var menuTicker: Timer? = nil
@@ -179,6 +182,7 @@ import Foundation
         connection.onServerState = { [weak self] st in
             guard let self, let model = self.model else { return }
             if model.serverState != st { model.serverState = st }
+            if model.jobsCloudName != st?.jobsCloudName { model.jobsCloudName = st?.jobsCloudName; self.callChanged() }
             if let st, model.canChangeSettings != st.canChangeSettings { model.canChangeSettings = st.canChangeSettings }
             self.publishRemote()
         }
@@ -207,9 +211,23 @@ import Foundation
         pill.revealDelay = { [weak session] in session?.hotkeys.pillDelay ?? 0 }     // 59a: 0.25 s for a single-key hold
         pill.model.onAction = { [weak self] a in self?.pillAction(a) }
         pill.micNotice = { [weak session] in session.flatMap(Self.micNotice) }
+        pill.callDismiss = { [weak model] in model?.actions.dismissCall() }
         self.pill = pill
+        callPrompt.actions = { [weak model] in model?.actions ?? DictateActions() }
+        callPrompt.anchor = { [weak self] in self?.item?.button?.window?.frame }
         let settingsWindow = SettingsWindowController(app: model)
         self.settingsWindow = settingsWindow
+        // P5 S4: the call engine (detect, prompt, capture, upload, recovery, Apple Calendar).
+        let calls = CallController(model: model, mics: CoreAudioMicUsers(), capture: CoreAudioCallCapture(log: logger.closure),
+                                   calendar: AppleCalendar(),
+                                   client: { [weak session, secrets] in
+                                       session.map { AppClient(config: $0.take.config, configPath: $0.paths.config, secrets: secrets) }
+                                   }, log: logger.closure)
+        calls.changed = { [weak self] in self?.callChanged() }
+        calls.onSystemAudio = { [weak session] in session?.permissions.systemAudio = $0 }
+        calls.wire(&model.actions)
+        self.calls = calls
+        session.permissions.calendarsWanted = !config.appleCalendar.isEmpty
         inputMonitoring = InputMonitoringAccess(log: logger.closure)
         model.fnUsage = FnKeySetting.read()
         let poller = CleanupPoller(schedule: { interval, tick in
@@ -267,6 +285,7 @@ import Foundation
         permissionsChanged(session.permissions.snapshot)
         connection.start()
         pill.takeChanged()                                 // the bubble at rest (SHOW_MIC_BUBBLE)
+        calls.start()
         if !config.exists && configError == nil {
             // #77-11: no dictate.conf (a standalone install): Connect first, then the permissions as Step 2 of 2.
             // A local install made by the console helper always has a conf and skips this step.
@@ -361,6 +380,7 @@ import Foundation
     }
 
     func applicationWillTerminate(_ note: Notification) {
+        calls?.stop()
         connection?.stop()
         session?.stop()
         logger("quit pid=\(getpid())")
@@ -399,7 +419,12 @@ import Foundation
                 case .reviewCertificate: self?.reviewCertificate()
                 }
             },
-            recent: { [weak self] a in self?.recentAction(a) })
+            recent: { [weak self] a in self?.recentAction(a) },
+            recordCall: { [weak self] in self?.model?.actions.recordCall() },
+            askToRecord: { [weak self] on in self?.model?.settings.setMeetingDetect(on) },
+            addMark: { [weak self] in self?.addCallMark() },
+            stopCall: { [weak self] in self?.model?.actions.stopCall() },
+            pendingCall: { [weak self] a, id in self?.pendingCall(a, id) })
         let recent = RecentDictationsLoader(client: { [weak self] in
             guard let self else { return nil }
             return self.session.map { AppClient(config: $0.take.config, configPath: $0.paths.config, secrets: self.secrets) }
@@ -450,6 +475,11 @@ import Foundation
         i.assistantEnabled = model.assistantEnabled
         i.assistantSingle = r.assistant?.single
         i.hasLastAnswer = take.lastAnswer != nil
+        i.call = model.call
+        i.now = Date().timeIntervalSince1970
+        i.meetingDetect = model.config.meetingDetect
+        i.pendingCalls = model.pendingCalls
+        i.callsBlocked = model.callsBlockedByKey
         let c = MenuContent.make(i)
         if c != statusMenu.content { statusMenu.update(c) }
     }
@@ -459,6 +489,7 @@ import Foundation
         logger("take: \(take.phase.name)")
         model.phase = take.phase
         model.noteTakePhase(take.phase)
+        calls?.dictating(take.phase.isLive)
         model.mode = take.mode
         if case .pasted = take.phase, let t = take.last?.text { model.lastText = t }
         if case .copied = take.phase, let t = take.last?.text { model.lastText = t }
@@ -516,6 +547,7 @@ import Foundation
             let before = model.config
             model.config = c
             model.configError = nil
+            session?.permissions.calendarsWanted = !c.appleCalendar.isEmpty
             if CleanupInfoRefresh.onConfig(from: before, to: c) { refreshCleanup() }
             // A change made outside Settings (the console, an editor, the other app): `saved` follows the file and the
             // fields you are not editing take it, so Settings never writes an old value back (review W2).
@@ -621,6 +653,9 @@ import Foundation
         a.textModelMenuClosed = { [weak self] in self?.cleanupLoader?.menuClosed() }
         a.refreshTextModels = { [weak self] in self?.cleanupLoader?.refreshList() }
         a.setTextModel = { [weak self] c in self?.cleanupLoader?.setTextModel(c) }
+        a.revealCall = { id in
+            if CallStore.isValid(id) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: CallStore.dir(id))]) }
+        }
         return a
     }
 
@@ -695,6 +730,61 @@ import Foundation
         case .openAssistantSettings:
             // Review S5: through the same rule as every assistant link (a console path under APP_URL only).
             if let url = AssistantRules.openURL(appURL: take.config.appURL, path: "/#/system") { NSWorkspace.shared.open(url) }
+        // P5 S4 (#80-3 A): the call pill's buttons.
+        case .stopCall: model?.actions.stopCall()
+        case .keepCall: model?.actions.keepCall()
+        case .addMark: addCallMark()
+        case .fixSystemAudio: PermissionPrompts.openPrivacyPane("Privacy_ScreenCapture")
+        case .retryCallUpload:
+            if case let .failed(id, _) = model?.call { model?.actions.retryCall(id) }
+        case .openCall:
+            // Only a job page on this Mac's own server (the URL comes from the upload's answer).
+            if case let .done(url) = model?.call, url.hasPrefix(take.config.appURL + "/"), let u = URL(string: url) {
+                NSWorkspace.shared.open(u)
+            }
+        }
+    }
+
+    // MARK: P5 S4 calls
+
+    /// The call machine stepped (state, levels, kept calls, a 1 s tick while recording): the prompt panel, the call's
+    /// pill and the menu follow the model.
+    func callChanged() {
+        guard let model else { return }
+        let now = Date().timeIntervalSince1970
+        var size: Int64? = nil
+        if case let .uploading(id) = model.call { size = model.pendingCalls.first { $0.id == id }?.size }
+        pill?.call(CallPill.make(model.call, you: model.youLevel, others: model.othersLevel, now: now,
+                                 marks: model.callMarks, size: size))
+        callPrompt.update(CallPromptContent.make(model.call, event: model.callEvent, cloudName: model.jobsCloudName,
+                                                 blockedByKey: model.callsBlockedByKey, consentNeeded: model.callConsentNeeded))
+        refreshChrome()
+    }
+
+    /// ⚑ from the pill or the menu: remembered for `Mark n added`, then handed to the recorder.
+    private func addCallMark() {
+        guard let model else { return }
+        model.callMarks.append(Date().timeIntervalSince1970)
+        model.actions.addMark()
+        callChanged()
+    }
+
+    private func pendingCall(_ a: StatusMenu.PendingAction, _ id: String) {
+        guard let model else { return }
+        switch a {
+        case .retry: model.actions.retryCall(id)
+        case .reveal: model.actions.revealCall(id)
+        case .delete:
+            let alert = NSAlert()
+            alert.messageText = "Delete this call recording?"
+            alert.informativeText = "It was not uploaded. The recording is removed from this Mac and can't be recovered."
+            alert.addButton(withTitle: "Delete")
+            alert.addButton(withTitle: "Cancel")
+            alert.buttons[0].hasDestructiveAction = true
+            alert.buttons[0].keyEquivalent = ""                // Return cancels: a deleted call is gone for good
+            alert.buttons[1].keyEquivalent = "\r"
+            NSApp.activate()
+            if alert.runModal() == .alertFirstButtonReturn { model.actions.deleteCall(id) }
         }
     }
 

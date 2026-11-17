@@ -140,7 +140,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import unquote
 
 import uvicorn
@@ -1217,7 +1217,8 @@ def _top_language_probs(info, n: int = 5) -> dict:
     return {code: round(p, 4) for code, p in top}
 
 
-def _transcribe_call(wm, engine: str, path: str, language: str, task: str, temp_val, prompt: str):
+def _transcribe_call(wm, engine: str, path: str, language: str, task: str, temp_val, prompt: str,
+                     words: bool = False):
     """`wm.transcribe(...)` with this worker's decode settings: the one place the two engines differ.
 
     Kept apart from `_infer` so the retry after a dead CUDA context repeats *exactly* the same call.
@@ -1240,6 +1241,7 @@ def _transcribe_call(wm, engine: str, path: str, language: str, task: str, temp_
         compression_ratio_threshold=2.4,
         log_prob_threshold=-1.0,
         no_speech_threshold=0.6,
+        word_timestamps=words,
     )
 
 
@@ -1751,7 +1753,8 @@ def _write_file(path: str, data: bytes) -> None:
         fh.write(data)
 
 
-def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_val, job_id: str = ""):
+def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_val, job_id: str = "",
+           words: bool = False):
     """Load the model and transcribe one file: the blocking half of the OpenAI path.
 
     Runs on a worker thread (`asyncio.to_thread`), never on the event loop, so `/health`, `/api/system`
@@ -1810,7 +1813,7 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
                 for attempt in (0, 1):
                     try:
                         segments_iter, info = _transcribe_call(
-                            wm, engine, path, language, kind, temp_val, prompt
+                            wm, engine, path, language, kind, temp_val, prompt, words
                         )
                         segments = list(_track(segments_iter, audio_s=info.duration, **meta))
                         break
@@ -3086,6 +3089,7 @@ async def transcribe(
     response_format: str = Form(default="json"),
     temperature: str = Form(default=""),
     task: str = Form(default="transcribe"),
+    timestamp_granularities: Annotated[list[str] | None, Form(alias="timestamp_granularities[]")] = None,
 ):
     """OpenAI-compatible path. `model` picks the model per request (turbo for live, large-v3 for finals);
     an unknown name is served by the default with a note (Hermes sends `whisper-1`)."""
@@ -3138,12 +3142,15 @@ async def transcribe(
         "source": "api",
     }
     await asyncio.to_thread(_append_job_locked, rec)
+    # OpenAI only allows the field with verbose_json; json/text decode exactly as before
+    words_asked = (response_format or "json").lower() == "verbose_json" and "word" in (timestamp_granularities or ())
 
     # Everything that touches the GPU (and the jsonl store) runs off the event loop: a model load takes
     # seconds, and a blocked loop is what made `/health` time out and the app mark this worker offline.
     try:
         segments, info, elapsed, evicted_text = await asyncio.to_thread(
-            _infer, served, tmp, language, task, prompt, temp_val, job_id
+            _infer, served, tmp, language, task, prompt, temp_val, job_id,
+            words_asked
         )
     except VRAMInsufficient as exc:
         log.error("transcription failed: %s", exc)
@@ -3209,6 +3216,9 @@ async def transcribe(
             }
             for i, s in enumerate(seg_rows)
         ]
+        if "word" in (timestamp_granularities or ()):     # OpenAI shape; Parakeet segments carry no words -> empty list
+            body["words"] = [{"word": w.word.strip(), "start": round(w.start, 3), "end": round(w.end, 3)}
+                             for s in segments for w in (getattr(s, "words", None) or [])]
     return JSONResponse(body)
 
 

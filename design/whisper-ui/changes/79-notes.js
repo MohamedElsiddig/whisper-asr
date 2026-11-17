@@ -337,7 +337,7 @@
 
   // ---------------------------------------------------------------- 79-1 workspace
   const prevM = () => `<aside class="p79-prev" aria-label="Preview: Thursday standup"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="p79-chip">${ic("folder")}Meetings</span><span class="p79-chip">${ic("note")}18:04 · Sara, You, Omar</span><span class="p79-chip ok">${ic("spark")}Summary</span><span style="margin-left:auto;display:flex;gap:8px;align-items:center"><span class="p79-sub">or double-click the row</span><a class="btn sm primary" href="#">Open note</a></span></div>
-        <h3>Thursday standup</h3><span class="p79-sub" style="margin-top:-8px">11 Nov 04:15 · standup-thursday.m4a</span>
+        <h3>Thursday standup</h3><span class="p79-sub" style="margin-top:-8px">11 Nov 04:15 · standup.m4a</span>
         <h4>AI summary · purpose</h4><p>Weekly standup to agree the console rollout order and check for blockers.</p>
         <h4>Immediate next steps</h4><ul><li><span class="p79-chip who">Sara</span> Share the rollout timeline for the new console by Friday ${t("00:03")}</li><li>Check which scripts still call the old endpoint ${t("00:09")}</li><li>Send last week's retention numbers to the team</li></ul>
         <h4>Major outcomes</h4><ul><li>The API stays OpenAI-compatible ${t("00:09")}</li><li>Audio is kept 7 days; transcripts are kept ${t("00:16")}</li></ul>
@@ -436,7 +436,7 @@
     main.innerHTML = `<section class="card">${nbar()}<div class="p79-panel"><div class="p79-split b">
         <div class="p79-card"><div class="ch"><h2>Your notes</h2><span class="end"><span class="p79-save"><i class="d"></i>Saved 14:02</span></span></div>${editorHTML("A", "saved", false, true)}</div>
         <div class="p79-card"><div class="ch"><h2>AI summary</h2><span class="end"><button class="btn sm">Regenerate</button></span></div><div class="bd">${summaryBody("compact")}</div></div></div>
-        <div class="p79-card" style="margin-top:18px"><div class="ch"><h2>Recording</h2><span class="p79-sub">standup-thursday.m4a · 18:04 · English</span><span class="end"><a class="btn sm" href="#">Open transcript page ↗</a></span></div><div class="bd">
+        <div class="p79-card" style="margin-top:18px"><div class="ch"><h2>Recording</h2><span class="p79-sub">standup.m4a · 18:04 · English</span><span class="end"><a class="btn sm" href="#">Open transcript page ↗</a></span></div><div class="bd">
           <div class="p79-mini"><span class="pl">${ic("play")}</span><span class="mono" style="font-size:12px">0:00</span><span class="tr"></span><span class="mono" style="font-size:12px">18:04</span></div>
           ${$("#p78-css")
             // #78-1 C (owner, 11 Nov): the transcript is chat bubbles — the same classes as the transcript page
@@ -705,7 +705,7 @@
 
   // ---------------------------------------------------------------- 79-10 history links
   function links() {
-    const map = { "clip20.ogg": "clip20", "conversation.m4a": "اجتماع المتابعة الأسبوعي", "call-2026-10-21-153012.webm": "Call with Lina — supplier pricing", "standup-thursday.m4a": "Thursday standup", "board-offsite-full-day.mov": "Board offsite — full day", "meeting-notes.ogg": "meeting-notes", "weekly-sync-oct-10.m4a": "Weekly sync — 10 Oct", "voice-note-1432.ogg": "voice-note-1432" };
+    const map = { "clip20.ogg": "clip20", "conversation.m4a": "اجتماع المتابعة الأسبوعي", "call-2026-10-21-153012.webm": "Call with Lina — supplier pricing", "standup.m4a": "Thursday standup", "board-offsite-full-day.mov": "Board offsite — full day", "meeting-notes.ogg": "meeting-notes", "weekly-sync-oct-10.m4a": "Weekly sync — 10 Oct", "voice-note-1432.ogg": "voice-note-1432" };
     for (const fc of $$(".fcell")) {
       const nm = map[fc.textContent.trim()];
       if (nm === undefined || fc.dataset.p79) continue;

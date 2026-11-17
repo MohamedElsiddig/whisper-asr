@@ -168,7 +168,7 @@ export function EmailDialog({ note, onClose }: { note: Note; onClose: () => void
           {stalled && running && <div className="spstrip" role="status"><Icon name="alert" /><span>Still writing the draft — close this and open it again in a moment.</span></div>}
           {mail?.status === "failed" && !refused && (
             <div className="spstrip bad" role="alert">
-              <Icon name="alert" /><span>The draft couldn't be written.</span>
+              <Icon name="alert" /><span>{mail.error?.detail || "The draft couldn't be written."}</span>
               <button type="button" className="btn sm" disabled={busy} onClick={() => void write(tone)}>Try again</button>
             </div>
           )}

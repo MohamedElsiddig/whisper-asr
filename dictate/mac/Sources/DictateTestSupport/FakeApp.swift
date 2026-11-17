@@ -157,6 +157,12 @@ public final class FakeApp: @unchecked Sendable {
         public var notesCode = "too_long"
         public var undoStatus = 204
         public var undoCode = "edited"
+        /// P5 S4: `POST /api/jobs` (a call upload) answers `callStatus` with `callBody`; `GET/POST /api/consent` keeps
+        /// `consentAt` (nil = not acknowledged); `GET /api/calendar/now` answers `calendarNowBody`.
+        public var callStatus = 201
+        public var callBody = #"{"id": "job-call-1", "source": "meeting"}"#
+        public var consentAt: String? = nil
+        public var calendarNowBody = #"{"items": []}"#
         public init() {}
     }
 
@@ -320,6 +326,12 @@ public final class FakeApp: @unchecked Sendable {
                 : json(status, #"{"error": {"message": "Dictation not found.", "type": "invalid_request_error", "param": null, "code": "dictation_not_found"}}"#)
         }
         switch (req.method, req.path) {
+        case ("POST", "/api/jobs"): return json(s.callStatus, s.callStatus == 201 ? s.callBody : #"{"error": "refused by the fake", "detail": "fake upload refusal"}"#)
+        case ("GET", "/api/consent"), ("POST", "/api/consent"):
+            if req.method == "POST" { lock.withLock { _script.consentAt = "2026-11-16T09:00:00Z" } }
+            let at = lock.withLock { _script.consentAt }.map { "\"\($0)\"" } ?? "null"
+            return json(200, #"{"acknowledged_at": \#(at), "version": 1}"#)
+        case ("GET", "/api/calendar/now"): return json(200, s.calendarNowBody)
         case ("POST", "/v1/audio/transcriptions"):
             return tagged(json(s.audioStatus, s.audioBody ?? quoted(s.transcript)))
         case ("POST", "/v1/audio/translations"):

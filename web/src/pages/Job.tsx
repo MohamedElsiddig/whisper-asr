@@ -19,6 +19,8 @@ import { setNoteGoneJob, useNoteGoneJob } from "../lib/upload";
 import { NoteChat } from "../components/NoteChat";
 import { NoteSummary } from "../components/NoteSummary";
 import { SkeletonRows, SysError } from "../components/SysStates";
+import { MeetingBox } from "../components/Meeting";
+import { ActionItemsPanel } from "../components/ActionItems";
 
 /**
  * Change 52c (approved 2026-10-27): **the transcript page is the hub.** `#/job/{id}` shows one recording:
@@ -64,8 +66,14 @@ export function JobPage({ jobId, tab, at, fromNotes = false }: { jobId: string; 
   const sst = job?.speakers?.status;
   const finding = sst === "running" || sst === "queued";
   const showSpeakers = finding || sst === "done" || sst === "failed" || !!job?.speakers_list?.length;
+  // P5 #80-13 A: Action items right after Transcript, with the open count, on a recording that has a meeting.
+  // A meeting recording keeps the box and the tab after Unlink (link again, its items stay).
+  // shortcut: another recording loses both after Unlink (its items stay in the API), until items get their own home.
+  const meeting = job?.meeting;
+  const meetingJob = !!meeting || job?.source === "meeting";
   const tabs: SectionTab<JobTab>[] = [
     { id: "transcript", label: "Transcript" },
+    ...(meetingJob ? [{ id: "actions" as const, label: "Action items", count: meeting?.open_action_items }] : []),
     ...(showSpeakers
       ? [{ id: "speakers" as const, label: "Speakers", count: finding ? null : job?.speakers_list?.length, dot: finding, ...(finding ? { a11y: "Speakers, running" } : {}) }]
       : []),
@@ -76,7 +84,7 @@ export function JobPage({ jobId, tab, at, fromNotes = false }: { jobId: string; 
     { id: "cleanup", label: "Clean up", dot: cleaning, ...(cleaning ? { a11y: "Clean up, running" } : {}) },
   ];
   // An older server has no notes: `?tab=notes` falls back to the transcript.
-  const active: JobTab = tab === "notes" && job && job.note === undefined ? "transcript" : tab;
+  const active: JobTab = (tab === "notes" && job && job.note === undefined) || (tab === "actions" && job && !meetingJob) ? "transcript" : tab;
 
   // Owner request (29 Oct 2026): a tab click lands at the top of the page, like the nav and the System tabs.
   const go = (next: JobTab) => {
@@ -92,6 +100,8 @@ export function JobPage({ jobId, tab, at, fromNotes = false }: { jobId: string; 
   // A recording without a note may get one (auto-create on finish, Add to notes in another tab): `Job.note` is not on
   // SSE job events, so the detail is read again on the `notes` topic while it has none.
   useChange("notes", () => loadDetail(jobId), { enabled: job?.note === null });
+  // P5: the meeting summary (title, counts) is not on SSE job events either; read the detail again on `meetings`.
+  useChange("meetings", () => loadDetail(jobId), { enabled: job?.meeting !== undefined });
   const panels = {
     notes: job?.note === null ? (
       <AddToNotes jobId={jobId} onAdded={() => void loadDetail(jobId)} />
@@ -103,6 +113,7 @@ export function JobPage({ jobId, tab, at, fromNotes = false }: { jobId: string; 
       <SkeletonRows rows={3} label="Loading the note…" />
     ),
     speakers: job ? <SpeakersPanel job={job} /> : null,
+    actions: job ? <ActionItemsPanel job={job} /> : null,
     compare: <ComparePanel jobId={jobId} />,
     cleanup: <CleanupPanel jobId={jobId} />,
     // Q5: a recording without a note (or an older server) still offers Write summary; it makes the note first.
@@ -160,9 +171,12 @@ export function JobPage({ jobId, tab, at, fromNotes = false }: { jobId: string; 
           ) : undefined}
           tabs={
             done ? (
-              <div className="jtabs">
-                <TabStrip tabs={tabs} value={active} onChange={go} label={`${job.filename} views`} idPrefix="jtab" panelPrefix="jpanel" />
-              </div>
+              <>
+                {meetingJob && <MeetingBox job={job} />}
+                <div className="jtabs">
+                  <TabStrip tabs={tabs} value={active} onChange={go} label={`${job.filename} views`} idPrefix="jtab" panelPrefix="jpanel" />
+                </div>
+              </>
             ) : undefined
           }
         />

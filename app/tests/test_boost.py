@@ -421,7 +421,7 @@ class PeakWorker(FakeWorker):
         self.peaks = []
 
     async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None, model=None,
-                         task="transcribe"):
+                         task="transcribe", words=False):
         a = np.fromfile(pcm_path, dtype="<f4")
         end = len(a) if length is None else (start_byte + length) // 4
         a = a[start_byte // 4:end]

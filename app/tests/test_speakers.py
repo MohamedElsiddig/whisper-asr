@@ -746,7 +746,8 @@ async def test_find_in_past_recordings_suggests_without_renaming(sp, wav):
     first, second = seed(sp, wav), seed(sp, wav)
     await run(sp, first)
     await run(sp, second)
-    p = await person(sp, "Sara", is_me=True)
+    p = await person(sp, "Sara")           # not "me": a voice saved for the owner re-matches past recordings by itself
+    await sp.client.patch(f"/api/people/{p['id']}", json={"consent": True})
     url = f"/api/people/{p['id']}/match"
     r = await sp.client.post(url)
     assert r.status_code == 409 and r.json()["code"] == "no_voiceprint"

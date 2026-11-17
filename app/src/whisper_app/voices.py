@@ -55,6 +55,8 @@ async def enrol_sample(svc, person_id: str, path: str) -> dict:
             svc.db.execute("INSERT INTO voiceprints(id, person_id, model, dim, vec, source, job_id, seconds, created_at)"
                            " VALUES(?,?,?,?,?,'sample',NULL,?,?)",
                            (ulid(), person_id, emb.model, emb.dim, vec.tobytes(), round(emb.speech_sec, 3), now_iso()))
+        if people._row(person_id)["is_me"]:
+            people.on_voice()
         return people.get(person_id)
     finally:
         remove_file(path)

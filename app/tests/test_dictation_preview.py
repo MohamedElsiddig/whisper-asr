@@ -31,7 +31,7 @@ class SpeakerFake(FakeWorker):
         self.windows: list[tuple[float, float]] = []
 
     async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None, model=None,
-                         task="transcribe"):
+                         task="transcribe", words=False):
         await super().transcribe(pcm_path, language, prompt, audio_sec, start_byte, length, model, task)
         if self.hold is not None:
             await self.hold.wait()

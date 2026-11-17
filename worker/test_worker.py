@@ -252,6 +252,21 @@ class ModelChoiceTests(unittest.TestCase):
         self.assertEqual(h["models_root_kind"], "custom")
         self.assertEqual(h["loaded_models"], [])
 
+    def test_word_times_flag(self):
+        pcm = __import__("numpy").zeros(1600, dtype="float32")
+        model = self.w.resolve_model("large-v3")
+        out = self.st.transcribe(pcm, "en", "", model)
+        self.assertNotIn("words", out)
+        self.assertNotIn("word_timestamps", self.kw[-1])
+        self.mlx_whisper.transcribe = lambda pcm, **kw: self.kw.append(kw) or {"language": "en", "segments": [
+            {"start": 0, "end": 1, "text": "a b", "words": [{"word": " a", "start": 0.1, "end": 0.4, "probability": 1},
+                                                            {"word": " b", "start": 0.4, "end": 0.9, "probability": 1}]}]}
+        out = self.st.transcribe(pcm, "en", "", model, words=True)
+        self.assertTrue(self.kw[-1]["word_timestamps"])
+        self.assertEqual(out["words"], [{"word": "a", "start": 0.1, "end": 0.4}, {"word": "b", "start": 0.4, "end": 0.9}])
+        out = self.st.transcribe(pcm, "en", "", model, task="translate", words=True)
+        self.assertNotIn("words", out)
+
     def test_model_per_request_and_lru_of_two(self):
         pcm = __import__("numpy").zeros(1600, dtype="float32")
         out = self.st.transcribe(pcm, "en", "", self.w.resolve_model("large-v3"))

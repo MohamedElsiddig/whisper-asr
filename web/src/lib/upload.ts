@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { uploadJob, ApiError } from "../api/client";
+import { uploadJob, ApiError, type UploadOpts } from "../api/client";
 import { loadDetail, upsertJob } from "../api/store";
 import type { Job, Lang } from "../api/types";
 import { dropNoteTarget, hrefFor, navigate } from "./router";
@@ -60,16 +60,17 @@ export function dismissUpload() {
 }
 
 /** Resolves with the created job, or null when the upload failed or was cancelled (the card shows why). */
-export async function startUpload(blob: Blob, name: string, opts: { language: Lang; prompt: string; source: "upload" | "record"; workerId?: string | null; model?: string | null; channels?: 1 | 2; marks?: { t: number; note: string }[]; noteId?: string | null }): Promise<Job | null> {
+export async function startUpload(blob: Blob, name: string, opts: { language: Lang; prompt: string; source: UploadOpts["source"]; meeting?: UploadOpts["meeting"]; workerId?: string | null; model?: string | null; channels?: 1 | 2; marks?: { t: number; note: string }[]; noteId?: string | null }): Promise<Job | null> {
   ctrl?.abort();
   const c = new AbortController();
   ctrl = c;
   set({ name, loaded: 0, total: blob.size, startedAt: performance.now(), error: null });
   let last = 0;
+  let o = opts;
   try {
-    const send = (noteId?: string | null) =>
+    const post = (noteId?: string | null) =>
       uploadJob(blob, name, {
-        ...opts,
+        ...o,
         noteId,
         signal: c.signal,
         onProgress: (loaded, total) => {
@@ -78,6 +79,13 @@ export async function startUpload(blob: Blob, name: string, opts: { language: La
           last = now;
           if (cur && ctrl === c) set({ ...cur, loaded, total });
         },
+      });
+    // #80-16: the server refused the linked event (422) — send the take once more as a plain recording, never lose it.
+    const send = (noteId?: string | null) =>
+      post(noteId).catch((e) => {
+        if (!o.meeting || !(e instanceof ApiError && e.status === 422) || ctrl !== c) throw e;
+        o = { ...o, source: "record", meeting: undefined };
+        return post(noteId);
       });
     let gone = false;
     const job = await send(opts.noteId).catch((e) => {

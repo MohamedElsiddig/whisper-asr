@@ -28,6 +28,8 @@ public struct ServerState: Equatable, Sendable {
     public var assistantEnabled: Bool? = nil
     public var previewEnabled: Bool? = nil
     public var historyEnabled: Bool? = nil
+    /// `jobs.default_worker`: the worker's name when new jobs go to a cloud worker (the call pill says so); nil = local or unknown.
+    public var jobsCloudName: String? = nil
 
     public init() {}
 
@@ -70,6 +72,9 @@ public struct ServerState: Equatable, Sendable {
         s.assistantEnabled = (json["assistant"] as? [String: Any])?["enabled"] as? Bool
         s.previewEnabled = (json["preview"] as? [String: Any])?["enabled"] as? Bool
         s.historyEnabled = (json["history"] as? [String: Any])?["enabled"] as? Bool
+        if let w = (json["jobs"] as? [String: Any])?["default_worker"] as? [String: Any], (w["cloud"] as? Bool) == true {
+            s.jobsCloudName = (w["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        }
         return s
     }
 }

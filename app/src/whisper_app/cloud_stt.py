@@ -604,7 +604,8 @@ class CloudSTTWorker(OpenAICompatWorker):
 
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
                          start_byte: int = 0, length: int | None = None, model: str | None = None,
-                         task: str = "transcribe") -> dict:
+                         task: str = "transcribe", words: bool = False) -> dict:
+        # `words` is accepted and ignored: Groq / OpenAI stay on the S1 proportional cut (no paid word-time calls)
         if task == "translate":
             raise WorkerError("translate runs locally: it is not available on a cloud worker")
         if not self._token:

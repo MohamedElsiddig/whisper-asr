@@ -488,3 +488,91 @@ struct SecretGate: HTTPTransport {
         return try await inner.send(request)
     }
 }
+
+// MARK: P5 S4 — meeting upload, consent, calendar (docs/API-CONTRACT.md "P5 — Meetings…"; /api/* refuses a `wak_` key)
+
+extension AppClient {
+    /// The idle timeout of a call upload (URLSession's `timeoutInterval` is per packet; the server decodes after the last byte).
+    public static let callUploadTimeout: TimeInterval = 600
+
+    /// The console's link to a job.
+    public func jobURL(_ id: String) -> String { appURL + "/#/job/" + id }
+
+    /// The upload request for a call folder (exposed for tests): the body is a file in `dir` (`upload.body`), the caller
+    /// removes it. Throws `.noAudio` when the folder has no audio.
+    public func callRequest(dir: String, boundary: String = Multipart.newBoundary()) throws(DictateError) -> HTTPRequest {
+        guard let meta = CallStore.meta(dir) else { throw .recorderFailed(detail: "call.json is missing in \(dir)") }
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        var fields: [(String, String)] = [("model", model), ("source", "meeting"), ("channels", "2"), ("recorded_at", meta.startedAt),
+                                          ("marks", String(decoding: (try? enc.encode(meta.marks)) ?? Data("[]".utf8), as: UTF8.self)),
+                                          ("meeting", meetingJSON(app: meta.app.flatMap { MeetingApps.app(id: $0) }, event: meta.event))]
+        if !language.isEmpty && language != "auto" { fields.append(("language", language)) }
+        let body = URL(fileURLWithPath: dir + "/upload.body")
+        let b = try Multipart.writeFile(fields: fields, wavParts: CallStore.parts(dir), to: body, boundary: boundary)
+        return HTTPRequest(method: "POST", url: try url("/api/jobs"), headers: authorised(["Content-Type": "multipart/form-data; boundary=\(b)",
+                           "Accept": "application/json"]), bodyFile: body, timeout: Self.callUploadTimeout)
+    }
+
+    /// POST the call; the new job's id. On success the caller deletes the folder (`CallStore.delete`); on any error the
+    /// folder stays for a retry.
+    public func uploadCall(dir: String) async throws(DictateError) -> String {
+        let req = try callRequest(dir: dir)
+        defer { if let f = req.bodyFile { try? FileManager.default.removeItem(at: f) } }
+        let resp: HTTPResponse
+        do { resp = try await transport.send(req) } catch { throw failure(error) }
+        let json = try? JSONSerialization.jsonObject(with: resp.body) as? [String: Any]
+        guard resp.status == 201 else {
+            let detail = Self.errorDetail(json)
+            switch resp.status {
+            case 401: throw .wrongPassword(configPath: configPath)
+            case 413: throw .tooLarge(detail: detail)
+            case 429: throw .rateLimited(retryAfter: resp.header("Retry-After").flatMap { Int($0) })
+            case 503: throw .workerOffline(detail: detail)
+            default: throw .http(code: resp.status, detail: detail)
+            }
+        }
+        guard let id = json?["id"] as? String, !id.isEmpty else { throw .http(code: resp.status, detail: "the app's reply had no job id") }
+        return id
+    }
+
+    /// `GET /api/consent`: was the recording notice acknowledged? nil = unknown (no answer, a key, an older app).
+    public func consent() async -> Bool? {
+        guard let u = try? url("/api/consent"),
+              let resp = try? await transport.send(HTTPRequest(method: "GET", url: u, headers: authorised(["Accept": "application/json"]),
+                                                               timeout: Self.healthTimeout)),
+              resp.status == 200, let o = try? JSONSerialization.jsonObject(with: resp.body) as? [String: Any] else { return nil }
+        return o["acknowledged_at"] is String
+    }
+
+    /// `POST /api/consent {acknowledged: true, client: "mac"}`; true = stored.
+    public func acknowledgeConsent() async -> Bool {
+        guard let u = try? url("/api/consent") else { return false }
+        let body = Data(#"{"acknowledged":true,"client":"mac"}"#.utf8)
+        let req = HTTPRequest(method: "POST", url: u, headers: authorised(["Content-Type": "application/json", "Accept": "application/json"]),
+                              body: body, timeout: Self.healthTimeout)
+        guard let resp = try? await transport.send(req) else { return false }
+        return (200..<300).contains(resp.status)
+    }
+
+    /// `GET /api/calendar/now?margin_min=5`: the first event on now (console calendars: ICS, Google, Microsoft). nil = none or no answer.
+    public func calendarNow() async -> MeetingEvent? {
+        guard let u = try? url("/api/calendar/now?margin_min=5"),
+              let resp = try? await transport.send(HTTPRequest(method: "GET", url: u, headers: authorised(["Accept": "application/json"]),
+                                                               timeout: Self.healthTimeout)),
+              resp.status == 200 else { return nil }
+        return Self.calendarNowEvent(resp.body)
+    }
+
+    /// The first `items[]` row of the answer as the upload's `meeting.event` (`uid` is the iCal UID the server matches on).
+    public static func calendarNowEvent(_ body: Data) -> MeetingEvent? {
+        guard let o = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let e = (o["items"] as? [[String: Any]])?.first else { return nil }
+        let people = (e["attendees"] as? [[String: Any]] ?? []).compactMap { a -> MeetingEvent.Attendee? in
+            guard let n = (a["name"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) ?? a["email"] as? String, !n.isEmpty else { return nil }
+            return .init(name: n, email: a["email"] as? String)
+        }
+        return MeetingEvent(icalUid: e["uid"] as? String, startsAt: e["starts_at"] as? String, endsAt: e["ends_at"] as? String,
+                            title: e["title"] as? String, attendees: people)
+    }
+}

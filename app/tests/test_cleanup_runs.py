@@ -967,3 +967,26 @@ async def test_two_runs_of_the_same_model_share_one_load_and_the_last_unloads(h,
     await h.svc.cleanup.wait(job_b["id"])
     assert [c[0] for c in calls].count("load") == 1
     assert [c[0] for c in calls].count("unload") == 1      # once, when the second run ended
+
+
+async def test_swapping_the_transcript_drops_edits_and_vocab_links_of_the_old_lines(h, wav):
+    """P4 split review: segment_edits / vocab_candidates are keyed by the old lines' idx, so a swap clears them."""
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    jid = job["id"]
+    assert (await h.client.patch(f"/api/jobs/{jid}/segments/0", json={"text": "hello Go Daddy"})).status_code == 200
+    h.svc.db.execute("INSERT INTO vocab_candidates(id, term, term_key, from_term, from_key, job_id, idx, created_at,"
+                     " updated_at) VALUES('c1','Sam','sam','Som','som',?,0,'x','x')", (jid,))
+    h.worker.segments_fn = lambda audio_sec, model: (
+        [{"start": 0.0, "end": 1.5, "text": "Sami wants access"}] if model == MODELS["large-v3"] else
+        [{"start": 0.0, "end": 1.5, "text": "hello GoDaddy"}, {"start": 1.5, "end": 2.9, "text": "the budget line"}])
+    assert (await h.client.post(f"/api/jobs/{jid}/compare", json={"model": "large-v3"})).status_code == 202
+    deadline = asyncio.get_running_loop().time() + 10
+    while True:
+        v = (await h.client.get(f"/api/jobs/{jid}/variants")).json()
+        if not v["runs"] and any(x["status"] == "done" for x in v["variants"]):
+            break
+        assert asyncio.get_running_loop().time() < deadline, v
+        await asyncio.sleep(0.02)
+    assert (await h.client.post(f"/api/jobs/{jid}/variants/large-v3/use")).status_code == 200
+    assert h.svc.db.all("SELECT 1 FROM segment_edits WHERE job_id=?", (jid,)) == []
+    assert h.svc.db.all("SELECT 1 FROM vocab_candidates WHERE job_id=?", (jid,)) == []

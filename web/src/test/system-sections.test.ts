@@ -19,7 +19,7 @@ describe("#71 System sections registry", () => {
       ["dictionary", ["dictionary"]],
       ["text", ["text-model", "tone-per-app", "documents", "prompts"]],
       ["storage", ["retention", "transcription", "notes", "access", "api-keys"]],
-      ["connections", ["home-assistant", "lm-proxy"]],
+      ["connections", ["home-assistant", "lm-proxy", "calendars"]],
     ]);
     expect(firstSection("storage")).toBe("retention");
     expect(tabOfSection("lm-proxy")).toBe("connections");

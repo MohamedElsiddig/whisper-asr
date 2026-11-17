@@ -108,7 +108,7 @@ rm -rf "$WORK" "$APP"
 mkdir -p "$WORK" "$APP/Contents/MacOS" "$APP/Contents/Resources"
 COMMON=(-swift-version 6 -target "$TARGET" -parse-as-library -O -I "$WORK")
 FRAMEWORKS=(-framework AppKit -framework AVFoundation -framework CoreAudio -framework Carbon
-            -framework ApplicationServices -framework Network -framework SwiftUI)
+            -framework ApplicationServices -framework Network -framework SwiftUI -framework EventKit)
 
 # Static libraries: one executable, no dylibs in the bundle to sign or to find at run time.
 libs=()
@@ -144,6 +144,8 @@ plutil -insert LSMinimumSystemVersion -string "$MIN_OS" "$PL"
 plutil -insert LSUIElement -bool true "$PL"
 plutil -insert NSHighResolutionCapable -bool true "$PL"
 plutil -insert NSMicrophoneUsageDescription -string "Whisper Dictate records your voice while you hold or toggle the dictation shortcut, and sends it to your own Whisper ASR app to type the text." "$PL"
+plutil -insert NSAudioCaptureUsageDescription -string "Whisper Dictate records the other side of a call you choose to record." "$PL"
+plutil -insert NSCalendarsFullAccessUsageDescription -string "Whisper Dictate reads the event happening now to name your call recording." "$PL"
 plutil -insert NSLocalNetworkUsageDescription -string "Whisper Dictate sends your dictation to the Whisper ASR server on your local network." "$PL"
 # APP_URL may be plain http on the LAN (http://192.168.1.50:8010, http://gpu-laptop:8010); ATS stays on elsewhere.
 plutil -insert NSAppTransportSecurity -dictionary "$PL"
@@ -154,6 +156,7 @@ echo "$HASH" > "$STAMP"     # sealed by the signature below; install.sh reads it
 ENT="$WORK/entitlements.plist"
 plutil -create xml1 "$ENT"
 plutil -insert 'com\.apple\.security\.device\.audio-input' -bool true "$ENT"
+plutil -insert 'com\.apple\.security\.personal-information\.calendars' -bool true "$ENT"
 plutil -lint "$ENT" >/dev/null
 
 if [[ "$SIGN_NOTE" == WARNING* ]]; then echo "build: $SIGN_NOTE" >&2; else echo "build: $SIGN_NOTE"; fi

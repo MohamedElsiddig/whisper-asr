@@ -125,6 +125,8 @@ export interface ChatProps {
   onName?: (key: string, el: HTMLElement) => void;
   onLine?: (s: Segment, el: HTMLElement) => void;
   onSuggest?: (key: string, a: "accept" | "dismiss") => void;
+  /** #80-11 without P4 speakers: the meeting transcript's likely speaker per line idx. */
+  hints?: Record<number, string>;
 }
 
 interface ViewProps {
@@ -263,6 +265,7 @@ function SegRow({ s, on, canSeek, onSeek, mref, two, jump, diff, changed, editab
           {diff ? <MarkedWords tokens={diff} /> : text.trim()}
           {s.filtered && <HiddenTag reason={s.filter_reason} />}
           {s.speaker_manual && <span className="moved" title="You moved this line to another speaker">moved</span>}
+          {chat?.hints?.[s.idx] && <span className="p80-sug">likely <b>{chat.hints[s.idx]}</b></span>}
         </p>
       )}
       {who?.sp && chat?.onLine && !s.filtered && !editing && (

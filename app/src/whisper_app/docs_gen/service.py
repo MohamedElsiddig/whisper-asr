@@ -109,6 +109,7 @@ class DocumentService:
         # P3.8 S5: job_id -> cleaned segments, when the job's view switch is on Cleaned (owner decision D9).
         self.cleaned_segments = cleaned_segments
         self.tasks: dict[str, asyncio.Task] = {}
+        self.meeting_context = None     # P5 S6: (job_id, kind) -> header lines for the user message ("" = no meeting)
         self.thinking_level = None      # A64: () -> the `documents` thinking level (set by Services; None = auto)
 
     # --- helpers ---
@@ -153,7 +154,8 @@ class DocumentService:
         return user_message(kind=kind, filename=r["filename"], duration=fmt_duration(r["audio_sec"]),
                             language=f"{LANG_NAMES.get(lang, lang)} ({lang})", date_long=self._date(r).strftime("%-d %B %Y"),
                             transcript=to_doc_transcript(segs, marks), part=part,
-                            machine=r["transcribed_by"] or self.machine_label())
+                            machine=r["transcribed_by"] or self.machine_label(),
+                            meeting=self.meeting_context(r["id"], kind) if self.meeting_context else "")
 
     @staticmethod
     def part_marks(marks: list[dict], segs: list[dict], plan: list[tuple[int, int]], k: int) -> list[dict]:

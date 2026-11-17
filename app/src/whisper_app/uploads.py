@@ -33,6 +33,7 @@ class ParsedUpload:
     filename: str = ""
     content_type: str | None = None
     size: int = 0
+    extra: dict[str, tuple[str, int]] = field(default_factory=dict)    # extra file parts: name -> (path, size)
 
 
 def _gb(n: float) -> str:
@@ -47,7 +48,10 @@ def check_free_space(directory: str, needed: int) -> None:
                                f"{_gb(needed * DISK_FACTOR)} needed")
 
 
-async def receive_upload(request, dest_dir: str, max_bytes: int, file_field: str = "file") -> ParsedUpload:
+async def receive_upload(request, dest_dir: str, max_bytes: int, file_field: str = "file",
+                         extra_files: tuple[str, ...] = ()) -> ParsedUpload:
+    """`extra_files`: names of further file parts to keep (P5 `file_others`), each under the same size cap; any other
+    extra file part is skipped."""
     ctype, params = parse_options_header(request.headers.get("content-type", ""))
     if ctype != b"multipart/form-data" or b"boundary" not in params:
         raise UploadError(400, "expected multipart/form-data with a file field")
@@ -60,6 +64,8 @@ async def receive_upload(request, dest_dir: str, max_bytes: int, file_field: str
     out = ParsedUpload()
     state = {"headers": {}, "hname": b"", "hval": b"", "kind": None, "name": "", "buf": bytearray(), "fh": None,
              "since_check": 0}
+    extra_fh: dict[str, object] = {}
+    extra_size: dict[str, int] = {}
     tmp_path = os.path.join(dest_dir, f".upload-{ulid()}.part")
 
     def on_part_begin():
@@ -85,8 +91,12 @@ async def receive_upload(request, dest_dir: str, max_bytes: int, file_field: str
             state["fh"] = open(tmp_path, "wb")
             out.path = tmp_path
             state["kind"] = "file"
+        elif b"filename" in disp and name in extra_files and name not in extra_fh:
+            state["kind"] = "extra"
+            extra_fh[name] = open(f"{tmp_path}.{name}", "wb")
+            extra_size[name] = 0
         elif b"filename" in disp:
-            state["kind"] = "skip"          # extra file parts are ignored
+            state["kind"] = "skip"          # other file parts are ignored
         else:
             if len(out.fields) >= MAX_FIELDS:
                 raise UploadError(400, "too many form fields")
@@ -104,6 +114,11 @@ async def receive_upload(request, dest_dir: str, max_bytes: int, file_field: str
                 state["since_check"] = 0
                 if shutil.disk_usage(dest_dir).free < DISK_RECHECK_BYTES * 2:
                     raise UploadError(507, "the data volume ran out of free space during the upload")
+        elif state["kind"] == "extra":
+            extra_size[state["name"]] += n
+            if extra_size[state["name"]] > max_bytes:
+                raise UploadError(413, f"{state['name']} is larger than {max_bytes >> 20} MB")
+            extra_fh[state["name"]].write(data[start:end])
         elif state["kind"] == "field":
             state["buf"] += data[start:end]
             if len(state["buf"]) > MAX_FIELD_BYTES:
@@ -113,6 +128,8 @@ async def receive_upload(request, dest_dir: str, max_bytes: int, file_field: str
         if state["kind"] == "file":
             state["fh"].close()
             state["fh"] = None
+        elif state["kind"] == "extra":
+            extra_fh[state["name"]].close()
         elif state["kind"] == "field":
             value = state["buf"].decode("utf-8", "replace")
             out.fields.setdefault(state["name"], value)
@@ -133,6 +150,12 @@ async def receive_upload(request, dest_dir: str, max_bytes: int, file_field: str
             raise UploadError(422, f"missing '{file_field}' file field")
         if out.size == 0:
             raise UploadError(422, "file is empty")
+        for name, fh in extra_fh.items():
+            if fh.closed is False:
+                raise UploadError(400, "the upload ended before the file part was complete")
+            if extra_size[name] == 0:
+                raise UploadError(422, f"{name} is empty")
+            out.extra[name] = (f"{tmp_path}.{name}", extra_size[name])
         ok = True
     except (UploadError, OSError):
         raise
@@ -142,6 +165,10 @@ async def receive_upload(request, dest_dir: str, max_bytes: int, file_field: str
         if not ok:
             if state["fh"] is not None:
                 state["fh"].close()
+            for name, fh in extra_fh.items():
+                fh.close()
+                if os.path.exists(f"{tmp_path}.{name}"):
+                    os.remove(f"{tmp_path}.{name}")
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
     return out

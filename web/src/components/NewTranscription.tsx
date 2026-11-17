@@ -10,6 +10,7 @@ import { readRecMode, saveRecMode, supportsCallAudio, type RecMode } from "../li
 import { useRecorderCtx } from "../lib/RecorderContext";
 import { Icon } from "./Icons";
 import { RecorderPanel } from "./Recorder";
+import { EventLink } from "./EventLink";
 import { MicPicker } from "./MicPicker";
 import { defaultWorker, jobDefaultCloud, WorkerSelect } from "./Workers";
 import { PrivacyNote } from "./Cloud";
@@ -506,7 +507,9 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
       <div className="body">
         {recording ? (
           <>
-            <RecorderPanel rec={{ ...rec, discard: () => void recCtx.discard() }} onStop={stopAndSend} busy={uploading} />
+            <RecorderPanel rec={{ ...rec, discard: () => void recCtx.discard() }} onStop={stopAndSend} busy={uploading}>
+              <EventLink />
+            </RecorderPanel>
             <LivePanel />
             <MarksStrip />
           </>
@@ -538,6 +541,7 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
                 <button type="button" className="btn sm ghost" aria-label="Don't add to this note" onClick={() => dropNoteTarget(true)}><Icon name="x" />Don't add</button>
               </div>
             )}
+            <EventLink />
             <div className={`row acts-r${linkOn ? " li-3" : ""}`}>
               <span className="split primary" ref={menuRef}>
                 <button ref={pickRef} type="button" className="btn primary recbtn" disabled={uploading} onClick={() => startRec(mode)}>

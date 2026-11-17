@@ -32,7 +32,7 @@ const HEALTH = { worker: { online: true, device: "cuda", runtime: "faster-whispe
 const SETTINGS = { final_model: "large-v3", audio_retention_days: 7 } as unknown as Settings;
 const FOLDERS = [{ id: "meetings", name: "Meetings", system: "meetings", position: 1, count: 1 }];
 const part = (n: number, o: Partial<NotePart> = {}): NotePart => ({
-  id: `j${n}`, n, filename: n === 1 ? "standup-thursday.m4a" : "Recording 11 Nov 09-30.webm", created_at: n === 1 ? "2026-11-11T04:15:00" : "2026-11-11T09:30:00",
+  id: `j${n}`, n, filename: n === 1 ? "standup.m4a" : "Recording 11 Nov 09-30.webm", created_at: n === 1 ? "2026-11-11T04:15:00" : "2026-11-11T09:30:00",
   audio_sec: n === 1 ? 1084 : 372, status: "done", progress: 1, audio_available: true, speakers: 3, ...o,
 });
 const note = (o: Partial<Note> = {}): Note => ({
@@ -41,7 +41,7 @@ const note = (o: Partial<Note> = {}): Note => ({
   recording_deleted_at: null, part_deleted_at: null, deleted_at: null, body: "[sample] Agenda", marks: [], summary_detail: null, email: null, versions: 0, ...o,
 });
 const job = (o: Partial<JobDetail> = {}): JobDetail => ({
-  id: "j1", filename: "standup-thursday.m4a", source: "record", status: "done", audio_sec: 1084, language: "en", language_req: "auto", language_source: "detected",
+  id: "j1", filename: "standup.m4a", source: "record", status: "done", audio_sec: 1084, language: "en", language_req: "auto", language_source: "detected",
   audio_available: false, segment_count: 1, created_at: "2026-11-11T04:15:00Z", finished_at: "2026-11-11T04:35:00Z", processing_sec: 60, speed_x: 18, channels: 1,
   model: "large-v3", progress: 1, segments: [{ idx: 0, start: 0, end: 3, text: "[sample] Let's start." }], documents: { status: "none", error: null, files: [] },
   note: { id: "n1", title: "Thursday standup", part: 1, parts: 2, in_trash: false }, ...o,
@@ -326,7 +326,7 @@ describe("82-3 A the Parts row + 82-5 edges", () => {
     fireEvent.click(within(await partsRow()).getByRole("button", { name: "Part 1 actions" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Remove from this note…" }));
     const dlg = screen.getByRole("alertdialog", { name: "Remove part 1 from this note?" });
-    expect(dlg).toHaveTextContent("The recording standup-thursday.m4a stays in History, without a note. Your notes stay here; the AI summary is marked out of date.");
+    expect(dlg).toHaveTextContent("The recording standup.m4a stays in History, without a note. Your notes stay here; the AI summary is marked out of date.");
     expect(within(dlg).getByRole("button", { name: "Cancel" })).toHaveFocus(); // Enter never removes
     fireEvent.click(within(dlg).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();

@@ -6,7 +6,7 @@
  * - `subscribeChunks` is the hook point for Live transcription (P3.5).
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Lang } from "../api/types";
+import type { CalendarEvent, Lang } from "../api/types";
 import { fmtChip } from "./format";
 import { backupChunk, clearSession, findUnfinished, newSessionId, type RecoveredRecording, type RecSessionMeta } from "./recBackup";
 import { useRecorder, type ChunkInfo, type RecMode, type Recorder, type RecResult } from "./recorder";
@@ -69,6 +69,9 @@ export interface RecorderCtx {
   active: boolean;
   /** #82-3: the note the current recording goes into (meaningful while `active`). */
   noteId: string | null;
+  /** #80-16: the calendar event this take is linked to (Link, before or during the recording; never set on its own). */
+  event: CalendarEvent | null;
+  setEvent: (e: CalendarEvent | null) => void;
   start: (mode: RecMode, opts: SessionOpts) => void;
   stopAndUpload: () => Promise<void>;
   /** Explicit discard; asks first when more than 10 s were recorded. Returns false if the user kept it. */
@@ -125,6 +128,17 @@ const stamp = (t: number) => {
 };
 export const recordingName = (channels: 1 | 2, startedAt: number, ext: string, suffix = "") => `${channels === 2 ? "call" : "recording"}-${stamp(startedAt)}${suffix}.${ext}`;
 
+/** #80-16: the upload's `meeting` field, clamped to the server's limits (title 200, 300 attendees, name 120, email 254)
+ * so a large calendar invite can't get the take refused. A 422 anyway falls back to source=record (lib/upload). */
+export function meetingField(ev: CalendarEvent) {
+  const title = ev.title.slice(0, 200);
+  const attendees = ev.attendees
+    .filter((a) => a.name?.trim())
+    .slice(0, 300)
+    .map((a) => ({ name: a.name.trim().slice(0, 120), email: a.email && a.email.length <= 254 ? a.email : null }));
+  return { title, platform: ev.platform, event: { ...ev, title, attendees } };
+}
+
 interface Session {
   sid: string;
   startedAt: number;
@@ -170,7 +184,18 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
     saveMic(id, label);
   }, []);
 
+  const [event, setEventState] = useState<CalendarEvent | null>(null);
+  const eventRef = useRef<CalendarEvent | null>(null);
+  const setEvent = useCallback((e: CalendarEvent | null) => {
+    eventRef.current = e;
+    setEventState(e);
+  }, []);
+
   const upload = useCallback(async (r: RecResult, s: Session | null, suffix = "", m: Mark[] = [], draft: LiveSeg[] = []) => {
+    // #80-16: the link is per take, so the next one starts unlinked. It is not in the backup meta: a recovered take
+    // has no link (the job page's Meeting box can link it).
+    const ev = eventRef.current;
+    setEvent(null);
     const sess = s ?? { sid: newSessionId(), startedAt: Date.now() - r.durationSec * 1000, opts: { language: "auto" as Lang, prompt: "", workerId: null } };
     if (!r.blob.size) {
       setUploadError("The recording is empty. Check the microphone and try again.");
@@ -181,7 +206,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
     const job = await startUpload(r.blob, recordingName(r.channels, sess.startedAt, r.ext, suffix), {
       language: sess.opts.language,
       prompt: sess.opts.prompt,
-      source: "record",
+      ...(ev ? { source: "meeting" as const, meeting: meetingField(ev) } : { source: "record" as const }),
       workerId: sess.opts.workerId,
       model: sess.opts.model ?? null,
       channels: r.channels,
@@ -193,7 +218,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
       if (draft.length || m.length) drafts.current.set(job.id, { lines: draft, marks: m });
       await clearSession(sess.sid);
     }
-  }, []);
+  }, [setEvent]);
 
   // ---- live helpers
   const attachTap = useCallback(async (ls: LiveSession) => {
@@ -297,6 +322,8 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
       setMarks([]);
       setEditingMark(null);
       graphRef.current = null;
+      // #80-16: a link made earlier but never used doesn't carry over to an event that is already over.
+      if (eventRef.current && Date.parse(eventRef.current.ends_at) <= Date.now()) setEvent(null);
       session.current = { sid: newSessionId(), startedAt: Date.now(), opts };
       setNoteId(opts.noteId ?? null);
       // Live off → no /api/live calls at all.
@@ -304,7 +331,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
       else setLive(null);
       void rec.start(mode, micRef.current);
     },
-    [rec, liveOn, beginLive],
+    [rec, liveOn, beginLive, setEvent],
   );
 
   const stopAndUpload = useCallback(async () => {
@@ -326,12 +353,13 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
     setMarks([]);
     graphRef.current = null;
     rec.discard();
+    setEvent(null);
     if (s) {
       discarded.current.add(s.sid);
       void clearSession(s.sid);
     }
     return true;
-  }, [rec, confirmFn, endLive]);
+  }, [rec, confirmFn, endLive, setEvent]);
 
   const uploadRecovery = useCallback(async () => {
     const r = recovery;
@@ -417,13 +445,13 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
 
   const value = useMemo<RecorderCtx>(
     () => ({
-      rec, active, noteId, start, stopAndUpload, discard, endedEarly, dismissEndedEarly: () => setEndedEarly(null),
+      rec, active, noteId, event, setEvent, start, stopAndUpload, discard, endedEarly, dismissEndedEarly: () => setEndedEarly(null),
       recovery: active ? null : recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks,
       liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, live, marks, editingMark, addMark, setMarkNote, closeMarkNote: () => setEditingMark(null),
       draftFor: (id: string) => drafts.current.get(id) ?? null,
       micId: mic.id, micLabel: mic.label, setMic, micPickerWanted, setMicPickerWanted,
     }),
-    [rec, active, noteId, start, stopAndUpload, discard, endedEarly, recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks, liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, live, marks, editingMark, addMark, setMarkNote, mic, setMic, micPickerWanted],
+    [rec, active, noteId, event, setEvent, start, stopAndUpload, discard, endedEarly, recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks, liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, live, marks, editingMark, addMark, setMarkNote, mic, setMic, micPickerWanted],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

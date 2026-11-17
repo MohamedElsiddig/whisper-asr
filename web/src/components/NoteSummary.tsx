@@ -59,8 +59,7 @@ function staleLine(s: Summary, note: Note | null): string {
 }
 
 function failLine(e: Err): string {
-  if (e.code === "bad_summary" || e.code === "bad_structure") return `The new summary didn't pass its checks${e.detail ? ` (${e.detail})` : ""}.`;
-  return e.detail || "The summary couldn't be written.";
+  return e.detail || (e.code === "bad_summary" || e.code === "bad_structure" ? "The new summary didn't pass its checks." : "The summary couldn't be written.");
 }
 
 /** What a refused POST means for the owner (contract "AI summary" errors; #81 names the place: System → Text model). */

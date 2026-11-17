@@ -385,3 +385,46 @@ public func quiet(_ n: Int = 1600) -> [Int16] { Array(repeating: 0, count: n) }
         e?()
     }
 }
+
+/// P5 S4: a scripted list of mic users.
+@MainActor public final class FakeMicUsers: MicUseSource {
+    public var current: [MicUser] = []
+    public init() {}
+    public func users() -> [MicUser] { current }
+}
+
+/// P5 S4: records what the app asked of the capture; no tap, no mic.
+@MainActor public final class FakeCallCapture: CallCapture {
+    public var onLevels: (@Sendable (Float, Float) -> Void)? = nil
+    public var onFailure: (@MainActor () -> Void)? = nil
+    public var startError: DictateError? = nil
+    /// The app's process object is not there yet: only a `.app` tap fails (the controller then falls back to `.all`).
+    public var failsApp = false
+    public private(set) var started: [(dir: String, micUID: String, tap: CallTap)] = []
+    public private(set) var stops = 0
+    public private(set) var marks = 0
+    public init() {}
+    public func start(dir: String, micUID: String, tap: CallTap) throws(DictateError) {
+        if let e = startError { throw e }
+        if failsApp, case .app = tap { throw .recorderFailed(detail: "the call app is not using audio yet") }
+        started.append((dir, micUID, tap))
+    }
+    public func stop() { stops += 1 }
+    public func addMark() { marks += 1 }
+}
+
+/// P5 S4: a calendar with fixed answers; `request` answers at once and never shows a prompt.
+@MainActor public final class FakeCalendar: CalendarSource {
+    public var accessNow = CalendarAccess.granted
+    public var granted = CalendarAccess.granted            // what `request` turns `accessNow` into
+    public var list: [CalendarChoice] = []
+    public var event: MeetingEvent? = nil
+    public private(set) var requests = 0
+    public init() {}
+    public func access() -> CalendarAccess { accessNow }
+    public func request(done: @escaping @MainActor (CalendarAccess) -> Void) {
+        requests += 1; accessNow = granted; done(granted)
+    }
+    public func calendars() -> [CalendarChoice] { accessNow == .granted ? list : [] }
+    public func current(id: String, now: Date, margin: TimeInterval) -> MeetingEvent? { accessNow == .granted ? event : nil }
+}

@@ -174,11 +174,11 @@ struct PermissionsFileTests {
     @Test func exactFormat() throws {
         let s = PermissionSnapshot(microphone: .notDetermined, accessibility: true, postEvent: false)
         let text = String(decoding: PermissionsFile.encode(s, restartNeeded: true, pid: 4242, at: 1761739200.5), as: UTF8.self)
-        #expect(text == #"{"accessibility":"denied","at":1761739200.5,"input_monitoring":"granted","microphone":"not_determined","pid":4242,"post_event":"denied","restart_needed":true}"# + "\n")
+        #expect(text == #"{"accessibility":"denied","at":1761739200.5,"calendars":"off","input_monitoring":"granted","microphone":"not_determined","pid":4242,"post_event":"denied","restart_needed":true,"system_audio":"unknown"}"# + "\n")
         let ok = PermissionSnapshot(microphone: .granted, accessibility: true, postEvent: true)
         let obj = PermissionsFile.payload(ok, restartNeeded: false, pid: 1, at: 0)
         #expect(obj["accessibility"] as? String == "granted" && obj["microphone"] as? String == "granted")
-        #expect(Set(obj.keys) == ["accessibility", "at", "input_monitoring", "microphone", "pid", "post_event", "restart_needed"])
+        #expect(Set(obj.keys) == ["accessibility", "at", "calendars", "input_monitoring", "microphone", "pid", "post_event", "restart_needed", "system_audio"])
     }
 
     @Test func atomicWrite0600WithoutTempLeftovers() throws {

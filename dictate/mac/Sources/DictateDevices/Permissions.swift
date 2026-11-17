@@ -8,6 +8,7 @@ import IOKit.hid
 import AppKit
 import ApplicationServices
 import DictateCore
+import EventKit
 import Foundation
 
 public enum MicPermission: String, Sendable {
@@ -24,6 +25,8 @@ public protocol PermissionProbe: Sendable {
     func inputMonitoring() -> Bool
     /// The same permission in four words for permissions.json (the console's Dictation card). Never prompts.
     func inputMonitoringAccess() -> ListenAccess
+    /// P5 S4: Apple Calendar (EventKit status, never prompts). `off` = not asked about.
+    func calendars() -> CalendarsPermission
 }
 
 extension PermissionProbe {
@@ -31,6 +34,7 @@ extension PermissionProbe {
     public func inputMonitoring() -> Bool { true }
     /// A probe that only answers yes/no can't tell "denied" from "not asked yet".
     public func inputMonitoringAccess() -> ListenAccess { inputMonitoring() ? .granted : .unknown }
+    public func calendars() -> CalendarsPermission { .off }
 }
 
 /// Input Monitoring as permissions.json words it: `granted | denied | not_determined | unknown`.
@@ -59,6 +63,14 @@ public struct SystemPermissionProbe: PermissionProbe {
     public func postEvent() -> Bool { CGPreflightPostEventAccess() }
     public func inputMonitoring() -> Bool { CGPreflightListenEventAccess() }
 
+    public func calendars() -> CalendarsPermission {
+        switch EKEventStore.authorizationStatus(for: .event) {
+        case .fullAccess: return .granted
+        case .notDetermined: return .notDetermined
+        default: return .denied
+        }
+    }
+
     /// CGPreflightListenEventAccess first (the yes the app acts on); when it says no, IOHIDCheckAccess — a check
     /// only, never IOHIDRequestAccess — tells "denied" (switched off in System Settings) from "not asked yet".
     public func inputMonitoringAccess() -> ListenAccess {
@@ -83,6 +95,10 @@ public struct PermissionSnapshot: Equatable, Sendable {
     public var inputMonitoring: Bool
     /// The same, as permissions.json's `input_monitoring` words it (the console's Dictation card).
     public var inputMonitoringAccess: ListenAccess
+    /// P5 S4 (#80-5): System Audio Recording has no status API — inferred from the last call (`silent` = Others were
+    /// all zero); Calendars from EventKit (`off` = APPLE_CALENDAR is empty). The engine fills them; never prompts.
+    public var systemAudio = SystemAudioAccess.unknown
+    public var calendars = CalendarsPermission.off
 
     public init(microphone: MicPermission, accessibility: Bool, postEvent: Bool, inputMonitoring: Bool = true,
                 inputMonitoringAccess: ListenAccess? = nil) {
@@ -102,6 +118,9 @@ public struct PermissionSnapshot: Equatable, Sendable {
     /// ⌘V can be posted (the paster's decision; else "Copied — press ⌘V").
     public var canPaste: Bool { accessibility && postEvent }
 }
+
+public enum SystemAudioAccess: String, Equatable, Sendable { case unknown, ok, silent }
+public enum CalendarsPermission: String, Equatable, Sendable { case off, granted, denied, notDetermined }
 
 /// Accessibility watcher (spike, owner test 29 Oct): with the switch turned on while the app ran, paste kept
 /// failing until a relaunch — macOS hands post-event access to a process only at launch. So: poll AX trust
@@ -179,6 +198,8 @@ public enum PermissionsFile {
          "accessibility": s.canPaste ? "granted" : "denied",
          "post_event": s.postEvent ? "granted" : "denied",
          "input_monitoring": s.inputMonitoringAccess.rawValue,
+         "system_audio": s.systemAudio.rawValue,
+         "calendars": s.calendars.rawValue,
          "restart_needed": restartNeeded,
          "at": at,
          "pid": Int(pid)]
@@ -205,6 +226,10 @@ public enum PermissionsFile {
 @MainActor public final class PermissionMonitor {
     public private(set) var snapshot: PermissionSnapshot
     public private(set) var watch = AccessWatch()
+    /// P5 S4 (#80-5): what the call engine knows. `systemAudio` is inferred from the last call; `calendarsWanted` =
+    /// APPLE_CALENDAR is set (else `calendars` reads `off`). Either one changing re-reads at once.
+    public var systemAudio = SystemAudioAccess.unknown { didSet { if systemAudio != oldValue { refresh() } } }
+    public var calendarsWanted = false { didSet { if calendarsWanted != oldValue { refresh() } } }
     public var onChange: (@MainActor (PermissionSnapshot) -> Void)? = nil
     /// Show "Restart Whisper Dictate to finish" (once per process; S3 waits until the take is idle).
     public var onRestartOffer: (@MainActor () -> Void)? = nil
@@ -259,7 +284,9 @@ public enum PermissionsFile {
 
     /// Read now (also after every paste decision and when the first-run sheet asks).
     public func refresh() {
-        let now = PermissionSnapshot(probe)
+        var now = PermissionSnapshot(probe)
+        now.systemAudio = systemAudio
+        now.calendars = calendarsWanted ? probe.calendars() : .off
         let changed = now != snapshot
         if changed {
             log(Self.line(now))

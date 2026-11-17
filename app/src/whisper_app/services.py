@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 
+from .channels import merge_mono
 from .audio import EXT_MIME, DecodeError, pick_extension, probe_channels, probe_duration
 from .api_keys import ApiKeys
 from .auth import AccessGuard
@@ -26,6 +27,7 @@ from .health import HealthMonitor
 from .history import CLEARING_MESSAGE, HistoryClear
 from .host import HostHelper
 from .assistant import Assistant
+from .calendars import Calendars, get_event
 from .dictations import Dictations
 from .ids import now_iso, ulid
 from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
@@ -40,6 +42,7 @@ from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES
 from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
+from .meetings import Meetings
 from .notes import NoteError, Notes
 from .notes_mac import NotesMac
 from .notes_ai import NotesAi
@@ -78,7 +81,7 @@ class IngestError(Exception):
 
 # P6 (docs/CLOUD-PLAN.md section 4): the only job sources that may run on a cloud worker (the owner picks it, or it is
 # the "default for new transcriptions"). Live, dictation, Home Assistant, MCP and /v1 are always local.
-CLOUD_SOURCES = frozenset({"upload", "record", "link"})
+CLOUD_SOURCES = frozenset({"upload", "record", "link", "meeting"})   # P5: a meeting follows normal routing (owner 10 Nov)
 
 IDLE_OPTIONS = [1, 2, 5, 10, 15, 30, 60, 120, 480, 1440, "never"]   # the card's choices (#64n)
 IDLE_UPDATE_NEEDED = {"supported": False, "reason": "worker_update_needed"}
@@ -248,9 +251,12 @@ class Services:
                                        self.runtime_settings, self.tmp, speaker_engine, self.people)
         self.store.speakers = self.speakers
         self.speaker_names = SpeakerNames(self.db, self.store, self.speakers, self.text_models)   # S4b (A87)
-        self.speakers.on_done = self.speaker_names.start
+        self.speakers.on_done = self._speakers_done
+        self.runner.speakers_wanted = self.speakers.eligible
         self.runner.keep_audio_for = self.speakers.audio_due      # audio retention 0 waits for the step
         self.variants.after_swap = self.speakers.realign
+        self._refiltering: set[str] = set()
+        self.speakers.busy = self._lines_busy
         # change 43 (P8 · clear all history): the one destructive action, wired last so every collaborator it
         # has to quieten (documents, clean-ups, fetches, the runner) already exists.
         self.history = HistoryClear(settings=settings, db=self.db, store=self.store, search=self.search,
@@ -261,7 +267,13 @@ class Services:
         self.notes_mac = NotesMac(self.db, self.notes)   # P9 B5: the Mac's Inbox append + Undo
         self.notes.search = self.search         # P9 B2b: transcript + meaning hits in notes search
         self.notes_ai = NotesAi(self.db, self.notes, self.store, self.text_models)   # P9 B2a: AI summary
+        self.notes_ai.speakers = self.speakers
+        self.people.on_voice = self.notes_ai.voice_changed   # owner's voice saved / This is me: re-match past recordings
         self.notes_chat = NotesChat(self.db, self.notes, self.notes_ai, self.store, self.text_models)   # P9 B3: chat
+        self.meetings = Meetings(self)          # P5 S2: meetings, attendees, action items (a side table of the jobs)
+        self.docs.meeting_context = self.meetings.doc_context
+        self.calendars = Calendars(self.db)     # P5 S3: ICS calendars (polled in start())
+        self.meetings.event_lookup = lambda account_id, uid, starts_at: get_event(self.db, account_id, uid, starts_at)
         self.dictations = Dictations(self)      # P8.1 item 1: the dictation history (a side table of the jobs)
         self.assistant = Assistant(self)        # P8.1 item 4: the assistant key (tasks live in memory)
         # P10 MW2: Wyoming listeners for Home Assistant (one table for speech-to-text and text-to-speech).
@@ -376,6 +388,7 @@ class Services:
             asyncio.create_task(self.dictation_preview.run_forever(), name="dictation-preview"),
             asyncio.create_task(self.host.run_forever(), name="host-helper"),
             asyncio.create_task(self.api_keys.run_forever(), name="api-key-usage"),
+            asyncio.create_task(self.calendars.run_forever(), name="calendars"),
             backfill,
         ]
         self.speakers.start()
@@ -431,6 +444,11 @@ class Services:
             log.warning("api keys: final usage flush failed (%s)", type(e).__name__)
         self.db.close()
 
+    def _speakers_done(self, job_id: str) -> None:
+        """After a finished speakers step: suggest names (A87), then draft the owner's notes (auto notes)."""
+        self.speaker_names.start(job_id)
+        self.notes_ai.auto_draft(job_id)
+
     # --- search index hooks ---
     def _job_complete(self, job_id: str) -> None:
         """Runner hook: a finished job becomes a variant (A/B run) first — that removes the run's job and its
@@ -444,6 +462,10 @@ class Services:
         self._index_soon(job_id)
         try:
             self.notes.auto_create(job_id)                  # P9 B1: one note per finished console recording
+            # no speakers step coming (a call still has its You lane): draft now; else the step's on_done does it
+            row = self.store.row(job_id)
+            if row is not None and row["speakers_status"] not in ("queued", "running"):
+                self.notes_ai.auto_draft(job_id)
         except Exception:                                   # noqa: BLE001 - a note problem never fails a job
             log.exception("notes: auto-create failed for %s", job_id)
         # P3.8 S5: `cleanup_auto` (off by default, D8) — a background hook that never raises and never uses cloud.
@@ -565,7 +587,8 @@ class Services:
                      dictation_live_preview=True,
                      # P4 S1: find speakers after every upload / recording / link over `speakers_min_sec` (owner 10 Nov)
                      speakers_auto=True, speakers_min_sec=60,
-                     notes_auto_create=True)                       # P9: one note per finished recording
+                     notes_auto_create=True,                       # P9: one note per finished recording
+                     notes_auto_draft=True)                        # P9 auto notes (owner 16 Nov): on by default
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -637,6 +660,7 @@ class Services:
                    dictation_history=bool(self.db.get_setting("dictation_history", True)),
                    dictation_live_preview=bool(self.db.get_setting("dictation_live_preview", True)),
                    notes_auto_create=bool(self.db.get_setting("notes_auto_create", True)),
+                   notes_auto_draft=bool(self.db.get_setting("notes_auto_draft", True)),
                    speakers_auto=bool(self.db.get_setting("speakers_auto", True)),
                    speakers_min_sec=self.db.get_setting("speakers_min_sec", 60),
                    speakers_engine=self.speakers.engine is not None,   # read-only: models are in the image
@@ -938,19 +962,43 @@ class Services:
         self.runner.notify()
         return self.runner.publish(job_id)
 
-    async def receive(self, request) -> ParsedUpload:
+    async def receive(self, request, extra_files: tuple[str, ...] = ()) -> ParsedUpload:
         """Stream a multipart upload to disk (limits and free-space checks while streaming)."""
         try:
-            return await receive_upload(request, self.uploads, self.settings.max_upload_mb * 1024 * 1024)
+            return await receive_upload(request, self.uploads, self.settings.max_upload_mb * 1024 * 1024,
+                                        extra_files=extra_files)
         except UploadError as e:
             raise IngestError(e.status, str(e)) from e
+
+    async def merge_others(self, up: ParsedUpload, channels) -> None:
+        """P5 `file_others`: the mono `file` (L = You) and the mono `file_others` (R = Others) become one stereo
+        FLAC at `up.path`, so the job is an ordinary two-channel one. Raises IngestError 422 for a mismatch."""
+        others = up.extra.pop("file_others")[0]
+        merged = up.path + ".merged"
+        try:
+            if str(channels) != "2":
+                raise IngestError(422, "file_others needs channels=2")
+            if await probe_channels(up.path) != 1 or await probe_channels(others) != 1:
+                raise IngestError(422, "file and file_others must both be mono recordings")
+            try:
+                secs = max(await probe_duration(up.path), await probe_duration(others))
+                await merge_mono(up.path, others, merged, secs)
+            except DecodeError as e:
+                raise IngestError(415, f"not a decodable audio file: {e}") from e
+            os.replace(merged, up.path)
+            up.filename, up.content_type = os.path.splitext(up.filename or "recording")[0] + ".flac", "audio/flac"
+            up.size = os.path.getsize(up.path)
+        finally:
+            remove_file(others)
+            remove_file(merged)
 
     async def ingest_upload(self, up: ParsedUpload, *, language: str | None, prompt: str | None,
                             source: str, worker_id: str | None = None, channels=1, marks=None,
                             model=None, vocabulary: bool = True, task: str = TASK_TRANSCRIBE,
                             display_name: str | None = None, failed: tuple[str, str] | None = None,
-                            speakers: dict | None = None, note_id: str | None = None) -> dict:
-        """`note_id` (P9 S8): the new job becomes a part of that note, checked before any audio is stored.
+                            speakers: dict | None = None, note_id: str | None = None,
+                            recorded_at: str | None = None) -> dict:
+        """`recorded_at` (P5): when the recording started, UTC, validated by the route. `note_id` (P9 S8): the new job becomes a part of that note, checked before any audio is stored.
         `vocabulary=False` for /v1 and /openai/v1: an API client keeps its own prompt (P3.8 D5).
         `task='translate'` for /v1/audio/translations: Whisper translates the speech to English (P8).
         P8.1: `display_name` is the job's file name when it is not the upload's (a dictation take); `failed=(error,
@@ -985,7 +1033,7 @@ class Services:
         dest = os.path.join(self.uploads, f"{job_id}.{ext}")
         os.replace(up.path, dest)
         return await self._register(job_id=job_id, dest=dest, ext=ext, filename=display_name or filename,
-                                    source=source, size=up.size, language=language, prompt=prompt, recorded_at=None,
+                                    source=source, size=up.size, language=language, prompt=prompt, recorded_at=recorded_at,
                                     worker_id=worker_id, channels=channels, marks=marks, model=model,
                                     vocabulary=vocabulary, task=task, language_source=lang_source, failed=failed,
                                     speakers=speakers, note_id=note_id)
@@ -1230,6 +1278,18 @@ class Services:
         return True
 
     async def refilter(self, job_id: str) -> dict:
+        self._refiltering.add(job_id)       # speaker apply/realign keep the line idx still while this runs
+        try:
+            return await self._refilter(job_id)
+        finally:
+            self._refiltering.discard(job_id)
+
+    def _lines_busy(self, job_id: str) -> bool:
+        """A refilter or a clean-up holds this job's line idx across awaits: speakers must not renumber now."""
+        r = self.store.row(job_id)
+        return job_id in self._refiltering or (r is not None and r["cleanup_status"] == "running")
+
+    async def _refilter(self, job_id: str) -> dict:
         """Re-apply the current filter rules to the stored segments (no re-transcription). Only the
         filtered/filter_reason flags change; text and timestamps are untouched."""
         from collections import Counter

@@ -7,13 +7,17 @@ public struct HTTPRequest: Sendable, Equatable {
     public var url: URL
     public var headers: [String: String]
     public var body: Data
+    /// A body too big for memory (a call's audio): streamed from this file instead of `body` (the real transport only).
+    public var bodyFile: URL?
     public var timeout: TimeInterval
 
-    public init(method: String, url: URL, headers: [String: String] = [:], body: Data = Data(), timeout: TimeInterval) {
+    public init(method: String, url: URL, headers: [String: String] = [:], body: Data = Data(), bodyFile: URL? = nil,
+                timeout: TimeInterval) {
         self.method = method
         self.url = url
         self.headers = headers
         self.body = body
+        self.bodyFile = bodyFile
         self.timeout = timeout
     }
 }
@@ -128,11 +132,12 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         var req = URLRequest(url: request.url, cachePolicy: .reloadIgnoringLocalCacheData,
                              timeoutInterval: request.timeout)
         req.httpMethod = request.method
-        if request.method != "GET" { req.httpBody = request.body }
+        if request.method != "GET", request.bodyFile == nil { req.httpBody = request.body }
         for (k, v) in request.headers { req.setValue(v, forHTTPHeaderField: k) }
         let origin = request.url.host.map { ServerURL.origin(scheme: request.url.scheme ?? "https", host: $0, port: request.url.port) }
         let before = origin.map { trust.handshakeCount(for: $0) } ?? 0
-        let task = lock.withLock { _session }.dataTask(with: req)
+        let session = lock.withLock { _session }
+        let task: URLSessionTask = request.bodyFile.map { session.uploadTask(with: req, fromFile: $0) } ?? session.dataTask(with: req)
         let loader = self.loader
         do {
             return try await withTaskCancellationHandler {
@@ -282,5 +287,50 @@ public enum Multipart {
         body.append(audio)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         return (boundary, body)
+    }
+
+    /// A meeting upload on disk: the text fields, then ONE WAV `file` whose header covers `wavParts` (stereo parts of
+    /// `CallStore`; each part's audio is its file size less the header, so a crashed part still counts) followed by their
+    /// audio, streamed in 1 MB pieces: nothing is concatenated in memory. Returns the boundary.
+    /// shortcut: the WAV header's size is 32-bit (4 GB, about 18 hours of stereo 16 kHz); a longer call is refused.
+    public static func writeFile(fields: [(String, String)], wavParts: [URL], to out: URL,
+                                 boundary: String = newBoundary()) throws(DictateError) -> String {
+        let total = wavParts.reduce(0) { $0 + CallStore.pcmBytes($1) }
+        guard total > 0 else { throw .noAudio }
+        guard total <= Int(UInt32.max) - 36 else { throw .tooLarge(detail: "a call over 4 GB cannot be uploaded as one WAV") }
+        var head = Data()
+        for (name, value) in fields {
+            head.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        head.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"call.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
+        head.append(WAV.header(dataBytes: UInt32(total), channels: 2))
+        // shortcut: the body is a second copy of the call on disk, so an upload needs free space equal to the call; stream it if disks get tight.
+        var built = false
+        defer { if !built { try? FileManager.default.removeItem(at: out) } }       // no partial body after a failed write
+        do {
+            guard FileManager.default.createFile(atPath: out.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                throw DictateError.recorderFailed(detail: "cannot create \(out.path)")
+            }
+            let w = try FileHandle(forWritingTo: out)
+            defer { try? w.close() }
+            try w.write(contentsOf: head)
+            for part in wavParts {
+                let r = try FileHandle(forReadingFrom: part)
+                defer { try? r.close() }
+                try r.seek(toOffset: UInt64(CallStore.headerBytes))
+                var left = CallStore.pcmBytes(part)
+                while left > 0, let chunk = try r.read(upToCount: min(left, 1 << 20)), !chunk.isEmpty {
+                    try w.write(contentsOf: chunk)
+                    left -= chunk.count
+                }
+            }
+            try w.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+            built = true
+        } catch let e as DictateError {
+            throw e
+        } catch {
+            throw .recorderFailed(detail: "cannot build the upload: \(error.localizedDescription)")
+        }
+        return boundary
     }
 }

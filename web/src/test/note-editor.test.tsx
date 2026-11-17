@@ -322,6 +322,29 @@ describe("versions, Trash, Arabic", () => {
     expect(onNote).toHaveBeenCalledWith(restored);
   });
 
+  it("Restore sends base_updated_at; a 409 edited_elsewhere shows the amber strip and restores nothing", async () => {
+    const theirs = note({ body: "Their text", updated_at: "2026-11-11T10:07:00Z" });
+    const f = stub((u, i) => {
+      if (u === "/api/notes/n1/versions") return json([{ n: 2, title: "t", chars: 10, created_at: "2026-11-10T17:12:00Z" }]);
+      if (u === "/api/notes/n1/versions/2" && !i?.method) return json({ n: 2, title: "t", body: "Older text", created_at: "2026-11-10T17:12:00Z" });
+      if (u === "/api/notes/n1/versions/2/restore") return json({ error: "x", code: "edited_elsewhere", detail: "x", note: theirs }, 409);
+      return json({});
+    });
+    const onNote = vi.fn();
+    render(<NoteEditor note={note()} onNote={onNote} />);
+    fireEvent.click(screen.getByRole("button", { name: "Versions · 2" }));
+    await flush();
+    fireEvent.click(within(screen.getByRole("complementary", { name: "Versions" })).getByRole("button", { name: /10 characters/ }));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
+    await flush();
+    await flush();
+    const post = f.mock.calls.find(([u]) => String(u) === "/api/notes/n1/versions/2/restore")!;
+    expect(JSON.parse(String(post[1]?.body))).toEqual({ base_updated_at: "2026-11-11T10:00:00Z" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Changed in another tab at");
+    expect(onNote).not.toHaveBeenCalled();
+  });
+
   it("Restore after a save that failed keeps the typing (nothing restored); Escape closes the versions", async () => {
     const f = stub((u, i) => {
       if (u === "/api/notes/n1/versions") return json([{ n: 2, title: "t", chars: 10, created_at: "2026-11-10T17:12:00Z" }]);

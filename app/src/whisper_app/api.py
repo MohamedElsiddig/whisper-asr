@@ -1,6 +1,7 @@
 """Console API (/api), per docs/API-CONTRACT.md."""
 import asyncio
 import json
+import logging
 import os
 from typing import Any, Literal
 
@@ -17,6 +18,7 @@ from .exports import content_disposition, to_json, to_srt, to_text, to_timestamp
 from .client_ip import request_client_ip
 from .host_api import check_origin
 from .imports import LinkError
+from .meetings import MeetingError, parse_meeting, parse_recorded_at
 from .jobs import MarksInvalid, decode_cursor, parse_marks
 from .live import MAX_WINDOW_SEC, LiveError
 from .variants import VariantError
@@ -25,13 +27,18 @@ from .providers import (DEFAULT_BASE_URL, KINDS as PROVIDER_KINDS, ProviderError
 from .services import IngestError, Services
 from .speakers import SpeakerError, parse_upload_fields
 
-SOURCES = ("upload", "record", "api", "mcp", "link", "homeassistant", "dictation")   # P8.1 filter
+log = logging.getLogger(__name__)
+SOURCES = ("upload", "record", "api", "mcp", "link", "homeassistant", "dictation", "meeting")   # P8.1 filter, P5
 STATUSES = ("fetching", "queued", "running", "done", "failed", "cancelled")
 SSE_KEEPALIVE_SEC = 15
 UPLOAD_OPENAPI = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
     "type": "object", "required": ["file"], "properties": {
         "file": {"type": "string", "format": "binary"}, "language": {"type": "string", "enum": ["ar", "en", "auto"]},
-        "prompt": {"type": "string"}, "source": {"type": "string", "enum": ["upload", "record"]},
+        "prompt": {"type": "string"}, "source": {"type": "string", "enum": ["upload", "record", "meeting"]},
+        "recorded_at": {"type": "string", "description": "ISO 8601 with offset"},
+        "meeting": {"type": "string", "description": "JSON, source=meeting only (docs/API-CONTRACT.md P5)"},
+        "file_others": {"type": "string", "format": "binary",
+                        "description": "mono audio for R (Others); channels=2 with a mono file (L = You)"},
         "worker_id": {"type": "string"}, "channels": {"type": "integer", "enum": [1, 2]},
         "marks": {"type": "string", "description": "JSON [{t: seconds, note: string}]"},
         "model": {"type": "string", "enum": ["turbo", "large-v3"]},
@@ -72,6 +79,13 @@ def _password_error(changes: dict) -> str | None:
     return None
 
 
+def _drop(up) -> None:
+    """Remove the files of an upload that was refused."""
+    for path in [up.path, *(p for p, _ in up.extra.values())]:
+        if os.path.exists(path):
+            os.remove(path)
+
+
 def _job_or_404(svc: Services, job_id: str):
     r = svc.store.row(job_id)
     if r is None:
@@ -104,6 +118,7 @@ class SettingsPatch(BaseModel):
     dictation_history: StrictBool | None = None            # P8.1: keep every dictation take (a non-boolean is a 422)
     dictation_live_preview: StrictBool | None = None       # P8.1 item 5: the streaming preview's master switch
     notes_auto_create: StrictBool | None = None            # P9: one note per finished console recording
+    notes_auto_draft: StrictBool | None = None             # P9 auto notes: draft My notes / to-dos from the owner's voice
     speakers_auto: StrictBool | None = None                # P4: find speakers after every upload / recording / link
     speakers_min_sec: int | None = Field(None, ge=0, le=36000)   # P4: ...longer than this (default 60)
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
@@ -222,11 +237,25 @@ def build_router() -> APIRouter:
         Streamed to disk."""
         svc = _svc(request)
         try:
-            up = await svc.receive(request)
+            up = await svc.receive(request, extra_files=("file_others",))
             source = up.fields.get("source") or "upload"
-            if source not in ("upload", "record"):
-                os.remove(up.path)
-                return _err(422, "source must be upload or record")
+            if source not in ("upload", "record", "meeting"):
+                _drop(up)
+                return _err(422, "source must be upload, record or meeting")
+            try:                                   # P5: refuse a bad field before anything is stored
+                recorded_at = parse_recorded_at(up.fields.get("recorded_at"))
+                if up.fields.get("meeting") and source != "meeting":
+                    raise MeetingError(422, "meeting needs source=meeting", "invalid")
+                # a meeting upload without the field still gets its (empty) row and the server-side matching
+                meeting = parse_meeting(up.fields.get("meeting") or "{}") if source == "meeting" else None
+                if "file_others" in up.extra:
+                    await svc.merge_others(up, up.fields.get("channels") or 1)
+            except (MeetingError, IngestError) as e:
+                _drop(up)
+                return _err(e.status, str(e), e.code)
+            except BaseException:                  # OSError, a client disconnect: the files must not stay on disk
+                _drop(up)
+                raise
             job = await svc.ingest_upload(up, language=up.fields.get("language"), prompt=up.fields.get("prompt"),
                                           source=source, worker_id=up.fields.get("worker_id") or None,
                                           channels=up.fields.get("channels") or 1,
@@ -234,12 +263,21 @@ def build_router() -> APIRouter:
                                           model=up.fields.get("model") or None,
                                           task=up.fields.get("task") or None,
                                           speakers=parse_upload_fields(up.fields),
-                                          note_id=up.fields.get("note_id") or None)     # P9 S8
+                                          note_id=up.fields.get("note_id") or None,     # P9 S8
+                                          recorded_at=recorded_at)
         except IngestError as e:
             return _err(e.status, str(e), e.code)
         except SpeakerError as e:
-            os.remove(up.path)
+            _drop(up)
             return _err(e.status, str(e), e.code)
+        if meeting:
+            try:                                   # the job is already queued: a meeting-row error must not become a 500
+                svc.meetings.create_for_upload(job["id"], meeting)
+                if recorded_at:
+                    svc.meetings.auto_match(job["id"], meeting, recorded_at, job.get("audio_sec"))
+            except Exception as e:                 # noqa: BLE001
+                log.warning("meeting row failed: %s", type(e).__name__)
+        svc.meetings.attach([job])
         return JSONResponse(job, status_code=201)
 
     @r.get("/jobs")
@@ -261,6 +299,7 @@ def build_router() -> APIRouter:
                                               cursor=cursor, source=source or None,
                                               exclude_sources=(exclude_source,) if exclude_source else ())
         _svc(request).notes.attach(items)              # P9: Job.note, one joined query for the page
+        _svc(request).meetings.attach(items)           # P5: Job.meeting summary
         return {"items": items, "next_cursor": nxt}
 
     @r.get("/jobs/{job_id}")
@@ -269,6 +308,7 @@ def build_router() -> APIRouter:
         if d is None:
             raise HTTPException(404, "job not found")
         _svc(request).notes.attach([d])
+        _svc(request).meetings.attach([d])
         return d
 
     @r.patch("/jobs/{job_id}")
@@ -379,6 +419,7 @@ def build_router() -> APIRouter:
         stem = row["filename"].rsplit(".", 1)[0].replace(" ", "_") + ("_cleaned" if is_cleaned else "")
         if fmt == "txt":
             body = to_timestamped(segs, row["filename"], lang, marks=marks) if timestamps else to_text(segs)
+            body = svc.meetings.export_header(job_id) + body     # P5: title, date, attendee names, action items
             media = "text/plain; charset=utf-8"
             name = f"{stem}_transcript_timestamps.txt" if timestamps else f"{stem}_transcript.txt"
         elif fmt == "srt":
@@ -389,6 +430,7 @@ def build_router() -> APIRouter:
             detail = svc.store.detail(job_id)
             # the JSON export carries the copy it was asked for, once (no duplicate `segments_cleaned`)
             detail.pop("segments_cleaned", None)
+            detail["meeting"] = svc.meetings.export_view(job_id)     # P5: names only, never emails
             if is_cleaned:
                 detail["segments"] = segs
                 detail["exported"] = "cleaned"
@@ -520,7 +562,7 @@ def build_router() -> APIRouter:
                   "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db",
                   "import_enabled", "import_max_minutes", "import_max_mb",
                   "search_semantic", "search_embed_model", "wyoming_enhance", "wyoming_denoise", "dictation_history",
-                  "dictation_live_preview", "notes_auto_create"):
+                  "dictation_live_preview", "notes_auto_create", "notes_auto_draft"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
         if changes.get("job_default_worker"):

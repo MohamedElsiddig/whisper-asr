@@ -112,6 +112,8 @@ echo "Info.plist + dictate-zip"
 VER="$(sed -n 's/^VERSION="\([0-9.]*\)".*/\1/p' "$HERE/build.sh")"
 build --force
 ok "Info.plist has NSLocalNetworkUsageDescription" '[[ "$(plutil -extract NSLocalNetworkUsageDescription raw "$APP/Contents/Info.plist")" == *"local network"* ]]'
+ok "Info.plist has the call-capture and calendar usage descriptions" \
+  '[[ "$(plutil -extract NSAudioCaptureUsageDescription raw "$APP/Contents/Info.plist")" == *"other side of a call"* && "$(plutil -extract NSCalendarsFullAccessUsageDescription raw "$APP/Contents/Info.plist")" == *"event happening now"* ]]'
 ok "Info.plist version is 0.2.0 (not the old 0.1.0), build = a timestamp" \
   '[[ "$VER" == 0.2.0 && "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" == 0.2.0 && "$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")" =~ ^[0-9]{12}$ ]]'
 zip_run() {

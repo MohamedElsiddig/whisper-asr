@@ -7,22 +7,28 @@ public enum WAV {
     /// Below this a take is "too short" (dictate_core.py MIN_WAV_BYTES, 0.1 s of 16 kHz s16 incl. header).
     public static let minBytes = 3200
 
-    /// 16-bit PCM mono WAV: 44-byte RIFF header + little-endian samples.
-    public static func encode(samples: [Int16], sampleRate: Int = sampleRate) -> Data {
-        var d = Data(capacity: 44 + samples.count * 2)
+    /// The 44-byte RIFF header of 16-bit PCM (`channels` 1 = mono, 2 = the call's L You / R Others).
+    public static func header(dataBytes: UInt32, channels: Int = 1, sampleRate: Int = sampleRate) -> Data {
+        var d = Data(capacity: 44)
         func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
         func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
-        let dataBytes = UInt32(samples.count * 2)
-        d.append(contentsOf: Array("RIFF".utf8)); u32(36 + dataBytes)
+        d.append(contentsOf: Array("RIFF".utf8)); u32(36 &+ dataBytes)
         d.append(contentsOf: Array("WAVE".utf8))
         d.append(contentsOf: Array("fmt ".utf8)); u32(16)
         u16(1)                              // PCM
-        u16(1)                              // mono
+        u16(UInt16(channels))
         u32(UInt32(sampleRate))
-        u32(UInt32(sampleRate * 2))         // byte rate
-        u16(2)                              // block align
+        u32(UInt32(sampleRate * 2 * channels))   // byte rate
+        u16(UInt16(2 * channels))           // block align
         u16(16)                             // bits per sample
         d.append(contentsOf: Array("data".utf8)); u32(dataBytes)
+        return d
+    }
+
+    /// 16-bit PCM mono WAV: 44-byte RIFF header + little-endian samples.
+    public static func encode(samples: [Int16], sampleRate: Int = sampleRate) -> Data {
+        var d = header(dataBytes: UInt32(samples.count * 2), sampleRate: sampleRate)
+        d.reserveCapacity(44 + samples.count * 2)
         if Int16(1).littleEndian == 1 {
             samples.withUnsafeBufferPointer { d.append(UnsafeBufferPointer(start: $0.baseAddress, count: $0.count)) }
         } else {

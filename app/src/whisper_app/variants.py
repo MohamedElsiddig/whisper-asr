@@ -296,7 +296,11 @@ class VariantService:
                                                   ensure_ascii=False), r["language_detected"], r["audio_sec"],
                    r["processing_sec"], r["speed_x"], r["transcribed_by"], r["worker_label"], "previous",
                    int(main_is_original), now_iso())),
-                 ("DELETE FROM segments WHERE job_id=?", (job_id,))]
+                 ("DELETE FROM segments WHERE job_id=?", (job_id,)),
+                 # edits and vocab links are keyed by the old lines' idx: on the new lines they would be wrong (the
+                 # cleaned copy goes stale for the same reason, below)
+                 ("DELETE FROM segment_edits WHERE job_id=?", (job_id,)),
+                 ("DELETE FROM vocab_candidates WHERE job_id=?", (job_id,))]
         stmts += [(self.store._INSERT_SEG, self.store._seg_row(job_id, i, s)) for i, s in enumerate(new)]
         # #68: the timing note follows the main transcript (only the dialect Turbo's lines are estimated)
         note = TURBO_AR_TIMING_NOTE if model == TURBO_AR else (

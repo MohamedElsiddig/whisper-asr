@@ -76,6 +76,7 @@ struct PillView: View {
                     .font(.system(size: 14, weight: .semibold).monospacedDigit())
                     .foregroundStyle(titleColor(c.tone))
                     .lineLimit(1)
+                    .minimumScaleFactor(c.secondAction == .stopCall ? 0.85 : 1)   // #80-3: `24:13 · Mark 3 added` fits
                 if !c.subtitle.isEmpty {
                     Text(c.subtitle)
                         .font(.system(size: 11.5))
@@ -91,8 +92,8 @@ struct PillView: View {
             .layoutPriority(-1)
             .accessibilityElement(children: .combine)
             Spacer(minLength: 4)
-            if let a = c.action { action(a, compact: c.secondAction != nil) }
-            if let a = c.secondAction { action(a, compact: true) }
+            if let a = c.action { action(a, compact: c.secondAction != nil, filled: a == c.filled) }
+            if let a = c.secondAction { action(a, compact: true, filled: a == c.filled) }
             if c.dismissible {
                 Button(action: { model.onDismiss() }) {
                     Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
@@ -104,7 +105,7 @@ struct PillView: View {
             }
         }
         .padding(.leading, c.glyph == .none ? 18 : 12)
-        .padding(.trailing, c.action == .stop ? 10 : c.secondAction != nil ? 10 : 14)
+        .padding(.trailing, c.action == .stop || c.secondAction != nil ? 10 : 14)
         .frame(width: Theme.pillSize.width, height: Theme.pillSize.height)
     }
 
@@ -140,9 +141,11 @@ struct PillView: View {
                     Image(systemName: s.systemName)
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(s == .sparkle || s == .edit ? Theme.cleanupInk.color
-                                         : s == .ask || s == .speaker ? Theme.assistantInk.color : Color.primary)   // neutral: the words say what happened
+                                         : s == .ask || s == .speaker ? Theme.assistantInk.color
+                                         : s == .document ? Theme.ok.color : s == .warning ? Theme.warn.color : Color.primary)   // neutral: the words say what happened
                         .accessibilityLabel(Self.symbolLabel(s))
                 case .none: EmptyView()
+                case let .callLevels(you, others): CallLevels(you: you, others: others)
                 }
             }
         }
@@ -150,10 +153,12 @@ struct PillView: View {
     }
 
     /// `compact`: two buttons share the 300 pt pill (#74-3 `Replaced · [Original] [Result]`): 10 pt padding each.
-    @ViewBuilder func action(_ a: PillAction, compact: Bool = false) -> some View {
+    /// `filled`: P5 S4's one blue button (Fix, Call ended's Stop).
+    @ViewBuilder func action(_ a: PillAction, compact: Bool = false, filled: Bool = false) -> some View {
         switch a {
-        case .stop:
-            Button(action: { model.onAction(.stop) }) {
+        case _ where a == .stop || (a == .stopCall && !filled):
+            let help = a == .stop ? "Stop and transcribe" : a.help
+            Button(action: { model.onAction(a) }) {
                 ZStack {
                     Circle().fill(Theme.stopRed.color)
                     RoundedRectangle(cornerRadius: 2.5).fill(.white).frame(width: 12, height: 12)
@@ -161,18 +166,30 @@ struct PillView: View {
                 .frame(width: Theme.stopButton, height: Theme.stopButton)
             }
             .buttonStyle(.plain)
-            .help("Stop and transcribe")
-            .accessibilityLabel("Stop and transcribe")
+            .help(help)
+            .accessibilityLabel(help)
+        case .addMark:
+            // #80-3 A: the 30 pt ⚑ Mark button.
+            Button(action: { model.onAction(a) }) {
+                Image(systemName: "flag").font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(Theme.pillButton.color))
+                    .overlay(Circle().strokeBorder(Theme.hudRim.color, lineWidth: 1))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(a.help)
+            .accessibilityLabel(a.help)
         default:
             Button(action: { model.onAction(a) }) {
                 Text(a.label)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(filled ? Color.white : Color.primary)
                     .fixedSize()
                     .padding(.horizontal, compact ? 10 : 14)
                     .frame(height: 30)
-                    .background(Capsule(style: .circular).fill(Theme.pillButton.color))
-                    .overlay(Capsule(style: .circular).strokeBorder(Theme.hudRim.color, lineWidth: 1))
+                    .background(Capsule(style: .circular).fill(filled ? Theme.defaultButton.color : Theme.pillButton.color))
+                    .overlay(Capsule(style: .circular).strokeBorder(filled ? Color.clear : Theme.hudRim.color, lineWidth: 1))
                     .shadow(color: .black.opacity(0.06), radius: 1, y: 1)
                     .contentShape(Capsule(style: .circular))
             }
@@ -195,6 +212,9 @@ struct PillView: View {
         case .lock: return "Password field"
         case .ask: return "Assistant"
         case .speaker: return "Reading aloud"
+        case .pause: return "Call ended"
+        case .document: return "Transcript"
+        case .warning: return "Problem"
         }
     }
 }
@@ -266,6 +286,27 @@ struct LevelBars: View {
         }
         .frame(width: 30, height: 26)
         .accessibilityLabel("Microphone level")
+    }
+}
+
+/// P5 S4 (#80-3 A): a call's two level meters — three dark bars for You (the mic), three blue for Others (the app).
+struct CallLevels: View {
+    let you: Double
+    let others: Double
+    private static let shape: [CGFloat] = [0.5, 1, 0.7]
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 2.5) {
+            ForEach(0..<6, id: \.self) { i in
+                let lvl = CGFloat(min(1, sqrt(max(0, i < 3 ? you : others)) * 1.6))
+                Capsule(style: .circular)
+                    .fill(i < 3 ? Color.primary : Theme.translateBlue.color)
+                    .frame(width: 2.5, height: max(4, 22 * Self.shape[i % 3] * (0.35 + 0.65 * lvl)))
+            }
+        }
+        .frame(width: 30, height: 26)
+        .accessibilityElement()
+        .accessibilityLabel("You \(Int(you * 100)) percent, Others \(Int(others * 100)) percent")
     }
 }
 
@@ -453,6 +494,8 @@ final class PillPanel: NSPanel {
         model.onCancel = { [weak self] in _ = self?.take.cancel() }
         model.onDismiss = { [weak self] in
             guard let self else { return }
+            // P5 S4: × on the call's `Upload failed` (the call stays in Calls Not Uploaded).
+            if let c = self.model.call, self.model.content == c, !self.take.phase.isLive { self.callDismiss(); return }
             // GS-5: × on a running Retry clean-up drops it (the text stays as spoken).
             if self.take.cleanupRetrying { _ = self.take.cancelRetryCleanup() }
             // P8.1 item 3: × while editing drops the edit (the text stays as it is).
@@ -534,6 +577,10 @@ final class PillPanel: NSPanel {
     }
 
     func level(_ rms: Double) { model.push(level: rms) }
+
+    /// P5 S4: the call's pill (CallPill.make), nil = none; it shows at rest and waits under a live take.
+    func call(_ c: PillContent?) { apply(model.setCall(c, busy: take.phase.isLive)) }
+    var callDismiss: () -> Void = {}
 
     /// Owner B2 (A): "Settings changed · Retry the last take?" over the failed take's result.
     func offerRetry() {

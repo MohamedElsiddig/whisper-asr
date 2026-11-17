@@ -223,6 +223,7 @@ public struct StatusHeader: Equatable, Sendable {
     /// takes end at `Copied`).
     public static func permissionsNeedAttention(_ p: PermissionSnapshot, needsRestart: Bool, singleKey: Bool = false) -> Bool {
         p.microphone != .granted || !p.canPaste || needsRestart || (singleKey && !p.inputMonitoring)
+            || p.systemAudio == .silent || p.calendars == .denied           // #80-5: the ⚠ rows of For calls
     }
 }
 
@@ -230,6 +231,8 @@ public struct StatusHeader: Equatable, Sendable {
 
 public enum PermissionStatus: Equatable, Sendable {
     case allowed, notAllowed, notAsked, waiting, notNeeded, restart
+    /// P5 S4 (#80-5): System Audio Recording before any call / after a call whose Others were silent; Calendars off.
+    case askedAtFirstCall, othersSilent, off
 
     public var word: String {
         switch self {
@@ -239,6 +242,9 @@ public enum PermissionStatus: Equatable, Sendable {
         case .waiting: return "Waiting…"
         case .notNeeded: return "Not needed"
         case .restart: return "Restart to finish"
+        case .askedAtFirstCall: return "Asked at your first call"
+        case .othersSilent: return "Others were silent"
+        case .off: return "Off"
         }
     }
 }
@@ -249,19 +255,22 @@ public enum PermissionButton: Equatable, Sendable {
     case openAccessibilitySettings
     case restart                  // AccessWatch: macOS hands post-event access over at launch only
     case allowInputMonitoring     // #59d: the system prompt the first time, then Privacy & Security → Input Monitoring
+    case openSystemAudioSettings  // #80-5: Privacy & Security → Screen & System Audio Recording
+    case openCalendarsSettings    // #80-5: Privacy & Security → Calendars
 
     public var title: String {
         switch self {
         case .allowInputMonitoring: return "Allow Input Monitoring…"
         case .allowMicrophone: return "Allow Microphone…"
-        case .openMicrophoneSettings, .openAccessibilitySettings: return "Open System Settings"
+        case .openMicrophoneSettings, .openAccessibilitySettings, .openSystemAudioSettings, .openCalendarsSettings:
+            return "Open System Settings"
         case .restart: return "Restart Whisper Dictate"
         }
     }
 }
 
 public struct PermissionRow: Equatable, Sendable, Identifiable {
-    public enum Kind: String, Sendable { case microphone, accessibility, inputMonitoring }
+    public enum Kind: String, Sendable { case microphone, accessibility, inputMonitoring, systemAudio, calendars }
     public var kind: Kind
     public var id: String { kind.rawValue }
     public var title: String
@@ -277,6 +286,8 @@ public struct PermissionsContent: Equatable, Sendable {
     public var title: String
     public var subtitle: String
     public var rows: [PermissionRow]
+    /// P5 S4 (#80-5): the `For calls` group (Settings → Permissions only; the first-run window never shows it).
+    public var callRows: [PermissionRow] = []
     public var done: Bool
     /// `Done` is enabled once the microphone is allowed; `Later` is hidden when everything is set.
     public var doneEnabled: Bool
@@ -314,6 +325,30 @@ public struct PermissionsContent: Equatable, Sendable {
     /// 59d: the amber row under the shortcut.
     public static let imOffTitle = "Input Monitoring is off"
     public static func imOffDetail(_ k: SingleKey) -> String { "Without it Whisper Dictate can't hear \(k.display) on its own." }
+
+    public static let systemAudioWhy = "To hear the other side of a call — only the meeting app's sound."
+    public static let calendarsWhy = "Titles and attendees from Apple Calendar for your call recordings."
+    public static let calendarsOffWhy = "Optional · titles and attendees from Apple Calendar. Turn on in Calls."
+
+    /// #80-5: System Audio Recording (inferred from the last call) and Calendars.
+    public static func callRows(_ p: PermissionSnapshot) -> [PermissionRow] {
+        func row(_ k: PermissionRow.Kind, _ t: String, _ why: String, _ s: PermissionStatus, _ b: PermissionButton? = nil) -> PermissionRow {
+            PermissionRow(kind: k, title: t, why: why, status: s, button: b, prominent: false, buttonEnabled: true)
+        }
+        let audio: PermissionRow
+        switch p.systemAudio {
+        case .unknown: audio = row(.systemAudio, "System Audio Recording", systemAudioWhy, .askedAtFirstCall)
+        case .ok: audio = row(.systemAudio, "System Audio Recording", systemAudioWhy, .allowed)
+        case .silent: audio = row(.systemAudio, "System Audio Recording", systemAudioWhy, .othersSilent, .openSystemAudioSettings)
+        }
+        let cal: PermissionRow
+        switch p.calendars {
+        case .off, .notDetermined: cal = row(.calendars, "Calendars", calendarsOffWhy, .off)
+        case .granted: cal = row(.calendars, "Calendars", calendarsWhy, .allowed)
+        case .denied: cal = row(.calendars, "Calendars", calendarsWhy, .notAllowed, .openCalendarsSettings)
+        }
+        return [audio, cal]
+    }
 
     public static func make(_ i: PermissionsContent.Input) -> PermissionsContent {
         let p = i.permissions
@@ -370,7 +405,7 @@ public struct PermissionsContent: Equatable, Sendable {
             title: done ? "You're set" : "Two permissions, then you're set",
             subtitle: (i.step.map { "\($0) · " } ?? "")
                 + (done ? hint : "Each one is asked once. Change them later in System Settings → Privacy & Security."),
-            rows: [mic, ax, im], done: done, doneEnabled: p.microphone == .granted, showLater: !done)
+            rows: [mic, ax, im], callRows: callRows(p), done: done, doneEnabled: p.microphone == .granted, showLater: !done)
     }
 
     /// The first-run window opens by itself only when the microphone was never asked (a fresh install), or a take

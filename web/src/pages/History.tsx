@@ -4,6 +4,7 @@ import { useChange } from "../api/changes";
 import { deletedListeners, removeJob, upsertJob, useStore } from "../api/store";
 import type { Job, Person, SearchHit, SearchQuery, SearchSemantic } from "../api/types";
 import { PortalMenu, useProviderMenu } from "../components/ExportBar";
+import { historySub } from "../lib/meetings";
 import { Icon } from "../components/Icons";
 import { IndexCallout, LocalIndex, useLocalIndex } from "../components/LocalIndex";
 import { Snippet, SNIPPETS_PER_GROUP } from "../components/Snippet";
@@ -786,9 +787,11 @@ function JobRow({ j, matches, onDeleted, retention }: { j: Job; matches: number;
       <td className="mono">{fmtDate(j.created_at)}</td>
       <td className="wrap">
         <div className="fcell">
-          <a href={hrefFor.job(j.id)}><span>{j.filename}</span></a>
+          {/* P5 #80-14: a meeting shows its title; the file name moves to the line under it. */}
+          <a href={hrefFor.job(j.id)} title={j.meeting?.title ? j.filename : undefined}><span className={j.meeting?.title ? "p80-ttl" : undefined}>{j.meeting?.title || j.filename}</span></a>
           {matches > 0 && <span className="mchip">{matches} {matches === 1 ? "match" : "matches"}</span>}
         </div>
+        {j.meeting && <small className="p80-hs">{historySub(j.meeting, j.filename)}</small>}
         {/* P9 79-10: the note this recording belongs to. */}
         {j.note && (
           <a className="nlink" href={hrefFor.jobTab(j.id, "notes")}>

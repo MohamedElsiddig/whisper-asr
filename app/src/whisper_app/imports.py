@@ -108,8 +108,14 @@ def validate_url_syntax(url: str) -> str:
     return url
 
 
-def address_allowed(text: str) -> bool:
-    """False for anything that is not a public unicast address (loopback, private, link-local, CGNAT, ULA...)."""
+# P5 S3: a home-network calendar link may also point at these (and still never at loopback or link-local).
+HOME_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                                    "100.64.0.0/10", "fc00::/7"))
+
+
+def address_allowed(text: str, allow_private: bool = False) -> bool:
+    """False for anything that is not a public unicast address (loopback, private, link-local, CGNAT, ULA...).
+    `allow_private` (home-network calendar links only) also lets RFC1918, CGNAT and ULA through."""
     try:
         ip = ipaddress.ip_address(str(text).split("%", 1)[0])
     except ValueError:
@@ -119,7 +125,7 @@ def address_allowed(text: str) -> bool:
     # is_global alone says True for multicast (224.0.0.0/4, ff00::/8), so exclude those explicitly.
     if ip.is_multicast or ip.is_reserved or ip.is_unspecified or ip.is_loopback or ip.is_link_local:
         return False
-    return ip.is_global
+    return ip.is_global or (allow_private and any(ip in net for net in HOME_NETS))
 
 
 def resolved_addresses(host: str, port: int) -> list[str]:
@@ -137,7 +143,7 @@ def _host_port(url: str) -> tuple[str, int]:
     return parts.hostname or "", parts.port or (443 if parts.scheme.lower() == "https" else 80)
 
 
-async def _check_addresses(url: str) -> None:
+async def _check_addresses(url: str, allow_private: bool = False) -> None:
     host, port = _host_port(url)
     try:
         addrs = await asyncio.to_thread(resolved_addresses, host, port)
@@ -147,7 +153,7 @@ async def _check_addresses(url: str) -> None:
     if not addrs:
         raise LinkError(502, "network", f"Couldn't find {host}. Check this machine's connection and try again.",
                         retryable=True)
-    if any(not address_allowed(a) for a in addrs):
+    if any(not address_allowed(a, allow_private) for a in addrs):
         raise LinkError(422, "invalid_url",
                         "That link points to a local or private address, which isn't allowed.")
 

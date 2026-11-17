@@ -136,6 +136,13 @@ public struct MenuContent: Equatable, Sendable {
     public var alert: MenuAlert? = nil
     public var serverLine: String? = nil
     public var consoleTitle = "Open Whisper ASR"
+    /// P5 S4 (#80-4): `Record a Call` + `✓ Ask to Record Calls` after Ask Assistant (nil while a call records or offline);
+    /// while recording the header is `● Recording call · 12:04` (`callRecording`), the event line takes the server line's
+    /// place, and `Add Mark` / `Stop Recording Call` lead; `Calls Not Uploaded (n) ›` lists the kept calls.
+    public var recordCall: MenuItemState? = nil
+    public var askToRecord: Bool? = nil
+    public var callRecording = false
+    public var pendingCalls: [PendingCallRow] = []
 
     public static func == (a: MenuContent, b: MenuContent) -> Bool {
         a.header == b.header && a.offline?.title == b.offline?.title && a.offline?.detail == b.offline?.detail
@@ -147,7 +154,15 @@ public struct MenuContent: Equatable, Sendable {
             && a.assistant == b.assistant && a.assistantKeyText == b.assistantKeyText && a.showAssistant == b.showAssistant
             && a.showLastAnswer == b.showLastAnswer
             && a.alert == b.alert && a.serverLine == b.serverLine && a.consoleTitle == b.consoleTitle
+            && a.recordCall == b.recordCall && a.askToRecord == b.askToRecord && a.callRecording == b.callRecording
+            && a.pendingCalls == b.pendingCalls
     }
+
+    public static let recordCallTitle = "Record a Call"
+    public static let askToRecordTitle = "Ask to Record Calls"
+    public static let addMarkTitle = "Add Mark"
+    public static let stopCallTitle = "Stop Recording Call"
+    public static func pendingTitle(_ n: Int) -> String { "Calls Not Uploaded (\(n))" }
 
     public static let editTitle = "Edit Selection by Voice"
     public static let needsAccessibility = "Needs Accessibility"
@@ -183,6 +198,12 @@ public struct MenuContent: Equatable, Sendable {
         public var assistantEnabled: Bool? = nil
         public var assistantSingle: SingleKey? = nil
         public var hasLastAnswer = false
+        /// P5 S4: the call machine's state, `now` (epoch s, for the timer), MEETING_DETECT, the kept calls, a `wak_` key.
+        public var call: CallMachine.State = .idle
+        public var now: Double = 0
+        public var meetingDetect = true
+        public var pendingCalls: [PendingCall] = []
+        public var callsBlocked = false
         public init() {}
     }
 
@@ -209,7 +230,34 @@ public struct MenuContent: Equatable, Sendable {
         c.showAssistant = i.assistantEnabled != false
         c.assistantKeyText = i.assistantSingle?.display
         c.showLastAnswer = i.hasLastAnswer && c.offline == nil && c.showAssistant
+        calls(i, &c)
         return c
+    }
+
+    /// #80-4: the call items. Recording disables every dictation item (the mic is the call's).
+    static func calls(_ i: Input, _ c: inout MenuContent) {
+        c.pendingCalls = i.pendingCalls.map(PendingCallRow.init)
+        let rec: RecInfo?
+        switch i.call {
+        case let .recording(r), let .callEnded(r, _): rec = r
+        default: rec = nil
+        }
+        if let r = rec {
+            c.callRecording = true
+            c.header = "Recording call · \(UIText.mmss(i.now - r.startedAt))"
+            let event = [r.app?.name, r.title].compactMap { $0 }.joined(separator: " · ")
+            c.serverLine = event.isEmpty ? nil : event
+            c.dictate.enabled = false
+            c.translate.enabled = false
+            c.edit.enabled = false
+            c.assistant.enabled = false
+            return
+        }
+        guard c.offline == nil else { return }
+        let free: Bool
+        switch i.call { case .idle, .prompt, .done, .failed: free = true; default: free = false }
+        c.recordCall = MenuItemState(recordCallTitle, enabled: free && !i.phase.isLive && !i.callsBlocked)
+        c.askToRecord = i.meetingDetect
     }
 
     static func makeItems(_ i: Input) -> MenuContent {

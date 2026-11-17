@@ -28,6 +28,8 @@
 //                           rows, plain http, the first-run Connect step + Step 2 of 2, the menu states and pills, Clean
 //                           up read-only with a key (light + dark, 2×; [sample] data, no network, no Keychain)
 //   --render-p79 <dir>      P9 M1 (#79-13 A, #79-15): the Add to Notes pills and the note_add confirm card
+//   --render-p80 <dir>      P5 S4 (#80-1..6): the Record this call? panel + notice, the call pill states, the menu
+//                           (facsimile), Settings → Permissions For calls and Settings → Calls (light + dark, 2×)
 //   --render-p61 <dir>      #61a: Settings → Clean up with the Text model pop-up in every state (840 × 620 and
 //                           840 × 480, scrolled to the end) and the menu facsimile, light + dark, 2×
 //   --render-app-icon <dir> <dir>/AppIcon.iconset (16…1024 px) for iconutil; prints its path (build.sh)
@@ -38,7 +40,7 @@ import DictateDevices
 import Foundation
 
 @main struct WhisperDictateMain {
-    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --record-test <seconds> | --version | --render-icons <dir> | --render-ui <dir> | --render-p58 <dir> | --render-p59 <dir> | --render-p61 <dir> | --render-p75 <dir> | --render-p76 <dir> | --render-p77 <dir> | --render-p79 <dir> | --render-app-icon <dir>]"
+    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --record-test <seconds> | --version | --render-icons <dir> | --render-ui <dir> | --render-p58 <dir> | --render-p59 <dir> | --render-p61 <dir> | --render-p75 <dir> | --render-p76 <dir> | --render-p77 <dir> | --render-p79 <dir> | --render-p80 <dir> | --render-app-icon <dir>]"
 
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -111,6 +113,10 @@ import Foundation
         } else if args.contains("--render-p79") {
             guard let dir = value(args, "--render-p79") else { fail("--render-p79 needs a directory") }
             do { for p in try RenderUI.runP79(dir: dir) { print(p) } } catch { fail("cannot render the UI: \(error)") }
+            exit(0)
+        } else if args.contains("--render-p80") {
+            guard let dir = value(args, "--render-p80") else { fail("--render-p80 needs a directory") }
+            do { for p in try RenderUI.runP80(dir: dir) { print(p) } } catch { fail("cannot render the UI: \(error)") }
             exit(0)
         } else if args.contains("--render-app-icon") {
             guard let dir = value(args, "--render-app-icon") else { fail("--render-app-icon needs a directory") }

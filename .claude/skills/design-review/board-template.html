@@ -1,0 +1,154 @@
+<title>{{TITLE}}</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: one column, three numbered changes in review order, each with a current/new table and an image switcher. */
+:root{--bg:#f6f7f9;--panel:#fff;--fg:#111827;--muted:#5b6474;--line:#dfe3ea;--accent:#2563eb;--accent-soft:#e8efff;--ok:#15803d;--ok-soft:#e7f6ec;--warn:#b45309;--warn-soft:#fdf2e3;--pin:#e11d48;
+--f-head:"Space Grotesk",system-ui,sans-serif;--f-body:"Inter",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f141c;--panel:#161c26;--fg:#e7ebf2;--muted:#9aa4b4;--line:#2a3342;--accent:#7aa2ff;--accent-soft:#1d2a45;--ok:#4ade80;--ok-soft:#14301f;--warn:#fbbf24;--warn-soft:#3a2a10;--pin:#f43f5e;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f141c;--panel:#161c26;--fg:#e7ebf2;--muted:#9aa4b4;--line:#2a3342;--accent:#7aa2ff;--accent-soft:#1d2a45;--ok:#4ade80;--ok-soft:#14301f;--warn:#fbbf24;--warn-soft:#3a2a10;--pin:#f43f5e;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--f-body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 60px}
+main{max-width:1500px;margin:0 auto;display:grid;gap:28px}
+h1,h2{font-family:var(--f-head);text-wrap:balance;margin:0}
+h1{font-size:28px}
+.lede{color:var(--muted);max-width:75ch;margin:6px 0 0}
+nav{display:flex;flex-wrap:wrap;gap:8px}
+nav a{color:var(--accent);text-decoration:none;border:1px solid var(--line);background:var(--panel);padding:6px 12px;border-radius:999px;font-weight:600;font-size:14px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:20px;display:grid;gap:14px;min-width:0}
+.tag{font:600 12px var(--f-body);letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
+h2{font-size:22px}
+.why{margin:0;color:var(--muted);max-width:90ch}
+.tbl{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{border-bottom:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
+th{font-weight:600;color:var(--muted)}
+td:first-child{font-weight:600;white-space:nowrap}
+.ctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ctl span{font-size:13px;color:var(--muted);margin-right:4px}
+.ctl button{font:600 13px var(--f-body);border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:6px 11px;border-radius:6px;cursor:pointer}
+.ctl button[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.ctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.shot{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#0f172a}
+.shot img{display:block;width:100%;height:auto}
+.shot a{display:block}
+.q{font-weight:600;margin:0}
+.note{font-size:13px;color:var(--muted);margin:0}
+.dec{display:grid;gap:8px;border-top:1px solid var(--line);padding-top:14px}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{font:600 14px var(--f-body);border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:9px 16px;border-radius:6px;cursor:pointer;min-height:40px}
+.seg button[data-v="approve"][aria-pressed="true"]{background:var(--ok-soft);border-color:var(--ok);color:var(--ok)}
+.seg button[data-v="change"][aria-pressed="true"]{background:var(--warn-soft);border-color:var(--warn);color:var(--warn)}
+.seg button[data-v="skip"][aria-pressed="true"]{background:var(--accent-soft);border-color:var(--muted);color:var(--muted)}
+.seg button:focus-visible,.pinbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+textarea,input.pin-in{font:14px var(--f-body);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;width:100%;box-sizing:border-box}
+.pinbtn{font:600 13px var(--f-body);border:1px dashed var(--accent);background:transparent;color:var(--accent);padding:6px 11px;border-radius:6px;cursor:pointer}
+.pinbtn[aria-pressed="true"]{background:var(--accent);color:var(--panel);border-style:solid}
+.shot{position:relative}
+.shot.pinning img{cursor:crosshair}
+.dot{position:absolute;transform:translate(-50%,-50%);width:26px;height:26px;border-radius:50%;background:var(--pin);color:#fff;font:700 13px/26px var(--f-body);text-align:center;box-shadow:0 0 0 2px #fff;pointer-events:none}
+.pins{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.pins li{display:grid;grid-template-columns:26px 1fr auto;gap:8px;align-items:center;font-size:14px}
+.pins li b{width:26px;height:26px;border-radius:50%;background:var(--pin);color:#fff;font:700 13px/26px var(--f-body);text-align:center}
+.pins li small{color:var(--muted)}
+.pins button{border:0;background:none;color:var(--muted);cursor:pointer;font-size:13px}
+.bar{position:sticky;bottom:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.send{font:600 15px var(--f-body);background:var(--accent);color:var(--panel);border:0;border-radius:8px;padding:11px 22px;cursor:pointer;min-height:44px}
+.send:disabled{opacity:.55;cursor:default}
+#sync{font-size:13px;color:var(--muted)}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@600&display=swap">
+<main>
+<header>
+<h1>{{HEADING}}</h1>
+<p class="lede">{{LEDE}} Left side of each image is the live app today, right side is the new design. Text marked [sample] is made up. Mark each change Approve, Change or Skip, add a note, and use Pin to comment on a spot in a mockup. Press Send when done.</p>
+</header>
+<nav>{{NAV}}</nav>
+
+<!-- {{CHANGES}}: one <section> per change, in the recommended order. data-id = the change number the owner sees
+     (stable once published: answers are keyed by it). Images: img/<data-set>-<desktop|phone>-<light|dark>.jpg and
+     img/<data-extra>-<desktop|phone>-<light|dark>.jpg (extra view: states, settings, edit mode...). -->
+<section id="c-1" data-id="1" data-set="nn-1" data-extra="nn-1S" data-extra-label="More states">
+<div class="tag">Change 1 of N · effort S</div>
+<h2>Change title</h2>
+<p class="why">One line on why.</p>
+<div class="tbl"><table><tr><th></th><th>Current</th><th>New</th></tr>
+<tr><td>Thing</td><td>How it is now</td><td>How it will be</td></tr></table></div>
+<div class="ctl" role="group" aria-label="View"></div>
+<div class="shot"></div>
+<div class="dec"></div>
+</section>
+<div class="bar"><div><strong id="count">0 decided</strong><br><span id="sync">Connecting…</span></div><button class="send" id="send" type="button" disabled>Send to Claude</button></div>
+<p class="note" id="offline" hidden>Saving isn't available in this view. Open the page on claude.ai while signed in, or reply in chat.</p>
+</main>
+<script>
+const SECTIONS=[...document.querySelectorAll("section[data-set]")], IDS=SECTIONS.map(x=>x.dataset.id);
+const dec={}, pins={}; let db=null, sent=false, pq=Promise.resolve();
+const esc=t=>{const d=document.createElement("div");d.textContent=t;return d.innerHTML};
+const sync=t=>document.getElementById("sync").textContent=t;
+function save(col,id,body){ if(!db) return; sync("Saving…");
+  pq=pq.then(()=>body?db.collection(col).doc(id).set(body):db.collection(col).doc(id).delete()).then(()=>sync("All saved")).catch(e=>sync("Not saved: "+(e&&e.code||"error")+". Try again.")); }
+function paintAll(){ document.querySelectorAll("section[data-set]").forEach(s=>s._paint&&s._paint());
+  const n=IDS.filter(i=>dec[i]?.status).length; document.getElementById("count").textContent=`${n} of ${IDS.length} decided`+(sent?" · sent":"");
+  const b=document.getElementById("send"); b.disabled=!db||n===0; b.textContent=sent?"Send again":"Send to Claude"; }
+document.querySelectorAll("section[data-set]").forEach(s=>{
+  const id=s.dataset.id, set=s.dataset.set, extra=s.dataset.extra, ctl=s.querySelector(".ctl"), shot=s.querySelector(".shot"), box=s.querySelector(".dec");
+  const st={view:"main",dev:"desktop",theme:"light"}; let pinning=false;
+  const key=()=>`${st.view==="main"?set:extra}-${st.dev}-${st.theme}`;
+  const groups=[["view",[["main","Main"],["extra",s.dataset.extraLabel]]],["dev",[["desktop","Desktop"],["phone","Phone"]]],["theme",[["light","Light"],["dark","Dark"]]]];
+  groups.forEach(([k,opts],i)=>{ if(i){const sp=document.createElement("span");sp.textContent="·";ctl.append(sp)}
+    opts.forEach(([v,l])=>{const b=document.createElement("button");b.type="button";b.dataset.k=k;b.dataset.v=v;b.textContent=l;b.onclick=()=>{st[k]=v;draw()};ctl.append(b)}); });
+  const pb=document.createElement("button");pb.type="button";pb.className="pinbtn";pb.textContent="Pin a comment";
+  pb.onclick=()=>{pinning=!pinning;draw()}; const sp=document.createElement("span");sp.textContent="·";ctl.append(sp,pb);
+  box.innerHTML=`<div class="seg" role="group" aria-label="Decision for ${id}">
+     <button type="button" data-v="approve" aria-pressed="false">Approve</button>
+     <button type="button" data-v="change" aria-pressed="false">Change</button>
+     <button type="button" data-v="skip" aria-pressed="false">Skip</button></div>
+   <label for="note-${id}" class="note">Note (what to change, or anything else)</label>
+   <textarea id="note-${id}" rows="2" placeholder="Optional"></textarea>
+   <ul class="pins"></ul>`;
+  const write=patch=>{dec[id]={...(dec[id]||{}),...patch,updatedAt:Date.now()};paintAll();save("decisions",id,{status:dec[id].status||"",note:dec[id].note||"",updatedAt:dec[id].updatedAt})};
+  box.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>write({status:dec[id]?.status===b.dataset.v?"":b.dataset.v}));
+  const ta=box.querySelector("textarea"); let t;
+  const sn=()=>{if((dec[id]?.note||"")!==ta.value) write({note:ta.value})};
+  ta.oninput=()=>{clearTimeout(t);t=setTimeout(sn,700)}; ta.onblur=()=>{clearTimeout(t);sn()};
+  function draw(){
+    ctl.querySelectorAll("button[data-k]").forEach(b=>b.setAttribute("aria-pressed",st[b.dataset.k]===b.dataset.v));
+    pb.setAttribute("aria-pressed",pinning); pb.textContent=pinning?"Tap the image to pin":"Pin a comment";
+    const src=`img/${key()}.jpg`; shot.classList.toggle("pinning",pinning);
+    shot.innerHTML=`<img src="${src}" alt="${esc(s.querySelector("h2").textContent)}: current vs new, ${st.dev}, ${st.theme}">`;
+    const img=shot.querySelector("img");
+    img.onclick=e=>{ if(!pinning){window.open(src,"_blank","noopener");return}
+      const r=img.getBoundingClientRect(), pid=id+"-"+Date.now().toString(36);
+      pins[pid]={change:id,image:key(),x:+((e.clientX-r.left)/r.width*100).toFixed(1),y:+((e.clientY-r.top)/r.height*100).toFixed(1),text:"",createdAt:Date.now(),fresh:true};
+      pinning=false; s._paint(); };
+    s._paint(); }
+  s._paint=()=>{
+    const r=dec[id]||{}; box.querySelectorAll(".seg button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.v===r.status)));
+    if(document.activeElement!==ta && ta.value!==(r.note||"")) ta.value=r.note||"";
+    const mine=Object.entries(pins).filter(([,p])=>p.change===id).sort((a,b)=>a[1].createdAt-b[1].createdAt);
+    shot.querySelectorAll(".dot").forEach(d=>d.remove());
+    mine.forEach(([pid,p],i)=>{ if(p.image===key()){const d=document.createElement("div");d.className="dot";d.style.left=p.x+"%";d.style.top=p.y+"%";d.textContent=i+1;shot.append(d)} });
+    const ul=box.querySelector(".pins"); const focused=document.activeElement?.dataset?.pid;
+    ul.innerHTML=""; mine.forEach(([pid,p],i)=>{const li=document.createElement("li");
+      li.innerHTML=`<b>${i+1}</b><div><input class="pin-in" id="pin-${pid}" data-pid="${pid}" aria-label="Pin ${i+1} comment" placeholder="What about this spot?"><small>${esc(p.image.replace(/-/g," · "))}</small></div><button type="button">Remove</button>`;
+      const inp=li.querySelector("input"); inp.value=p.text;
+      const commit=()=>{ if(pins[pid] && (pins[pid].text!==inp.value||pins[pid].fresh)){pins[pid].text=inp.value;delete pins[pid].fresh;const {fresh,...b}=pins[pid];save("pins",pid,b)} };
+      inp.onblur=commit; inp.onkeydown=e=>{if(e.key==="Enter")inp.blur()};
+      li.querySelector("button").onclick=()=>{delete pins[pid];save("pins",pid,null);paintAll()};
+      ul.append(li); if(p.fresh||pid===focused) setTimeout(()=>inp.focus()); });
+  };
+  draw();
+});
+document.getElementById("send").onclick=async()=>{ if(!db) return; sent=true; paintAll();
+  try{ await db.collection("run").doc("status").set({sent:true,sentAt:Date.now()}); sync("Sent. Claude reads your marks next."); }
+  catch(e){ sent=false; paintAll(); sync("Couldn't send. Try again."); } };
+paintAll();
+(async()=>{ const timer=setTimeout(()=>{if(!db){sync("Not connected");document.getElementById("offline").hidden=false}},10000);
+  const c=window.claude && await window.claude.use("db");
+  if(!c){clearTimeout(timer);sync("Not connected");document.getElementById("offline").hidden=false;return}
+  db=c; sync("All saved");
+  db.collection("decisions").onSnapshot(snap=>{clearTimeout(timer);for(const d of snap.docs){const v=d.data();if(!v)continue;if(!dec[d.id]||(v.updatedAt||0)>=(dec[d.id].updatedAt||0))dec[d.id]=v}paintAll()},()=>sync("Lost connection. Reload the page."));
+  db.collection("pins").onSnapshot(snap=>{for(const d of snap.docs){const v=d.data();if(v&&!pins[d.id]?.fresh)pins[d.id]=v}
+    for(const k of Object.keys(pins)) if(!pins[k].fresh && !snap.docs.some(d=>d.id===k)) delete pins[k]; paintAll()},()=>{});
+  db.collection("run").doc("status").onSnapshot(s=>{sent=!!(s.exists&&s.data()?.sent);paintAll()},()=>{});
+  paintAll(); })();
+</script>

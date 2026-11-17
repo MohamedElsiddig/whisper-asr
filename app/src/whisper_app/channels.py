@@ -32,6 +32,20 @@ async def split_stereo(src: str, left: str, right: str) -> float:
     return size / 4 / SAMPLE_RATE
 
 
+async def merge_mono(left: str, right: str, dst: str, seconds: float) -> None:
+    """Two mono files -> one stereo FLAC at `dst` (L = `left` = You, R = `right` = Others), 16 kHz, `seconds` long: the
+    shorter side is padded with silence (P5 `file_others`)."""
+    mono = "aresample=16000,aformat=channel_layouts=mono,apad"
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", left, "-i", right, "-filter_complex",
+        f"[0:a]{mono}[l];[1:a]{mono}[r];[l][r]join=inputs=2:channel_layout=stereo", "-t", f"{seconds:.3f}",
+        "-f", "flac", dst, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE)
+    _, err = await asyncio.wait_for(proc.communicate(), 4 * 3600)
+    if proc.returncode != 0:
+        raise DecodeError("could not merge the two recordings: " + err.decode(errors="replace").strip()[-300:])
+
+
 def rms_and_peak(pcm_path: str) -> tuple[np.ndarray, float]:
     """Per-1-s RMS and the loudest absolute sample, in one memory-mapped pass (hours of audio are fine)."""
     a = np.memmap(pcm_path, dtype="<f4", mode="r")

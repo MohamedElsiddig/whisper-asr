@@ -1,5 +1,5 @@
 # Whisper ASR tracker
-<!-- eyebrow: For the owner · status 16 Nov 2026 -->
+<!-- eyebrow: For the owner · status 17 Nov 2026 -->
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
@@ -8,23 +8,25 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 ## Now
 
 - **Just finished:** P4 Speakers, live on the Mac (13 Nov, e7a7d96) with the fixes: "✓ Remembered" after Remember voice, clearer reasons when a voice can't be remembered, names from introductions read the whole transcript. #81 Cloud AI wording is live too.
-- **Done:** P4 Speakers is complete (owner, 13 Nov): you tested it (8/9; a later recording named its speakers from your saved voices). Follow-ups, not blocking: #83 "Maybe <name>?" for voices scoring 50–65%, two people talking in one line, a real call without headphones (echo). The laptop CPU run is done (14 Nov): 80 min in 5 min 12 s, 1.6 GB, app stayed responsive.
-- **Needs your yes/no:** #83 "Maybe <name>? 61%" suggestion for voices scoring 50–65%.
-- **Just finished:** P9 Notes, live on the Mac (16 Nov, a62f073). You tested it 16 Nov: 13/13 pass. Fixed after your test: the English hint in an empty Arabic note now sits on the left.
-- **Now:** auto-drafted My notes from your own voice (you chose all three: a "Draft from what I said" button, an automatic draft after each recording, and your to-dos), being planned. Then P5 Meet and Teams (setup guide written, 4 questions for you).
+- **Done:** P4 Speakers is complete (owner, 13 Nov): you tested it (8/9; a later recording named its speakers from your saved voices). Follow-ups, not blocking: two people talking in one line, a real call without headphones (echo). The laptop CPU run is done (14 Nov): 80 min in 5 min 12 s, 1.6 GB, app stayed responsive.
+- **Decided 16 Nov:** #83 "Maybe <name>?" for voices scoring 50–65% dropped (you: too low a match); speakers under 65% stay unnamed. P4 + P9 pushed to GitHub.
+- **Live 17 Nov (c9f72fe):** P5 Integrations (all but Microsoft/Google sign-in and Linux) + old recordings get auto-drafted notes (Past recordings row). Test page: #84 (private test page).
+- **Live 16 Nov (335d557):** #84 auto-drafted My notes + notes polish (restore conflict check, clearer email/summary failures) — your test page is ready. Your history was cleared by mistake at 16:33 and restored from the 12:48 backup (134 recordings; audio files could not come back).
+- **Earlier:** P9 Notes, live on the Mac (16 Nov, a62f073). You tested it 16 Nov: 13/13 pass. Fixed after your test: the English hint in an empty Arabic note now sits on the left.
+- **Now (16 Nov):** finishing everything except P5 first (your order: P5 is last before the desktop app). Overlapping-speech split and P9.2 connectors being planned; auto-drafted My notes from your own voice (you chose all three: a "Draft from what I said" button, an automatic draft after each recording, and your to-dos), being planned. Then P5 Meet and Teams (setup guide written, 4 questions for you).
 
 ## Status legend
 
 | Status | Meaning | Rows |
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 83 |
-| Done (live) | Live and checked by QA, no owner test recorded | 24 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 0 |
-| In progress | Being built, designed or investigated now | 0 |
+| Done (live) | Live and checked by QA, no owner test recorded | 25 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 1 |
+| In progress | Being built, designed or investigated now | 2 |
 | Designed – not built | Mockup approved, no code yet | 0 |
-| Planned | In the plan, nothing built | 5 |
-| Dropped | Dropped or parked by your decision | 9 |
-| **Total** |  | **121** |
+| Planned | In the plan, nothing built | 1 |
+| Dropped | Dropped or parked by your decision | 10 |
+| **Total** |  | **122** |
 
 ## Phase plan
 
@@ -40,8 +42,8 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | P3.5 Live transcription | Live text while recording, latency switch, Mark moments | QA passed 22 Oct; you tested (confirmed 6 Nov) | ✅ |
 | P3.7 More accurate model | Large-v3 + Turbo per worker and per job, Compare, This machine card, mic picker | QA passed 22 Oct (Compare tested in P7, 23 Oct); you tested (confirmed 6 Nov) | ✅ |
 | P3.8 Vocabulary, search, clean-up | Vocabulary, quiet speech, search by words and meaning, link import, Clean up, line editing | Built 23–24 Oct; you tested (confirmed 6 Nov) | ✅ |
-| P4 Speakers | Speaker labels, voice fingerprints, echo removal, names from introductions (A87) | Live on the Mac 13 Nov (e7a7d96); you tested 13 Nov (8/9 pass) and declared P4 complete. Follow-ups: #83 voice-match suggestion 50–65%, overlapping speech in one line, echo call. Laptop CPU run done: 80 min → 5 min 12 s (~15× realtime), 1.6 GB, app responsive | ✅ |
-| P5 Meet and Teams | Meeting import with real names, calendars, "Record this call?", action items; started from the dictation mini app (Whisper Dictate, Mac and Linux), which detects a meeting and offers to record it (owner, 9 Nov) | After P9 | ⬜ |
+| P4 Speakers | Speaker labels, voice fingerprints, echo removal, names from introductions (A87) | Live on the Mac 13 Nov (e7a7d96); you tested 13 Nov (8/9 pass) and declared P4 complete. Follow-ups: overlapping speech in one line, echo call. Laptop CPU run done: 80 min → 5 min 12 s (~15× realtime), 1.6 GB, app responsive | ✅ |
+| P5 Integrations (Meet, Teams, calendars) | Meeting import with real names, calendars, "Record this call?", action items; started from the dictation mini app (Whisper Dictate, Mac and Linux), which detects a meeting and offers to record it (owner, 9 Nov) | Built and live on the Mac 17 Nov (c9f72fe): calendar link (ICS), meetings + attendees + action items, Meeting notes with attendees/owners, History filter, transcript-file import + names, web recorder event link, Mac "Record this call?" + Apple Calendar (Whisper Dictate reinstalled). Owner test skipped (owner, 17 Nov). Still to build: Microsoft 365/Teams (S8) and Google/Meet (S9) after your Entra/Google setup; Linux call detection (laptop) | 🟡 |
 | P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); built, QA-passed and live on the Mac 6 Nov | ✅ |
 | P7 Laptop and merge | Laptop app + CUDA worker from this repo, Turbo/Large-v3, VRAM, password, stats-only dashboard | 23 Oct; you tested 23 Oct | ✅ |
 | P8 Dictation anywhere | Whisper Dictate on the Mac and Linux: hotkey, hold-to-talk, translate, clean-up | Mac you tested 1 Nov; Linux you tested 2 Nov | ✅ |
@@ -269,8 +271,8 @@ Score: 80 done · 3 partly · 8 not yet (91 requests)
 | A56 | Streaming dictation | P8.1 item 5 — you tested 11 Nov | ✅ |
 | A57 | Dictation history | P8.1 item 1 — you tested 10 Nov | ✅ |
 | A58 | Clean up never pastes a dictionary list; says when no text model | 6 › Dictation clean-up | ✅ |
-| A59 | Echo detection on calls without headphones | P4 S5 — live on the Mac, awaiting a real call without headphones (to tune it) | 🟡 |
-| A60 | "This is me" and several people around one mic | 2 › Speakers in a transcript — "This is me" is built; you saved your own voice 13 Nov and it matched your speaker at 82% in a new recording. Several people around one mic are split into speakers, but when two talk at once the line goes to one of them | 🟡 |
+| A59 | Echo detection on calls without headphones | P4 S5 — live on the Mac. To finish: one real call of yours without headphones (Mac speakers, 3–5 min, Mic + call audio), then we tune it | 🟡 |
+| A60 | "This is me" and several people around one mic | 2 › Speakers in a transcript — "This is me" is built; you saved your own voice 13 Nov and it matched your speaker at 82% in a new recording. Several people around one mic are split into speakers, and when two talk at once the line is now split where the voice changes (live on the Mac 16 Nov, word times; 9/10 cuts right) — your check on a real recording is still open | 🟡 |
 | A61 | Resume recording into the same transcript after a break | P9 Record more → part 2 — you tested 16 Nov | ✅ |
 | A62 | Connectors: Slack, Linear/GitHub issues, after my approval | not yet: P9.2 | ⬜ |
 | A63 | API keys per client, revocable one by one | 7 › API keys per client | ✅ |
@@ -287,7 +289,7 @@ Score: 80 done · 3 partly · 8 not yet (91 requests)
 | A74 | Auto-correct with my local model, keeping the original | 2 › Clean up transcript | ✅ |
 | A75 | Choose the clean-up / translate model: LM Studio, Ollama, built-in, cloud | 5 › Text model source | ✅ |
 | A76 | Laptop: Restart/Stop instead of "Set up"; warn when open on the network | Clean-up batch — Mac Restart tested by you 11 Nov; laptop Stop/Restart tested 11 Nov (pass after a helper restart; HA 42/42 after) | ✅ |
-| A77 | Remember people's voices; a rename sticks | 2 › Speakers in a transcript — Remember voice and rename you tested 13 Nov; a new recording you uploaded afterwards named its speakers automatically from the saved voices (you confirmed 13 Nov). Voices scoring under 65% stay unnamed → #83 proposal | ✅ |
+| A77 | Remember people's voices; a rename sticks | 2 › Speakers in a transcript — Remember voice and rename you tested 13 Nov; a new recording you uploaded afterwards named its speakers automatically from the saved voices (you confirmed 13 Nov). Voices scoring under 65% stay unnamed (#83 suggestion dropped by you, 16 Nov) | ✅ |
 | A78 | Calendar link + calendars for title and attendees | not yet: P5 | ⬜ |
 | A79 | Offer "Record this call?" when a call starts, with a consent notice | not yet: P5 — the mini app detects the call (owner, 9 Nov) | ⬜ |
 | A80 | OpenCode Go works from this app | 3 › Document provider | ✅ |
@@ -309,11 +311,11 @@ Score: 80 done · 3 partly · 8 not yet (91 requests)
 | Assistant key | — | Press ⌃⌥A and ask: "summarise my last recording", "what did we say about the budget", translate/copy the last transcript, generate documents (asks first), open; answer card with Copy/Open; uses your Text model (local or cloud); own Assistant settings tile; answers in Dictation history with Ask again ; built and live 11 Nov (2eb4674); you tested 11 Nov | P8.1 item 4, #75 approved 10 Nov | Done & tested |
 | Streaming preview | — | words appear in the pill while you speak (~1.35 s to first words with a set language, ~2.3–2.7 s on auto); the document changes once at release; Live preview switch in the console, "Show words while speaking" on the Mac | P8.1 item 5, #76 approved 10 Nov; built and live 11 Nov; you tested 11 Nov | Done & tested |
 | Mini app on a remote server | APP_URL in a config file only; password only; self-signed https rejected | Settings → Server: pair with a code (or key/password) + Test; certificate pinned on first use, a changed certificate stops recording; console Pair panel, "Paired" keys, device name on entries; `make dictate-zip` installer (QA 19/19, reviewed; pushed 11 Nov; laptop certificate trust and pairing Mac → laptop tested by you 11 Nov (pair direct to the laptop, not via Caddy); Revoke, "Already removed", pair again and Unpair tested by you 11 Nov after the Mac's fixes; certificate change not tested) | P8.1 item 6 (#77) | Done & tested |
-| Speakers, what's left | — | Name people from saved voices in a new recording when the score is 50–65% (#83 "Maybe <name>? 61%", awaiting your yes/no); lines where two people talk at once (splitting a line is not built); echo tuning on a real call | P4 follow-ups | Planned |
+| Speakers, what's left | — | Lines where two people talk at once: a line is now split where the voice changes, using word times (live on the Mac 16 Nov, fe03414; 9/10 cuts right on a real check). The laptop worker update is pending. Echo tuning waits for one real call of yours without headphones | P4 follow-ups | In progress |
 | Notes & Collaboration | No notes; the AI only wrote the two documents | Notes workspace (folders, pin, Trash, versions, search), AI Summary with time links, ask a note or all notes, follow-up email draft (never sent by the app), PDF/Markdown export, consent notice, Record more into the same note, Mac "Add Last Dictation to Notes"; you tested 16 Nov (13/13) | P9, #79, #82 | Done & tested |
-| Auto-drafted My notes | My notes were typed by hand only | Draft My notes from what you said (your saved voice): a button, an automatic draft after each recording (local model), and your to-dos as checkboxes | Owner, 16 Nov | Planned |
-| Connectors | — | Slack, Linear/GitHub issues, after your approval; note templates | P9.2 | Planned |
-| Meet and Teams | — | Import meetings with real names and attendance; calendars; "Record this call?" from the dictation mini app, which detects the meeting (mic in use by Zoom/Teams/Meet, calendar event); documents with attendees and action-item owners | P5 | Planned |
+| Auto-drafted My notes | My notes were typed by hand only | Draft My notes from what you said (your saved voice): a button, an automatic draft after each recording (local model), and your to-dos as checkboxes. Designs approved 16 Nov (#84); built, QA'd (all checks pass after 3 fixes), reviewed, live on the Mac 16 Nov (335d557). Your test: (private test page) | Owner, 16 Nov, #84 | Built – awaiting owner test |
+| Connectors | — | Slack, Linear/GitHub issues, after your approval; note templates. Backend built (16 Nov); you approved all 3 screens on the review board 17 Nov (connectors setup, Send from a note, templates); screens being built now | P9.2 | In progress |
+| Integrations (P5) | Meetings were plain recordings; no calendar, attendees or action items | Calendar link (ICS, internet or home network), Meeting box with title/time/attendees, Action items tab (assign, due, done, from Meeting notes), Meeting notes list attendees and action-item owners, History "Meeting" filter, Teams/Meet transcript-file import with names on speakers, web recorder links a take to the event happening now, Mac "Record this call?" (mic + call audio, consent, Apple Calendar). Live 17 Nov (c9f72fe), QA + review passed; owner test skipped (owner, 17 Nov). Microsoft/Google sign-in and Linux detection still to come | P5, #80 | Done (live) |
 | Small items | — | "thinking" level per task (refusals remembered only after a retry works), keys checked as you type (format at once, then a free live check; link-local/metadata blocked), a visible far-field boost switch, laptop Restart/Stop (QA + 2 reviews; merged 318eb8a; you tested on the Mac 11 Nov; laptop Stop/Restart tested 11 Nov) | OpenWhispr sweep, #70, A64/A65/A76 | Done & tested |
 | Linux mini app in GTK 4 | Linux mini app in GTK 3 (Breeze-GTK look, hand-built pickers, last take only) | GTK 4 + libadwaita: settings pages that save at once, History, Welcome/pairing with the certificate check, own tray; dark pill on layer-shell and KDE shortcuts with hold to talk (part 2); KDE Plasma only, GNOME dropped for now (owner, 11 Nov) | P8.2 — you tested on KDE 11 Nov | Done & tested |
 | Desktop app | Console in a browser tab | Console in its own window on the Mac and Linux | P12 (parked) | Planned |
@@ -322,6 +324,7 @@ Score: 80 done · 3 partly · 8 not yet (91 requests)
 
 | Item | Before | Decision | Ref | Status |
 |---|---|---|---|---|
+| "Maybe <name>? 61%" voice suggestion | Speakers under 65% stay unnamed | Dropped: too low a match to suggest (owner, 16 Nov) | #83 | Dropped |
 | LFM3-Audio voices (Arabic and English) | Speak AR on LFM3; optional Speak EN on LFM3 | Removed as not good enough; Supertonic 3 for Arabic, Paradee stays for English | owner 31 Oct–1 Nov, Supertonic S5 | Dropped |
 | LFM3-Audio for speech-to-text and as a voice assistant | Planned engine | Parked: Arabic recognition failed, and it invented tool calls | L1c, 30 Oct | Dropped |
 | P11 stage 6 comparison report | Planned | Dropped by you; P11 closed on the laptop | 1 Nov | Dropped |

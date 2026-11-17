@@ -9,6 +9,7 @@ import { EndedEarlyNotice, GlobalRecordingBar, RecoveryCard } from "../component
 import { backupChunk, findUnfinished } from "../lib/recBackup";
 import { RecorderProvider, useRecorderCtx } from "../lib/RecorderContext";
 import type { Page } from "../lib/router";
+import type { CalendarEvent } from "../api/types";
 
 /** MediaRecorder fake: chunks are emitted on demand; stop() flushes a final chunk and fires "stop". */
 class FakeRecorder extends EventTarget {
@@ -91,6 +92,8 @@ function installFakes() {
 }
 
 const OPTS = { language: "auto" as const, prompt: "", workerId: null, noteId: "n1" }; // #82-2: a take into a note
+// #80-16 [sample] event
+const EV: CalendarEvent = { account_id: "cal_work", uid: "ev-q4", starts_at: new Date(Date.now() - 600_000).toISOString(), ends_at: new Date(Date.now() + 3_600_000).toISOString(), title: "Q4 launch sync", platform: "teams", has_conference: true, all_day: false, attendees: [{ name: "Alex Example", email: "alex@example.com" }] };
 function Controls() {
   const c = useRecorderCtx();
   return (
@@ -99,6 +102,8 @@ function Controls() {
       <button onClick={() => c.start("call", OPTS)}>rec call</button>
       <button onClick={() => void c.stopAndUpload()}>stop</button>
       <button onClick={() => c.discard()}>discard</button>
+      <button onClick={() => c.setEvent(EV)}>link event</button>
+      <button onClick={() => c.setEvent({ ...EV, ends_at: new Date(Date.now() - 1000).toISOString() })}>link ended event</button>
     </div>
   );
 }
@@ -248,6 +253,77 @@ describe("P3.4 safe recording", () => {
     expect(upload.mock.calls[0][1]).toMatch(/-recovered\.webm$/);
     expect(upload.mock.calls[0][2]).toMatchObject({ noteId: "n1" }); // the backup meta keeps the note (#82-2)
     await waitFor(async () => expect(await findUnfinished()).toBeNull());
+  });
+
+  it("#80-16: a linked take uploads as source=meeting with the event; the next take starts unlinked", async () => {
+    installFakes();
+    render(<Harness />);
+    fireEvent.click(screen.getByText("link event")); // linked before Record
+    fireEvent.click(screen.getByText("rec mic"));
+    await flush();
+    act(() => FakeRecorder.last!.emit("A"));
+    fireEvent.click(screen.getByText("stop"));
+    await flush();
+    expect(upload.mock.calls[0][2]).toMatchObject({ source: "meeting", meeting: { title: "Q4 launch sync", platform: "teams", event: EV } });
+    fireEvent.click(screen.getByText("rec mic"));
+    await flush();
+    act(() => FakeRecorder.last!.emit("B"));
+    fireEvent.click(screen.getByText("stop"));
+    await flush();
+    expect(upload.mock.calls[1][2]).toMatchObject({ source: "record" });
+    expect(upload.mock.calls[1][2]).not.toHaveProperty("meeting");
+  });
+
+  it("#80-16: a link made while recording goes with an ended-early upload; Discard drops it", async () => {
+    installFakes();
+    render(<Harness />);
+    fireEvent.click(screen.getByText("rec mic"));
+    await flush();
+    fireEvent.click(screen.getByText("link event"));
+    fireEvent.click(screen.getByText("discard"));
+    fireEvent.click(screen.getByText("rec mic"));
+    await flush();
+    act(() => FakeRecorder.last!.emit("MIC"));
+    act(() => handlers["mic:ended"].forEach((f) => f()));
+    await flush();
+    expect(upload.mock.calls[0][2]).toMatchObject({ source: "record" }); // the discarded take's link did not carry over
+    fireEvent.click(screen.getByText("rec mic"));
+    await flush();
+    fireEvent.click(screen.getByText("link event"));
+    act(() => FakeRecorder.last!.emit("MIC"));
+    act(() => handlers["mic:ended"].forEach((f) => f()));
+    await flush();
+    expect(upload.mock.calls[1][2]).toMatchObject({ source: "meeting" });
+  });
+
+  it("#80-16 W1: a link to an event that is already over is dropped at Record", async () => {
+    installFakes();
+    render(<Harness />);
+    fireEvent.click(screen.getByText("link ended event"));
+    fireEvent.click(screen.getByText("rec mic"));
+    await flush();
+    act(() => FakeRecorder.last!.emit("A"));
+    fireEvent.click(screen.getByText("stop"));
+    await flush();
+    expect(upload.mock.calls[0][2]).toMatchObject({ source: "record" });
+    expect(upload.mock.calls[0][2]).not.toHaveProperty("meeting");
+  });
+
+  it("#80-16: a recovered take does not keep the link", async () => {
+    installFakes();
+    const first = render(<Harness />);
+    fireEvent.click(screen.getByText("link event"));
+    fireEvent.click(screen.getByText("rec mic"));
+    await flush();
+    act(() => FakeRecorder.last!.emit("BACKUP-1"));
+    await waitFor(async () => expect((await findUnfinished())?.blob.size).toBe(8));
+    first.unmount();
+    vi.unstubAllGlobals();
+    render(<Harness />);
+    fireEvent.click(await screen.findByRole("button", { name: /Upload/ }));
+    await flush();
+    expect(upload.mock.calls[0][2]).toMatchObject({ source: "record" });
+    expect(upload.mock.calls[0][2]).not.toHaveProperty("meeting");
   });
 
   it("Discard over 10 s asks first; cancelling keeps recording, confirming drops audio and backup", async () => {

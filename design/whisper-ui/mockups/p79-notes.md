@@ -10,7 +10,7 @@ mail app / Gmail link · 10 word search now · 11 one Inbox note from the Mac ·
 Prototype `changes/79-notes.js` (console 79-1..79-12), captures `review-out/p79/` (`tools/p79-review.cjs` console,
 `tools/p79-mac.cjs` Mac, `tools/p79-probe.cjs` base probe). Console base = the current web source (#71 d + #72–#77 built) in
 a `VITE_MOCK=1` Vite in Docker (own container `p79-mockvite`, host port 5179, reset to `scenario=done`), read-only (non-GET
-aborted, provider `/models` and `/test` stubbed); 2560×1440 + 390×844, 2×, light + dark. The mock's `standup-thursday.m4a`
+aborted, provider `/models` and `/test` stubbed); 2560×1440 + 390×844, 2×, light + dark. The mock's `standup.m4a`
 is served as a console recording (`source: record`) so it can carry a note. Mac CURRENT = the installed app's renders
 (`--render-p75`: 75b menu, pill 10) in `review-out/p79/src/`, plus a facsimile of `StatusMenu.swift`'s idle items (macOS draws
 the real NSMenu; it can't be captured offscreen). **Every note, folder, name (Sara, Omar, Lina, Karim, Nour Studio), note text,

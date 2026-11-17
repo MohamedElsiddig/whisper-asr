@@ -180,7 +180,7 @@ export interface Job {
   id: string;
   filename: string;
   /** P8.1: `dictation` = a /v1 call that carried `X-Dictation-Id` (a dictation take); `homeassistant` = a Wyoming take. */
-  source: "upload" | "record" | "api" | "mcp" | "link" | "homeassistant" | "dictation";
+  source: "upload" | "record" | "api" | "mcp" | "link" | "homeassistant" | "dictation" | "meeting";
   size_bytes: number;
   audio_sec: number | null;
   language_req: Lang;
@@ -266,6 +266,47 @@ export interface Job {
   cloud_wait_until?: number | string | null;
   /** P4 (docs/API-CONTRACT.md "Speakers"): the who-spoke step after `done`; absent on an older backend. */
   speakers?: JobSpeakers;
+  /** P5: when the recording started (ISO with offset); null = not sent. */
+  recorded_at?: string | null;
+  /** P5: the meeting summary (full meeting = GET …/meeting); absent on an older backend and on SSE `job` events. */
+  meeting?: JobMeeting | null;
+}
+
+// ---------- P5 meetings, calendars, action items (docs/API-CONTRACT.md "P5") ----------
+export type Platform = "meet" | "teams" | "zoom" | "webex" | "facetime" | "other";
+export interface JobMeeting { id: string; title: string | null; platform: Platform | null; attendees: number; open_action_items: number }
+export interface Attendee {
+  id: string; name: string; email: string | null; is_self: boolean; is_organizer: boolean; invited: boolean;
+  response: "accepted" | "tentative" | "declined" | "none" | null; attended: boolean | null; attended_sec: number | null;
+  source: "calendar" | "apple" | "platform" | "manual"; speaker_key: string | null; talk_sec: number | null;
+}
+export interface CalendarEvent {
+  account_id: string; uid: string; starts_at: string; ends_at: string; title: string; platform: Platform | null;
+  has_conference: boolean; all_day: boolean; attendees: { name: string; email: string | null }[];
+}
+export interface Meeting {
+  id: string; job_id: string; title: string | null; starts_at: string | null; ends_at: string | null; platform: Platform | null;
+  detected_app: string | null; match: "manual" | "client" | "auto" | "suggested" | null; event: { account_id: string; uid: string } | null;
+  attendees: Attendee[]; candidates?: CalendarEvent[];
+}
+/** S7 (#80-11 / #80-12): names from the meeting's own transcript file. `offset_sec` is added to a file time to get the
+ * recording time; `lines` only when the job has no P4 speakers. */
+export interface NameRow {
+  speaker_key: string; label: string; name: string | null; attendee_id: string | null; confidence: "high" | "unsure" | null;
+  share: number | null; candidates: { name: string; share: number }[];
+}
+export interface NamesProposal {
+  entries: number; names: string[]; offset_sec: number; aligned: boolean; mapping: NameRow[]; lines: { idx: number; name: string }[];
+  silent: { id: string; name: string }[];
+}
+export interface ActionItem {
+  id: string; job_id: string; meeting_id: string | null; text: string; assignee_id: string | null; assignee_name: string | null;
+  status: "open" | "done"; due: string | null; t_sec: number | null; origin: "manual" | "document" | "notes"; position: number;
+  created_at: string; updated_at: string; done_at: string | null;
+}
+export interface CalendarAccount {
+  id: string; kind: "ics" | "google" | "microsoft"; network: "internet" | "home"; label: string; account_hint: string;
+  status: "ok" | "syncing" | "reauth" | "error"; last_sync: string | null; last_error: string | null;
 }
 
 /** P4: the speakers post-step of a job. `skipped` errors: "off" | "no_engine" | "audio_gone"; `failed`: a class name. */
@@ -719,6 +760,8 @@ export interface Settings {
   speakers_engine?: boolean;
   /** P9 (79-12): make a note for every finished console recording. Default on; absent on an older server. */
   notes_auto_create?: boolean;
+  /** #84: draft My notes from the owner's own lines after a recording. Default on; absent on an older server. */
+  notes_auto_draft?: boolean;
   /** P3.5 Live transcription defaults. */
   live_default?: boolean;
   live_latency?: "faster" | "balanced" | "accurate";
@@ -2423,9 +2466,39 @@ export interface NoteEmail extends AiMeta {
   /** null when over 1 800 characters (Copy only). */
   mailto: string | null;
   gmail_url: string | null;
+  /** set when status is "failed": one sentence for the owner. */
+  error?: { code: string; detail: string } | null;
 }
+/** #84 the note's AI draft run (`note_ai` kind `draft`). `finished_at` = when the draft was written into the body. */
+export interface NoteDraft extends AiMeta {
+  status: "running" | "done" | "failed";
+  error: { code: string; detail: string } | null;
+  mode?: "full" | "todos" | null;
+  counts: { notes: number; todos: number } | null;
+  progress: { step: string; done: number; total: number } | null;
+  finished_at: string | null;
+}
+/**
+ * #84-4 GET /api/notes/draft-past: the one-time "Draft notes for past recordings" run. `count` = past recordings where
+ * the owner speaks and no draft exists yet; `blocked` = why it can't start; `running` = progress; `last` = the last run.
+ */
+export interface DraftPast {
+  count: number;
+  blocked: "no_text_model" | "cloud_off" | null;
+  running: { done: number; total: number } | null;
+  /** `todos_only` = drafted notes that already had the owner's writing (only "My to-dos" appended). */
+  last: { drafted: number; todos_only: number; skipped_by_reason: Record<string, number> } | null;
+}
+/** #84-4 POST /api/notes/draft-past → 202. */
+export interface DraftPastStart { notes_created: number; matched: number; queued: number; skipped_by_reason: Record<string, number> }
+/** #84 whose lines can be drafted from: the owner's voice was found, or why not. */
+export type OwnerVoice = "found" | "no_me" | "not_diarized" | "not_matched" | "too_little";
 export interface Note extends NoteListItem {
   body: string;
+  /** #84 (absent on an older server = no drafting): the body is exactly the AI draft (the summary doesn't read it until the owner edits it). */
+  ai_draft?: boolean;
+  draft?: NoteDraft | null;
+  owner_voice?: OwnerVoice;
   /** Marks of every part, part order then `t`. */
   marks: NoteMark[];
   summary_detail: NoteSummary | null;
@@ -2464,6 +2537,8 @@ export interface NoteVersion {
   title: string;
   chars: number;
   created_at: string;
+  /** A version the AI draft wrote: the whole draft / the appended "My to-dos" (#84). */
+  label: "ai_draft" | "ai_todos" | null;
 }
 /** GET /api/notes/{id}/versions/{n}: one version's text, for the read-only preview. */
 export interface NoteVersionText {

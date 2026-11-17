@@ -45,13 +45,18 @@ export function IconSprite() {
       <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2" /><path d="M3.5 19c.6-3.2 2.9-5 5.5-5s4.9 1.8 5.5 5" /><circle cx="17" cy="9" r="2.4" /><path d="M15.8 14.2c2.3.1 4.1 1.6 4.7 4.8" /></symbol>
       {/* P9 F5: the follow-up email (79-6). */}
       <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></symbol>
+      {/* P5 #80: calendar, video call, home network, internet. */}
+      <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5" /><path d="M3.5 10h17M8 3v4M16 3v4" /></symbol>
+      <symbol id="i-vid" viewBox="0 0 24 24"><rect x="3" y="6.5" width="12.5" height="11" rx="2.5" /><path d="m15.5 10.5 5-3v9l-5-3" /></symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-5.5v-5.5h-5V20H4z" /></symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.6 2.6 2.6 14.4 0 17M12 3.5c-2.6 2.6-2.6 14.4 0 17" /></symbol>
     </svg>
   );
 }
 
 export type IconName =
   | "mic" | "hist" | "srv" | "code" | "up" | "note" | "moon" | "sun" | "play" | "pause" | "copy" | "search"
-  | "x" | "stop" | "more" | "tag" | "dl" | "restart" | "doc" | "folder" | "alert" | "check" | "spark" | "chev" | "link" | "dict" | "pencil" | "ask" | "device" | "lock" | "ext" | "people" | "notes" | "pin" | "trash" | "mail";
+  | "x" | "stop" | "more" | "tag" | "dl" | "restart" | "doc" | "folder" | "alert" | "check" | "spark" | "chev" | "link" | "dict" | "pencil" | "ask" | "device" | "lock" | "ext" | "people" | "notes" | "pin" | "trash" | "mail" | "cal" | "vid" | "home" | "globe";
 
 export function Icon({ name, size, className, style }: { name: IconName; size?: number; className?: string; style?: React.CSSProperties }) {
   const s = size ? { width: size, height: size, ...style } : style;

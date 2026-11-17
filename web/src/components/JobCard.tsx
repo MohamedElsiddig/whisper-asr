@@ -21,6 +21,7 @@ import { useRecorderCtxOptional } from "../lib/RecorderContext";
 import { liveBlocksEditing, useLiveState } from "../lib/liveSession";
 import { useLineEditor } from "./LineEdit";
 import { SpeakersStrip, useSpeakerUi } from "./Speakers";
+import { useMeetingNames } from "./MeetingNames";
 import { speakersError } from "../lib/speakers";
 import { fallbackNote, modelKeyOf, MODELS } from "../lib/models";
 import { isTurboAr, TURBO_AR_NAME, TURBO_AR_TIMINGS, turboArErrorText } from "../lib/turboAr";
@@ -87,7 +88,8 @@ function JobHeader({ job, children }: { job: JobDetail; children?: React.ReactNo
     <div className={`ch jh${qchip || cloudP ? " q2" : ""}`}>
       <span className="fic"><Icon name="note" size={12} /></span>
       <div className="fname">
-        <h2 id={`h-job-${job.id}`} className="fn" title={job.filename}>{job.filename}</h2>
+        {/* P5 #80-10 B: a meeting's title is the heading; the file name stays in the tooltip. */}
+        <h2 id={`h-job-${job.id}`} className="fn" title={job.filename}>{job.meeting?.title || job.filename}</h2>
         <small>
           {status} · {parts.join(" · ")}
           {job.status === "done" && job.mic_note === "no_speech" && <span className="nomicm"> · No speech detected on your mic</span>}
@@ -803,10 +805,15 @@ function DoneCard({
   // applied on top of the server's segments until the refreshed detail arrives.
   const edit = useLineEditor({ jobId: job.id, onSaved: () => void loadDetail(job.id) });
   const spk = useSpeakerUi(job);
-  const { reset: resetEdit } = edit;
+  const names = useMeetingNames(job);
+  const { reset: resetEdit, clearEdits } = edit;
   useEffect(() => {
     resetEdit();
   }, [job.id, resetEdit]);
+  // The overlay is keyed by idx: a reload (save, re-run, speaker split) may renumber, so the server's text wins.
+  useEffect(() => {
+    clearEdits();
+  }, [job.segments, clearEdits]);
   // A Live session owns the transcript while it records: its draft is not the stored text, so saving is
   // paused — but an open draft is kept (disabled) rather than thrown away.
   const rec = useRecorderCtxOptional();
@@ -888,6 +895,7 @@ function DoneCard({
       )}
       {/* Change 15/18: sticky grouped toolbar (View · Text · Transcript · Documents) + documents, then player, transcript, stats */}
       <ExportBar job={job} view={segs.length > 0 ? view : null} onView={setView} marksOnly={marksOnly} onMarksOnly={setMarksOnly} onMark={jumpTo} cleanup={cl} segments={copySegs} hidden={<HiddenLinesToggle h={hidden} cleaned={cl.mode === "cleaned"} />} />
+      {names.strip}
       <SpeakersStrip job={job} ui={spk} />
       {spk.ui}
       {job.audio_available ? (
@@ -938,7 +946,7 @@ function DoneCard({
             editPaused={originalMode && liveOn}
             editor={edit}
             onEditSentence={openSentence}
-            chat={{ byKey: spk.byKey, onName: spk.openName, onLine: originalMode ? spk.openLine : undefined, onSuggest: spk.suggest }}
+            chat={{ byKey: spk.byKey, onName: spk.openName, onLine: originalMode ? spk.openLine : undefined, onSuggest: spk.suggest, hints: names.hints }}
           />
         </>
       ) : (

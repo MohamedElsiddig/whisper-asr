@@ -356,7 +356,7 @@ Errors on `/api/*`: `{ "error": string, "detail": ... }` with the HTTP status.
 
 ## OpenAI- and Groq-compatible (`/v1` and `/openai/v1`)
 Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq layout).
-- `POST …/audio/transcriptions` multipart `file` (streamed to disk, same limits as `/api/jobs`), `model` (optional; **any** name, e.g. `whisper-large-v3-turbo`, `whisper-large-v3`, `distil-whisper-large-v3-en`, `whisper-1`, maps to the local model), `language` (`ar`/`en`/`auto`; omitted = `auto`; any other code is transcribed with auto-detect, never a 400), `prompt`, `temperature` and `timestamp_granularities[]` (accepted, ignored), `response_format`:
+- `POST …/audio/transcriptions` multipart `file` (streamed to disk, same limits as `/api/jobs`), `model` (optional; **any** name, e.g. `whisper-large-v3-turbo`, `whisper-large-v3`, `distil-whisper-large-v3-en`, `whisper-1`, maps to the local model), `language` (`ar`/`en`/`auto`; omitted = `auto`; any other code is transcribed with auto-detect, never a 400), `prompt`, `temperature` and `timestamp_granularities[]` (**CUDA worker, P4 S2:** with `word` and `response_format=verbose_json` the answer gains a top-level OpenAI-shaped `words: [{word, start, end}]`, chunk-relative seconds, from faster-whisper `word_timestamps=True`; Parakeet answers `words: []`; Hermes / HA never send it, so their calls are unchanged; the field is ignored by other servers), `response_format`:
   - `json` (default) → `{text}`
   - `text` → `text/plain`, the text only
   - `srt` | `vtt`
@@ -407,7 +407,7 @@ The stdio server (`python -m whisper_app.mcp_stdio`) exposes the same tools and 
 ## Worker (native, `127.0.0.1:9001`, header `X-Worker-Token` on every route)
 Backend-neutral: the planned `cuda`/`cpu` Docker workers implement the same contract (auth: see "Worker auth" below).
 - `GET /health` → `{online:true, backend:"mlx", model_loaded, busy, device, runtime, model, model_id, model_path, model_present, dtype, active_mem_bytes, peak_mem_bytes, total_mem_bytes, idle_unload_min, last_used_at, uptime_sec}`. `model_present` = the model dir has `config.json` and weights.
-- `POST /transcribe` body = raw little-endian float32 mono 16 kHz PCM (one chunk, ≤ ~16 min from the app; the worker accepts up to 6 h); header `X-Options: {"language": "ar"|"en"|<whisper code>|null, "prompt": str, "model"?: id, "task"?: "transcribe"|"translate"}` (JSON; the app already applied the Arabic lead-in; `task` is sent only for a translation, default `transcribe`) → `{language, task, segments:[{start,end,text}], processing_sec, audio_sec}` (chunk-relative times; `task` is `translate` for a translation job). One request at a time (409 if busy). 503 `model_not_found: <path>` if the model is missing; 400 on bad body/options (including an unknown `task`); 401 bad token.
+- `POST /transcribe` body = raw little-endian float32 mono 16 kHz PCM (one chunk, ≤ ~16 min from the app; the worker accepts up to 6 h); header `X-Options: {"language": "ar"|"en"|<whisper code>|null, "prompt": str, "model"?: id, "task"?: "transcribe"|"translate", "words"?: true}` (JSON; the app already applied the Arabic lead-in; `task` is sent only for a translation, default `transcribe`; **P4 S2:** `words: true` (sent by the app on every console job chunk, never for Live / dictation / utterance / detect) runs mlx-whisper with `word_timestamps=True` and adds a top-level `words: [{word, start, end}]` (mlx-whisper's `seg["words"]` flattened, `probability` dropped, chunk-relative seconds; Whisper models only, ignored for `translate` and Parakeet)) → `{language, task, segments:[{start,end,text}], processing_sec, audio_sec[, words]}` (chunk-relative times; `task` is `translate` for a translation job). One request at a time (409 if busy). 503 `model_not_found: <path>` if the model is missing; 400 on bad body/options (including an unknown `task`); 401 bad token.
 - `POST /unload` → frees the model now (409 if busy).
 - `POST /detect`, `POST /download`, `POST /download/cancel`: see "Language detection" and "Model detection and download".
 - `POST /shutdown` → 202, then the process exits at once (watchdog restart; `worker/supervisor.sh` starts a new one). `/health` also returns `pid` and `started_at`.
@@ -5360,7 +5360,8 @@ budget); `worker.online` is the last health poll.
       "gpu_share": {"policy": "…"},
       "assistant": {"enabled": bool},
       "preview": {"enabled": bool},
-      "history": {"enabled": bool} }
+      "history": {"enabled": bool},
+      "jobs": {"default_worker": {"name": "…", "cloud": bool} | null} }   // P5: setting job_default_worker (null = local default, stale or disabled id)
 
 401/429: the existing `/v1` shapes. Clients fall back to the `/api` reads on 404/405 (an older app).
 
@@ -5547,6 +5548,13 @@ interface Person { id: string; name: string; is_me: boolean; recognise: boolean;
 | DELETE | `/api/people/{id}/voiceprints/{vid}` | | 204; 404 |
 | POST | `/api/voices/forget` | `{confirm: true}` (only the JSON literal `true`) | `{voiceprints: n, centroids: n}`: every voiceprint **and** every per-recording fingerprint is deleted; names stay on recordings. 400 without `confirm` |
 
+**Overlap split (P4 follow-up, docs/P4-OVERLAP-SPLIT-PLAN.md):** Find speakers (automatic, Re-run) and a variant swap cut a
+line in two where the diarization shows a speaker change inside it: pieces are ordinary `Segment`s (`idx` is renumbered 0..n-1, so a
+saved `idx` is only stable until the next Find speakers; `segment_edits` and vocabulary candidates are renumbered with it; the
+search index is rebuilt; a stored clean-up copy goes `stale` with reason `transcript`). A piece shorter than 1 s stays in the
+neighbour's line; edited, hand-moved (`speaker_manual`), hidden and a call's `you` lines are never cut. A re-run joins unedited pieces
+back first. No new field in the API.
+
 - Every write above also refuses a cross-site browser request (`check_origin`, 403). Read routes do not.
 - **Settings:** `speakers_auto` (bool, default true), `speakers_min_sec` (int, default 60); read-only `voice_match_threshold`
   (cosine, 0.65) and `speakers_engine` (bool: an engine is installed; the web offers Find speakers on `skipped`/`no_engine` jobs when true).
@@ -5602,7 +5610,15 @@ interface NoteListItem { id: string; title: string; folder_id: string; pinned: b
   deleted_at: string|null; }              // Trash
 interface NoteMark { job_id: string; t: number; note: string; }
 interface Note extends NoteListItem { body: string; marks: NoteMark[];     // marks of every part, part order then t
-  summary_detail: NoteSummary|null; email: NoteEmail|null; versions: number; }
+  summary_detail: NoteSummary|null; email: NoteEmail|null; versions: number;
+  ai_draft: boolean;                      // auto notes (#84): true = `body` is exactly the unedited AI draft; any owner edit or version restore sets it false
+  draft: NoteDraft|null;                  // the last draft run, null = never run
+  owner_voice: "found"|"no_me"|"not_diarized"|"not_matched"|"too_little"; }   // can the owner's own lines be told? (why not = the fix to show)
+interface NoteDraft extends AiMeta { status: "running"|"done"|"failed"; mode: "full"|"todos"|null;   // full = an empty body got both sections; todos = only "My to-dos" was appended; null until the first run ends
+  counts: { notes: number; todos: number };   // lines written (never the text: it is in `Note.body`)
+  error: { code: "bad_draft"|"bad_structure"|"nothing_said"|"not_empty"|"model_error"|"model_load_error"; detail: string }|null;
+  finished_at: string|null;                  // equals Note.updated_at until the owner edits after the draft (the append badge)
+  progress: null; }                          // reserved: no per-window progress for drafts yet
 
 interface AiMeta { model: string|null; engine: "local"|"builtin"|"cloud"|null; cloud: boolean; provider: string|null;
   created_at: string; flags: ("numbers_unchecked"|"owner_dropped"|"cite_dropped"|"truncated"|"uncited")[]; }
@@ -5621,7 +5637,8 @@ interface NoteSummary extends AiMeta {
   // `#/job/{job_id}?t={t}`; a job_id no longer in note.jobs is shown as a grey "part removed" chip. t null = no ref.
   // Unnamed speakers of part 2+ read "Speaker 3 (part 2)" inside the text.
 interface NoteEmail extends AiMeta { status: "running"|"done"|"failed"; subject: string; body: string;
-  tone: "formal"|"casual"; mailto: string|null; gmail_url: string|null; }   // null when over 1 800 chars (Copy only)
+  tone: "formal"|"casual"; mailto: string|null; gmail_url: string|null;
+  error?: {code: string; detail: string}|null; }   // set when failed: `detail` is one sentence ('bad_email', 'bad_structure', 'model_error', 'model_load_error')   // null when over 1 800 chars (Copy only)
 
 interface ChatCitation { n: number; kind: "notes"|"transcript"|"summary"; note_id: string; job_id: string|null; t: number|null; quote: string; }
   // part-qualified like a summary ref: job_id + t → `P2 00:15`, opens that part at that time
@@ -5661,9 +5678,9 @@ interface Consent { acknowledged_at: string|null; version: 1; text: { en: string
 | DELETE | `/api/notes/{id}` | `?forever=1` | 204. Default = Trash (30 days, then purged by the daily sweep); `forever` purges now. The recordings are **never** deleted |
 | POST | `/api/notes/{id}/restore` | | `Note` (from Trash); 409 `not_in_trash` |
 | POST | `/api/notes/trash/empty` | | `{deleted: number}` |
-| GET | `/api/notes/{id}/versions` | | `{n, title, chars, created_at}[]` newest first (≤ 20) |
+| GET | `/api/notes/{id}/versions` | | `{n, title, chars, created_at, label: "ai_draft"\|"ai_todos"\|null}[]` newest first (≤ 20); `label` marks a version written by the AI draft (the whole draft / the appended "My to-dos") |
 | GET | `/api/notes/{id}/versions/{n}` | | `{n, title, body, created_at}` (read-only preview, "Viewing the version from …"); 404 `version_not_found` |
-| POST | `/api/notes/{id}/versions/{n}/restore` | | `Note` (the restore itself saves a version); 404 `version_not_found` |
+| POST | `/api/notes/{id}/versions/{n}/restore` | optional `{base_updated_at}` | `Note` (the restore itself saves a version); 404 `version_not_found`; 409 `edited_elsewhere` (+ `note`) when `base_updated_at` is given and is not the note's current `updated_at`, as PATCH (the web always sends it). `owner_voice` in this and other non-page responses (PATCH, appends) is the last computed value; `GET /api/notes/{id}` recomputes it |
 
 **Trashed notes are read-only.** `PATCH`, summary, chat, email, export, remove-part (`DELETE /api/notes/{id}/jobs/{job_id}`) on a note in Trash answer 409 `note_in_trash`; only restore and delete-forever are allowed. (The Mac append never targets a trashed note: it always writes to the Inbox note and creates a new one when the Inbox is in Trash.) The auto-create hook skips a job whose note is in Trash (it neither attaches nor makes a new note).
 
@@ -5713,6 +5730,9 @@ dialog; the web only changes the line under Record (#82-8). **Not enforced serve
 |---|---|---|---|
 | POST | `/api/notes/{id}/summary` | `{lang?: "auto"\|"en"}` (default `auto`) | `NoteSummary` **202** `running`. Replaces that language's row only after the new one passes its checks |
 | GET | `/api/notes/{id}/summary` | `?lang=auto\|en` | `NoteSummary` (poll 1 s while running; the `notes` topic fires on finish); 404 `no_summary` |
+| GET | `/api/notes/draft-past` | | `PastDrafts` preview: what the backfill below would do now, nothing is written plus `count` (= `queued`, what a POST would queue, counted even while `blocked`), `blocked: null\|"no_text_model"\|"cloud_off"`, `running: {done, total}\|null` (the current backfill run's queue: `done` = finished items, refused ones included) and `last: {drafted, todos_only, skipped_by_reason}\|null` (the last finished run, in memory: gone after a restart; `todos_only` = drafts that only appended My to-dos; `no_owner_voice_<reason>` keys appear as the bare `reason`, a draft that failed as its `error.code`). A `notes` change event (no origin) fires after each finished item (`queued` counts a recording as draftable when it has a speaker linked to the owner or a You lane and no draft row; the real run also applies the 200-character rule) |
+| POST | `/api/notes/draft-past` | | `PastDrafts` **202**. One-time backfill of auto notes for OLD recordings (owner 16 Nov), idempotent. For every finished console recording (record, upload, link; never dictation, API, MCP, Home Assistant, a variant) that has speakers: (1) makes the missing auto note (Meetings / Videos, like a new recording; honours `notes_auto_create`; a trashed note or a recording removed from its note is skipped); (2) re-matches speakers to the person marked This is me from the **stored fingerprints, no audio** (same model + dim, cosine >= 0.65; only while the owner's person has `recognise` on; a call's You lane counts as the owner already; a speaker the owner set by hand, or linked to someone else, is never touched; a job that already has an owner speaker is skipped; recorded as `match: auto` + `match_score`, like a speakers run); (3) queues the drafts, **one at a time** after the live runs (never more than the 2 note AI runs app-wide), skipping notes that already have a draft row. A text model that is not ready, or a cloud model while Cloud allowed is off, queues nothing (the notes and matches still happen). A speaker the owner unlinked by hand (`PATCH …/speakers/{key}` `person_id: null`) is stored as `match: manual` with no person and never re-matched. Runs even when `notes_auto_draft` is off (it is the owner's explicit action). Progress: the usual `notes` topic events (and `people`/`segments` for the re-matched speakers). |
+| POST | `/api/notes/{id}/draft` | | `NoteDraft` **202** `running` (auto notes, #84). The model reads only the **owner's own lines** (the person marked This is me with a real voice match, >= 65 % or a manual This is me; or the You lane of a call, with or without diarization; the "Maybe" band never counts) plus the line before each as context. **Empty `body`**: writes `## What I said` / `## ما قلته` (`- text [mm:ss]`) and `## My to-dos` / `## مهامي` (`- [ ] text [mm:ss]`, the editor's checklist) in the note's language, sets `ai_draft: true` and saves a forced version labelled `ai_draft`. **Body with the owner's text (or part 2)**: appends only the `## My to-dos` block after a blank line (`ai_draft` stays false; forced version labelled `ai_todos`; to-dos already in the body verbatim are skipped); the owner's text is never rewritten. Nothing is ever overwritten: the body is re-checked when the run ends and a note that changed meanwhile is left alone (`error.code` `not_empty`). Items whose ref is not within 5 s of one of the owner's lines are dropped (`flags` `cite_dropped`); an echo or wrong language is `bad_draft`; no items left is `nothing_said`. Undo = `PATCH {body: "", base_updated_at}` for a full draft, restore the previous version for an append. Errors: 409 `no_text_model` · `cloud_off` · `running` · `note_in_trash` · `not_empty` (the body is already an unedited AI draft) · `no_owner_voice` (+ top-level `reason`: `no_me` \| `not_diarized` \| `not_matched` \| `too_little`, the values of `Note.owner_voice`); 404 `note_not_found`; 429 `busy` (shares the 2 note AI runs). The `notes` topic fires on finish. While `ai_draft` is true the body is **not the owner's notes for the AI**: the summary, its stale check and the note chat read it as empty (the summary reads "from the transcript" and goes stale, reason `notes`, once the owner edits). Search, export and preview show the text as is. An unedited drafted auto note goes with its last recording like an untouched empty one (an edited or appended one stays) |
 | DELETE | `/api/notes/{id}/summary` | `?lang=` | 204; cancels a running one (the previous good summary stays); nothing running → 409 `not_running` (never deletes a finished summary) |
 
 - **Write summary on a recording without a note** (Q5): the web first `POST /api/notes {job_id}` (Meetings), then writes. One summary per **note**.
@@ -5772,10 +5792,111 @@ Title 200 · body 200 000 · folder name 1–60 · versions 20 · Trash 30 days 
 summary 60 map parts · note AI runs 2 app-wide · mailto 1 800 chars · list limit ≤ 100 · search limit ≤ 50. Codes:
 `note_not_found` `folder_not_found` `job_not_found` `part_not_found` `chat_not_found` `version_not_found` `no_summary`
 `name_taken` `folder_not_empty` `system_folder` `job_has_note` `note_in_trash` `not_in_trash` `edited_elsewhere` `edited`
-`no_text_model` `cloud_off` `running` `not_running` `busy` `empty_note` `too_long` `index_off` `pdf_failed` `invalid` `invalid_name` `bad_recipient` `no_part` `empty_query` `no_email`.
+`no_text_model` `cloud_off` `running` `not_running` `busy` `empty_note` `too_long` `index_off` `pdf_failed` `invalid` `invalid_name` `bad_recipient` `no_part` `empty_query` `no_email` `not_empty` `no_owner_voice`.
 
 ### Storage, settings, migration
 
 - New tables only (`note_folders`, `notes`, `note_sources` (ordered parts), `note_versions`, `note_ai` (PK `note_id, kind, lang`), `note_chats`, `note_chat_messages`, `notes_fts`); no change to `jobs` / `segments`. `CREATE … IF NOT EXISTS`, seeds `INSERT OR IGNORE`. Back up `/data/app.db` once before the first deploy (`app.db.bak-pre-p9`); rollback = the previous image.
 - Triggers (one mechanism, no hook in app code): the three delete paths are `JobStore.delete` (`jobs.py`, used by History delete and the retention sweep through `JobService.delete`) and the batch `DELETE FROM jobs` in `history.py` (Clear all). All end in `DELETE FROM jobs`, and `db.py` runs `PRAGMA foreign_keys=ON` with `ON DELETE CASCADE` children, so `note_sources` rows cascade. `AFTER DELETE ON note_sources` runs for every cascade and for Remove-from-note; its job-gone branch is `WHEN NOT EXISTS (SELECT 1 FROM jobs WHERE id = OLD.job_id)` (sets `part_deleted_at`, or when no part is left applies the last-part rule below); the Remove-from-note branch (job still exists) never sets `part_deleted_at`. Last part gone: an untouched auto note (origin `job`, empty body) is deleted, else `recording_deleted_at`. `AFTER DELETE ON notes` removes the index row. Backend test: all three paths, plus the cascade ordering of the trigger on SQLite.
-- Settings: `notes_auto_create`. Clear all history keeps notes unless `include_notes` is true (then notes, non-seeded folders, versions, AI rows, chats, index).
+- Settings: `notes_auto_create`; `notes_auto_draft: boolean` (default **true**, owner 16 Nov; strict boolean, null is 422): after a recording's speakers step ends (or, when none will run, when the job finishes) the app drafts the note once, only if the owner's voice is found, the text model is ready (a cloud model only while Cloud allowed is on) and the note has no draft row yet (a re-run or a later part never re-drafts; refusals are silent). `note_ai` gains kind `draft` (lang `''`); `notes` gains `ai_draft INTEGER NOT NULL DEFAULT 0` and `note_versions` gains `label TEXT` (both added in place on an older database; inert on rollback). Clear all history keeps notes unless `include_notes` is true (then notes, non-seeded folders, versions, AI rows, chats, index).
+- Past recordings (owner 16 Nov): `POST /api/notes` with a `job_id` runs the same one auto-draft attempt as a new recording (the response already carries `draft`). When the owner marks This is me (`PATCH /api/people/{id}` `is_me: true`) or saves a voice for that person (`POST /people/{id}/voiceprints`, `/voiceprints/sample`), the past speakers are re-matched by fingerprint in the background and the newly matched recordings get their note and draft, the draft only with `notes_auto_draft` on and for at most 10 recordings per click (newest first, `skipped_by_reason.over_cap`; the backfill POST, uncapped, does the rest). A queued draft that finds the 2 runs busy for 10 minutes is dropped.
+- `PastDrafts` = `{ notes_created: number; matched: number; queued: number; skipped_by_reason: { [reason: string]: number } }`; reasons: `already_drafted` · `already_queued` · `note_in_trash` · `removed_from_note` · `auto_create_off` · `no_text_model` · `cloud_off` · `no_owner_voice_<reason>` (`no_me` \| `not_diarized` \| `not_matched` \| `too_little`) · `no_owner_voice` (preview only).
+
+## P5 — Meetings, calendars, action items (contract S0 16 Nov; S2/S3/S7 backend built 16 Nov, web S5 and Mac S4 not yet; plan = docs/P5-MEETINGS-PLAN.md, design #80)
+
+Owner answers (10 Nov) applied: meeting jobs follow **normal routing, cloud included** (no `meeting_cloud_allowed` setting); ICS accounts are `internet` or `home` (LAN addresses only for links the owner adds as home-network); attendee emails are stored locally for matching and **documents and exports show names only**; consent is P9's `GET/POST /api/consent` (no P5 setting); calendar poll is a constant 15 min (no setting). All routes are behind the access password; every write also passes the cross-site check (`check_origin`, 403). Errors use `{error, detail, code}`. Placeholders only below: `owner@example.com`, `https://calendar.example.com/…`, `Alex Example`.
+
+Built now: upload additions, meetings, attendees, action items (S2), calendars (S3) and transcript-file names (S7). **Planned, not built:** Microsoft and Google OAuth (S8, S9), remote meetings (S8, S9).
+
+### Types
+
+```ts
+type Platform = "meet" | "teams" | "zoom" | "webex" | "facetime" | "other";
+interface Attendee { id: string; name: string; email: string | null; is_self: boolean; is_organizer: boolean;
+  invited: boolean; response: "accepted"|"tentative"|"declined"|"none"|null; attended: boolean | null;
+  attended_sec: number | null; source: "calendar"|"apple"|"platform"|"manual";
+  speaker_key: string | null; talk_sec: number | null; }
+interface Meeting { id: string; job_id: string; title: string | null; starts_at: string | null; ends_at: string | null;
+  platform: Platform | null; detected_app: string | null; match: "manual"|"client"|"auto"|"suggested"|null;
+  event: { account_id: string; uid: string } | null; attendees: Attendee[];
+  imported: { attendance?: string; transcript?: string; recording?: string };
+  candidates?: CalendarEvent[]; }                      // only when match = "suggested"
+interface ActionItem { id: string; job_id: string; meeting_id: string | null; text: string; assignee_id: string | null;
+  assignee_name: string | null; status: "open" | "done"; due: string | null; t_sec: number | null;
+  origin: "manual"|"document"|"notes"; position: number; created_at: string; updated_at: string; done_at: string | null; }
+interface CalendarAccount { id: string; kind: "ics"|"google"|"microsoft"; network: "internet"|"home"; label: string;
+  account_hint: string; status: "ok"|"syncing"|"reauth"|"error"; last_sync: string | null; last_error: string | null;
+  scopes: string[]; }
+interface CalendarEvent { account_id: string; uid: string; starts_at: string; ends_at: string; title: string;
+  platform: Platform | null; has_conference: boolean; all_day: boolean; attendees: { name: string; email: string | null }[]; }
+// Job (additive, detail and list rows)
+source: … | "meeting";  recorded_at: string | null;
+meeting: { id: string; title: string | null; platform: Platform | null; attendees: number; open_action_items: number } | null
+```
+
+`meeting` on a Job is the summary only (History shows both counts, #80-14); the full `Meeting` is `GET /api/jobs/{id}/meeting`. `recorded_at` was already stored; it is now returned. SSE `job` events do not carry `meeting` (like `note`): refetch on the `meetings` change topic.
+
+### Upload (`POST /api/jobs`, additive)
+
+| Field | Value | Rule |
+|---|---|---|
+| `source` | `meeting` (new) | joins History's `source` filter; meeting jobs run like `record` (cloud workers allowed, Auto language limited to Arabic or English) |
+| `recorded_at` | ISO 8601 with offset | optional, any source; 422 if unparsable or without an offset |
+| `meeting` | JSON `{title?, platform?, detected_app?, event?: {ical_uid?, account_id?, uid?, starts_at?, ends_at?, title?, organizer?, attendees?: [{name, email?, response?, is_self?}]}}` | only with `source=meeting`; ≤ 64 KB (the form's own field cap answers 400 above it), ≤ 300 attendees, strings trimmed and control characters stripped (title 200, names 120, email 254); invalid → 422. With `event` the meeting is created with its title, times and attendees and `match: "client"`; with `event.ical_uid` found in the calendar cache the cached event is used (`match: "client"`, its attendees); a client event with no cached match stays as sent; absent → server-side matching (§4.3 of the plan) when `recorded_at` is sent (duration = the job's audio length): one clear winner → `match: "auto"`, several → `match: "suggested"` (the meeting has no event yet; `GET …/meeting` returns `candidates` until one is picked with `PUT`), none → unchanged. A matching error never fails the upload |
+| `file_others` | mono audio file part | only with `channels=2` and a **mono** `file` (else 422); the container merges them to stereo with ffmpeg (L = `file` = You, R = `file_others` = Others) before the normal channel split. Same size cap as `file` |
+
+201 = the Job (with `meeting` summary). Nothing is stored when any part is refused.
+
+### Meetings and attendees
+
+- `GET /api/jobs/{id}/meeting` → `Meeting` (404 `meeting_not_found` when the job has none).
+- `PUT /api/jobs/{id}/meeting` `{title?, platform?, event?: {account_id, uid, starts_at}}` → `Meeting`. Creates the meeting when the job has none. `title` / `platform` edit it and set `match: "manual"`; `event` links a cached calendar event (copies title, times and attendees, keeps manual attendees; 404 `event_not_found`, 409 `calendar_unavailable` when calendars are not available).
+- `DELETE /api/jobs/{id}/meeting` → 204: unlinks (attendees removed; the job's action items stay, assignees cleared).
+- `POST /api/jobs/{id}/meeting/attendees` `{name, email?}` → 201 `Attendee` (`source: "manual"`) · `PATCH …/attendees/{aid}` `{name?, email?, is_self?}` → `Attendee` · `DELETE …/attendees/{aid}` → 204 (its action items become unassigned).
+- 404 `job_not_found`, `meeting_not_found`, `attendee_not_found`; 422 `invalid` (body-shape errors are the usual 422 `{error, detail}`).
+
+### Action items
+
+- `GET /api/jobs/{id}/action-items` → `{items: ActionItem[]}` · `POST` `{text, assignee_id?, due?, t_sec?}` → 201 `ActionItem` (`assignee_id` must be an attendee of the job's meeting, else 422).
+- `PATCH /api/action-items/{id}` `{text?, assignee_id?, status?, due?, t_sec?, position?}` → `ActionItem` (`status: "done"` sets `done_at`; `assignee_id: null` unassigns) · `DELETE` → 204.
+- `POST /api/jobs/{id}/action-items/extract` `{from: "document"}` → `{added, kept, items}`. Reads the Action items table (`#, action, owner, due, time ref`) of the job's Meeting Notes document; owner → attendee by exact name, then first name, else unassigned with the said name kept in the text. Re-running never duplicates (normalised text, remembered even after the item is edited) and never overwrites an edited item; an item the owner deleted comes back on the next run. 409 `no_document` when there is no Meeting Notes document; `{from: "notes"}` → 422 `not_built` (P9 notes extraction is a later stage).
+- `GET /api/action-items?status=open|done&assignee=<attendee name>&limit=50&cursor=` → `{items: (ActionItem & {meeting_title, meeting_date})[], next_cursor}` newest first, `limit` ≤ 100.
+- Change feed: topic `meetings` (tables `meetings`, `meeting_attendees`, `action_items`) and topic `calendars` (table `calendar_accounts`: add, delete, syncing → ok/error; the event cache is rewritten on every sync and is not a topic); deleting a job or Clear all history removes the rows with it.
+
+### Exports
+
+`export.txt` (plain and timestamped) gains a text header when the job has a meeting or action items: title, date, attendee **names** (never emails) and the action items (text, assignee, status, due). `export.json` gains `meeting: {title, starts_at, platform, attendees: string[], action_items: [{text, assignee, status, due}]} | null` (replacing the summary). srt and vtt are unchanged. Document prompts (S6, pending owner approval): for a job with a meeting the document user message gains a `Meeting: <title> · <date time> · Attendees: <names> (silent: <names>)` line (names only) and, for Document A, an `<action_items>` block of the stored items; jobs without a meeting are byte-identical.
+
+### Calendars (S3)
+
+- `GET /api/calendars` → `{accounts: CalendarAccount[]}` · `DELETE /api/calendars/{id}` (removes the secret and the cache) · `POST /api/calendars/{id}/sync` → 202.
+- `POST /api/calendars` `{kind: "ics", label?, url, network?: "internet"|"home"}` → 201. `network` defaults to `internet` (public addresses only, checked on every hop and poll; **DNS rebinding between that check and the connection is accepted**: the name is resolved once for the check and again to connect; 5 MB, 20 s). `home` allows private LAN addresses for that link only; loopback, link-local (169.254, cloud metadata), multicast and unspecified addresses are refused in both modes. The first fetch validates the link: 422 `invalid_url`, `not_ics` (also a feed using `FREQ=SECONDLY` or `MINUTELY` rules), `private_address`, `unreachable`, `duplicate` (that link is already added). The URL is a secret: stored, shown only as `account_hint` (token masked).
+- Poll every 15 min (constant) plus Sync now; window now − 1 day … now + 2 days; recurring events expanded; cached rows only, pruned when they leave the window (a linked meeting keeps its own copy). Attendee emails are kept for matching only.
+- `GET /api/calendar/events?from&to` → `{items: CalendarEvent[]}` · `GET /api/calendar/now?margin_min=5` → `{items: CalendarEvent[]}` (in progress or starting within the margin, `margin_min` 0–60; all-day events are left out; used by the mini apps and the web recorder).
+- Matching at upload (above) and on demand: plan §4.3 (`auto`, `suggested` with `candidates`, or none). A sync keeps at most 2000 expanded events per account; an event without a start time is skipped, not a failed sync. When one meeting is in two calendars (same `uid` and start) it counts once when matching.
+
+### Transcript file and names (S7)
+
+Teams `.vtt` / `.docx` and Meet `.txt` / `.docx` give real names and times; only names and times are used (the Whisper text stays the transcript). **The parsers were written from memory of the exports and are not checked against real files**: relative clock times only (`0:00:05`, `00:00:05.000`), headers `0:00:05 Name`, `Name 0:00:05`, `[0:00:05] Name: text`, or a time line then `Name: text`; Teams VTT needs `<v Name>` tags. Absolute clock stamps are not read. All three routes are behind the password; the two POSTs also pass `check_origin` (403).
+
+```ts
+interface NamesProposal {
+  entries: number; names: string[];              // the file's own entry count and distinct speaker names
+  offset_sec: number; aligned: boolean;          // add to a file time to get the recording time; false = not found, 0 used
+  mapping: NameRow[];                            // one per P4 speaker (incl. `you`); [] when the job has no P4 speakers
+  lines: { idx: number; name: string }[];        // only when the job has no P4 speakers: per-segment fallback, never the You channel
+  silent: { id: string; name: string }[];        // attendees (not declined, not is_self) whose name is not in the file
+}
+interface NameRow { speaker_key: string; label: string;      // label = the name shown now ("Speaker 2", "You", ...)
+  name: string | null; attendee_id: string | null;           // suggested name (a file name) and the attendee it matches, if any
+  confidence: "high" | "unsure" | null;                      // high: >= 60 % of the speaker's mapped time and >= 3 s; null = no speech mapped
+  share: number | null; candidates: { name: string; share: number }[]; }   // top 3 by share, for the "Not sure" row
+```
+
+- `POST /api/jobs/{id}/meeting/transcript-file` multipart `file` (`.vtt` / `.docx` / `.txt`, <= 10 MB) -> `NamesProposal` (200). Replaces earlier entries; creates the meeting when the job has none; sets `imported.transcript`. The offset is the best in +-120 s by shared normalised word trigrams (needs 3 agreeing trigrams). Errors `{error, detail, code}`: 404 `job_not_found`; 413 `upload_refused` (over 10 MB); 400 `upload_refused` (not multipart); 422 `invalid` (no `file` part), `bad_type`, `unreadable` (not UTF-8 text / not a Word file), `no_names` (no speaker names with times), `too_many` (> 20000 entries). Entries are stored in `meeting_transcript_entries` and die with the meeting.
+- `GET /api/jobs/{id}/meeting/names` -> `NamesProposal`, recomputed from the stored entries and the job's present segments and speakers (so a speakers re-run is reflected). 404 `job_not_found`, `meeting_not_found`, `no_transcript` (nothing imported).
+- `POST /api/jobs/{id}/meeting/names/apply` `{mapping: [{speaker_key, attendee_id | name}]}` (<= 64 rows) -> `{applied: [{speaker_key, name, previous_label}]}`. Each row sets the speaker's **label** (the same column and the same follow-up as `PATCH /api/jobs/{id}/speakers/{key} {label}`: one save renames every line); all labels and attendee links are written in **one transaction** with one follow-up, so a failure writes nothing; people rows are never created or linked. All rows are checked first (nothing is written when one is refused). `attendee_id` wins over `name`; `name: null` clears the label. **Undo** = the same call with `{speaker_key, name: previous_label}` for each applied row (`null` clears). It also links the attendee (`speaker_key`, `talk_sec` on `Attendee`): the one given by `attendee_id`, or for a `name` row the one whose name matches and unlinks the speaker's previous attendee. 409 `speakers_missing` (no P4 speakers: use `lines`), 404 `job_not_found`, `meeting_not_found`, `speaker_not_found`, `attendee_not_found`, 422 `invalid`. Same guard as `PATCH …/speakers/{key}`: 404 `job_not_found` for a child job, 409 `not_done` while the job is running (e.g. mid speakers re-run). `name: ""` is 422 here (send `null` to clear).
+
+### Planned, not built
+
+`POST /api/calendars/microsoft/start`, `GET /api/calendars/flows/{flow_id}`, `POST /api/calendars/google/start`, `GET …/google/callback`, `POST …/google/paste` (S8, S9); `GET /api/meetings/remote`, `POST /api/jobs/{id}/meeting/import`, `POST /api/meetings/import-recording` (S8, S9). Shapes: docs/P5-MEETINGS-PLAN.md §7.3, §7.5, §7.6.

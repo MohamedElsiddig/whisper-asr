@@ -15,6 +15,7 @@ import { TextModelCard } from "../components/TextModel";
 import { TonePerAppCard } from "../components/TonePerApp";
 import { HomeAssistantCard } from "../components/HomeAssistant";
 import { ApiKeysCard } from "../components/ApiKeys";
+import { CalendarsCard } from "../components/Calendars";
 import { AccessPasswordCard, NotesCard, RetentionCard, TranscriptionDefaultsCard } from "../components/StorageCards";
 import { SectionLayout, SystemSectionPicker, TileReportProvider, useTileReport, useTileReports, visibleSections, type SectionSpec } from "../components/SystemLayout";
 import { shownWorkers } from "../lib/models";
@@ -129,6 +130,8 @@ function SystemBody({ tab }: { tab?: SystemTab }) {
       // #56 + #60: Home Assistant (Wyoming); #56n/#64: its LM Studio proxy card is portalled into its own section.
       { id: "home-assistant", content: <HomeAssistantCard active={loc.tab === "connections"} proxySlot={proxySlot} /> },
       { id: "lm-proxy", content: null, slotRef: setProxySlot },
+      // P5 #80-8: calendar links (ICS) for meeting titles and attendees.
+      { id: "calendars", content: <CalendarsCard /> },
     ],
   };
 

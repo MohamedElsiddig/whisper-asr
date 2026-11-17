@@ -413,6 +413,10 @@ COLUMNS = [
     # P4 S1: the diarized speaker of a line (NULL = not diarized); `speaker` stays the channel (you/others).
     ("segments", "speaker_key", "TEXT"),
     ("segments", "speaker_manual", "INTEGER NOT NULL DEFAULT 0"),
+    # P4 overlap split: NULL = a whole line, 1..n = piece n of a line cut where the speaker changed (not in the API).
+    ("segments", "split_part", "INTEGER"),
+    # P4 S2: word times of a line, compact JSON [[start, end], ...] absolute seconds (NULL = none); times only, never in the API.
+    ("segments", "words", "TEXT"),
 ]
 
 # P4: a speaker's display name, one rule for the API, exports, documents, MCP and search (joins: job_speakers js,
@@ -538,8 +542,10 @@ class Database:
             cur = self.conn.execute(sql, tuple(params))      # autocommit: the statement is committed here
         table = write_table(sql)
         if table and cur.rowcount != 0:
-            # P9: deleting a recording cascades to note_sources (a trigger then edits the note), which no statement names
-            self._notify((table, "note_sources") if table == "jobs" and sql.lstrip()[:6].upper() == "DELETE" else (table,))
+            # P9: deleting a recording cascades to note_sources (a trigger then edits the note), which no statement names;
+            # P5: and to meetings / action_items
+            self._notify((table, "note_sources", "meetings", "action_items")
+                         if table == "jobs" and sql.lstrip()[:6].upper() == "DELETE" else (table,))
         return cur
 
     def one(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Row | None:

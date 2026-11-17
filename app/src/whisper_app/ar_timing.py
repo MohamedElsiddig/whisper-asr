@@ -3,8 +3,8 @@
 That model returns contiguous blocks of about 30 s (valid, monotonic times) with several sentences each. A line the
 reader can follow needs a sentence, so each block is cut on sentence punctuation and its [start, end] is spread over
 the pieces in proportion to their characters. The block's first start and last end stay exact and the pieces stay
-contiguous; a piece shorter than MIN_PIECE_SEC is merged into a neighbour. The times are estimates (the job says so);
-word timestamps are never requested from this model."""
+contiguous; a piece shorter than MIN_PIECE_SEC is merged into a neighbour. The times are estimates (the job says so).
+Word times (P4 S2), when the worker sent them, are sliced to the pieces by word count; no match -> the pieces carry none."""
 import re
 
 MIN_PIECE_SEC = 0.5
@@ -42,12 +42,19 @@ def split_segment(seg: dict) -> list[dict]:
     if len(pieces) < 2:
         return [{**seg, "text": pieces[0]}]
     chars = sum(len(p) for p in pieces)
-    out, edge, used = [], start, 0
+    wt = seg.get("words")
+    wt = wt if wt and len(wt) == sum(len(p.split()) for p in pieces) else None
+    out, edge, used, pos = [], start, 0, 0
     for k, p in enumerate(pieces):
         used += len(p)
         nxt = end if k == len(pieces) - 1 else round(start + (end - start) * used / chars, 3)
         nxt = max(nxt, edge + 0.001) if k < len(pieces) - 1 else max(nxt, edge)
-        out.append({**seg, "start": edge, "end": nxt, "text": p})
+        piece = {**seg, "start": edge, "end": nxt, "text": p}
+        piece.pop("words", None)
+        if wt:
+            piece["words"] = wt[pos:pos + len(p.split())]
+            pos += len(p.split())
+        out.append(piece)
         edge = nxt
     return out
 

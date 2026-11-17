@@ -22,7 +22,8 @@ import { deletionSummary, plural } from "../lib/format";
 import { hrefFor } from "../lib/router";
 import { fmtDb, QUIET_HINT, quietNumbers } from "../lib/quiet";
 import { hoursLabel, sizeLabel } from "../lib/link";
-import type { Consent, QuietMode, Settings, TlsInfo } from "../api/types";
+import { useChange } from "../api/changes";
+import type { Consent, DraftPast, QuietMode, Settings, TlsInfo } from "../api/types";
 
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 const RET_ROWS: { key: RetKey; label: string; note?: string }[] = [
@@ -678,12 +679,113 @@ export function AccessPasswordCard() {
 /**
  * #79-12 (approved 11 Nov): the Notes tile. "Note for each recording" (`notes_auto_create`) saves on toggle like
  * Dictation history; Trash is fixed at 30 days; the counts come from the folder list (Trash excluded).
+ * #84-3 (approved 16 Nov): "Draft my notes automatically" (`notes_auto_draft`, on by default) saves the same way.
  */
+type NotesToggle = { notes_auto_create: boolean } | { notes_auto_draft: boolean };
+
+const PAST_WHY: Record<string, string> = {
+  not_matched: "you don't speak in them (no 65 %+ match or This is me)",
+  not_diarized: "no speakers found · fix: Re-run ▾ → Find speakers on its page",
+  too_little: "too little of your own speech to draft from",
+};
+/**
+ * #84-4 (approved 16 Nov): Past recordings — the one-time "Draft notes for past recordings" run and its status. It
+ * works while "Draft my notes automatically" is off. Progress comes from `notes` change events (GET again).
+ */
+function PastRow() {
+  const [p, setP] = useState<DraftPast | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () =>
+    api.draftPast().then(
+      (x) => {
+        setP(x);
+        setErr(null);
+      },
+      (e) => setErr(`Couldn't check past recordings: ${errText(e)}`),
+    );
+  useEffect(() => void load(), []);
+  useChange("notes", load);
+
+  async function start() {
+    setBusy(true);
+    let msg: string | null = null;
+    try {
+      await api.startDraftPast();
+    } catch (e) {
+      msg = `Couldn't start: ${errText(e)}`;
+    }
+    await load(); // a 409 no_text_model / cloud_off comes back as `blocked`
+    if (msg) setErr(msg);
+    setBusy(false);
+  }
+
+  const last = p?.last;
+  const skipped = last ? Object.values(last.skipped_by_reason).reduce((a, b) => a + b, 0) : 0;
+  const ok = <Icon name="check" size={14} className="ok" />;
+  let body: React.ReactNode = null;
+  if (!p) body = !err && <span className="sub">Checking…</span>;
+  else if (p.running)
+    body = (
+      <>
+        <span className="spin" aria-hidden="true" />
+        <b>Drafting {Math.min(p.running.done + 1, p.running.total)} of {p.running.total}…</b>
+        <span className="sub">you can leave this page</span>
+      </>
+    );
+  else if (p.blocked)
+    body = (
+      <>
+        <span>{p.blocked === "cloud_off" ? "Your text model is in the cloud and cloud is off." : "No text model set up — drafting needs one."}</span>
+        <a href={hrefFor.systemSection("text-model")}>Open Text model</a>
+      </>
+    );
+  else if (p.count > 0)
+    body = (
+      <>
+        <span><b>{p.count}</b> {p.count === 1 ? "recording where you speak has" : "recordings where you speak have"} no draft yet</span>
+        <button type="button" className="btn sm" disabled={busy} onClick={() => void start()}>
+          <Icon name="spark" />Draft notes for past recordings
+        </button>
+      </>
+    );
+  else if (last && last.drafted + skipped > 0)
+    body = (
+      <>
+        {ok}
+        <span><b>{last.drafted} drafted</b>{skipped > 0 && ` · ${skipped} skipped`}</span>
+        {skipped > 0 && (
+          <details>
+            <summary>Why {skipped} skipped?</summary>
+            <ul>
+              {Object.entries(last.skipped_by_reason).filter(([, n]) => n > 0).map(([k, n]) => (
+                <li key={k}><b>{n}</b> — {PAST_WHY[k] ?? k.replace(/_/g, " ")}</li>
+              ))}
+              {last.todos_only > 0 && (
+                <li>Also: <b>{last.todos_only}</b> of the {last.drafted} already had your writing → only <b>My to-dos</b> added at the end</li>
+              )}
+            </ul>
+          </details>
+        )}
+      </>
+    );
+  else body = <>{ok}<span>All past recordings are drafted</span></>;
+
+  return (
+    <>
+      <dt id="set-past-l">Past recordings</dt>
+      <dd className="past" role="status" aria-labelledby="set-past-l">
+        {body}
+        {err && <span className="msg bad">{err}</span>}
+      </dd>
+    </>
+  );
+}
 export function NotesCard() {
   const s = useStore((x) => x.settings);
   const settingsErr = useStore((x) => x.settingsError);
-  const [draft, setDraft] = useState<boolean | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Partial<{ notes_auto_create: boolean; notes_auto_draft: boolean }> | null>(null);
+  const [err, setErr] = useState<{ k: string; msg: string } | null>(null);
   const [count, setCount] = useState<{ notes: number; folders: number } | null>(null);
   useEffect(() => {
     let live = true;
@@ -697,16 +799,18 @@ export function NotesCard() {
       live = false;
     };
   }, []);
-  const on = draft ?? s?.notes_auto_create !== false;
-  useTileReport("notes", !s ? pendingTile(settingsErr) : on ? { tone: "ok", word: "On", value: "a note per recording · Trash 30 d" } : { tone: "off", word: "Off", value: "no automatic notes · Trash 30 d" });
+  const on = draft?.notes_auto_create ?? s?.notes_auto_create !== false;
+  const drafting = draft?.notes_auto_draft ?? s?.notes_auto_draft !== false;
+  const drafts = `drafts ${drafting ? "on" : "off"}`;
+  useTileReport("notes", !s ? pendingTile(settingsErr) : on ? { tone: "ok", word: "On", value: `a note per recording · ${drafts} · Trash 30 d` } : { tone: "off", word: "Off", value: `no automatic notes · ${drafts} · Trash 30 d` });
 
-  async function toggle(next: boolean) {
+  async function toggle(next: NotesToggle) {
     setDraft(next);
     setErr(null);
     try {
-      setSettings(await api.saveSettings({ notes_auto_create: next }));
+      setSettings(await api.saveSettings(next));
     } catch (e) {
-      setErr(`Couldn't save: ${errText(e)}`);
+      setErr({ k: Object.keys(next)[0], msg: `Couldn't save: ${errText(e)}` });
     } finally {
       setDraft(null);
     }
@@ -721,13 +825,23 @@ export function NotesCard() {
         <dl className="kv">
           <dt id="set-notes-l">Note for each recording</dt>
           <dd className="nsw">
-            <Switch id="set-notes" checked={on} disabled={draft !== null} labelledBy="set-notes-l" describedBy="set-notes-h" onChange={(v) => void toggle(v)} />
+            <Switch id="set-notes" checked={on} disabled={draft !== null} labelledBy="set-notes-l" describedBy="set-notes-h" onChange={(v) => void toggle({ notes_auto_create: v })} />
             <span id="set-notes-h" className="sub">
               Recordings you make, upload or import from a link get a note (links → Videos, the rest → Meetings). Dictation, API, MCP and
               Home Assistant never do. Older recordings: <b>Add to notes</b> on their page.
             </span>
-            {err && <span className="msg bad" role="alert">{err}</span>}
+            {err?.k === "notes_auto_create" && <span className="msg bad" role="alert">{err.msg}</span>}
           </dd>
+          <dt id="set-draft-l">Draft my notes automatically</dt>
+          <dd className="nsw">
+            <Switch id="set-draft" checked={drafting} disabled={draft !== null} labelledBy="set-draft-l" describedBy="set-draft-h" onChange={(v) => void toggle({ notes_auto_draft: v })} />
+            <span id="set-draft-h" className="sub">
+              After a recording, your notes and to-dos are drafted from your own lines — only when your voice is matched (65 %+ or This is me).
+              A note you already wrote in gets only the to-dos, at the end. A cloud text model is used only while cloud is allowed.
+            </span>
+            {err?.k === "notes_auto_draft" && <span className="msg bad" role="alert">{err.msg}</span>}
+          </dd>
+          <PastRow />
           <dt>Trash</dt>
           <dd><span>30 days</span><span className="sub">then deleted for good</span></dd>
           <dt>Where notes live</dt>

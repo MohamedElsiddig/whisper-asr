@@ -430,6 +430,6 @@ final class HealthTransport: HTTPTransport, @unchecked Sendable {
         #expect(m.connectionFooter == ("App: 127.0.0.1:9000 · connected", true))
         m.permissions = PermissionSnapshot(microphone: .notDetermined, accessibility: false, postEvent: false)
         #expect(m.permissionsNeedAttention && m.permissionsContent.rows[0].status == .notAsked)
-        #expect(SettingsPage.allCases.map(\.title) == ["General", "Server", "Shortcuts", "Language & Model", "Clean up", "Recording", "Paste", "Permissions"])
+        #expect(SettingsPage.allCases.map(\.title) == ["General", "Server", "Shortcuts", "Language & Model", "Clean up", "Recording", "Calls", "Paste", "Permissions"])
     }
 }

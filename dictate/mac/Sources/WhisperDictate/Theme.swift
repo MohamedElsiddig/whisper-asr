@@ -87,6 +87,7 @@ import SwiftUI
         case .languageModel: return rgb(0x2F7CF6)
         case .cleanup: return rgb(0xA855F7)
         case .recording: return rgb(0xF59E0B)
+        case .calls: return rgb(0x34C759)            // #80-6 A: the green video tile
         case .paste: return rgb(0x34A853)
         case .permissions: return rgb(0x6366F1)
         }
@@ -97,6 +98,21 @@ import SwiftUI
     static let micTile = rgb(0xF59E0B)
     static let axTile = rgb(0x2F7CF6)
     static let imTile = rgb(0x8E8E93)
+    /// #80-6 A: the Meeting apps tiles and the prompt glyph, per MeetingApps id (+ "browsers"), as in the approved image.
+    static func appTile(_ id: String) -> NSColor {
+        switch id {
+        case "zoom": return rgb(0x2D8CFF)
+        case "teams": return rgb(0x5B5FC7)
+        case "webex": return rgb(0x00A0D1)
+        case "facetime": return rgb(0x34C759)
+        case "slack": return rgb(0x611F69)
+        case "discord": return rgb(0x5865F2)
+        case "whatsapp": return rgb(0x25D366)
+        default: return rgb(0x2F7CF6)
+        }
+    }
+    /// #80-5: System Audio Recording and Calendars (the call rows' red tiles).
+    static let callsTile = rgb(0xE5484D)
     /// #77-11: the Connect step's Server (teal) and Pairing code (grey) row tiles.
     static let serverTile = rgb(0x14A098)
     static let keyTile = rgb(0x8E8E93)

@@ -125,11 +125,15 @@ struct SymbolTile: View {
     var symbol: String
     var color: NSColor
     var size: CGFloat = 20
+    /// Set = a white tile with a hairline rim and the glyph in this colour (#80-5 Calendars, like Apple's icon).
+    var ink: NSColor? = nil
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous).fill(color.color)
-            Image(systemName: symbol).font(.system(size: size * 0.55, weight: .semibold)).foregroundStyle(.white)
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous).fill(ink == nil ? color.color : .white)
+                .overlay(RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                    .strokeBorder(ink == nil ? Color.clear : Color.black.opacity(0.12), lineWidth: 1))
+            Image(systemName: symbol).font(.system(size: size * 0.55, weight: .semibold)).foregroundStyle((ink ?? .white).color)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
@@ -232,7 +236,7 @@ struct PermissionRowView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            SymbolTile(symbol: symbol, color: tile, size: 30)
+            SymbolTile(symbol: symbol, color: tile, size: 30, ink: row.kind == .calendars ? Theme.callsTile : nil)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title).font(.system(size: 13, weight: .medium))
                 Text(LocalizedStringKey(row.why)).font(.system(size: 11)).foregroundStyle(.secondary)
@@ -259,6 +263,8 @@ struct PermissionRowView: View {
         case .microphone: return "mic.fill"
         case .accessibility: return "accessibility"
         case .inputMonitoring: return "keyboard"
+        case .systemAudio: return "speaker.wave.2.fill"
+        case .calendars: return "calendar"
         }
     }
 
@@ -267,6 +273,7 @@ struct PermissionRowView: View {
         case .microphone: return Theme.micTile
         case .accessibility: return Theme.axTile
         case .inputMonitoring: return Theme.imTile
+        case .systemAudio, .calendars: return Theme.callsTile
         }
     }
 
@@ -277,7 +284,8 @@ struct PermissionRowView: View {
             case .notAllowed, .restart: Image(systemName: "exclamationmark.triangle").font(.system(size: 10, weight: .semibold))
             case .notAsked: Image(systemName: "circle").font(.system(size: 9, weight: .semibold))
             case .waiting: Spinner(size: 11)
-            case .notNeeded: Image(systemName: "minus").font(.system(size: 10, weight: .semibold))
+            case .notNeeded, .askedAtFirstCall, .off: Image(systemName: "minus").font(.system(size: 10, weight: .semibold))
+            case .othersSilent: Image(systemName: "exclamationmark.triangle").font(.system(size: 10, weight: .semibold))
             }
             Text(row.status.word).font(.system(size: 12, weight: .medium))
         }
@@ -291,8 +299,8 @@ struct PermissionRowView: View {
         switch row.status {
         case .allowed: return Theme.ok.color
         case .notAllowed: return row.kind == .microphone ? Theme.error.color : Theme.warn.color
-        case .restart: return Theme.warn.color
-        case .notAsked, .waiting, .notNeeded: return .secondary
+        case .restart, .othersSilent: return Theme.warn.color
+        case .notAsked, .waiting, .notNeeded, .askedAtFirstCall, .off: return .secondary
         }
     }
 }
@@ -300,10 +308,13 @@ struct PermissionRowView: View {
 struct PermissionRowsCard: View {
     var content: PermissionsContent
     var press: (PermissionButton) -> Void
+    /// #80-5: `For calls` draws `content.callRows` under its own heading.
+    var title: String? = nil
+    var calls = false
 
     var body: some View {
-        SettingsGroup(title: nil) {
-            ForEach(Array(content.rows.enumerated()), id: \.element.id) { i, row in
+        SettingsGroup(title: title) {
+            ForEach(Array((calls ? content.callRows : content.rows).enumerated()), id: \.element.id) { i, row in
                 if i > 0 { RowDivider() }
                 PermissionRowView(row: row, press: press)
             }
@@ -319,6 +330,8 @@ struct PermissionRowsCard: View {
     case .openAccessibilitySettings: actions.openAccessibility()
     case .restart: actions.restart()
     case .allowInputMonitoring: actions.requestInputMonitoring()
+    case .openSystemAudioSettings: actions.openPrivacy("Privacy_ScreenCapture")
+    case .openCalendarsSettings: actions.openPrivacy("Privacy_Calendars")
     }
 }
 

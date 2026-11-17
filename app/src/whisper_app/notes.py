@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS notes (
   title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
   origin TEXT NOT NULL,                         -- manual | job | mac | linux | calendar
   pinned INTEGER NOT NULL DEFAULT 0,
+  ai_draft INTEGER NOT NULL DEFAULT 0,          -- 1 = the body is exactly the AI draft from the owner's own voice (stage B1)
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   recording_deleted_at TEXT, part_deleted_at TEXT, deleted_at TEXT);
 CREATE INDEX IF NOT EXISTS notes_list ON notes(deleted_at, folder_id, updated_at DESC);
@@ -65,6 +66,7 @@ CREATE TABLE IF NOT EXISTS note_part_removed (  -- "Remove from this note": the 
 CREATE TABLE IF NOT EXISTS note_versions (
   note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
   n INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL,
+  label TEXT,                                   -- ai_draft | ai_todos: an AI write (stage B1), else NULL
   PRIMARY KEY (note_id, n));
 
 CREATE TABLE IF NOT EXISTS note_ai (            -- summary (one row per lang) and the email draft (lang '')
@@ -92,18 +94,22 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
 
 -- A part leaves its note (the recording was deleted: the cascade runs this for every delete path; or, later, "Remove
 -- from this note"). The recording-gone branch is WHEN NOT EXISTS jobs; Remove-from-note never sets part_deleted_at.
--- Last part gone: an untouched auto note goes with it (origin job, empty body, never edited: updated_at=created_at,
--- no versions, summary/email or chats); any other note, even a renamed, pinned or moved one, keeps itself.
+-- Last part gone: an untouched auto note goes with it (origin job, and either an AI draft nobody touched (ai_draft=1 and
+-- updated_at = the draft's finished_at: a pin, rename or move bumps updated_at, so those notes stay) or an empty
+-- body never edited: updated_at=created_at, no versions; no summary/email or chats; a `draft` row alone does not count);
+-- any other note, even a renamed, pinned or moved one, keeps itself.
 DROP TRIGGER IF EXISTS note_sources_ad;
 CREATE TRIGGER note_sources_ad AFTER DELETE ON note_sources BEGIN
   UPDATE notes SET part_deleted_at={_NOW} WHERE id=OLD.note_id
     AND NOT EXISTS (SELECT 1 FROM jobs WHERE id=OLD.job_id)
     AND EXISTS (SELECT 1 FROM note_sources WHERE note_id=OLD.note_id);
-  DELETE FROM notes WHERE id=OLD.note_id AND origin='job' AND body='' AND updated_at=created_at
+  DELETE FROM notes WHERE id=OLD.note_id AND origin='job'
     AND NOT EXISTS (SELECT 1 FROM note_sources WHERE note_id=OLD.note_id)
-    AND NOT EXISTS (SELECT 1 FROM note_versions WHERE note_id=OLD.note_id)
-    AND NOT EXISTS (SELECT 1 FROM note_ai WHERE note_id=OLD.note_id)
-    AND NOT EXISTS (SELECT 1 FROM note_chats WHERE note_id=OLD.note_id);
+    AND NOT EXISTS (SELECT 1 FROM note_ai WHERE note_id=OLD.note_id AND kind!='draft')
+    AND NOT EXISTS (SELECT 1 FROM note_chats WHERE note_id=OLD.note_id)
+    AND ((ai_draft=1 AND updated_at=(SELECT finished_at FROM note_ai WHERE note_id=OLD.note_id AND kind='draft'))
+         OR (body='' AND updated_at=created_at
+                        AND NOT EXISTS (SELECT 1 FROM note_versions WHERE note_id=OLD.note_id)));
   UPDATE notes SET recording_deleted_at={_NOW} WHERE id=OLD.note_id
     AND NOT EXISTS (SELECT 1 FROM note_sources WHERE note_id=OLD.note_id);
 END;
@@ -119,7 +125,7 @@ INSERT OR IGNORE INTO note_folders(id, name, position, system, created_at, updat
 """
 
 # One note per recording is made with the job's own title (its file name without the extension).
-_NOTE_COLS = ("n.id, n.title, n.folder_id, n.pinned, n.origin, n.body, n.created_at, n.updated_at,"
+_NOTE_COLS = ("n.id, n.title, n.folder_id, n.pinned, n.origin, n.body, n.ai_draft, n.created_at, n.updated_at,"
               " n.recording_deleted_at, n.part_deleted_at, n.deleted_at")
 
 
@@ -129,6 +135,11 @@ class NoteError(Exception):
     def __init__(self, status: int, code: str, message: str, extra: dict | None = None):
         super().__init__(message)
         self.status, self.code, self.extra = status, code, extra or {}
+
+
+def owner_body(row) -> str:
+    """The owner's own notes text: an unedited AI draft is not theirs (the summary and chat read it as empty)."""
+    return "" if row["ai_draft"] else row["body"]
 
 
 def _title_stem(filename: str) -> str:
@@ -164,9 +175,13 @@ class Notes:
     def __init__(self, db):
         self.db = db
         self.search = None                      # the SearchIndex, attached by Services (transcript + meaning hits)
+        self._voices: dict[str, tuple] = {}     # (signature, owner_voice) per note (see _voice)
         self.ai = None                          # set by NotesAi (B2a): the summary state and detail
         with db.locked():
             db.conn.executescript(SCHEMA)       # additive and idempotent (docs/P9-BUILD-PLAN.md "Schema")
+            for table, col, ddl in (("notes", "ai_draft", "INTEGER NOT NULL DEFAULT 0"), ("note_versions", "label", "TEXT")):
+                if col not in {r["name"] for r in db.conn.execute(f"PRAGMA table_info({table})")}:   # a DB from before B1
+                    db.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
     # ------------------------------------------------------------------ folders
     @staticmethod
@@ -288,7 +303,7 @@ class Notes:
                 "created_at": r["created_at"], "updated_at": r["updated_at"], "lang": lang,
                 "jobs": [{k: v for k, v in p.items() if not k.startswith("_")} for p in ps],
                 "total_sec": round(sum(secs), 3) if secs else None,
-                "summary": self.ai.state(state.get(r["id"]), r["body"], ps) if self.ai else "none",
+                "summary": self.ai.state(state.get(r["id"]), owner_body(r), ps) if self.ai else "none",
                 "recording_deleted_at": r["recording_deleted_at"], "part_deleted_at": r["part_deleted_at"],
                 "deleted_at": r["deleted_at"], "_parts": ps})
         return items
@@ -320,7 +335,8 @@ class Notes:
             del i["_parts"]
         return items, nxt
 
-    def get(self, note_id: str) -> dict:
+    def get(self, note_id: str, voice: bool = False) -> dict:
+        """`voice=True` (the note page's GET) recomputes owner_voice; every other caller reuses the last value."""
         r = self.db.one(f"SELECT {_NOTE_COLS} FROM notes n WHERE n.id=?", (note_id,))
         if r is None:
             raise NoteError(404, "note_not_found", "note not found")
@@ -328,9 +344,27 @@ class Notes:
         marks = []
         for p in item.pop("_parts"):
             marks += [{"job_id": p["id"], "t": m["t"], "note": m["note"]} for m in _marks(p["_marks"])]
-        return {**item, "body": r["body"], "marks": marks,
+        return {**item, "body": r["body"], "ai_draft": bool(r["ai_draft"]), "marks": marks,
+                "draft": self.ai.draft(note_id) if self.ai else None,
+                # shortcut: PATCH/append responses may show a stale owner_voice (segments aren't edited there); the next page GET fixes it
+                "owner_voice": self._voice(note_id, voice),
                 "summary_detail": self.ai.detail(note_id) if self.ai else None, "email": self.ai.email(note_id) if self.ai else None,
                 "versions": self.db.one("SELECT COUNT(*) AS n FROM note_versions WHERE note_id=?", (note_id,))["n"]}
+
+    def _voice(self, note_id: str, fresh: bool) -> str:
+        if not self.ai:
+            return "no_me"
+        # cheap signature: parts, speaker runs, who is who, who is me -> the segment aggregate only reruns on a change
+        sig = tuple(self.db.one(
+            "SELECT COUNT(DISTINCT s.job_id) AS a, MAX(j.speakers_at) AS b,"
+            " (SELECT group_concat(js.job_id || ':' || js.key || '=' || COALESCE(js.person_id, ''))"
+            "  FROM job_speakers js JOIN note_sources s2 ON s2.job_id=js.job_id WHERE s2.note_id=?) AS c,"
+            " (SELECT id FROM people WHERE is_me=1) AS d"
+            " FROM note_sources s JOIN jobs j ON j.id=s.job_id WHERE s.note_id=?", (note_id, note_id)))
+        hit = self._voices.get(note_id)
+        if fresh or not hit or hit[0] != sig:
+            self._voices[note_id] = (sig, self.ai.owner_voice(note_id))
+        return self._voices[note_id][1]
 
     def for_jobs(self, job_ids: list[str]) -> dict[str, dict]:
         """`Job.note` for a page of jobs: ONE joined query (Trash keeps parts, so in_trash is shown)."""
@@ -360,15 +394,23 @@ class Notes:
         if body is not None and len(body) > MAX_BODY:
             raise NoteError(413, "too_long", f"a note is at most {MAX_BODY} characters")
 
-    def _version_stmts(self, note_id: str, title: str, body: str, *, force: bool = False) -> list[tuple]:
+    def _touched(self, note_id: str) -> str:
+        """An owner-side updated_at, strictly after the draft's finished_at: note_sources_ad reads equality as 'untouched'."""
+        at, d = now_iso(), self.db.one("SELECT finished_at FROM note_ai WHERE note_id=? AND kind='draft'", (note_id,))
+        if d and d["finished_at"] and at <= d["finished_at"]:
+            at = (parse_iso(d["finished_at"]) + timedelta(milliseconds=1)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        return at
+
+    def _version_stmts(self, note_id: str, title: str, body: str, *, force: bool = False,
+                       label: str | None = None) -> list[tuple]:
         """Version rows for a saved body: typing within COALESCE_SEC of the newest version updates it; 20 are kept."""
-        last = self.db.one("SELECT n, created_at FROM note_versions WHERE note_id=? ORDER BY n DESC LIMIT 1", (note_id,))
+        last = self.db.one("SELECT n, created_at, label FROM note_versions WHERE note_id=? ORDER BY n DESC LIMIT 1", (note_id,))
         now = now_iso()
-        if last and not force and (parse_iso(now) - parse_iso(last["created_at"])).total_seconds() < COALESCE_SEC:
+        if last and not force and not last["label"] and (parse_iso(now) - parse_iso(last["created_at"])).total_seconds() < COALESCE_SEC:
             return [("UPDATE note_versions SET title=?, body=? WHERE note_id=? AND n=?", (title, body, note_id, last["n"]))]
         n = (last["n"] if last else 0) + 1
-        return [("INSERT INTO note_versions(note_id, n, title, body, created_at) VALUES(?,?,?,?,?)",
-                 (note_id, n, title, body, now)),
+        return [("INSERT INTO note_versions(note_id, n, title, body, created_at, label) VALUES(?,?,?,?,?,?)",
+                 (note_id, n, title, body, now, label)),
                 ("DELETE FROM note_versions WHERE note_id=? AND n<=?", (note_id, n - VERSIONS_KEPT))]
 
     def _index_stmts(self, note_id: str, title: str, body: str) -> list[tuple]:
@@ -446,8 +488,10 @@ class Notes:
             sets = {k: v for k, v in new.items() if v is not None and v != r[k]}
             if not sets:
                 return self.get(note_id)
+            if "body" in sets:
+                sets["ai_draft"] = 0                      # the owner's edit is their endorsement of the draft
             stmts = [(f"UPDATE notes SET {', '.join(f'{k}=?' for k in sets)}, updated_at=? WHERE id=?",
-                      (*sets.values(), now_iso(), note_id))]
+                      (*sets.values(), self._touched(note_id), note_id))]
             t, b = sets.get("title", r["title"]), sets.get("body", r["body"])
             if "body" in sets:
                 stmts += self._version_stmts(note_id, t, b)
@@ -469,7 +513,7 @@ class Notes:
     def restore(self, note_id: str) -> dict:
         if not self._row(note_id)["deleted_at"]:
             raise NoteError(409, "not_in_trash", "the note is not in Trash")
-        self.db.execute("UPDATE notes SET deleted_at=NULL, updated_at=? WHERE id=?", (now_iso(), note_id))   # a restore is an edit
+        self.db.execute("UPDATE notes SET deleted_at=NULL, updated_at=? WHERE id=?", (self._touched(note_id), note_id))   # a restore is an edit
         return self.get(note_id)
 
     def empty_trash(self) -> int:
@@ -487,7 +531,7 @@ class Notes:
     def versions(self, note_id: str) -> list[dict]:
         self._row(note_id)
         return [dict(r) for r in self.db.all(
-            "SELECT n, title, length(body) AS chars, created_at FROM note_versions WHERE note_id=?"
+            "SELECT n, title, length(body) AS chars, created_at, label FROM note_versions WHERE note_id=?"
             " ORDER BY n DESC LIMIT ?", (note_id, VERSIONS_KEPT))]
 
     def version(self, note_id: str, n: int) -> dict:
@@ -498,14 +542,17 @@ class Notes:
             raise NoteError(404, "version_not_found", "version not found")
         return dict(v)
 
-    def restore_version(self, note_id: str, n: int) -> dict:
+    def restore_version(self, note_id: str, n: int, base_updated_at: str | None = None) -> dict:
         with self.db.locked():
-            self._live(note_id)
+            r = self._live(note_id)
+            if base_updated_at is not None and base_updated_at != r["updated_at"]:
+                raise NoteError(409, "edited_elsewhere", "the note was changed elsewhere", {"note": self.get(note_id)})
             v = self.db.one("SELECT title, body FROM note_versions WHERE note_id=? AND n=?", (note_id, n))
             if v is None:
                 raise NoteError(404, "version_not_found", "version not found")
             self.db.transaction(
-                [("UPDATE notes SET title=?, body=?, updated_at=? WHERE id=?", (v["title"], v["body"], now_iso(), note_id))]
+                [("UPDATE notes SET title=?, body=?, ai_draft=0, updated_at=? WHERE id=?",
+                  (v["title"], v["body"], now_iso(), note_id))]
                 + self._version_stmts(note_id, v["title"], v["body"], force=True)
                 + self._index_stmts(note_id, v["title"], v["body"]))
         return self.get(note_id)

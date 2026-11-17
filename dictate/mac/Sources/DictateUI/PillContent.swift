@@ -7,7 +7,7 @@ import Foundation
 /// Settings sidebar pages (55c D1 + 58a Clean up), in sidebar order.
 public enum SettingsPage: String, CaseIterable, Sendable, Identifiable {
     /// P8.1 item 6 (#77-6 A): `server` right after General (URL, Sign-in, Certificate, Test).
-    case general, server, shortcuts, languageModel, cleanup, recording, paste, permissions
+    case general, server, shortcuts, languageModel, cleanup, recording, calls, paste, permissions
 
     public var id: String { rawValue }
 
@@ -19,6 +19,7 @@ public enum SettingsPage: String, CaseIterable, Sendable, Identifiable {
         case .languageModel: return "Language & Model"
         case .cleanup: return "Clean up"
         case .recording: return "Recording"
+        case .calls: return "Calls"
         case .paste: return "Paste"
         case .permissions: return "Permissions"
         }
@@ -35,6 +36,8 @@ public enum PillGlyph: Equatable, Sendable {
     case symbol(PillSymbol)
     /// No level slot: the text starts at the inset (results, errors).
     case none
+    /// P5 S4 (#80-3 A): a call's two level meters, 0…1 — dark You (the mic), blue Others (the meeting app).
+    case callLevels(you: Double, others: Double)
 }
 
 public enum PillTone: Equatable, Sendable { case normal, muted, error }
@@ -46,6 +49,8 @@ public enum PillSymbol: String, Equatable, Sendable {
     case edit, lock
     /// P8.1 item 4 (#75-4): the assistant's speech bubble with "?" (teal) and Read aloud's speaker.
     case ask, speaker
+    /// P5 S4 calls: Call ended? (pause), the transcribing job (document), Upload failed (warning).
+    case pause, document, warning
 
     /// The SF Symbol the app draws.
     public var systemName: String {
@@ -58,6 +63,9 @@ public enum PillSymbol: String, Equatable, Sendable {
         case .lock: return "lock"
         case .ask: return "questionmark.bubble"
         case .speaker: return "speaker.wave.2"
+        case .pause: return "pause.circle"
+        case .document: return "doc.text"
+        case .warning: return "exclamationmark.triangle"
         }
     }
 }
@@ -94,6 +102,10 @@ public enum PillAction: Equatable, Sendable {
     case reviewCertificate
     /// P9 (#79-13 A, #79-15): `Added to Notes` → Undo (8 s) / Open the note in the console; the note card's Done.
     case undoNote, openNote, dismissCard
+    /// P5 S4 call pill (UI later): Stop / Keep going on `Call ended — stop?` / Mark / the system-audio fix / Retry upload.
+    case stopCall, keepCall, addMark, fixSystemAudio, retryCallUpload
+    /// The uploaded call's job in the console (`Transcribing… · Open`).
+    case openCall
 
     public var label: String {
         switch self {
@@ -117,6 +129,12 @@ public enum PillAction: Equatable, Sendable {
         case .undoNote: return "Undo"
         case .openNote: return "Open"
         case .dismissCard: return "Done"
+        case .stopCall: return "Stop"
+        case .keepCall: return "Keep"
+        case .addMark: return "Mark"
+        case .fixSystemAudio: return "Fix"
+        case .retryCallUpload: return "Retry"
+        case .openCall: return "Open"
         }
     }
 
@@ -149,6 +167,12 @@ public enum PillAction: Equatable, Sendable {
         case .undoNote: return "Undo — take it out of the note"
         case .openNote: return "Open the note in Whisper ASR"
         case .dismissCard: return "Done"
+        case .stopCall: return "Stop recording and upload the call"
+        case .keepCall: return "Keep recording"
+        case .addMark: return "Mark this moment"
+        case .fixSystemAudio: return "Open the System Audio Recording permission"
+        case .retryCallUpload: return "Upload the call again"
+        case .openCall: return "Open the call in Whisper ASR"
         }
     }
 }
@@ -274,6 +298,8 @@ public struct PillContent: Equatable, Sendable {
     public var pinned = false
     /// #75-4: the answer card hides 30 s after the LAST hover (leaving the card starts the 30 s again).
     public var resetsDwellOnHover = false
+    /// P5 S4: the one button drawn filled blue (Fix, Call ended's Stop); a call's `stopCall` is otherwise the red stop.
+    public var filled: PillAction? = nil
 
     public init(title: String, subtitle: String, glyph: PillGlyph = .none, tone: PillTone = .normal,
                 action: PillAction? = nil, dwell: Double? = nil, tooltip: String? = nil, cancellable: Bool = false,

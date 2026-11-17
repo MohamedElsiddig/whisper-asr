@@ -164,6 +164,19 @@ describe("79-12 Notes tile", () => {
     await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "false"));
   });
 
+  it("#84-3 Draft my notes automatically: on by default, saves notes_auto_draft on toggle", async () => {
+    vi.spyOn(api, "noteFolders").mockResolvedValue([]);
+    const save = vi.spyOn(api, "saveSettings").mockResolvedValue(settings({ notes_auto_draft: false }));
+    render(<NotesCard />);
+    const sw = screen.getByRole("switch", { name: "Draft my notes automatically" });
+    expect(sw).toHaveAttribute("aria-checked", "true");
+    expect(sw).toHaveAccessibleDescription(/only when your voice is matched \(65 %\+ or This is me\)/);
+    fireEvent.click(sw);
+    expect(save).toHaveBeenCalledWith({ notes_auto_draft: false });
+    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "false"));
+    expect(screen.getByRole("switch", { name: "Note for each recording" })).toHaveAttribute("aria-checked", "true");
+  });
+
   it("a failed save says so and the switch goes back", async () => {
     vi.spyOn(api, "noteFolders").mockRejectedValue(new Error("x"));
     vi.spyOn(api, "saveSettings").mockRejectedValue(new Error("[sample] down"));

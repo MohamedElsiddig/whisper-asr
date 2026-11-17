@@ -5,6 +5,7 @@
  * Review hooks:
  *   GET /__mock/reset?scenario=running|done|empty&providers=all|none&loaded=1|0&freeze=1
  *   #72: &dict=empty|off|offkept|error|slow (the Dictation page's states)
+ *   #84-4: &past=idle|running|done|none|no_model|cloud_off (System → Notes → Past recordings)
  *   #77: &dictate=remote|unreachable|local (the Dictation card's app_url) · &tls=off · &pair=http|loopback|full|slow
  *        (POST /api/dictate/pairings; a waiting code is traded by the [sample] "Studio Mac" after 12 s, slow = never)
  */
@@ -15,7 +16,7 @@ type Status = "queued" | "running" | "done" | "failed" | "cancelled";
 interface Seg { idx: number; start: number; end: number; text: string; speaker?: "you" | "others" | null; filtered?: boolean; filter_reason?: "silent" | "filler" | "call_long_span" | null; speaker_key?: string; speaker_name?: string; speaker_manual?: boolean }
 interface DocFile { kind: "srs" | "translation"; format: "html" | "pdf"; name: string; url: string; host_path: string; title?: string }
 interface Job {
-  id: string; filename: string; source: "upload" | "record" | "api" | "mcp"; size_bytes: number; audio_sec: number | null;
+  id: string; filename: string; source: "upload" | "record" | "api" | "mcp" | "meeting"; size_bytes: number; recorded_at?: string | null; audio_sec: number | null;
   language_req: "ar" | "en" | "auto"; language: string | null; language_source: "detected" | "chosen" | null; prompt: string; status: Status; progress: number; eta_sec: number | null; chunks_done: number; chunks_total: number | null;
   queue_position: number | null; error: string | null; created_at: string; started_at: string | null; finished_at: string | null;
   processing_sec: number | null; speed_x: number | null; segment_count: number; audio_available: boolean;
@@ -148,7 +149,7 @@ function job(p: Partial<Job> & { filename: string; created: number; dur: number 
 
 // ------------------------------------------------------------------ state
 function defaultSettings() {
-  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, speakers_auto: true, speakers_min_sec: 60, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false, dictation_history: true, dictation_live_preview: true, notes_auto_create: true };
+  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, speakers_auto: true, speakers_min_sec: 60, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false, dictation_history: true, dictation_live_preview: true, notes_auto_create: true, notes_auto_draft: true };
 }
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 
@@ -383,6 +384,13 @@ function seed(scenario: string) {
   const call = job({ id: "01JMOCKCALL", filename: "call-2026-10-21-153012.webm", created: now - 25 * 60_000, dur: 20.0, lang: "ar", speed: 13.9, source: "record", channels: 2 });
   call.segments = withSpeakers(call.segments);
   add(call);
+  // P5 #80 ([sample]): two meeting recordings from the Mac app.
+  for (const [id, filename, ago, dur] of [["01JMOCKMEET1", "call-2026-11-10-100204.wav", 22 * H, 2318.4], ["01JMOCKMEET2", "call-2026-11-09-150011.wav", 1 * D + 6 * H, 1874.2]] as const) {
+    const mj = job({ id, filename, created: now - ago, dur, lang: "en", speed: 23.6, source: "meeting", channels: 2 });
+    mj.recorded_at = iso(now - ago - dur * 1000 - 60_000);
+    mj.segments = withSpeakers(mj.segments);
+    add(mj);
+  }
   add(job({ id: "01JMOCKLONG3H", filename: "board-offsite-full-day.mov", created: now - 5 * H, dur: 3 * 3600 + 12 * 60, lang: "ar", speed: 24.8 }));
   add(job({ filename: "weekly-sync-oct-10.m4a", created: now - 11 * D, dur: 1422.3, lang: "en", speed: 23.1, audio_available: false }));
   if (scenario === "running") {
@@ -430,11 +438,11 @@ function renumberQueue() {
 
 const pub = (j: Job) => {
   const { segments: _s, _speed: _p, _hidden: _h, _spk: _k, ...rest } = j;
-  return { ...rest, note: jobNote(j.id) };
+  return { ...rest, note: jobNote(j.id), meeting: meetingSummary(j.id) };
 };
 const detail = (j: Job, includeFiltered = false) => {
   const { _speed: _p, _hidden: _h, _spk: _k, ...rest } = j;
-  const out = { ...rest, note: jobNote(j.id), segments: spkSegs(j, j.segments), speakers_list: spkList(j) };
+  const out = { ...rest, note: jobNote(j.id), meeting: meetingSummary(j.id), segments: spkSegs(j, j.segments), speakers_list: spkList(j) };
   if (!includeFiltered) return out;
   const all = [...j.segments.map((x) => ({ ...x, filtered: false, filter_reason: null })), ...(j._hidden ?? [])].sort((a, b) => a.start - b.start);
   return { ...out, segments: spkSegs(j, all) };
@@ -712,7 +720,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     seed(url.searchParams.get("scenario") ?? "running");
     spkState.engine = url.searchParams.get("engine") === "1";
     seedSpeakers();
-    seedNotes();
+    seedNotes(url.searchParams.get("voice") ?? undefined);
+    seedPast(url.searchParams.get("past") ?? "idle");
+    seedMeetings(url.searchParams);
     seedProviders(url.searchParams.get("providers") ?? "all");
     S.loaded = url.searchParams.get("loaded") !== "0";
     S.freeze = url.searchParams.get("freeze") === "1";
@@ -879,6 +889,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       if ("notes_auto_create" in b) {
         if (typeof b.notes_auto_create !== "boolean") return send(res, 422, { error: "notes_auto_create must be a boolean" }), true;
         next.notes_auto_create = b.notes_auto_create;
+      }
+      if ("notes_auto_draft" in b) {
+        if (typeof b.notes_auto_draft !== "boolean") return send(res, 422, { error: "notes_auto_draft must be a boolean" }), true;
+        next.notes_auto_draft = b.notes_auto_draft;
       }
       if (typeof b.live_default === "boolean") next.live_default = b.live_default;
       if (["faster", "balanced", "accurate"].includes(b.live_latency)) next.live_latency = b.live_latency;
@@ -1386,6 +1400,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     if (await noteRoutes(req, res, url, M)) return true;
   }
   // P4 (#78): a recording's speakers, people and voiceprints.
+  if (/^\/api\/(calendars?|action-items)(\/|$)/.test(path) || /^\/api\/jobs\/[^/]+\/(meeting|action-items)(\/|$)/.test(path)) return meetingRoutes(req, res, url, path, M);
   if (path.startsWith("/api/people") || path === "/api/voices/forget" || /^\/api\/jobs\/[^/]+\/(speakers|segments\/\d+\/speaker)/.test(path)) return speakerRoutes(req, res, path, M);
   // #77 (P8.1 item 6): API keys, the Dictation card's state, pairing codes and this machine's certificate.
   if (path === "/api/keys" || path.startsWith("/api/keys/")) return keyRoutes(req, res, url, M);
@@ -2012,6 +2027,13 @@ function seedSpeakers() {
     call._spk!.unshift({ key: "you", lane: "you", ordinal: 0, label: null, person_id: "p-you", match: "auto", match_score: 0.93, can_enrol: true, suggestion: null });
     renumber(call);
   }
+  // P5 #80-11 ([sample]): the Q4 meeting has P4 speakers 1-3 + You; the other meeting has none (the per-line hints).
+  const q4 = S.jobs.find((x) => x.id === "01JMOCKMEET1");
+  if (q4) {
+    diarize(q4, ["s1", "s1", "s1", "s2", "s2", "s1", "s3"], [{}, {}, {}]);
+    q4._spk!.unshift({ key: "you", lane: "you", ordinal: 0, label: null, person_id: null, match: null, match_score: null, can_enrol: true, suggestion: null });
+    renumber(q4);
+  }
   const old = S.jobs.find((x) => x.filename === "weekly-sync-oct-10.m4a");
   if (old) diarize(old, ["s1", "s2"], [{}, {}]);
   const mn = S.jobs.find((x) => x.filename === "meeting-notes.ogg");
@@ -2199,6 +2221,7 @@ export function mockApi(): Plugin {
   seed("running");
   seedSpeakers();
   seedNotes();
+  seedMeetings(new URLSearchParams());
   seedProviders("all");
   S.dictations = seedDictations();
   startLoops();
@@ -2480,6 +2503,8 @@ function pairingRoutes(_req: IncomingMessage, res: ServerResponse, path: string,
 // Shortcuts: a version is stored on every body change (no 2-minute coalescing); search is substring, not FTS;
 // summaries, answers and emails "write" for 2 s and then resolve on the next read; the AI always succeeds
 // (no 409 no_text_model / cloud_off / 429 busy here); `/api/jobs/from-url` is not mocked (the mock has no from-url); Live sessions take no `note_id`.
+// #84 drafts: `/__mock/reset?voice=no_me|not_diarized|not_matched|too_little|fail` sets the empty Arabic note's owner voice
+// (default found); a draft writes for 2 s, into an empty body or as to-dos at the end; no auto-draft after recordings.
 interface MSummary { lang: "auto" | "en"; at: number; parts: string[]; body: string; marks: number }
 interface MEmail { at: number; tone: "formal" | "casual"; subject: string; body: string; edited: boolean; to: string[] }
 interface MNote {
@@ -2488,8 +2513,10 @@ interface MNote {
   /** Job ids in `note_sources.position` order. */
   parts: string[];
   recording_deleted_at: string | null; part_deleted_at: string | null;
-  versions: { n: number; title: string; body: string; created_at: string }[];
+  versions: { n: number; title: string; body: string; created_at: string; label?: "ai_draft" | "ai_todos" }[];
   summaries: { auto?: MSummary; en?: MSummary }; email: MEmail | null;
+  /** #84 */
+  voice?: string; ai_draft?: boolean; draft?: { at: number; failed: boolean; todos: number; notes: number; finished_at: string | null } | null;
 }
 interface MChat { id: string; note_id: string | null; folder_id: string | null; title: string; updated_at: string; messages: any[] }
 const NOTE = {
@@ -2504,7 +2531,28 @@ const bumpNotes = () => emit("change", { topic: "notes", v: ++NOTE.v });
 const noteErr = (res: ServerResponse, code: number, c: string, error = c.replace(/_/g, " ")) => send(res, code, { error, code: c, detail: error });
 const findNote = (id: string) => NOTE.notes.find((n) => n.id === id);
 
-function seedNotes() {
+// #84-4 Past recordings ([sample] counts). shortcut: the run creates no notes; it ticks one recording per second
+// and emits `notes` each tick, ending 5 drafted · 3 skipped.
+const LAST84 = { drafted: 5, todos_only: 2, skipped_by_reason: { not_matched: 2, not_diarized: 1 } };
+const PAST = { count: 5, blocked: null as null | "no_text_model" | "cloud_off", running: null as null | { done: number; total: number }, last: null as null | typeof LAST84, timer: undefined as ReturnType<typeof setInterval> | undefined };
+function seedPast(state: string) {
+  clearInterval(PAST.timer);
+  Object.assign(PAST, { count: state === "idle" ? 5 : 0, blocked: state === "no_model" ? "no_text_model" : state === "cloud_off" ? "cloud_off" : null, running: state === "running" ? { done: 1, total: 5 } : null, last: state === "done" ? LAST84 : null });
+}
+function startPast() {
+  PAST.running = { done: 0, total: PAST.count };
+  PAST.count = 0;
+  PAST.timer = setInterval(() => {
+    const r = PAST.running!;
+    if (++r.done >= r.total) {
+      clearInterval(PAST.timer);
+      Object.assign(PAST, { running: null, last: LAST84 });
+    }
+    bumpNotes();
+  }, 1000);
+}
+
+function seedNotes(voice = "found") {
   const now = Date.now(), D = 86400_000;
   NOTE.folders = [
     { id: "personal", name: "Personal", system: "personal", position: 0 },
@@ -2519,16 +2567,39 @@ function seedNotes() {
     // the two-part note of design #82: the two seeded recordings are its parts
     mk({ id: "01JMOCKNOTE0001", title: "Thursday standup [sample]", folder_id: "meetings", origin: "job", pinned: true, ago: 2, parts: ["01JMOCKCONV", "01JMOCKCALL"],
       body: "[sample] Agenda\n\n- Deployment timeline\n- API compatibility\n\n**Action:** Sara sends the schedule.", summaries: { auto: { lang: "auto", at: now - 2 * D + 7200_000, parts: ["01JMOCKCONV", "01JMOCKCALL"], body: "[sample] Agenda\n\n- Deployment timeline\n- API compatibility\n\n**Action:** Sara sends the schedule.", marks: 0 } } }),
-    mk({ id: "01JMOCKNOTE0002", title: "Site visit [sample]", folder_id: "meetings", origin: "job", ago: 5, parts: ["01JMOCKCLIP20"], body: "[sample] Bring the pricing sheet." }),
+    // #84: to-dos appended by a draft (the append badge + Undo); the version before them is kept
+    mk({ id: "01JMOCKNOTE0002", title: "Site visit [sample]", folder_id: "meetings", origin: "job", ago: 5, parts: ["01JMOCKCLIP20"], body: `[sample] Bring the pricing sheet.${TODOS_EN}`,
+      updated_at: iso(now - 5 * D + 3600_000), versions: [{ n: 2, title: "Site visit [sample]", body: `[sample] Bring the pricing sheet.${TODOS_EN}`, created_at: iso(now - 5 * D + 3600_000), label: "ai_todos" },
+        { n: 1, title: "Site visit [sample]", body: "[sample] Bring the pricing sheet.", created_at: iso(now - 5 * D + 3000_000) }],
+      draft: { at: now - 5 * D, failed: false, notes: 0, todos: 2, finished_at: iso(now - 5 * D + 3600_000) } }),
     mk({ id: "01JMOCKNOTE0003", title: "Errands [sample]", folder_id: "personal", ago: 1, body: "[sample] Pharmacy, post office, call the plumber." }),
     mk({ id: "01JMOCKNOTE0004", title: "ملاحظات المشروع [sample]", folder_id: "personal", lang: "ar", ago: 3, body: "[sample] نقاط للمراجعة قبل يوم الأحد." }),
     mk({ id: "01JMOCKNOTE0005", title: "Talk: onboarding [sample]", folder_id: "videos", ago: 9, body: "" }),
+    // #84: an empty recording note: Draft from what I said (84-1)
+    ...(S.jobs.some((j) => j.filename === "meeting-notes.ogg") ? [mk({ id: "01JMOCKNOTE0007", title: "meeting-notes [sample]", folder_id: "meetings", origin: "job", lang: "ar", ago: 3, body: "",
+      parts: [S.jobs.find((j) => j.filename === "meeting-notes.ogg")!.id], voice: voice === "fail" ? "found" : voice, draft: voice === "fail" ? { at: now - D, failed: true, notes: 0, todos: 0, finished_at: null } : null })] : []),
     mk({ id: "01JMOCKNOTE0006", title: "Old draft [sample]", folder_id: "personal", ago: 12, body: "[sample] Nothing important.", deleted_at: iso(now - 2 * D) }),
   ];
   NOTE.chats = [];
   NOTE.consent = null;
 }
 
+const TODOS_EN = "\n\n## My to-dos\n\n- [ ] [sample] Send Omar the pricing sheet [00:12]\n- [ ] [sample] Book the second visit [00:17]";
+const DRAFT_BODY = {
+  en: "## What I said\n\n- [sample] The API stays OpenAI-compatible [00:09]\n\n## My to-dos\n\n- [ ] [sample] Send the revised schedule by Thursday [00:15]",
+  ar: "## ما قلته\n\n- [sample] تبقى الواجهة متوافقة مع OpenAI [00:09]\n\n## مهامي\n\n- [ ] [sample] أرسل الجدول المعدّل يوم الخميس [00:15]",
+};
+const draftRunning = (n: MNote) => !!n.draft && !n.draft.failed && !n.draft.finished_at;
+function noteDraft(n: MNote) {
+  const d = n.draft;
+  if (!d) return null;
+  const running = draftRunning(n);
+  return {
+    status: running ? "running" : d.failed ? "failed" : "done", error: d.failed ? { code: "bad_draft", detail: "the answer repeated the transcript instead of drafting from it" } : null,
+    counts: running || d.failed ? null : { notes: d.notes, todos: d.todos }, progress: running ? { step: "Drafting", done: 0, total: 1 } : null, finished_at: d.finished_at,
+    model: "qwen3-8b", engine: "local", cloud: false, provider: null, created_at: iso(d.at), flags: [],
+  };
+}
 const noteJobs = (n: MNote) => n.parts.map((id) => S.jobs.find((j) => j.id === id)).filter((j): j is Job => !!j);
 const noteParts = (n: MNote) => noteJobs(n).map((j, i) => ({
   id: j.id, n: i + 1, filename: j.filename, created_at: j.created_at, audio_sec: j.audio_sec, status: j.status, progress: j.progress,
@@ -2589,6 +2660,7 @@ const noteFull = (n: MNote) => ({
   ...noteItem(n), body: n.body,
   marks: noteJobs(n).flatMap((j) => (j.marks ?? []).map((m) => ({ job_id: j.id, t: m.t, note: m.note }))),
   summary_detail: noteSummary(n, "auto"), email: noteEmail(n), versions: n.versions.length,
+  ai_draft: !!n.ai_draft, draft: noteDraft(n), owner_voice: n.voice ?? (n.parts.length ? "found" : "not_diarized"),
 });
 /** The `note` field every Job answer carries (79-10, #82-6). */
 const jobNote = (jobId: string) => {
@@ -2671,6 +2743,15 @@ async function noteRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M
     if (M === "POST") NOTE.consent ??= now();
     if (M === "DELETE") NOTE.consent = null;
     return send(res, 200, consentView()), true;
+  }
+  if (path === "/api/notes/draft-past") {
+    if (M === "GET") return send(res, 200, { ...PAST, timer: undefined }), true;
+    if (M !== "POST") return false;
+    if (PAST.blocked) return noteErr(res, 409, PAST.blocked), true;
+    if (PAST.running) return noteErr(res, 409, "running"), true;
+    const queued = PAST.count;
+    if (queued) startPast();
+    return send(res, 202, { notes_created: 1, matched: queued, queued, skipped_by_reason: LAST84.skipped_by_reason }), true;
   }
   if (path === "/api/notes/folders" && M === "GET") return send(res, 200, NOTE.folders.map((f) => ({ ...f, count: NOTE.notes.filter((n) => n.folder_id === f.id && !n.deleted_at).length }))), true;
   if (path === "/api/notes/folders" && M === "POST") {
@@ -2792,7 +2873,7 @@ async function noteRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M
     bumpNotes();
     return send(res, 201, noteFull(n)), true;
   }
-  m = path.match(/^\/api\/notes\/([^/]+)(?:\/(restore|versions|summary|email|export|jobs)(?:\/([^/]+)(?:\/(restore))?)?)?$/);
+  m = path.match(/^\/api\/notes\/([^/]+)(?:\/(restore|versions|summary|email|export|jobs|draft)(?:\/([^/]+)(?:\/(restore))?)?)?$/);
   if (!m) return false;
   const n = findNote(m[1]);
   if (!n) return noteErr(res, 404, "note_not_found"), true;
@@ -2812,6 +2893,7 @@ async function noteRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M
       if (typeof b.body === "string") {
         if (b.body.length > 200_000) return noteErr(res, 413, "too_long"), true;
         if (b.body !== n.body) n.versions = [{ n: (n.versions[0]?.n ?? 0) + 1, title: n.title, body: n.body, created_at: now() }, ...n.versions].slice(0, 20);
+        if (b.body !== n.body) n.ai_draft = false;
         n.body = b.body;
       }
       if (typeof b.folder_id === "string") n.folder_id = b.folder_id;
@@ -2834,7 +2916,7 @@ async function noteRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M
     bumpNotes();
     return send(res, 200, noteFull(n)), true;
   }
-  if (sub === "versions" && !arg && M === "GET") return send(res, 200, n.versions.map((v) => ({ n: v.n, title: v.title, chars: v.body.length, created_at: v.created_at }))), true;
+  if (sub === "versions" && !arg && M === "GET") return send(res, 200, n.versions.map((v) => ({ n: v.n, title: v.title, chars: v.body.length, created_at: v.created_at, label: v.label ?? null }))), true;
   if (sub === "versions" && arg && !m[4] && M === "GET") {
     const v = n.versions.find((x) => x.n === Number(arg));
     return v ? send(res, 200, { n: v.n, title: v.title, body: v.body, created_at: v.created_at }) : noteErr(res, 404, "version_not_found"), true;
@@ -2845,6 +2927,7 @@ async function noteRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M
     n.versions = [{ n: (n.versions[0]?.n ?? 0) + 1, title: n.title, body: n.body, created_at: now() }, ...n.versions].slice(0, 20);
     n.title = v.title;
     n.body = v.body;
+    n.ai_draft = false;
     n.updated_at = now();
     bumpNotes();
     return send(res, 200, noteFull(n)), true;
@@ -2901,6 +2984,25 @@ async function noteRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M
     }
     return noteErr(res, 404, "no_email"), true;
   }
+  if (sub === "draft" && M === "POST") {
+    const voice = n.voice ?? (n.parts.length ? "found" : "not_diarized");
+    if (voice !== "found") return send(res, 409, { error: "no owner voice", code: "no_owner_voice", detail: { reason: voice } }), true;
+    if (draftRunning(n)) return noteErr(res, 409, "running"), true;
+    n.draft = { at: Date.now(), failed: false, notes: 0, todos: 0, finished_at: null };
+    const d = n.draft;
+    setTimeout(() => {
+      if (n.draft !== d) return;
+      n.versions = [{ n: (n.versions[0]?.n ?? 0) + 1, title: n.title, body: n.body, created_at: now() }, ...n.versions].slice(0, 20);
+      const label = n.body ? "ai_todos" as const : "ai_draft" as const;
+      if (n.body) Object.assign(d, { todos: 2 }), (n.body += TODOS_EN);
+      else Object.assign(d, { notes: 1, todos: 1 }), (n.body = DRAFT_BODY[n.lang === "ar" ? "ar" : "en"]), (n.ai_draft = true);
+      n.versions = [{ n: n.versions[0].n + 1, title: n.title, body: n.body, created_at: now(), label }, ...n.versions].slice(0, 20);
+      n.updated_at = d.finished_at = now();
+      bumpNotes();
+    }, NOTE_WRITE_MS);
+    bumpNotes();
+    return send(res, 202, noteDraft(n)), true;
+  }
   if (sub === "export" && M === "POST") {
     const parts: string[] = Array.isArray(b.parts) ? b.parts : [];
     if (!parts.length) return noteErr(res, 422, "no_part"), true;
@@ -2909,6 +3011,231 @@ async function noteRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M
     const stem = encodeURIComponent(n.title.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "note");
     res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${stem}.${fmt}`);
     return fmt === "pdf" ? send(res, 200, Buffer.from("%PDF-1.4\n% [sample]\n"), "application/pdf") : send(res, 200, fmt === "html" ? `<!doctype html><meta charset=utf-8><title>${esc(n.title)}</title><pre>${esc(text)}</pre>` : text, fmt === "html" ? "text/html" : "text/markdown"), true;
+  }
+  return send(res, 405, { error: "method not allowed" }), true;
+}
+
+// ------------------------------------------------------------------ P5 #80 meetings, action items, calendars ([sample])
+// /__mock/reset?meet=suggested|none (the Q4 job's meeting state) · ai=empty|nodoc (its action items) · cal=empty
+// #80-16: /api/calendar/now is empty unless cal=one (in progress) | soon (starts in 4 min) | two (two overlap)
+type MAtt = { id: string; name: string; email: string | null; is_self: boolean; is_organizer: boolean; invited: boolean; response: "accepted" | "tentative" | "declined" | "none" | null; attended: boolean | null; attended_sec: number | null; source: "calendar" | "apple" | "platform" | "manual"; speaker_key: string | null; talk_sec: number | null };
+type MEv = { account_id: string; uid: string; starts_at: string; ends_at: string; title: string; platform: string | null; has_conference: boolean; all_day: boolean; attendees: { name: string; email: string | null }[] };
+type MMeet = { id: string; job_id: string; title: string | null; starts_at: string | null; ends_at: string | null; platform: string | null; detected_app: string | null; match: string | null; event: { account_id: string; uid: string } | null; attendees: MAtt[]; imported: Record<string, string>; candidates?: MEv[] };
+type MItem = { id: string; job_id: string; meeting_id: string | null; text: string; assignee_id: string | null; status: "open" | "done"; due: string | null; t_sec: number | null; origin: "manual" | "document" | "notes"; position: number; created_at: string; updated_at: string; done_at: string | null };
+type MCal = { id: string; kind: "ics"; network: "internet" | "home"; label: string; account_hint: string; status: "ok" | "syncing" | "error"; last_sync: string | null; last_error: string | null; scopes: string[] };
+const MEET = { v: 0, meetings: new Map<string, MMeet>(), items: [] as MItem[], cals: [] as MCal[], events: [] as MEv[], now: [] as MEv[], seq: 0, files: new Map<string, string>() };
+const mid = (p: string) => `${p}_${(++MEET.seq).toString(36)}`;
+const bumpMeet = () => emit("change", { topic: "meetings", v: ++MEET.v });
+const bumpCals = () => emit("change", { topic: "calendars", v: ++MEET.v });
+const att = (name: string, o: Partial<MAtt> = {}): MAtt => ({ id: mid("att"), name, email: `${name.split(" ")[0].toLowerCase()}@example.com`, is_self: false, is_organizer: false, invited: true, response: "accepted", attended: true, attended_sec: null, source: "calendar", speaker_key: null, talk_sec: null, ...o });
+
+function seedMeetings(q: URLSearchParams) {
+  MEET.meetings.clear();
+  MEET.items = [];
+  // S7: `?names=1` = both meetings already have an imported transcript file (the review / hints states)
+  MEET.files.clear();
+  if (q.get("names") === "1") ["01JMOCKMEET1", "01JMOCKMEET2"].forEach((id) => MEET.files.set(id, "Q4-launch-sync.vtt"));
+  const now = Date.now(), H = 3600_000;
+  const at = (j: Job | undefined, min: number) => iso(Date.parse(j?.recorded_at ?? iso(now)) + min * 60_000);
+  MEET.cals = q.get("cal") === "empty" ? [] : [
+    { id: "cal_personal", kind: "ics", network: "internet", label: "Personal", account_hint: "https://calendar.example.com/••••/basic.ics", status: "ok", last_sync: iso(now - 12 * 60_000), last_error: null, scopes: [] },
+    { id: "cal_family", kind: "ics", network: "home", label: "Family (home server)", account_hint: "http://192.168.1.50:5232/••••/family.ics", status: "ok", last_sync: iso(now - 12 * 60_000), last_error: null, scopes: [] },
+  ];
+  const q4 = S.jobs.find((j) => j.id === "01JMOCKMEET1"), hp = S.jobs.find((j) => j.id === "01JMOCKMEET2");
+  const people = [{ name: "Alex Example", email: "alex@example.com" }, { name: "Sam Sample", email: "sam@example.com" }, { name: "Riley Test", email: "riley@example.com" }, { name: "Jordan Demo", email: "jordan@example.com" }, { name: "Owner", email: "owner@example.com" }];
+  MEET.events = [
+    { account_id: "cal_personal", uid: "ev-q4", starts_at: at(q4, -2), ends_at: at(q4, 43), title: "Q4 launch sync", platform: "teams", has_conference: true, all_day: false, attendees: people },
+    { account_id: "cal_personal", uid: "ev-design", starts_at: at(q4, 28), ends_at: at(q4, 58), title: "Design review", platform: "meet", has_conference: true, all_day: false, attendees: people.slice(0, 3) },
+    { account_id: "cal_family", uid: "ev-dinner", starts_at: iso(now + 26 * H), ends_at: iso(now + 28 * H), title: "Family dinner", platform: null, has_conference: false, all_day: false, attendees: [] },
+  ];
+  const cn = q.get("cal"), MIN = 60_000;
+  MEET.now = cn === "one" || cn === "two" ? [{ ...MEET.events[0], starts_at: iso(now - 10 * MIN), ends_at: iso(now + 35 * MIN) }] : cn === "soon" ? [{ ...MEET.events[0], starts_at: iso(now + 4 * MIN - 1000), ends_at: iso(now + 49 * MIN) }] : [];
+  if (cn === "two") MEET.now.push({ ...MEET.events[1], starts_at: iso(now - 5 * MIN), ends_at: iso(now + 40 * MIN) });
+  if (q4) {
+    const st = q.get("meet");
+    const m: MMeet = { id: "mtg_q4", job_id: q4.id, title: "Q4 launch sync", starts_at: MEET.events[0].starts_at, ends_at: MEET.events[0].ends_at, platform: "teams", detected_app: "Microsoft Teams", match: "auto", event: { account_id: "cal_personal", uid: "ev-q4" }, imported: {}, attendees: [
+      att("Alex Example", { is_organizer: true, talk_sec: 552 }), att("Sam Sample", { talk_sec: 400 }), att("Owner", { is_self: true, email: "owner@example.com", talk_sec: 725 }),
+      att("Riley Test", { talk_sec: 0 }), att("Jordan Demo", { response: "declined", attended: false }),
+    ] };
+    if (st === "suggested") Object.assign(m, { title: null, starts_at: null, ends_at: null, platform: null, match: "suggested", event: null, attendees: [], candidates: MEET.events.slice(0, 2) });
+    if (st === "none") Object.assign(m, { title: null, starts_at: null, ends_at: null, platform: null, match: null, event: null, attendees: [] });
+    MEET.meetings.set(q4.id, m);
+    const ai = q.get("ai");
+    q4.documents = ai === "nodoc" ? { status: "none", error: null, files: [], provider_label: null, model: null } : {
+      status: "done", error: null, provider_label: "Claude", model: "claude-opus-5-5", doc_type: "notes", generated_at: iso(now - 20 * H),
+      files: [{ kind: "srs", format: "html", name: "Meeting-Notes-Q4-launch-sync.html", url: `/api/jobs/${q4.id}/documents/Meeting-Notes-Q4-launch-sync.html`, host_path: "/Users/you/Downloads/whisper-asr/Meeting-Notes-Q4-launch-sync.html", title: "Q4 launch sync" }],
+    };
+    if (!ai && st !== "suggested" && st !== "none") MEET.items = q4Items(m, q4.id);
+  }
+  if (hp) MEET.meetings.set(hp.id, { id: "mtg_hp", job_id: hp.id, title: "Hiring panel prep", starts_at: hp.recorded_at ?? null, ends_at: null, platform: "teams", detected_app: "Microsoft Teams", match: "client", event: null, imported: {}, attendees: ["Alex Example", "Sam Sample", "Riley Test"].map((n) => att(n)).concat(att("Owner", { is_self: true })) });
+}
+/** The Q4 meeting's five [sample] items, as Meeting notes would give them (one said name kept as " (Morgan)"). */
+function q4Items(m: MMeet | undefined, jobId: string): MItem[] {
+  const now = Date.now(), H = 3600_000;
+  const by = (n: string) => m?.attendees.find((a) => a.name === n)?.id ?? null;
+  return [
+        ["Send the revised launch checklist to the team", by("Alex Example"), "Fri 13 Nov", 1085, "open"],
+        ["Book the venue for the customer preview", by("Owner"), "Tue 17 Nov", 366, "open"],
+        ["Check the pricing page copy with legal", by("Sam Sample"), "Fri 13 Nov", 542, "open"],
+        ["Ask about the beta numbers (Morgan)", null, null, 1452, "open"],
+        ["Share the recording with Riley", by("Owner"), null, 1921, "done"],
+  ].map(([text, who, due, t, s], i) => ({ id: mid("ai"), job_id: jobId, meeting_id: m?.id ?? null, text: text as string, assignee_id: who as string | null, status: s as "open" | "done", due: due as string | null, t_sec: t as number, origin: "document" as const, position: i, created_at: iso(now - 20 * H), updated_at: iso(now - 20 * H), done_at: s === "done" ? iso(now - 10 * H) : null }));
+}
+/** S7 ([sample]): the names proposal — fixed votes per P4 speaker, or a likely name per Others line without P4. */
+function namesOf(j: Job) {
+  const meet = MEET.meetings.get(j.id);
+  const att = (n: string) => meet?.attendees.find((a) => a.name === n)?.id ?? null;
+  const VOTES: Record<string, [string, number][]> = { s1: [["Alex Example", 0.78], ["Sam Sample", 0.22]], s2: [["Sam Sample", 0.64], ["Alex Example", 0.36]], s3: [["Alex Example", 0.41], ["Sam Sample", 0.33], ["Owner", 0.26]] };
+  const mapping = spkList(j).map((sp) => {
+    const v = VOTES[sp.key] ?? [];
+    const row = { speaker_key: sp.key, label: sp.name, name: null as string | null, attendee_id: null as string | null, confidence: null as "high" | "unsure" | null, share: v[0]?.[1] ?? null, candidates: v.map(([name, share]) => ({ name, share })) };
+    if (sp.key === "you") return { ...row, name: "Owner", attendee_id: att("Owner"), confidence: "high" as const, share: null, candidates: [] };
+    if (v[0]?.[1] >= 0.6) return { ...row, name: v[0][0], attendee_id: att(v[0][0]), confidence: "high" as const };
+    return { ...row, confidence: v.length ? ("unsure" as const) : null };
+  });
+  const lines = mapping.length ? [] : j.segments.filter((x) => x.speaker !== "you").map((x) => ({ idx: x.idx, name: x.idx % 4 === 3 ? "Sam Sample" : "Alex Example" }));
+  const silent = (meet?.attendees ?? []).filter((a) => !a.is_self && a.response !== "declined" && !["Alex Example", "Sam Sample"].includes(a.name)).map((a) => ({ id: a.id, name: a.name }));
+  return { entries: 212, names: ["Alex Example", "Owner", "Sam Sample"], offset_sec: -38, aligned: true, mapping, lines, silent };
+}
+function meetingSummary(jobId: string) {
+  const m = MEET.meetings.get(jobId);
+  return m ? { id: m.id, title: m.title, platform: m.platform, attendees: m.attendees.length, open_action_items: MEET.items.filter((i) => i.job_id === jobId && i.status === "open").length } : null;
+}
+const pubItem = (i: MItem) => ({ ...i, assignee_name: MEET.meetings.get(i.job_id)?.attendees.find((a) => a.id === i.assignee_id)?.name ?? null });
+const merr = (res: ServerResponse, code: number, c: string, e: string) => (send(res, code, { error: e, detail: e, code: c }), true);
+
+async function meetingRoutes(req: IncomingMessage, res: ServerResponse, url: URL, path: string, M: string): Promise<boolean> {
+  if (path === "/api/calendars") {
+    if (M === "GET") return send(res, 200, { accounts: MEET.cals }), true;
+    const b = await readJson(req);
+    const u = String(b.url ?? "").trim();
+    if (!/^https?:\/\/[^/\s]+/.test(u)) return merr(res, 422, "invalid_url", "that is not a web address");
+    if (!/\.ics(\?|$)/.test(u)) return merr(res, 422, "not_ics", "that address is not a calendar");
+    const host = new URL(u).hostname;
+    if (/^(127\.|localhost$|169\.254\.)/.test(host)) return merr(res, 422, "private_address", "that address is blocked");
+    if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) && b.network !== "home") return merr(res, 422, "private_address", "a private address needs a home-network link");
+    if (/unreachable/.test(host)) return merr(res, 422, "unreachable", "could not reach that address");
+    const hint = u.replace(/^(https?:\/\/[^/]+\/).*\/([^/]+)$/, "$1••••/$2");
+    if (MEET.cals.some((c) => c.account_hint === hint)) return merr(res, 422, "duplicate", "that link is already added");
+    const c: MCal = { id: mid("cal"), kind: "ics", network: b.network === "home" ? "home" : "internet", label: String(b.label ?? "").trim() || host, account_hint: hint, status: "ok", last_sync: iso(Date.now()), last_error: null, scopes: [] };
+    MEET.cals.push(c);
+    bumpCals();
+    return send(res, 201, c), true;
+  }
+  let m = path.match(/^\/api\/calendars\/([^/]+)(\/sync)?$/);
+  if (m) {
+    const c = MEET.cals.find((x) => x.id === m![1]);
+    if (!c) return merr(res, 404, "not_found", "calendar not found");
+    if (m[2]) {
+      c.status = "syncing";
+      bumpCals();
+      setTimeout(() => { c.status = "ok"; c.last_sync = iso(Date.now()); bumpCals(); }, 1500);
+      return send(res, 202, { status: "syncing" }), true;
+    }
+    MEET.cals = MEET.cals.filter((x) => x !== c);
+    bumpCals();
+    return send(res, 204), true;
+  }
+  if (path === "/api/calendar/now") return send(res, 200, { items: MEET.now }), true;
+  if (path === "/api/calendar/events") return send(res, 200, { items: MEET.cals.length ? MEET.events.filter((e) => MEET.cals.some((c) => c.id === e.account_id)) : [] }), true;
+  m = path.match(/^\/api\/action-items\/([^/]+)$/);
+  if (m) {
+    const it = MEET.items.find((x) => x.id === m![1]);
+    if (!it) return merr(res, 404, "action_item_not_found", "action item not found");
+    if (M === "DELETE") {
+      MEET.items = MEET.items.filter((x) => x !== it);
+      bumpMeet();
+      return send(res, 204), true;
+    }
+    const b = await readJson(req);
+    for (const k of ["text", "assignee_id", "due"] as const) if (k in b) (it as Record<string, unknown>)[k] = b[k];
+    if (b.status === "open" || b.status === "done") Object.assign(it, { status: b.status, done_at: b.status === "done" ? iso(Date.now()) : null });
+    it.updated_at = iso(Date.now());
+    bumpMeet();
+    return send(res, 200, pubItem(it)), true;
+  }
+  if (path === "/api/action-items") return send(res, 200, { items: MEET.items.map(pubItem), next_cursor: null }), true;
+  m = path.match(/^\/api\/jobs\/([^/]+)\/(meeting|action-items)(?:\/(.+))?$/);
+  if (!m) return false;
+  const j = S.jobs.find((x) => x.id === m![1]);
+  if (!j) return merr(res, 404, "job_not_found", "job not found");
+  const meet = MEET.meetings.get(j.id);
+  const pubMeet = (x: MMeet) => (x.match === "suggested" ? x : { ...x, candidates: undefined });
+  if (m[2] === "meeting" && !m[3]) {
+    if (M === "GET") return meet ? (send(res, 200, pubMeet(meet)), true) : merr(res, 404, "meeting_not_found", "this recording has no meeting");
+    if (M === "DELETE") {
+      MEET.meetings.delete(j.id);
+      MEET.items.forEach((i) => i.job_id === j.id && (i.assignee_id = null));
+      bumpMeet();
+      return send(res, 204), true;
+    }
+    const b = await readJson(req);
+    const x: MMeet = meet ?? { id: mid("mtg"), job_id: j.id, title: null, starts_at: null, ends_at: null, platform: null, detected_app: null, match: null, event: null, attendees: [], imported: {} };
+    if (b.event) {
+      const ev = MEET.events.find((e) => e.account_id === b.event.account_id && e.uid === b.event.uid);
+      if (!ev) return merr(res, 404, "event_not_found", "that event is not in the calendar cache");
+      Object.assign(x, { title: ev.title, starts_at: ev.starts_at, ends_at: ev.ends_at, platform: ev.platform, match: "manual", event: { account_id: ev.account_id, uid: ev.uid }, candidates: undefined,
+        attendees: [...ev.attendees.map((p) => att(p.name, { email: p.email, is_self: p.email === "owner@example.com" })), ...x.attendees.filter((a) => a.source === "manual")] });
+    }
+    if (typeof b.title === "string") Object.assign(x, { title: b.title, match: "manual" });
+    MEET.meetings.set(j.id, x);
+    bumpMeet();
+    return send(res, 200, pubMeet(x)), true;
+  }
+  if (m[2] === "meeting" && m[3] === "attendees" && M === "POST") {
+    if (!meet) return merr(res, 404, "meeting_not_found", "this recording has no meeting");
+    const b = await readJson(req);
+    const a = att(String(b.name ?? "").trim(), { email: b.email ?? null, source: "manual", invited: false, response: null, attended: true });
+    meet.attendees.push(a);
+    bumpMeet();
+    return send(res, 201, a), true;
+  }
+  // S7 #80-12 / #80-11 ([sample]): the mock can't read files; a name with "notes" has no speaker names.
+  if (m[2] === "meeting" && m[3] === "transcript-file" && M === "POST") {
+    const f = multipart(await readBody(req), String(req.headers["content-type"] ?? "")).file;
+    if (!f?.filename) return merr(res, 422, "invalid", "no file part");
+    if (f.size > 10 * 1024 * 1024) return merr(res, 413, "upload_refused", "the file is over 10 MB");
+    if (!/\.(vtt|docx|txt)$/i.test(f.filename)) return merr(res, 422, "bad_type", "not a .vtt, .docx or .txt file");
+    if (/notes/i.test(f.filename)) return merr(res, 422, "no_names", "the file has no speaker names with times");
+    if (!meet) MEET.meetings.set(j.id, { id: mid("mtg"), job_id: j.id, title: null, starts_at: null, ends_at: null, platform: null, detected_app: null, match: null, event: null, attendees: [], imported: {} });
+    MEET.meetings.get(j.id)!.imported.transcript = iso(Date.now());
+    MEET.files.set(j.id, f.filename);
+    bumpMeet();
+    return send(res, 200, namesOf(j)), true;
+  }
+  if (m[2] === "meeting" && m[3] === "names" && M === "GET") {
+    if (!MEET.files.has(j.id)) return merr(res, 404, "no_transcript", "no transcript file was imported for this recording");
+    return send(res, 200, namesOf(j)), true;
+  }
+  if (m[2] === "meeting" && m[3] === "names/apply" && M === "POST") {
+    if (!j._spk?.length) return merr(res, 409, "speakers_missing", "this recording has no speakers");
+    const rows: { speaker_key: string; name?: string | null; attendee_id?: string }[] = (await readJson(req)).mapping ?? [];
+    if (rows.some((r) => !j._spk!.some((s) => s.key === r.speaker_key))) return merr(res, 404, "speaker_not_found", "speaker not found");
+    const applied = rows.map((r) => {
+      const s = j._spk!.find((x) => x.key === r.speaker_key)!;
+      const prev = s.label;
+      s.label = (r.attendee_id ? meet?.attendees.find((a) => a.id === r.attendee_id)?.name : r.name) ?? null;
+      return { speaker_key: s.key, name: s.label, previous_label: prev };
+    });
+    spkChanged(j);
+    bumpMeet();
+    return send(res, 200, { applied }), true;
+  }
+  if (m[2] === "action-items" && !m[3]) {
+    if (M === "GET") return send(res, 200, { items: MEET.items.filter((i) => i.job_id === j.id).map(pubItem) }), true;
+    const b = await readJson(req);
+    const now = iso(Date.now());
+    const it: MItem = { id: mid("ai"), job_id: j.id, meeting_id: meet?.id ?? null, text: String(b.text ?? "").trim(), assignee_id: b.assignee_id ?? null, status: "open", due: b.due ?? null, t_sec: b.t_sec ?? null, origin: "manual", position: MEET.items.length, created_at: now, updated_at: now, done_at: null };
+    MEET.items.push(it);
+    bumpMeet();
+    return send(res, 201, pubItem(it)), true;
+  }
+  if (m[2] === "action-items" && m[3] === "extract") {
+    if (j.documents.doc_type !== "notes" || j.documents.status !== "done") return merr(res, 409, "no_document", "this recording has no Meeting Notes document");
+    const kept = MEET.items.filter((i) => i.job_id === j.id).length;
+    if (!kept) MEET.items.push(...q4Items(meet, j.id));
+    bumpMeet();
+    return send(res, 200, { added: kept ? 0 : 5, kept, items: MEET.items.filter((i) => i.job_id === j.id).map(pubItem) }), true;
   }
   return send(res, 405, { error: "method not allowed" }), true;
 }

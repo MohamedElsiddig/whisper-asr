@@ -33,7 +33,7 @@ export const isSystemTab = (v: string | null | undefined): v is SystemTab =>
  * Change 52c: the tabs under a finished recording's header. `Speakers` (P4) and `Action items` (P5) join this
  * list when their phase ships — never rendered as disabled placeholders.
  */
-export const JOB_TABS = ["transcript", "speakers", "notes", "compare", "cleanup", "summary"] as const;
+export const JOB_TABS = ["transcript", "actions", "speakers", "notes", "compare", "cleanup", "summary"] as const;
 export type JobTab = (typeof JOB_TABS)[number];
 export const isJobTab = (v: string | null | undefined): v is JobTab =>
   v != null && (JOB_TABS as readonly string[]).includes(v);

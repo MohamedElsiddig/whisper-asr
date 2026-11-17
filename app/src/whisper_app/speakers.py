@@ -26,6 +26,7 @@ from .channels import split_stereo
 from .db import SPEAKER_NAME_SQL
 from .ids import now_iso
 from .jobs import remove_file
+from .rules import words_json
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +36,13 @@ MAX_SPEAKERS_HINT = 20
 LANES = ("mono", "you", "others")
 CHANNEL_LANE = {None: "mono", "you": "you", "others": "others"}
 NEAR_SEC = 1.0                # a line with no overlapping turn takes the nearest turn within this gap
+SPLIT_MIN_SEC = 1.0           # a piece of a line shorter than this joins its neighbour (backchannels stay in the line)
+WORD_MIN_SEC = 0.02          # a shorter word time is a Whisper repeat artefact, not a real gap
+SPLIT_EPS = 1e-6              # 1.0 s must not compute as 0.9999999
+SPLIT_STEP = 0.1              # split_line samples the active speaker at this step
+SPLIT_SNAP_WORDS = 3          # a cut moves to punctuation within this many words
+PUNCT = ".,?!\u2026\u060c\u061f\u061b"   # . , ? ! ... Arabic comma, question mark, semicolon
+CLOSERS = "\"'\u201d\u2019)]}\u00bb"       # a quote or bracket after the mark: `."` `،)`
 CARRY_MIN_SEC = 1.0           # a re-run maps a new cluster to an old speaker only on at least this much shared time
 # shortcut: set from the real-engine run (TitaNet-S, 82 min / 4 voices: different voices' centroids 0.18-0.49, same voice
 # across windows >= 0.6); no EER measured yet, re-check on enrolled voices. Both are read-only constants.
@@ -183,6 +191,87 @@ def align(segments: list[dict], turns: dict[str, list[tuple[float, float, str]]]
     return out
 
 
+def split_line(seg: dict, turns: list[tuple[float, float, str]]) -> list[tuple[float, float, str, str]]:
+    """Cut one line where the speaker changes: [(start, end, text, key)] pieces, or [] when it stays whole.
+    The active speaker at each 0.1 s is the covering turn that started latest (the one who cut in); a run shorter
+    than SPLIT_MIN_SEC joins its longer neighbour. With word times (`seg["words"]`, one per
+    `text.split()` word: P4 S2) each cut is the word gap nearest the turn change and that gap is the piece boundary.
+    Without them, or when the counts differ (an edit, a repeat-collapse), the text is cut at the same time fraction,
+    moved to nearby punctuation, else to a space. Every piece needs >= 2 words."""
+    a, b = seg["start"], seg["end"]
+    own = [t for t in turns if t[1] > a and t[0] < b]
+    if b - a < 2 * SPLIT_MIN_SEC - SPLIT_EPS or len({t[2] for t in own}) < 2:
+        return []
+    active: list[str | None] = []
+    for i in range(int((b - a) / SPLIT_STEP)):
+        t = a + (i + 0.5) * SPLIT_STEP
+        cover = [x for x in own if x[0] <= t < x[1]]
+        active.append(max(cover, key=lambda x: x[0])[2] if cover else (active[-1] if active else None))
+    first = next((k for k in active if k), None)
+    if first is None:
+        return []
+    runs: list[list] = []                       # [key, start, end]
+    for i, k in enumerate(active):
+        k = k or first
+        if runs and runs[-1][0] == k:
+            runs[-1][2] = a + (i + 1) * SPLIT_STEP
+        else:
+            runs.append([k, a + i * SPLIT_STEP, a + (i + 1) * SPLIT_STEP])
+    runs[0][1], runs[-1][2] = a, b
+    while len(runs) > 1:
+        i = min(range(len(runs)), key=lambda j: runs[j][2] - runs[j][1])
+        if runs[i][2] - runs[i][1] >= SPLIT_MIN_SEC - SPLIT_EPS:
+            break
+        nb = [j for j in (i - 1, i + 1) if 0 <= j < len(runs)]
+        j = max(nb, key=lambda j: runs[j][2] - runs[j][1])
+        lo, hi = sorted((i, j))
+        runs[lo:hi + 1] = [[runs[j][0], runs[lo][1], runs[hi][2]]]
+        for k in range(len(runs) - 1, 0, -1):       # neighbours with one speaker are one run
+            if runs[k][0] == runs[k - 1][0]:
+                runs[k - 1][2] = runs.pop(k)[2]
+    if len(runs) < 2:
+        return []
+    words = seg["text"].split()
+    wt = seg.get("words")
+    gaps = {}
+    if wt and len(wt) == len(words):
+        # A zero-length word (a Whisper repeat) or a time going backwards gives a bogus gap: only gaps between
+        # two sound, ordered words count.
+        gaps = {i: (wt[i - 1][1] + wt[i][0]) / 2 for i in range(1, len(words))
+                if all(w[1] - w[0] >= WORD_MIN_SEC for w in (wt[i - 1], wt[i])) and wt[i][0] >= wt[i - 1][1]}
+    cuts = [min(gaps, key=lambda i: abs(gaps[i] - r[2])) for r in runs[:-1]] if gaps else []
+    if cuts and cuts == sorted(set(cuts)):
+        for r, c in zip(runs, cuts):
+            r[2] = gaps[c]
+        for r, prev in zip(runs[1:], runs):
+            r[1] = prev[2]
+        if any(r[2] - r[1] < SPLIT_MIN_SEC - SPLIT_EPS for r in runs):
+            return []                                # the gap moved a boundary: a piece under 1 s is not a split
+    else:
+        cuts = _text_cuts(words, runs, a, b)         # no usable word gap: S1
+        if cuts is None:
+            return []
+    bounds = [0, *cuts, len(words)]
+    if any(y - x < 2 for x, y in zip(bounds, bounds[1:])):
+        return []
+    return [(r[1], r[2], " ".join(words[x:y]), r[0]) for r, x, y in zip(runs, bounds, bounds[1:])]
+
+
+def _text_cuts(words: list[str], runs: list[list], a: float, b: float) -> list[int] | None:
+    """S1: the word index each run boundary cuts before, by time fraction of the text (None = no cut possible)."""
+    ends = [sum(len(w) + 1 for w in words[:i]) - 1 for i in range(1, len(words))]   # char index of the space after word i
+    cuts = []
+    for r in runs[:-1]:
+        want = (r[2] - a) / (b - a) * len(" ".join(words))
+        near = min(range(len(ends)), key=lambda i: abs(ends[i] - want), default=None)
+        if near is None:
+            return None
+        punct = [i for i in range(max(near - SPLIT_SNAP_WORDS, 0), min(near + SPLIT_SNAP_WORDS, len(ends) - 1) + 1)
+                 if words[i].rstrip(CLOSERS)[-1:] in PUNCT]
+        cuts.append(1 + (min(punct, key=lambda i: abs(ends[i] - want)) if punct else near))
+    return cuts
+
+
 def carry_over(old: list[tuple[str, float, float, str]], new: list[tuple[str, float, float, str]]) -> dict[str, str]:
     """Re-run: map each new cluster key to an old speaker key by shared turn time, so renames survive.
     Turns are (lane, start, end, key). Greedy by largest overlap, one-to-one (shortcut: not the optimal Hungarian
@@ -236,6 +325,7 @@ class SpeakerService:
         self._engine_lock = threading.Lock()   # one engine / apply call at a time (diarize, embed)
         self._working = threading.Event()      # a worker thread (engine / apply) is running
         self._due: set[str] = set()            # jobs audio_due() found eligible, for on_complete to reuse
+        self.busy = lambda job_id: False       # services: a refilter / clean-up holds this job's idx across awaits
 
     # --- lifecycle ---
     def start(self) -> None:
@@ -444,7 +534,7 @@ class SpeakerService:
 
     def _apply_locked(self, job_id: str, r, results: dict[str, Diarization]) -> None:
         """Turns -> keys -> job_speakers + speaker_turns + segments.speaker_key, in one transaction."""
-        segs = self.store.segments(job_id, include_filtered=True)
+        segs = self.store.segments(job_id, include_filtered=True, words=True)
         call = (r["channels"] or 1) == 2
         old_turns = [(t["lane"], t["start"], t["end"], t["key"]) for t in self.db.all(
             'SELECT lane, start, "end", key FROM speaker_turns WHERE job_id=?', (job_id,))]
@@ -512,14 +602,20 @@ class SpeakerService:
         for lane, a, b, key in turns:
             by_lane.setdefault(lane, []).append((a, b, key))
         fixed = {"you": "you"} if call and "you" not in results else {}
+        orig = segs
+        idle = not self.busy(job_id)
+        segs = self._join_pieces(job_id, segs, idle)
         keys = align(segs, by_lane, fixed)
-        updates = []
+        chosen = {}
         for s in segs:
             key, manual = keys[s["idx"]], 0
             if s.get("speaker_manual") and (s.get("speaker_key") is None
                                             or (s["speaker_key"] in rows and s["speaker_key"] in carried_keys)):
                 key, manual = s.get("speaker_key"), 1
-            updates.append((key, manual, job_id, s["idx"]))
+            elif s["split_part"] and s.get("speaker_key") in rows and s["speaker_key"] in carried_keys:
+                key = s["speaker_key"]                  # an unjoined piece keeps its cut-time speaker, not whole-line overlap
+            chosen[s["idx"]] = (key, manual)
+        line_stmts, changed = self._lines(job_id, orig, segs, keys, chosen, by_lane, idle)
         ordinals = {k: i for i, k in enumerate(sorted((k for k in rows if k != "you"),
                                                       key=lambda k: (rows[k]["first"], k)), 1)}
         stmts = [("DELETE FROM speaker_turns WHERE job_id=?", (job_id,)),
@@ -536,11 +632,86 @@ class SpeakerService:
                            dim if vec is not None else None,
                            np.asarray(vec, dtype="<f4").tobytes() if vec is not None else None,
                            row["suggested_name"], row["suggested_quote"], row["suggest_state"])))
-        stmts += [("UPDATE segments SET speaker_key=?, speaker_manual=? WHERE job_id=? AND idx=?", u) for u in updates]
+        stmts += line_stmts
         stmts.append((self._RECOUNT, (job_id,)))
         stmts.append(("UPDATE jobs SET speakers_status='done', speakers_error=NULL, speakers_model=?, speakers_at=?,"
                       " speakers_count=? WHERE id=?", (getattr(self.engine, "name", model), now_iso(), len(rows), job_id)))
         self.db.transaction(stmts)
+        self._stale(job_id, changed)
+
+    def _stale(self, job_id: str, changed: bool) -> None:
+        """Lines were cut or joined: a stored clean-up no longer lines up (same note as a variant swap)."""
+        cleanup = getattr(self.store, "cleanup", None)
+        if changed and cleanup is not None:
+            cleanup.mark_stale(job_id, "transcript")
+
+    def _join_pieces(self, job_id: str, segs: list[dict], idle: bool = True) -> list[dict]:
+        """With `idle` False (a refilter / clean-up holds the idx) nothing joins. Put unedited split pieces (consecutive split_part 1..n) back into one line so a re-run decides again.
+        Adds `old` (the stored idx values the line covers), `split_part` and `edited` to every line."""
+        parts = {r["idx"]: r["split_part"] for r in self.db.all(
+            "SELECT idx, split_part FROM segments WHERE job_id=? AND split_part IS NOT NULL", (job_id,))}
+        edited = {r["idx"] for r in self.db.all("SELECT DISTINCT idx FROM segment_edits WHERE job_id=?", (job_id,))}
+        lines = [dict(s, old=[s["idx"]], split_part=parts.get(s["idx"]), edited=s["idx"] in edited) for s in segs]
+        out: list[dict] = []
+        for s in lines:
+            g = out[-1] if out else None
+            if idle and g is not None and s["split_part"] and g["split_part"] and g["group"][-1]["split_part"] + 1 == s["split_part"]:
+                g["group"].append(s)
+            else:
+                out.append(dict(s, group=[s]))
+        done = []
+        for g in out:
+            grp = g.pop("group")
+            if len(grp) > 1 and not any(x["edited"] or x.get("speaker_manual") or x["filtered"] for x in grp):
+                done.append({**grp[0], "end": grp[-1]["end"], "text": " ".join(x["text"] for x in grp),
+                             "old": [i for x in grp for i in x["old"]], "split_part": None,
+                             "words": None if any(x.get("words") is None for x in grp)
+                             else [w for x in grp for w in x["words"]]})
+            else:
+                done += grp
+        return done
+
+    def _lines(self, job_id: str, orig: list[dict], segs: list[dict], keys: dict, chosen: dict, by_lane: dict,
+               idle: bool = True):
+        """Statements that rewrite the segment rows: speaker keys, pieces where the speaker changes (split_line),
+        idx renumbered 0..n-1 (the merge_chunk pattern), and the idx-keyed rows that follow the lines
+        (segment_edits, vocab_candidates). Returns (statements, whether the lines changed)."""
+        rows = []                                       # (line, start, end, text, key, manual, split_part, words)
+        for s in segs:
+            key, manual = chosen.get(s["idx"], (keys[s["idx"]], 0))
+            lane = CHANNEL_LANE.get(s.get("speaker"), "mono")
+            cut = [] if not idle or manual or s["filtered"] or s["edited"] or s["split_part"] or lane not in by_lane \
+                else split_line(s, by_lane[lane])
+            if cut:
+                wt = s.get("words") if len(s.get("words") or []) == len(s["text"].split()) else None
+                pos = 0
+                for n, (a, b, t, k) in enumerate(cut, 1):       # each piece takes its share of the word times
+                    c = len(t.split())
+                    rows.append((s, a, b, t, k, 0, n, wt[pos:pos + c] if wt else None))
+                    pos += c
+            else:
+                rows.append((s, s["start"], s["end"], s["text"], key, manual, s["split_part"], s.get("words")))
+        new_idx: dict[int, int] = {}
+        for i, r in enumerate(rows):
+            for old in r[0]["old"]:
+                new_idx.setdefault(old, i)
+        stmts = [("DELETE FROM segments WHERE job_id=?", (job_id,))]
+        stmts += [(self._INSERT_LINE, (job_id, i, a, b, t, s.get("speaker"), int(s["filtered"]), s.get("filter_reason"),
+                                       s.get("chunk_end"), k, m, part, words_json(w)))
+                  for i, (s, a, b, t, k, m, part, w) in enumerate(rows)]
+        for table in ("segment_edits", "vocab_candidates"):
+            have = [r["idx"] for r in self.db.all(f"SELECT DISTINCT idx FROM {table} WHERE job_id=?", (job_id,))]
+            moved = [(o, new_idx[o]) for o in have if o in new_idx and new_idx[o] != o]
+            if moved:
+                case = " ".join("WHEN ? THEN ?" for _ in moved)
+                stmts.append((f"UPDATE {table} SET idx=CASE idx {case} END WHERE job_id=? AND idx IN ({','.join('?' * len(moved))})",
+                              (*[x for m in moved for x in m], job_id, *[o for o, _ in moved])))
+        stmts.append((self.store._COUNTS, (job_id,)))
+        changed = [(r[1], r[2], r[3]) for r in rows] != [(s["start"], s["end"], s["text"]) for s in orig]
+        return stmts, changed
+
+    _INSERT_LINE = ('INSERT INTO segments(job_id, idx, start, "end", text, speaker, filtered, filter_reason, chunk_end,'
+                    ' speaker_key, speaker_manual, split_part, words) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
 
     _RECOUNT = ('UPDATE job_speakers SET talk_sec=COALESCE((SELECT ROUND(SUM(s."end"-s.start), 3) FROM segments s'
                 ' WHERE s.job_id=job_speakers.job_id AND s.speaker_key=job_speakers.key AND s.filtered=0), 0)'
@@ -571,19 +742,66 @@ class SpeakerService:
                 done.add(key)
                 used_people.add(pid)
 
+    def match_me(self) -> dict[str, tuple[str, float]]:
+        """Past recordings: the stored fingerprints (no audio) against the voiceprints of the person marked This is me
+        (same model + dim, >= VOICE_MATCH_THRESHOLD). {job_id: (speaker key, score)}: the best still-unassigned speaker of a
+        job that has no one linked to the owner yet. A manual choice, or a speaker linked to someone else, is never touched."""
+        me = self.db.one("SELECT id FROM people WHERE is_me=1")
+        prints = me and self.db.all("SELECT model, dim, vec FROM voiceprints WHERE person_id=?", (me["id"],))
+        if me and not self.db.one("SELECT 1 FROM people WHERE id=? AND recognise=1", (me["id"],)):
+            return {}                                       # recognition off: same as the live run
+        if not prints:
+            return {}
+        vecs = [(p["model"], p["dim"], _unit(np.frombuffer(p["vec"], dtype="<f4"))) for p in prints]
+        have, best = set(), {}
+        for r in self.db.all("SELECT job_id, key, person_id, match, model, dim, centroid FROM job_speakers"
+                             " WHERE person_id=? OR key='you' OR (person_id IS NULL AND COALESCE(match,'')!='manual'"
+                             " AND centroid IS NOT NULL)", (me["id"],)):
+            if r["person_id"] or r["key"] == "you":         # a call's You lane already is the owner
+                have.add(r["job_id"])
+                continue
+            try:
+                c = _unit(np.frombuffer(r["centroid"], dtype="<f4"))
+            except ValueError:                              # a malformed blob skips that speaker only
+                continue
+            for m, d, v in vecs:
+                if (m, d) == (r["model"], r["dim"]) and v.shape == c.shape:
+                    score = float(np.dot(c, v))
+                    if score >= VOICE_MATCH_THRESHOLD and score > best.get(r["job_id"], ("", 0.0))[1]:
+                        best[r["job_id"]] = (r["key"], score)
+        return {j: kv for j, kv in best.items() if j not in have}
+
+    async def apply_me(self, found: dict[str, tuple[str, float]]) -> list[str]:
+        """Record `match_me` results the way a speakers run does (match auto + score), then refresh each job's index."""
+        me, changed = self.db.one("SELECT id FROM people WHERE is_me=1"), []
+        for job_id, (key, score) in found.items():
+            hit = me and self.db.execute(
+                "UPDATE job_speakers SET person_id=?, match='auto', match_score=? WHERE job_id=? AND key=?"
+                " AND person_id IS NULL AND COALESCE(match,'')!='manual'", (me["id"], round(score, 4), job_id, key)).rowcount
+            if hit:
+                changed.append(job_id)
+                await asyncio.to_thread(self.search.index_job, job_id)     # no full segments push: only names changed
+                self.runner.publish(job_id)
+        return changed
+
     def realign(self, job_id: str) -> None:
         """After the transcript was swapped (a variant became the main one): lines are new rows with no speaker, so
         align them again from the stored turns. Manual per-line choices are lost with the old lines (shortcut)."""
-        turns: dict[str, list] = {}
-        for t in self.db.all('SELECT lane, start, "end", key FROM speaker_turns WHERE job_id=?', (job_id,)):
-            turns.setdefault(t["lane"], []).append((t["start"], t["end"], t["key"]))
-        have = {r["key"] for r in self.db.all("SELECT key FROM job_speakers WHERE job_id=?", (job_id,))}
-        if not have:
-            return
-        segs = self.store.segments(job_id, include_filtered=True)
-        keys = align(segs, turns, {"you": "you"} if "you" in have and "you" not in turns else {})
-        self.db.transaction([("UPDATE segments SET speaker_key=? WHERE job_id=? AND idx=?",
-                              (keys[s["idx"]], job_id, s["idx"])) for s in segs] + [(self._RECOUNT, (job_id,))])
+        with self.db.locked():   # the read and the rewrite are one step: another writer must not renumber between
+            turns: dict[str, list] = {}
+            for t in self.db.all('SELECT lane, start, "end", key FROM speaker_turns WHERE job_id=?', (job_id,)):
+                turns.setdefault(t["lane"], []).append((t["start"], t["end"], t["key"]))
+            have = {r["key"] for r in self.db.all("SELECT key FROM job_speakers WHERE job_id=?", (job_id,))}
+            if not have:
+                return
+            segs = self.store.segments(job_id, include_filtered=True, words=True)
+            orig = segs
+            idle = not self.busy(job_id)
+            segs = self._join_pieces(job_id, segs, idle)
+            keys = align(segs, turns, {"you": "you"} if "you" in have and "you" not in turns else {})
+            stmts, changed = self._lines(job_id, orig, segs, keys, {}, turns, idle)
+            self.db.transaction(stmts + [(self._RECOUNT, (job_id,))])
+            self._stale(job_id, changed)
 
     # --- reading ---
     def listing(self, job_id: str) -> list[dict]:
@@ -665,7 +883,7 @@ class SpeakerService:
             pid = changes["person_id"]
             if pid is not None and not people.exists(pid):
                 raise SpeakerError(404, "person not found")
-            sets.update(person_id=pid, match="manual" if pid else None, match_score=None)
+            sets.update(person_id=pid, match="manual", match_score=None)   # an unlink is a decision too: never re-matched
         if "person_name" in changes:
             sets.update(person_id=people.find_or_create(clean_name(changes["person_name"], "person_name")),
                         match="manual", match_score=None, label=None)

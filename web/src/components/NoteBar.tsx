@@ -19,6 +19,9 @@ const CODES: Record<string, string> = {
   invalid: "A title can't be empty.",
   bad_recipient: "One of the addresses isn't a plain email address (up to 20).",
   no_email: "No email draft yet — write one first.",
+  // #84 Draft from what I said
+  not_empty: "Your notes aren't empty any more — a draft only goes into an empty note.",
+  no_owner_voice: "Your voice wasn't found in this recording.",
 };
 export function notesError(e: unknown): string {
   if (!(e instanceof ApiError)) return "The app isn't answering — check that it's running, then try again.";

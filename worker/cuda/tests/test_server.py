@@ -16,6 +16,7 @@ import shutil
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -205,15 +206,18 @@ class WorkerTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return cache
 
-    def transcribe(self, model="", response_format="json", data=b"RIFF" + b"\0" * 64):
+    def transcribe(self, model="", response_format="json", data=b"RIFF" + b"\0" * 64, granularities=None):
         return asyncio.run(
-            self.transcribe_async(model=model, response_format=response_format, data=data)
+            self.transcribe_async(model=model, response_format=response_format, data=data,
+                                  granularities=granularities)
         )
 
-    async def transcribe_async(self, model="", response_format="json", data=b"RIFF" + b"\0" * 64):
+    async def transcribe_async(self, model="", response_format="json", data=b"RIFF" + b"\0" * 64,
+                               granularities=None):
         return await server.transcribe(
             FakeRequest(), file=Upload(data), model=model, language="", prompt="",
             response_format=response_format, temperature="", task="transcribe",
+            timestamp_granularities=granularities,
         )
 
     async def asgi_request(self, method, path, headers=None):
@@ -351,6 +355,40 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(body["language_probability"], 0.98)
         self.assertEqual(body["language_probs"], {})        # the fake `Info` has no `all_language_probs`
         self.assertNotIn("language_probability", self.body(self.transcribe(model="whisper-1")))
+
+    def test_word_granularity_asks_faster_whisper_for_word_times(self):
+        make_model(self.root, "large-v3-turbo")
+        seen = []
+        orig = FakeWhisper.transcribe
+
+        def spy(fake, path, **kw):
+            seen.append(kw)
+            it, info = orig(fake, path, **kw)
+            seg = next(it)
+            seg.words = [types.SimpleNamespace(word=" hello", start=0.1, end=0.5),
+                         types.SimpleNamespace(word=" world", start=0.5, end=0.9)]
+            return iter([seg]), info
+        with patch.object(FakeWhisper, "transcribe", spy):
+            plain = self.body(self.transcribe(response_format="verbose_json"))
+            res = self.body(self.transcribe(response_format="verbose_json", granularities=["segment", "word"]))
+        self.assertFalse(seen[0]["word_timestamps"])
+        self.assertNotIn("words", plain)
+        self.assertTrue(seen[1]["word_timestamps"])
+        self.assertEqual(res["words"], [{"word": "hello", "start": 0.1, "end": 0.5},
+                                        {"word": "world", "start": 0.5, "end": 0.9}])
+
+    def test_word_granularity_is_ignored_unless_the_format_is_verbose_json(self):
+        make_model(self.root, "large-v3-turbo")
+        seen = []
+        orig = FakeWhisper.transcribe
+
+        def spy(fake, path, **kw):
+            seen.append(kw["word_timestamps"])
+            return orig(fake, path, **kw)
+        with patch.object(FakeWhisper, "transcribe", spy):
+            self.transcribe(response_format="json", granularities=["word"])
+            self.transcribe(response_format="verbose_json", granularities=["word"])
+        self.assertEqual(seen, [False, True])
 
     # ---------------------------------------------------------------- endpoints
     def test_v1_models_lists_installed_plus_default(self):

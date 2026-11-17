@@ -67,6 +67,13 @@ public struct DictateConfig: Equatable, Sendable {
     public var auth = AuthStorage.conf
     public var tlsPin = ""
     public var allowPlainPassword = ""
+    /// P5 S4 calls (shared names with the Linux app; written only when not at their default, like the server keys):
+    /// MEETING_DETECT, MEETING_APPS (the on apps' ids, table order), MEETING_TAP (`app` = the meeting app's audio,
+    /// `all` = everything), APPLE_CALENDAR (the calendar id; empty = off).
+    public var meetingDetect = true
+    public var meetingApps = MeetingApps.allIDs
+    public var meetingTap = "app"
+    public var appleCalendar = ""
     /// False when the file did not exist (defaults); not a config value.
     public var exists = false
 
@@ -89,7 +96,9 @@ public struct DictateConfig: Equatable, Sendable {
     /// Read and written only by the Linux app; the Mac never adds, changes or drops them.
     public static let linuxKeys = ["PASTE_PORTAL", "PASTE_CHORD"]
     /// P8.1 item 6: written only when not at their default (`render`); the Linux app keeps them untouched.
-    public static let serverKeys = ["AUTH", "TLS_PIN", "ALLOW_PLAIN_PASSWORD"]
+    /// (P5 S4 adds the four call keys here for the same reason.)
+    public static let serverKeys = ["AUTH", "TLS_PIN", "ALLOW_PLAIN_PASSWORD",
+                                    "MEETING_DETECT", "MEETING_APPS", "MEETING_TAP", "APPLE_CALENDAR"]
     public static var ownedKeys: [String] { sharedKeys + macKeys }
 
     static let header = """
@@ -147,6 +156,13 @@ public struct DictateConfig: Equatable, Sendable {
         cfg.editCopyFallback = ShellConf.parseBool(values["EDIT_COPY_FALLBACK"], default: true)
         cfg.preview = ShellConf.parseBool(values["PREVIEW"], default: true)
         cfg.auth = AuthStorage.parse(values["AUTH"])
+        cfg.meetingDetect = ShellConf.parseBool(values["MEETING_DETECT"], default: true)
+        if let raw = values["MEETING_APPS"] {                  // unknown ids dropped; present but empty = every app off
+            let on = Set(raw.split(separator: ",").map { ShellConf.trimPython(String($0)) })
+            cfg.meetingApps = MeetingApps.allIDs.filter(on.contains)
+        }
+        cfg.meetingTap = values["MEETING_TAP"].map(ShellConf.trimPython) == "all" ? "all" : "app"
+        cfg.appleCalendar = values["APPLE_CALENDAR"].map(ShellConf.trimPython) ?? ""
         // A bad pin or origin is dropped, never an error: no pin only means "ask before trusting a certificate".
         cfg.tlsPin = values["TLS_PIN"].flatMap { TLSFingerprint(pin: ShellConf.trimPython($0)) }?.pin ?? ""
         cfg.allowPlainPassword = values["ALLOW_PLAIN_PASSWORD"].flatMap { ServerURL.origin(of: ShellConf.trimPython($0)) } ?? ""
@@ -221,6 +237,8 @@ public struct DictateConfig: Equatable, Sendable {
             "EDIT_TIMEOUT_SEC": String(editTimeoutSec), "EDIT_COPY_FALLBACK": ShellConf.boolValue(editCopyFallback),
             "PREVIEW": ShellConf.boolValue(preview),
             "AUTH": auth.rawValue, "TLS_PIN": tlsPin, "ALLOW_PLAIN_PASSWORD": allowPlainPassword,
+            "MEETING_DETECT": ShellConf.boolValue(meetingDetect), "MEETING_APPS": meetingApps.joined(separator: ","),
+            "MEETING_TAP": meetingTap, "APPLE_CALENDAR": appleCalendar,
         ]
     }
 
@@ -230,6 +248,10 @@ public struct DictateConfig: Equatable, Sendable {
         if auth == .conf { s.insert("AUTH") }
         if tlsPin.isEmpty { s.insert("TLS_PIN") }
         if allowPlainPassword.isEmpty { s.insert("ALLOW_PLAIN_PASSWORD") }
+        if meetingDetect { s.insert("MEETING_DETECT") }
+        if meetingApps == MeetingApps.allIDs { s.insert("MEETING_APPS") }
+        if meetingTap == "app" { s.insert("MEETING_TAP") }
+        if appleCalendar.isEmpty { s.insert("APPLE_CALENDAR") }
         return s
     }
 

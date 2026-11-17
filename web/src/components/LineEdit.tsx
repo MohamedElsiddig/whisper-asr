@@ -39,6 +39,8 @@ export interface LineEditApi {
   save: () => void;
   undo: (idx: number) => void;
   reset: () => void;
+  /** Drop the saved-text overlay (the segments were reloaded: the server's text is the truth). */
+  clearEdits: () => void;
   /** Focus bookkeeping: cancel/save return focus to the row's pencil. */
   registerPencil: (idx: number, el: HTMLButtonElement | null) => void;
 }
@@ -170,6 +172,8 @@ export function useLineEditor({ jobId, onSaved }: { jobId: string; onSaved?: () 
     [jobId],
   );
 
+  const clearEdits = useCallback(() => setEdits((prev) => (Object.keys(prev).length ? {} : prev)), []);
+
   const reset = useCallback(() => {
     idxRef.current = null;
     draftRef.current = "";
@@ -183,7 +187,7 @@ export function useLineEditor({ jobId, onSaved }: { jobId: string; onSaved?: () 
     pencils.current.clear();
   }, []);
 
-  return { idx, draft, saving, error, saved, edits, open, cancel, setDraft, save, undo, reset, registerPencil };
+  return { idx, draft, saving, error, saved, edits, open, cancel, setDraft, save, undo, reset, clearEdits, registerPencil };
 }
 
 const PencilIcon = () => (

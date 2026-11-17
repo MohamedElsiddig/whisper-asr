@@ -330,3 +330,13 @@ async def test_a_cancelled_rewrite_puts_back_the_earlier_status(h, wav):
 async def test_a_link_over_the_limit_is_null_even_if_only_gmail_is_long(h):
     assert notes_ai._links([], "s", "x" * 1700) is not None
     assert notes_ai._links([], "s", "x" * 1790) is None       # mailto fits, the Gmail link is longer
+
+
+async def test_a_failed_draft_carries_one_clear_sentence(h, wav):
+    model(h, [DRAFT, {"subject": "S", "body": "x" * 6001}])
+    nid, _ = await note_for(h, wav)
+    await draft(h, nid)
+    assert (await current(h, nid))["error"] is None
+    await draft(h, nid, tone="casual")
+    e = (await current(h, nid))["error"]
+    assert e["code"] == "bad_email" and e["detail"].endswith("no draft was kept.")

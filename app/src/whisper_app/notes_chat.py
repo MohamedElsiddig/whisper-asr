@@ -19,9 +19,10 @@ from pydantic import StrictStr
 
 from . import assistant_summary as summ
 from .dictation_cleanup import arabic_share
+from .events import current_origin
 from .exports import ts_short
 from .ids import now_iso, ulid
-from .notes import NoteError
+from .notes import NoteError, owner_body
 from .notes_ai import ERRORS as AI_ERRORS, MAX_RUNS, _fail_code, _text, ai_meta
 from .search import _normalise
 from .text_models import thinking_task
@@ -207,7 +208,7 @@ class NotesChat:
         def P(kind, text, job_id=None, t=None, label=""):
             return {"kind": kind, "note_id": note_id, "title": note["title"], "job_id": job_id, "t": t,
                     "text": text, "label": label or kind}
-        out = [P("notes", x) for x in _pieces(note["body"])]
+        out = [P("notes", x) for x in _pieces(owner_body(note))]
         row = self.db.one("SELECT content FROM note_ai WHERE note_id=? AND kind='summary' AND status='done'"
                           " AND content IS NOT NULL ORDER BY lang='auto' DESC", (note_id,))
         if row:
@@ -312,6 +313,7 @@ class NotesChat:
     # ------------------------------------------------------------------ the run
     async def _run(self, chat_id, aid, cfg, question, history, passages) -> None:
         """Never raises (except cancellation, after the row is put right)."""
+        current_origin.set(None)             # started inside a request: its result is nobody's own echo
         tm = self.text_models
         try:
             if not passages:                 # nothing to read: not a failure, and no model call

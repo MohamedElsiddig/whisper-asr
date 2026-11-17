@@ -57,6 +57,21 @@ import Observation
     public var refreshTextModels: () -> Void = {}
     /// #61a: a pick from the pop-up — saved at once (`PUT /api/textmodel`, app-wide).
     public var setTextModel: (TextModelChoice) -> Void = { _ in }
+    // P5 S4 calls. The prompt's four answers, the consent notice's `I understand` (acknowledges, then records), the
+    // menu's `Record a call`, the call pill's buttons, and the pending-call rows (by `PendingCall.id`).
+    public var recordCall: () -> Void = {}
+    public var promptAnswer: (CallAnswer) -> Void = { _ in }
+    public var acknowledgeAndRecord: () -> Void = {}
+    public var stopCall: () -> Void = {}
+    public var keepCall: () -> Void = {}
+    public var addMark: () -> Void = {}
+    public var retryCall: (_ id: String) -> Void = { _ in }
+    public var revealCall: (_ id: String) -> Void = { _ in }
+    public var deleteCall: (_ id: String) -> Void = { _ in }
+    /// The `Upload failed` pill's × (the call stays in Calls Not Uploaded).
+    public var dismissCall: () -> Void = {}
+    /// The Calls page's `Allow Calendars…` (the only place the Calendars prompt may appear).
+    public var requestCalendars: () -> Void = {}
     public init() {}
 }
 
@@ -104,6 +119,23 @@ import Observation
     /// P8.1 item 6: what signs in to the server (a `wak_` key, the console password, none). The app sets it from
     /// the stored secret (`CredentialKind.of(secret:)`); it decides the wording of a refused sign-in.
     public var credential: CredentialKind = .password
+    /// P5 S4: the call state machine's state, the live You / Others levels (0...1 for the bars) while recording, the
+    /// calls kept on disk, the Apple calendars to choose from, and whether the default worker is a cloud one (its
+    /// name: the consent line says the audio leaves the Mac), nil = local or unknown.
+    public var call: CallMachine.State = .idle
+    public var youLevel: Float = 0
+    public var othersLevel: Float = 0
+    public var pendingCalls: [PendingCall] = []
+    public var calendars: [CalendarChoice] = []
+    public var jobsCloudName: String? = nil
+    /// P9's one-time notice is not acknowledged yet (`GET /api/consent`): the prompt's button reads `Record…`.
+    public var callConsentNeeded = false
+    /// When each ⚑ Mark was added (epoch s), for `Mark 3 added` in the pill.
+    public var callMarks: [Double] = []
+    /// The calendar event the machine matched (its time range joins the prompt line).
+    public var callEvent: MeetingEvent? = nil
+    /// The sign-in is a `wak_` key, which `/api/*` refuses: Record is disabled (`Calls need the console password`).
+    public var callsBlockedByKey: Bool { credential == .key }
     /// P8.1 item 6: the last `GET /v1/dictate/state` (the connection monitor's poll); nil = an older app or not read.
     public var serverState: ServerState? = nil
     /// P8.1 item 6 (#77-13): false when this Mac signs in with a key — Settings → Clean up shows the text model and

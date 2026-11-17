@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from .db import JOB_COUNTS_SQL, SPEAKER_NAME_SQL, Database
 from .ids import now_iso, ulid
 from .models import TURBO_AR_TIMING_NOTE
+from .rules import words_json
 
 TERMINAL = ("done", "failed", "cancelled")
 # P8: what the worker is asked to do with each chunk. 'transcribe' = write down what is said (every job before
@@ -158,14 +159,14 @@ class JobStore:
              " fallback_reason=NULL, vocab_skipped=NULL, model_parts=NULL"
              " WHERE id=?", (json.dumps(bounds), total, job_id))])
 
-    _INSERT_SEG = ("INSERT INTO segments(job_id, idx, start, \"end\", text, speaker, filtered, filter_reason, chunk_end)"
-                   " VALUES(?,?,?,?,?,?,?,?,?)")
+    _INSERT_SEG = ("INSERT INTO segments(job_id, idx, start, \"end\", text, speaker, filtered, filter_reason, chunk_end,"
+                   " words) VALUES(?,?,?,?,?,?,?,?,?,?)")
     # kept/filtered counts, hidden per channel and mic_note (decision 30), after every change to a job's segments
     _COUNTS = JOB_COUNTS_SQL + " WHERE id=?"
 
     def _seg_row(self, job_id: str, idx: int, s: dict) -> tuple:
         return (job_id, idx, s["start"], s["end"], s["text"], s.get("speaker"), int(bool(s.get("filtered"))),
-                s.get("filter_reason"), s.get("chunk_end"))
+                s.get("filter_reason"), s.get("chunk_end"), words_json(s.get("words")))
 
     def append_chunk(self, job_id: str, segments: list[dict], chunks_done: int, wall_sec: float,
                      language: str | None, progress: float, extra: dict | None = None) -> None:
@@ -212,7 +213,7 @@ class JobStore:
         """Two channels: add a chunk's segments and re-merge everything by start time (then You before Others),
         renumbering idx so starts stay monotonic for the UI."""
         order = {"you": 0, "others": 1}
-        merged = sorted(self.segments(job_id, include_filtered=True) + [dict(s) for s in segments],
+        merged = sorted(self.segments(job_id, include_filtered=True, words=True) + [dict(s) for s in segments],
                         key=lambda s: (s["start"], order.get(s.get("speaker"), 2), s["end"]))
         stmts = [("DELETE FROM segments WHERE job_id=?", (job_id,))]
         stmts += [(self._INSERT_SEG, self._seg_row(job_id, i, s)) for i, s in enumerate(merged)]
@@ -262,13 +263,16 @@ class JobStore:
                  " LEFT JOIN people p ON p.id=js.person_id WHERE s.job_id=?")
     _SEG_SPK = f', s.speaker_key AS speaker_key, s.speaker_manual AS speaker_manual, {SPEAKER_NAME_SQL} AS speaker_name'
 
-    def segments(self, job_id: str, include_filtered: bool = False) -> list[dict]:
+    def segments(self, job_id: str, include_filtered: bool = False, words: bool = False) -> list[dict]:
         """Kept segments (what the UI, exports and documents use). include_filtered=True returns every stored
         segment with `filtered` / `filter_reason` (and chunk_end, used by refilter). A diarized line (P4) also
-        carries `speaker_key`, `speaker_name` and `speaker_manual`; the keys are absent until speakers ran."""
+        carries `speaker_key`, `speaker_name` and `speaker_manual`; the keys are absent until speakers ran.
+        `words=True` (P4 S2, internal readers only: merge_chunk, speakers) adds `words`, [[start, end], ...] or None."""
         cols = 's.idx, s.start, s."end", s.text, s.speaker'
         if include_filtered:
             cols += ", s.filtered, s.filter_reason, s.chunk_end"
+        if words:
+            cols += ", s.words"
         rows = self.db.all(f"SELECT {cols}{self._SEG_SPK}{self._SEG_FROM}"
                            + ("" if include_filtered else " AND s.filtered=0") + " ORDER BY s.idx", (job_id,))
         out = []
@@ -276,6 +280,8 @@ class JobStore:
             d = dict(r)
             if include_filtered:
                 d["filtered"] = bool(d["filtered"])
+            if words:
+                d["words"] = json.loads(d["words"]) if d["words"] else None
             if d["speaker_key"] is None:
                 del d["speaker_key"], d["speaker_name"], d["speaker_manual"]
             else:
@@ -314,7 +320,7 @@ class JobStore:
             "audio_sec": r["audio_sec"], "language_req": r["language_req"], "language": r["language_detected"],
             "language_source": r["language_source"] or ("chosen" if r["language_req"] != "auto" else None),
             "language_confidence": r["language_confidence"] if "language_confidence" in r.keys() else None,
-            "prompt": r["prompt"], "status": r["status"], "progress": round(r["progress"] or 0, 4),
+            "prompt": r["prompt"], "recorded_at": r["recorded_at"], "status": r["status"], "progress": round(r["progress"] or 0, 4),
             # P8: 'transcribe' (the spoken language) or 'translate' (-> English). Rows from before the column
             # read the schema default; an older row object without it still reports a transcription.
             "task": r["task"] if "task" in r.keys() and r["task"] in TASKS else TASK_TRANSCRIBE,

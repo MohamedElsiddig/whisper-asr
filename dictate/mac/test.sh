@@ -30,7 +30,7 @@ PLUGINS="$DEV/usr/lib/swift/host/plugins/testing"               # libTestingMacr
 mkdir -p "$OUT"
 COMMON=(-swift-version 6 -target "$TARGET" -parse-as-library -Onone -g)
 
-FRAMEWORKS=(-framework AppKit -framework AVFoundation -framework CoreAudio -framework Carbon -framework ApplicationServices)
+FRAMEWORKS=(-framework AppKit -framework AVFoundation -framework CoreAudio -framework Carbon -framework ApplicationServices -framework EventKit)
 APPFW=("${FRAMEWORKS[@]}" -framework SwiftUI)
 list() { find "$1" -name '*.swift' | LC_ALL=C sort; }
 core=(); while IFS= read -r f; do core+=("$f"); done < <(list "$HERE/Sources/DictateCore")

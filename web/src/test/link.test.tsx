@@ -54,6 +54,7 @@ beforeEach(() => {
   window.history.replaceState(null, "", "#/transcribe");
   // P9 79-8: the card reads the recording notice; keep it off the stubbed fetch these tests count.
   vi.spyOn(api, "consent").mockRejectedValue(new Error("not in this test"));
+  vi.spyOn(api.calendars, "now").mockResolvedValue({ items: [] }); // #80-16: the event strip's read, likewise
 });
 
 afterEach(() => {

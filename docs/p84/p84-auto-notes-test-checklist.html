@@ -1,0 +1,241 @@
+<title>Auto notes test</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* Layout: one reading column; sticky progress bar; steps grouped by screen, each a row with Pass / Fail / Skip and a note. */
+:root{
+  --bg:#f5f6f9; --surface:#ffffff; --fg:#141a26; --muted:#5b6477; --line:#dde1ea;
+  --accent:#1f5fd6; --accent-soft:#e7eefc;
+  --pass:#13804b; --pass-soft:#e3f4ea; --fail:#c22f2f; --fail-soft:#fbe7e7; --skip:#8a6a12; --skip-soft:#f8f0d9;
+  --f-display:"Space Grotesk",system-ui,sans-serif; --f-body:"Inter",system-ui,sans-serif; --f-mono:"JetBrains Mono",ui-monospace,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0f131b; --surface:#171d28; --fg:#e7ebf3; --muted:#9aa3b5; --line:#2a3242;
+  --accent:#7aa5ff; --accent-soft:#1d2a45;
+  --pass:#5fd39a; --pass-soft:#163326; --fail:#ff8a8a; --fail-soft:#3a1c1f; --skip:#e6c35c; --skip-soft:#352d14; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0f131b; --surface:#171d28; --fg:#e7ebf3; --muted:#9aa3b5; --line:#2a3242;
+  --accent:#7aa5ff; --accent-soft:#1d2a45;
+  --pass:#5fd39a; --pass-soft:#163326; --fail:#ff8a8a; --fail-soft:#3a1c1f; --skip:#e6c35c; --skip-soft:#352d14; color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--f-body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--bg)}
+.wrap{max-width:860px;margin:0 auto;padding-block:28px 64px;display:flex;flex-direction:column;gap:22px}
+h1{font:600 28px/1.15 var(--f-display);margin:0;text-wrap:balance}
+h2{font:600 17px/1.3 var(--f-display);margin:0;text-wrap:balance}
+.lede{color:var(--muted);margin:6px 0 0;max-width:65ch}
+.links{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:13px;color:var(--muted)}
+.links code,.acct{font:500 12.5px var(--f-mono)}
+a{color:var(--accent)}
+.bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);padding-block:10px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px}
+.track{flex:1 1 200px;height:8px;border-radius:99px;background:var(--line);overflow:hidden;display:flex}
+.track span{height:100%}
+.counts{display:flex;gap:12px;font-size:13px;font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.counts b{font-weight:600}
+.c-pass{color:var(--pass)}.c-fail{color:var(--fail)}.c-skip{color:var(--skip)}
+.sync{font-size:12px;color:var(--muted)}
+details.accounts{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+details.accounts summary{cursor:pointer;font-weight:600}
+.acct-table{width:100%;border-collapse:collapse;margin-top:8px;font-size:13.5px}
+.acct-table td{padding:5px 8px 5px 0;border-top:1px solid var(--line);vertical-align:top}
+.group{display:flex;flex-direction:column;gap:10px}
+.group-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.group-head .who{font-size:13px;color:var(--muted)}
+.step{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:grid;grid-template-columns:34px 1fr;gap:4px 12px}
+.step[data-s="pass"]{border-color:color-mix(in srgb,var(--pass) 45%,var(--line))}
+.step[data-s="fail"]{border-color:color-mix(in srgb,var(--fail) 55%,var(--line))}
+.step[data-s="skip"]{border-color:color-mix(in srgb,var(--skip) 45%,var(--line))}
+.num{font:600 15px/1.5 var(--f-mono);color:var(--muted)}
+.body{min-width:0;display:flex;flex-direction:column;gap:10px}
+.text{margin:0}
+.text .acct{background:var(--accent-soft);color:var(--accent);padding:1px 6px;border-radius:5px;white-space:nowrap}
+.expect{color:var(--muted);font-size:14px;margin:0}
+.ctrl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{font:500 13.5px var(--f-body);background:var(--surface);color:var(--fg);border:0;padding:7px 14px;cursor:pointer;min-height:36px}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"][data-v="pass"]{background:var(--pass-soft);color:var(--pass);font-weight:600}
+.seg button[aria-pressed="true"][data-v="fail"]{background:var(--fail-soft);color:var(--fail);font-weight:600}
+.seg button[aria-pressed="true"][data-v="skip"]{background:var(--skip-soft);color:var(--skip);font-weight:600}
+button:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.when{font-size:12px;color:var(--muted)}
+textarea{width:100%;min-height:42px;resize:vertical;font:14px/1.5 var(--f-body);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.finish{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.primary{font:600 14px var(--f-body);background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 18px;cursor:pointer;min-height:40px}
+.primary[disabled]{opacity:.5;cursor:default}
+.note{font-size:13px;color:var(--muted);margin:0}
+.signin{display:block;font-size:13px;color:var(--muted)}
+.warn{background:var(--skip-soft);color:var(--fg);border-radius:8px;padding:10px 12px;font-size:13.5px}
+@media (prefers-reduced-motion:no-preference){.track span{transition:width .25s ease}}
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Auto-drafted notes test run: My notes from your own voice (#84)</h1>
+    <p class="lede">Mark each step Pass, Fail or Skip and add a note when something looks wrong. Your answers save as you go, so Claude sees them live and you can stop and come back.</p>
+  </header>
+  <div class="links">
+    <span>App <a href="http://127.0.0.1:9300" target="_blank" rel="noopener"><code>http://127.0.0.1:9300</code></a> — a test copy; your live app is untouched. Everything you need is already in it: each step names its own item, titled <b>TEST sN · …</b>. You never record or upload.</span>
+    <span>Text model: LM Studio had no model loaded when this copy was made, and the seeding does not load one. The ready-made drafts were written by a stand-in (plain "What I said" bullets from your own lines, no to-dos). Steps that make the AI write (s5, s6, s7, s10, s11, s12) need the model, so <b>load <code>nvidia-nemotron-3.5-bolt-e4b-mlx</code> in LM Studio first</b> (System → Text model is already set to it; Cloud allowed is off). Your saved voice is marked <b>This is me</b> (it is). All your recordings with your voice are Arabic, so the headings read ما قلته / مهامي.</span>
+  </div>
+
+  <div class="bar" role="status" aria-live="polite">
+    <div class="track" aria-hidden="true"><span id="t-pass" style="background:var(--pass)"></span><span id="t-fail" style="background:var(--fail)"></span><span id="t-skip" style="background:var(--skip)"></span></div>
+    <div class="counts"><span><b id="n-done">0</b> of <b id="n-all">0</b> done</span><span class="c-pass"><b id="n-pass">0</b> pass</span><span class="c-fail"><b id="n-fail">0</b> fail</span><span class="c-skip"><b id="n-skip">0</b> skip</span></div>
+    <span class="sync" id="sync">Connecting…</span>
+  </div>
+  <div class="warn" id="offline" hidden>Answers can't be saved in this view. Open the page on claude.ai, signed in, so Claude receives them.</div>
+
+  <main id="groups"></main>
+
+  <section class="finish">
+    <div>
+      <h2>Finished?</h2>
+      <p class="note" id="finish-note">Press when you're done; Claude then reads every result and fixes the failures.</p>
+    </div>
+    <button class="primary" id="finish" type="button">Mark test run finished</button>
+  </section>
+</div>
+
+<script>
+// {{GROUPS}}: steps grouped by screen or flow. Each step: [unique id, what to do (HTML allowed, escape user text), what should happen (plain text)].
+// Keep ids stable once published: answers are stored by id.
+const GROUPS = [
+  { title: "Setting", who: "System → Storage & access", steps: [
+    ["s1", "<span class='signin'>Sign in as: no login (local app)</span> Open the <b>Notes</b> tile. <b>Ready: nothing to seed; the setting is already On in this copy.</b>", "A row 'Draft my notes automatically' is switched On, with one line explaining it; the tile summary says 'drafts on'."],
+  ]},
+  { title: "Automatic draft", who: "Ready-made notes (Notes → Meetings)", steps: [
+    ["s2", "<span class='signin'>Sign in as: no login (local app)</span> Open the recording <b>TEST s2 · open the Speakers tab</b> (History) → <b>Speakers</b> tab. <b>Ready: TEST s2 · open the Speakers tab (a 14-minute recording where you and others talk, speakers already found).</b>", "Your speaker is named as you (your saved name, 83%)."],
+    ["s3", "<span class='signin'>Sign in as: no login (local app)</span> Open the note <b>TEST s3 · open Your notes</b> → <b>Your notes</b>. <b>Ready: TEST s3 · open Your notes (draft already written).</b>", "Without clicking anything, a draft is there: 'What I said' (ما قلته) bullets with times, under a violet strip 'Drafted from what you said · not used by the AI summary until you edit it' with Undo. The ready-made draft has no 'My to-dos' (the stand-in finds none); real to-dos appear in s7."],
+    ["s4", "<span class='signin'>Sign in as: no login (local app)</span> Read the draft in the same note. <b>Ready: TEST s3 · open Your notes.</b>", "Every line is something YOU said (not the other person). Note anything wrong. The stand-in only copies your lines, so judge the quality on the drafts the real model writes in s5/s7."],
+    ["s5", "<span class='signin'>Sign in as: no login (local app)</span> Open the note <b>TEST s5 · press Undo, then Draft</b>. Press <b>Undo</b>, then press <b>Draft from what I said</b> on the empty note. <b>Ready: TEST s5 · press Undo, then Draft from what I said (untouched draft). Needs the LM Studio model loaded.</b>", "Undo empties the note; the button drafts it again ('Drafting from what you said…', then the draft appears without reloading the page)."],
+    ["s6", "<span class='signin'>Sign in as: no login (local app)</span> Open the note <b>TEST s6 · edit one line, then AI Summary</b>. Edit one line of the draft, then open <b>AI Summary</b> and write or refresh it. <b>Ready: TEST s6 · edit one line, then AI Summary (untouched draft). Needs the LM Studio model loaded.</b>", "The violet strip disappears once you edit; the summary now counts your notes ('from your notes…')."],
+  ]},
+  { title: "Notes you already wrote", who: "A note with your own text and a recording where you talk", steps: [
+    ["s7", "<span class='signin'>Sign in as: no login (local app)</span> Open the note <b>TEST s7 · your typed text</b> and use <b>Draft from what I said</b>. <b>Ready: TEST s7 · your typed text, then Draft from what I said (two typed lines, no draft). Needs the LM Studio model loaded.</b>", "Your text is untouched; only a 'My to-dos' block is added at the end (if the model finds any), with a strip 'N to-dos added at the end' and Undo. Undo brings back exactly your text."],
+  ]},
+  { title: "Arabic and edge cases", who: "", steps: [
+    ["s8", "<span class='signin'>Sign in as: no login (local app)</span> Open the note <b>TEST s8 · Arabic recording</b> → Your notes. <b>Ready: TEST s8 · Arabic recording, check the headings (draft already written).</b>", "Headings ما قلته (and مهامي when there are to-dos), right-to-left; the strip stays in English."],
+    ["s9", "<span class='signin'>Sign in as: no login (local app)</span> Open the note <b>TEST s9 · podcast where you don't speak</b>. <b>Ready: TEST s9 · podcast where you don't speak (an English podcast, no draft).</b>", "No draft; a strip says no speaker matched your voice (with Open Speakers), not an error."],
+    ["s10", "<span class='signin'>Sign in as: no login (local app)</span> Turn 'Draft my notes automatically' <b>off</b> (System → Storage &amp; access → Notes), then open <b>TEST s10 · setting off</b>. Press <b>Draft from what I said</b>. Then turn the setting back on. <b>Ready: TEST s10 · setting off: no draft by itself (a recording where you talk, processed with the setting off, so no draft was made). Needs the LM Studio model loaded for the button.</b>", "With it off, no draft appeared by itself, but the Draft button still works."],
+  ]},
+  { title: "Old recordings (added 17 Nov)", who: "Reload the console tab first (⌘ Shift R)", steps: [
+    ["s11", "<span class='signin'>Sign in as: no login (local app)</span> System → Storage &amp; access → <b>Notes</b>: look at the <b>Past recordings</b> row, press <b>Draft notes for past recordings</b>. <b>Ready: 3 older recordings with your voice and no draft; the two items TEST s7 and TEST s10 also count until you have drafted them (do s7 and s10 first and it is 3). Needs the LM Studio model loaded.</b>", "It says how many past recordings where you speak have no draft yet (5 now, 3 after s7 and s10), then 'Drafting 1 of N…', then '✓ N drafted · M skipped' with a 'Why … skipped?' list. The drafted notes have 'What I said' / 'My to-dos'."],
+    ["s12", "<span class='signin'>Sign in as: no login (local app)</span> Open the old recording <b>TEST s12 · recording without a note</b> (History) → Your notes → <b>Add to notes</b>. <b>Ready: TEST s12 · recording without a note: Add to notes (a recording where you talk with no note; Past recordings skips it on purpose). Needs the LM Studio model loaded for the draft.</b>", "The note is created and, if your voice is in it, drafted by itself (auto on)."],
+    ["s13", "<span class='signin'>Sign in as: no login (local app)</span> Optional: open <b>TEST s13 · unlink yourself</b> (History) → Speakers tab → unlink yourself from a speaker, then press the Past recordings button again. <b>Ready: TEST s13 · unlink yourself, then Past recordings (you are linked, draft already written).</b>", "That speaker stays unlinked (nothing re-links it)."],
+  ]},
+];
+
+const ALL = GROUPS.flatMap(g => g.steps.map(s => s[0]));
+const state = {};          // id -> {status, note, updatedAt}
+let db = null, finished = false;
+
+function esc(s){ const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+function render(){
+  const main = document.getElementById("groups");
+  main.innerHTML = "";
+  for (const g of GROUPS){
+    const sec = document.createElement("section");
+    sec.className = "group";
+    sec.innerHTML = `<div class="group-head"><h2>${esc(g.title)}</h2><span class="who">${esc(g.who)}</span></div>`;
+    for (const [id, text, expect] of g.steps){
+      const n = ALL.indexOf(id) + 1;
+      const el = document.createElement("article");
+      el.className = "step"; el.id = "step-" + id;
+      el.innerHTML = `<div class="num">${n}</div><div class="body">
+        <p class="text">${text}</p>
+        <p class="expect"><strong>Expected:</strong> ${esc(expect)}</p>
+        <div class="ctrl">
+          <div class="seg" role="group" aria-label="Result for step ${n}">
+            <button type="button" data-v="pass" aria-pressed="false">Pass</button>
+            <button type="button" data-v="fail" aria-pressed="false">Fail</button>
+            <button type="button" data-v="skip" aria-pressed="false">Skip</button>
+          </div>
+          <span class="when"></span>
+        </div>
+        <label class="note" for="note-${id}">Note (what you saw, if anything is off)</label>
+        <textarea id="note-${id}" rows="2" placeholder="Optional"></textarea>
+      </div>`;
+      el.querySelectorAll(".seg button").forEach(b => b.addEventListener("click", () => setStatus(id, b.dataset.v)));
+      const ta = el.querySelector("textarea");
+      let t;
+      ta.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => saveNote(id, ta.value), 700); });
+      ta.addEventListener("blur", () => { clearTimeout(t); saveNote(id, ta.value); });
+      sec.appendChild(el);
+    }
+    main.appendChild(sec);
+  }
+  paint();
+}
+
+function paint(){
+  let p=0,f=0,s=0;
+  for (const id of ALL){
+    const r = state[id] || {};
+    const el = document.getElementById("step-" + id);
+    if (!el) continue;
+    el.dataset.s = r.status || "";
+    el.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === r.status)));
+    const ta = el.querySelector("textarea");
+    if (document.activeElement !== ta && typeof r.note === "string" && ta.value !== r.note) ta.value = r.note;
+    el.querySelector(".when").textContent = r.updatedAt ? "Saved " + new Date(r.updatedAt).toLocaleString([], {hour:"2-digit", minute:"2-digit", day:"numeric", month:"short"}) : "";
+    if (r.status === "pass") p++; else if (r.status === "fail") f++; else if (r.status === "skip") s++;
+  }
+  const all = ALL.length, done = p+f+s;
+  for (const [k,v] of [["n-all",all],["n-done",done],["n-pass",p],["n-fail",f],["n-skip",s]]) document.getElementById(k).textContent = v;
+  document.getElementById("t-pass").style.width = (p/all*100)+"%";
+  document.getElementById("t-fail").style.width = (f/all*100)+"%";
+  document.getElementById("t-skip").style.width = (s/all*100)+"%";
+  const btn = document.getElementById("finish");
+  btn.textContent = finished ? "Test run marked finished" : "Mark test run finished";
+  btn.disabled = finished || !db;
+  document.getElementById("finish-note").textContent = finished
+    ? "Claude has been told the run is finished. You can still change answers; Claude reads the latest."
+    : `Press when you're done (${done} of ${all} answered). Claude then reads every result and fixes the failures.`;
+}
+
+let pending = Promise.resolve();
+function write(id, patch){
+  const prev = state[id] || {};
+  state[id] = { ...prev, ...patch, updatedAt: Date.now() };
+  paint();
+  if (!db) return;
+  const body = { status: state[id].status || "", note: state[id].note || "", updatedAt: state[id].updatedAt, step: ALL.indexOf(id) + 1 };
+  setSync("Saving…");
+  pending = pending.then(() => db.collection("results").doc(id).set(body))
+    .then(() => setSync("All answers saved"))
+    .catch(e => setSync("Not saved: " + (e && e.code ? e.code : "error") + ". Try again."));
+}
+function setStatus(id, v){ write(id, { status: (state[id] && state[id].status === v) ? "" : v }); }
+function saveNote(id, v){ if ((state[id]?.note || "") !== v) write(id, { note: v }); }
+function setSync(t){ document.getElementById("sync").textContent = t; }
+
+document.getElementById("finish").addEventListener("click", async () => {
+  if (!db) return;
+  finished = true; paint();
+  try { await db.collection("run").doc("status").set({ finished: true, finishedAt: Date.now() }); setSync("Run marked finished"); }
+  catch(e){ finished = false; paint(); setSync("Couldn't mark finished. Try again."); }
+});
+
+render();
+
+(async () => {
+  const timer = setTimeout(() => { if (!db) { setSync("Not connected"); document.getElementById("offline").hidden = false; } }, 10000);
+  const c = window.claude && await window.claude.use("db");
+  if (!c) { clearTimeout(timer); setSync("Not connected"); document.getElementById("offline").hidden = false; paint(); return; }
+  db = c;
+  db.collection("results").onSnapshot(snap => {
+    clearTimeout(timer);
+    for (const d of snap.docs){
+      const v = d.data(); if (!v) continue;
+      const mine = state[d.id];
+      if (!mine || (v.updatedAt || 0) >= (mine.updatedAt || 0)) state[d.id] = { status: v.status || "", note: v.note || "", updatedAt: v.updatedAt };
+    }
+    setSync("All answers saved"); paint();
+  }, () => setSync("Lost connection. Reload the page."));
+  db.collection("run").doc("status").onSnapshot(s => { finished = !!(s.exists && s.data()?.finished); paint(); }, () => {});
+  paint();
+})();
+</script>

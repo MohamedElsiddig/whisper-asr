@@ -28,6 +28,9 @@ import Observation
     @ObservationIgnored public var onAction: (PillAction) -> Void = { _ in }
     @ObservationIgnored public var onCancel: () -> Void = {}
     @ObservationIgnored public var onDismiss: () -> Void = {}
+    /// P5 S4 (#80-3 A): the call's pill (recording … upload failed). It wins at rest: shown whenever no take is live or
+    /// dwelling, under a take while one runs. nil = no call.
+    @ObservationIgnored public private(set) var call: PillContent? = nil
 
     public init() {}
 
@@ -121,12 +124,28 @@ import Observation
     @discardableResult
     public func dismiss() -> Change { rest() }
 
-    /// Back to the resting shape (the bubble, or nothing).
+    /// Back to the resting shape (the call's pill, else the bubble, or nothing).
     @discardableResult
     public func rest() -> Change {
         dwellLeft = nil
+        if let call {
+            let moved = shape != .pill
+            if content != call { content = call }
+            set(.pill)
+            return .show(reposition: moved)
+        }
         set(bubbleEnabled ? .bubble : .hidden)
         return .show(reposition: true)
+    }
+
+    /// The call's pill changed (`busy` = a take is live: it keeps the panel; the call shows when it ends).
+    @discardableResult
+    public func setCall(_ c: PillContent?, busy: Bool) -> Change {
+        guard c != call else { return .none }
+        let had = call != nil
+        call = c
+        guard !busy, dwellLeft == nil, !revealPending, c != nil || had else { return .none }
+        return rest()
     }
 
     /// The mouse entered or left the pill (also: recomputed from the pointer when the panel is reshaped).

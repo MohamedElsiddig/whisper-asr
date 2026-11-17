@@ -126,7 +126,7 @@ const SC = [
     cols: [{ lab: "CURRENT · no notes settings" }, { lab: "NEW · Notes tile after Transcription defaults (switch on by default)", chg: "settings" }],
     states: [["off", "Switched off"]], stChg: "settings" },
 ];
-const CAP = "[sample] data: every note, folder, name (Sara, Omar, Lina, Karim, Nour Studio), notes text, summary, question, email and Arabic text is invented for the review; recordings and transcripts are the VITE_MOCK preview's own sample data (standup-thursday.m4a shown as a console recording). Read-only, non-GET aborted.";
+const CAP = "[sample] data: every note, folder, name (Sara, Omar, Lina, Karim, Nour Studio), notes text, summary, question, email and Arabic text is invented for the review; recordings and transcripts are the VITE_MOCK preview's own sample data (standup.m4a shown as a console recording). Read-only, non-GET aborted.";
 
 async function guard(ctx) {
   await ctx.route("**/*", async (r) => {
@@ -212,7 +212,7 @@ async function compose(b, file, cols, { title, note, theme, w, stack, grid }) {
   // noreset=1: parallel runs share one reset (a reset renumbers the job ids under the other runs)
   if (!ARG.noreset) await fetch(APP + "/__mock/reset?scenario=done&freeze=1").catch((e) => console.log("reset failed", e.message));
   const jobs = (await (await fetch(APP + "/api/jobs")).json()).items;
-  STANDUP = jobs.find((j) => j.filename === "standup-thursday.m4a").id;
+  STANDUP = jobs.find((j) => j.filename === "standup.m4a").id;
   LECTURE = jobs.find((j) => j.filename === "lecture-week-3.mp3").id;
   CONV = jobs.find((j) => j.filename === "conversation.m4a").id;
   const b = await chromium.launch({ args: ["--disable-dev-shm-usage"] });

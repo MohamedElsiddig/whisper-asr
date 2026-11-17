@@ -46,6 +46,10 @@ class NotePatch(_Strict):
     base_updated_at: StrictStr | None = None
 
 
+class VersionRestore(_Strict):
+    base_updated_at: StrictStr | None = None
+
+
 class SearchBody(_Strict):
     q: StrictStr = ""
     mode: Literal["words", "meaning"] = "words"
@@ -174,14 +178,18 @@ def build_router() -> APIRouter:
         try:
             _guard(request)
             body = await _body(request, NoteCreate, optional=True)
-            return JSONResponse(notes(request).create(**body), status_code=201, headers=NO_STORE)
+            note = notes(request).create(**body)
+            if body.get("job_id"):                  # an old recording: the same one auto-draft attempt a new one gets
+                request.app.state.services.notes_ai.auto_draft(body["job_id"])
+                note = notes(request).get(note["id"], voice=True)
+            return JSONResponse(note, status_code=201, headers=NO_STORE)
         except NoteError as e:
             return _err(e)
 
     @r.get("/notes/{note_id}")
     async def note_get(request: Request, note_id: str):
         try:
-            return JSONResponse(notes(request).get(note_id), headers=NO_STORE)
+            return JSONResponse(notes(request).get(note_id, voice=True), headers=NO_STORE)
         except NoteError as e:
             return _err(e)
 
@@ -234,10 +242,10 @@ def build_router() -> APIRouter:
             return _err(e)
 
     @r.post("/notes/{note_id}/versions/{n}/restore")
-    async def version_restore(request: Request, note_id: str, n: int):
+    async def version_restore(request: Request, note_id: str, n: int, body: VersionRestore | None = None):
         try:
             _guard(request)
-            return JSONResponse(notes(request).restore_version(note_id, n), headers=NO_STORE)
+            return JSONResponse(notes(request).restore_version(note_id, n, body.base_updated_at if body else None), headers=NO_STORE)
         except NoteError as e:
             return _err(e)
 

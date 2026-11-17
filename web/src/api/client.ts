@@ -1,5 +1,6 @@
 import type { JobSpeaker, Person, Segment, VoiceMatch, CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderKind, ProviderModels, KeyCheck, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState, DictatePairing, DictatePairingStatus, TlsInfo, Dictation, DictationCleanupBody, DictationEditBody, DictationList, DictationQuery, DictationRetranscribeBody, ToneAnswer, ToneResolve, ToneSettings, AssistantReply, AssistantSettings } from "./types";
-import type { Chat, ChatItem, ChatScope, Consent, Note, NoteCreate, NoteEmail, NoteExportBody, NoteFolder, NoteList, NotePatch, NoteQuery, NoteSearchQuery, NoteSearchResponse, NoteSummary, NoteVersion, NoteVersionText } from "./types";
+import type { ActionItem, Attendee, CalendarAccount, CalendarEvent, Meeting, NamesProposal } from "./types";
+import type { Chat, ChatItem, ChatScope, Consent, Note, NoteCreate, DraftPast, DraftPastStart, NoteDraft, NoteEmail, NoteExportBody, NoteFolder, NoteList, NotePatch, NoteQuery, NoteSearchQuery, NoteSearchResponse, NoteSummary, NoteVersion, NoteVersionText } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 import { isTurboArRefusal } from "../lib/turboAr";
 
@@ -369,6 +370,45 @@ export const api = {
     suggestion: (id: string, key: string, action: "accept" | "dismiss") =>
       req<JobSpeaker>(`/api/jobs/${encodeURIComponent(id)}/speakers/${encodeURIComponent(key)}/suggestion/${action}`, { method: "POST" }),
   },
+  /** P5 (docs/API-CONTRACT.md "P5"): a recording's meeting (404 `meeting_not_found` = none) and its attendees. */
+  meeting: {
+    get: (id: string) => req<Meeting>(`/api/jobs/${encodeURIComponent(id)}/meeting`),
+    put: (id: string, b: { title?: string; event?: { account_id: string; uid: string; starts_at: string } }) =>
+      req<Meeting>(`/api/jobs/${encodeURIComponent(id)}/meeting`, json("PUT", b)),
+    unlink: (id: string) => req<void>(`/api/jobs/${encodeURIComponent(id)}/meeting`, { method: "DELETE" }),
+    addAttendee: (id: string, b: { name: string; email?: string }) =>
+      req<Attendee>(`/api/jobs/${encodeURIComponent(id)}/meeting/attendees`, json("POST", b)),
+    /** S7: 413 / 422 `upload_refused` · `bad_type` · `unreadable` · `no_names` · `too_many`. */
+    transcriptFile: (id: string, file: File) => {
+      const fd = new FormData();
+      fd.append("file", file, file.name);
+      return req<NamesProposal>(`/api/jobs/${encodeURIComponent(id)}/meeting/transcript-file`, { method: "POST", body: fd });
+    },
+    /** 404 `no_transcript` / `meeting_not_found` = nothing imported. */
+    names: (id: string) => req<NamesProposal>(`/api/jobs/${encodeURIComponent(id)}/meeting/names`),
+    /** Undo = the same call with each applied row's `previous_label`. 409 `speakers_missing` without P4 speakers. */
+    applyNames: (id: string, mapping: { speaker_key: string; name: string | null }[]) =>
+      req<{ applied: { speaker_key: string; name: string | null; previous_label: string | null }[] }>(`/api/jobs/${encodeURIComponent(id)}/meeting/names/apply`, json("POST", { mapping })),
+  },
+  actionItems: {
+    list: (id: string) => req<{ items: ActionItem[] }>(`/api/jobs/${encodeURIComponent(id)}/action-items`),
+    add: (id: string, b: { text: string; assignee_id?: string | null }) => req<ActionItem>(`/api/jobs/${encodeURIComponent(id)}/action-items`, json("POST", b)),
+    patch: (itemId: string, b: Partial<Pick<ActionItem, "text" | "assignee_id" | "status" | "due">>) =>
+      req<ActionItem>(`/api/action-items/${encodeURIComponent(itemId)}`, json("PATCH", b)),
+    remove: (itemId: string) => req<void>(`/api/action-items/${encodeURIComponent(itemId)}`, { method: "DELETE" }),
+    /** 409 `no_document` when the recording has no Meeting Notes document. */
+    extract: (id: string) => req<{ added: number; kept: number; items: ActionItem[] }>(`/api/jobs/${encodeURIComponent(id)}/action-items/extract`, json("POST", { from: "document" })),
+  },
+  calendars: {
+    list: () => req<{ accounts: CalendarAccount[] }>("/api/calendars"),
+    /** 422 `invalid_url` · `not_ics` · `private_address` · `unreachable` · `duplicate`. */
+    add: (b: { url: string; label?: string; network: "internet" | "home" }) => req<CalendarAccount>("/api/calendars", json("POST", { kind: "ics", ...b })),
+    remove: (id: string) => req<void>(`/api/calendars/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    sync: (id: string) => req<unknown>(`/api/calendars/${encodeURIComponent(id)}/sync`, { method: "POST" }),
+    events: () => req<{ items: CalendarEvent[] }>("/api/calendar/events"),
+    /** #80-16: events in progress or starting within 5 min (the web recorder's Link strip). */
+    now: () => req<{ items: CalendarEvent[] }>("/api/calendar/now?margin_min=5"),
+  },
   people: {
     list: () => req<Person[]>("/api/people"),
     create: (name: string, is_me = false) => req<Person>("/api/people", json("POST", { name, is_me })),
@@ -618,7 +658,8 @@ export const api = {
   emptyNotesTrash: () => req<{ deleted: number }>("/api/notes/trash/empty", { method: "POST" }),
   noteVersions: (id: string) => req<NoteVersion[]>(`/api/notes/${encodeURIComponent(id)}/versions`, { cache: "no-store" }),
   noteVersion: (id: string, n: number) => req<NoteVersionText>(`/api/notes/${encodeURIComponent(id)}/versions/${n}`, { cache: "no-store" }),
-  restoreNoteVersion:(id: string, n: number) => req<Note>(`/api/notes/${encodeURIComponent(id)}/versions/${n}/restore`, { method: "POST" }),
+  restoreNoteVersion: (id: string, n: number, base_updated_at: string) =>
+    req<Note>(`/api/notes/${encodeURIComponent(id)}/versions/${n}/restore`, { method: "POST", body: JSON.stringify({ base_updated_at }) }),
   /** #82-5 Remove from this note: the Note, or `undefined` (204) when an untouched auto note went with its last part. */
   removeNotePart: (id: string, jobId: string) => req<Note | undefined>(`/api/notes/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" }),
   consent: () => req<Consent>("/api/consent", { cache: "no-store" }),
@@ -635,6 +676,11 @@ export const api = {
   /** 202 with the user message and a running assistant message; poll `noteChat`. */
   askNoteChat: (cid: string, text: string) => req<Chat>(`/api/notes/chats/${encodeURIComponent(cid)}/messages`, json("POST", { text })),
   searchNotes: (b: NoteSearchQuery) => req<NoteSearchResponse>("/api/notes/search", json("POST", b)),
+  /** #84 Draft from what I said → 202 running; 409 `no_owner_voice` / `not_empty` / `running` / …, 429 `busy`. */
+  draftNote: (id: string) => req<NoteDraft>(`/api/notes/${encodeURIComponent(id)}/draft`, { method: "POST" }),
+  /** #84-4 the past-recordings draft run; progress arrives as `notes` change events. 409 `no_text_model` / `cloud_off`. */
+  draftPast: () => req<DraftPast>("/api/notes/draft-past", { cache: "no-store" }),
+  startDraftPast: () => req<DraftPastStart>("/api/notes/draft-past", { method: "POST" }),
   writeNoteEmail: (id: string, b: { tone?: "formal" | "casual"; to?: string[] } = {}) => req<NoteEmail>(`/api/notes/${encodeURIComponent(id)}/email`, json("POST", b)),
   patchNoteEmail: (id: string, b: { subject?: string; body?: string }) => req<NoteEmail>(`/api/notes/${encodeURIComponent(id)}/email`, json("PATCH", b)),
   /** POST /api/notes/{id}/export → the file and the name the server gave it (`Content-Disposition`). */
@@ -698,7 +744,9 @@ export const urls = {
 export interface UploadOpts {
   language: Lang;
   prompt: string;
-  source: "upload" | "record";
+  source: "upload" | "record" | "meeting";
+  /** #80-16: source=meeting only — the linked calendar event (sent as JSON). */
+  meeting?: { title: string; platform: string | null; event: CalendarEvent };
   workerId?: string | null;
   /** P3.7: "turbo" | "large-v3"; omitted = the default for final transcripts. */
   model?: string | null;
@@ -725,6 +773,7 @@ export function uploadJob(file: Blob, filename: string, o: UploadOpts): Promise<
     if (o.channels === 2) fd.append("channels", "2");
     if (o.marks?.length) fd.append("marks", JSON.stringify(o.marks));
     if (o.noteId) fd.append("note_id", o.noteId);
+    if (o.meeting) fd.append("meeting", JSON.stringify(o.meeting));
     const x = new XMLHttpRequest();
     x.open("POST", "/api/jobs");
     x.setRequestHeader("Accept", "application/json");

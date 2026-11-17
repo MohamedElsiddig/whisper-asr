@@ -20,6 +20,7 @@ class PeopleService:
         """`search` = SearchIndex: a rename or delete changes display names, so the person's recordings are
         re-indexed."""
         self.db, self.search = db, search
+        self.on_voice = lambda: None   # set by Services: the owner's voice changed (NotesAi.voice_changed)
         self.forget_gen = 0        # bumped by forget(): a speakers step that started earlier drops its fingerprints
 
     # --- reading ---
@@ -122,6 +123,8 @@ class PeopleService:
                 self._scrub()
         if "name" in sets:
             await self._reindex(person_id)
+        if sets.get("is_me"):
+            self.on_voice()
         return self.get(person_id)
 
     async def delete(self, person_id: str) -> None:
@@ -168,6 +171,8 @@ class PeopleService:
         self.db.execute("INSERT INTO voiceprints(id, person_id, model, dim, vec, source, job_id, seconds, created_at)"
                         " VALUES(?,?,?,?,?,'job',?,?,?)",
                         (ulid(), person_id, sp["model"], sp["dim"], sp["centroid"], job_id, sp["talk_sec"], now_iso()))
+        if p["is_me"]:
+            self.on_voice()
         return self.get(person_id)
 
     def delete_voiceprint(self, person_id: str, voiceprint_id: str) -> None:

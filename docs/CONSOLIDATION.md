@@ -130,6 +130,7 @@ token if it ever leaves the LAN.
 
 **Response formats:** `json`, `text`, `srt`, `vtt`, `verbose_json` (carries segments). `/v1/audio/translations`
 implements Whisper's translate task, which P6/P8 adapters expect.
+`timestamp_granularities[]=word` (P4 S2, with `verbose_json`) adds a top-level `words` list; a request without it is unchanged.
 
 **Speed on the owner's own recordings:**
 

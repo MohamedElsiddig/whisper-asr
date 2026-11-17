@@ -28,7 +28,7 @@ const FOLDERS = [
   { id: "videos", name: "Videos", system: "videos", position: 2, count: 0 },
 ];
 const job = (o: Partial<JobDetail> = {}): JobDetail => ({
-  id: "j1", filename: "standup-thursday.m4a", source: "record", status: "done", audio_sec: 1084, language: "en", language_req: "auto", language_source: "detected",
+  id: "j1", filename: "standup.m4a", source: "record", status: "done", audio_sec: 1084, language: "en", language_req: "auto", language_source: "detected",
   audio_available: false, segment_count: 1, created_at: "2026-11-11T09:00:00Z", finished_at: "2026-11-11T09:20:00Z", processing_sec: 60, speed_x: 18, channels: 1,
   model: "large-v3", progress: 1, segments: [{ idx: 0, start: 0, end: 3, text: "[sample] Let's start." }], documents: { status: "none", error: null, files: [] },
   note: { id: "n1", title: "Thursday standup", part: 1, parts: 1, in_trash: false }, ...o,
@@ -85,7 +85,7 @@ describe("a recording with a note (79-2 A)", () => {
     expect(screen.getByRole("link", { name: "Back to Notes" })).toHaveAttribute("href", "#/notes?folder=meetings&sel=n1");
     expect(screen.getByRole("combobox", { name: "Folder" })).toHaveValue("meetings");
     expect(screen.getByRole("button", { name: "Pin note" })).toHaveAttribute("aria-pressed", "true");
-    expect(document.querySelector(".jh .fn")).toHaveTextContent("standup-thursday.m4a"); // the job header stays
+    expect(document.querySelector(".jh .fn")).toHaveTextContent("standup.m4a"); // the job header stays
     expect(tabNames()).toEqual(["Transcript", "Your notes", "AI Summary", "Compare models", "Clean up"]);
     expect(within(screen.getByRole("tablist")).getByRole("tab", { name: "Your notes" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByRole("textbox", { name: "Your notes" })).toHaveTextContent("Sara owns the timeline.");

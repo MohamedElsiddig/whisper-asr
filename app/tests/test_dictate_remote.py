@@ -76,7 +76,7 @@ async def pair(h, code, device=DEVICE, ip="192.168.1.60", prefix="/v1"):
 
 
 # ------------------------------------------------------------------ GET /v1/dictate/state
-STATE_KEYS = {"app", "auth", "worker", "vocabulary", "text_model", "gpu_share", "assistant", "preview", "history"}
+STATE_KEYS = {"app", "auth", "worker", "vocabulary", "text_model", "gpu_share", "assistant", "preview", "history", "jobs"}
 
 
 async def test_state_body_matches_the_contract(h):
@@ -92,6 +92,19 @@ async def test_state_body_matches_the_contract(h):
     assert body["history"] == {"enabled": True}
     assert body["text_model"]["source"] and "sources" in body["text_model"]
     assert (await h.client.get("/openai/v1/dictate/state")).json()["app"] == body["app"]
+
+
+async def test_state_jobs_default_worker(h):
+    assert (await h.client.get("/v1/dictate/state")).json()["jobs"] == {"default_worker": None}
+    h.svc.db.set_setting("job_default_worker", "gone")                  # stale id: still none
+    assert (await h.client.get("/v1/dictate/state")).json()["jobs"]["default_worker"] is None
+    w = h.svc.workers.default()
+    h.svc.db.set_setting("job_default_worker", w["id"])
+    assert (await h.client.get("/v1/dictate/state")).json()["jobs"]["default_worker"] == {"name": w["name"], "cloud": False}
+    c = h.svc.workers.create(name="Groq", kind="openai_compatible", url="https://api.groq.com/openai/v1",
+                             token="gsk_TEST0123456789abcdefghijklmnop", model="whisper-large-v3-turbo")
+    h.svc.db.set_setting("job_default_worker", c["id"])
+    assert (await h.client.get("/v1/dictate/state")).json()["jobs"]["default_worker"] == {"name": "Groq", "cloud": True}
 
 
 async def test_state_vocabulary_is_the_api_vocabulary_shape(h):

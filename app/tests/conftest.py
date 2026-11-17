@@ -296,7 +296,7 @@ class FakeWorker:
         return {"language": self.detected, "probability": self.detect_prob}
 
     async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None, model=None,
-                         task="transcribe"):
+                         task="transcribe", words=False):
         if not self.online:
             raise WorkerOffline("fake offline")
         if self.busy_times:
@@ -315,7 +315,7 @@ class FakeWorker:
             raise WorkerModelNotInstalled(f"model_not_installed: {model}")
         size = os.path.getsize(pcm_path) - start_byte if length is None else length
         self.calls.append({"language": language, "prompt": prompt, "bytes": size, "audio_sec": audio_sec,
-                           "start_byte": start_byte, "pcm": pcm_path, "model": model, "task": task})
+                           "start_byte": start_byte, "pcm": pcm_path, "model": model, "task": task, "words": words})
         if self.gate is not None:
             await self.gate.wait()
         await asyncio.sleep(0.01)

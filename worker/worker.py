@@ -13,7 +13,8 @@ Endpoints (see docs/API-CONTRACT.md, "Worker"):
   GET  /health      model/memory state
   POST /transcribe  body = little-endian float32 mono 16 kHz PCM, header X-Options (JSON;
                     {"language", "prompt", "model", "task"} — task "translate" = Whisper's translate task,
-                    any language -> English, default "transcribe")
+                    any language -> English, default "transcribe";
+                    "words": true adds a top-level OpenAI-shaped `words` [{word,start,end}], Whisper only)
   POST /unload      free the model now
   POST /config      idle unload per kind (MI, #64n–p; docs/API-CONTRACT.md → "Idle unload per kind"):
                     {"whisper_idle_unload_min"|"text_idle_unload_min": 1-1440|"never", "whisper_floor_min": 0-1440,
@@ -681,7 +682,7 @@ class ModelState:
             if model_id in self.cache:
                 self.used[model_id] = time.time()
 
-    def transcribe(self, pcm, language, prompt, model_id=None, task="transcribe"):
+    def transcribe(self, pcm, language, prompt, model_id=None, task="transcribe", words=False):
         import mlx_whisper
         model_id = model_id or MODEL_ID
         # P8: "translate" = Whisper's translate task (any language -> English); the app sends it per chunk.
@@ -695,6 +696,8 @@ class ModelState:
             return self._transcribe_parakeet(pcm, model_id, task)
         _, path = self._model(model_id)
         t = time.time()
+        words = words and task == "transcribe"      # mlx warns that translate word times are unreliable
+        extra = {"word_timestamps": True} if words else {}
         try:
             result = mlx_whisper.transcribe(
                 pcm,
@@ -704,12 +707,13 @@ class ModelState:
                 condition_on_previous_text=False,  # prevents runaway repetition loops
                 initial_prompt=prompt or None,
                 verbose=None,
+                **extra,
             )
         finally:
             self._touch(model_id)
         segments = [{"start": round(float(s["start"]), 3), "end": round(float(s["end"]), 3),
                      "text": str(s["text"]).strip()} for s in result.get("segments", [])]
-        return {
+        out = {
             "language": result.get("language"),
             "task": task,
             "segments": segments,
@@ -717,6 +721,11 @@ class ModelState:
             "processing_sec": round(time.time() - t, 3),
             "audio_sec": round(len(pcm) / SAMPLE_RATE, 3),
         }
+        if words:   # OpenAI shape: one flat top-level list, chunk-relative seconds
+            out["words"] = [{"word": str(w["word"]).strip(), "start": round(float(w["start"]), 3),
+                             "end": round(float(w["end"]), 3)}
+                            for s in result.get("segments", []) for w in s.get("words", [])]
+        return out
 
     def _transcribe_parakeet(self, pcm, model_id, task):
         if task != "transcribe":      # the handler refuses first (400); this is the backstop for direct callers
@@ -1273,7 +1282,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, f"unsupported task: {task!r}")
         model_id = self._model_opt(opts)
         self._engine_refusal(model_id, language, task)
-        return language, prompt, model_id, task
+        return language, prompt, model_id, task, opts.get("words") is True
 
     @staticmethod
     def _engine_refusal(model_id, language, task):
@@ -1306,7 +1315,7 @@ class Handler(BaseHTTPRequestHandler):
         return model_id
 
     def _transcribe(self):
-        language, prompt, model_id, task = self._options()
+        language, prompt, model_id, task, words = self._options()
         n = self._length()
         if n == 0 or n % 4:
             raise HttpError(400, "body must be non-empty float32 PCM (length multiple of 4)")
@@ -1316,7 +1325,7 @@ class Handler(BaseHTTPRequestHandler):
             pcm = np.frombuffer(self._read_body(), dtype="<f4")
             if not np.isfinite(pcm).all():
                 raise HttpError(400, "PCM contains NaN/Inf")
-            result = STATE.transcribe(pcm, language, prompt, model_id, task)
+            result = STATE.transcribe(pcm, language, prompt, model_id, task, words)
             log.info("%s %.1fs audio in %.1fs (%.1fx) with %s",
                      "translated" if task == "translate" else "transcribed",
                      result["audio_sec"], result["processing_sec"],

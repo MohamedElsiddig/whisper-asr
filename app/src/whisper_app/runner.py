@@ -57,7 +57,7 @@ DETECT_MIN_PROB = 0.5          # a bare (language, probability) answer below thi
 AUTO_LANGS = ("ar", "en")
 # Scope of that rule (coordinator, 1 Nov): only console jobs (upload / record / link, and the A/B re-runs of those)
 # and Live. The /v1 API, MCP and Home Assistant jobs keep detecting any language, so translating French still works.
-AUTO_RESTRICTED_SOURCES = frozenset({"upload", "record", "link", "compare"})
+AUTO_RESTRICTED_SOURCES = frozenset({"upload", "record", "link", "compare", "meeting"})
 DETECT_MIN_MASS = 0.05
 DETECT_MIN_SHARE = 0.7
 DETECT_WINDOW_SAMPLES = 30 * SAMPLE_RATE   # a per-chunk detection listens to the chunk's first 30 s
@@ -136,6 +136,8 @@ class JobRunner:
         # P4: row -> True while a speakers step is due for the job, so audio retention 0 keeps the audio until it ran
         # (the step deletes it afterwards). Set by Services.
         self.keep_audio_for = None
+        # row -> True when a speakers step will run for the job: only then are word times worth asking for. Set by Services.
+        self.speakers_wanted = None
 
     # --- public API ---
     def notify(self) -> None:
@@ -613,6 +615,10 @@ class JobRunner:
             stereo = len(lanes) == 2
             fillers = bool(self.filler_on())
             call_rule = bool(self.call_rule_on())
+            # Not for a two-lane call: words snap a line's span to its words, so a hallucinated credit on the silent
+            # lane would shrink under LONG_SPAN_SEC / CALL_SPAN_SEC and escape the filler rules (the "you" lane never splits).
+            want_words = (row["task"] or TASK_TRANSCRIBE) == TASK_TRANSCRIBE and not stereo and (
+                self.speakers_wanted is not None and bool(self.speakers_wanted(row)))
             rms = None
             if stereo or fillers:
                 # The pre-boost 1-s RMS the quiet boost measured is reused when it is there (no second read
@@ -758,7 +764,8 @@ class JobRunner:
                         for attempt in (0, 1):
                             task = asyncio.create_task(self._guarded(wrow, chunk_model, row["audio_sec"], lambda: client.transcribe(
                                 pcm, chunk_lang, chunk_prompt, (sb - sa) / SAMPLE_RATE, start_byte=sa * 4,
-                                length=(sb - sa) * 4, model=chunk_model, task=job_task)))
+                                length=(sb - sa) * 4, model=chunk_model, task=job_task,
+                                words=want_words)))
                             try:
                                 await self._track_progress(job_id, task, time.monotonic(), done_sec + (a - c0), b - a,
                                                            total_work, client if wrow["kind"] == "native" else None)
@@ -780,9 +787,12 @@ class JobRunner:
                         # Clamp to the island: Whisper pads a short input to 30 s and can report an end inside the
                         # padding, which made short real phrases look >= 20 s long (call rule) (QA round 5).
                         span = b - a
-                        result["segments"] += [{**sg, "start": min(float(sg["start"]), span) + a - c0,
-                                                "end": min(float(sg["end"]), span) + a - c0}
-                                               for sg in part.get("segments") or []]
+                        result["segments"] += [
+                            {**sg, "start": min(float(sg["start"]), span) + a - c0,
+                             "end": min(float(sg["end"]), span) + a - c0,
+                             **({"words": [[min(x, span) + a - c0, min(y, span) + a - c0] for x, y in sg["words"]]}
+                                if sg.get("words") else {})}
+                            for sg in part.get("segments") or []]
                     if restricted and result["segments"] and chunk_lang and (
                             language is None or (route is not None and lang_req == "auto")):
                         chunk_langs.append((chunk_lang, chunk_sec))

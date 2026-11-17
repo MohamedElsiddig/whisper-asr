@@ -159,10 +159,10 @@ describe("out of date · failed", () => {
   });
 
   it("a failed run keeps the previous summary under a red strip with Try again", async () => {
-    stub((u) => (u.startsWith("/api/notes/n1/summary") ? json(done({ status: "failed", error: { code: "bad_structure", detail: "a section was missing" } })) : undefined));
+    stub((u) => (u.startsWith("/api/notes/n1/summary") ? json(done({ status: "failed", error: { code: "bad_structure", detail: "The model did not answer in the expected structure." } })) : undefined));
     render(<NoteSummary note={note()} />);
     const strip = await screen.findByRole("alert");
-    expect(strip).toHaveTextContent("The new summary didn't pass its checks (a section was missing). The previous summary below is kept.");
+    expect(strip).toHaveTextContent("The model did not answer in the expected structure. The previous summary below is kept.");
     expect(within(strip).getByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect(screen.getByText("[sample] Agree the rollout order.")).toBeInTheDocument();
   });

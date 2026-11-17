@@ -137,6 +137,7 @@ struct SettingsRoot: View {
         case .languageModel: return "globe"
         case .cleanup: return "sparkles"
         case .recording: return "mic.fill"
+        case .calls: return "video.fill"
         case .paste: return "doc.on.clipboard"
         case .permissions: return "checkmark.shield.fill"
         }
@@ -153,6 +154,7 @@ struct SettingsRoot: View {
         case .languageModel: LanguagePage(s: s)
         case .cleanup: CleanupPage(app: app, s: s)
         case .recording: RecordingPage(app: app, s: s)
+        case .calls: CallsPage(app: app, s: s)
         case .paste: PastePage(app: app, s: s)
         case .permissions: PermissionsPage(app: app)
         }
@@ -529,6 +531,90 @@ struct RecordingPage: View {
     }
 }
 
+/// P5 S4 (#80-6 A): Record calls (MEETING_DETECT, MEETING_TAP), Meeting apps (MEETING_APPS; off = never asked) and
+/// Calendar (APPLE_CALENDAR, the console's calendars). Every control saves at once (SettingsModel.setMeeting…).
+struct CallsPage: View {
+    @Bindable var app: DictateModel
+    @Bindable var s: SettingsModel
+
+    static let browsers = MeetingApps.all.filter(\.isBrowser)
+
+    var body: some View {
+        let c = s.saved
+        SettingsGroup(title: "Record calls") {
+            Row(title: "Ask to record calls", hint: "When a meeting app uses the mic for 8 s. Nothing records until you press Record.") {
+                SwiftUI.Toggle("", isOn: Binding(get: { c.meetingDetect }, set: { s.setMeetingDetect($0) }))
+                    .toggleStyle(SettingsSwitch()).labelsHidden().accessibilityLabel("Ask to record calls")
+            }
+            RowDivider()
+            Row(title: "Call audio", hint: "What the other side is recorded from.") {
+                Picker("", selection: Binding(get: { c.meetingTap }, set: { s.setMeetingTap($0) })) {
+                    Text("Only the meeting app").tag("app")
+                    Text("Everything this Mac plays").tag("all")
+                }
+                .labelsHidden().fixedSize().accessibilityLabel("Call audio")
+            }
+            RowDivider()
+            Row(title: "When the call ends", hint: "Asks after 30 s · stops by itself after 2 min.") { EmptyView() }
+        }
+        SettingsGroup(title: "Meeting apps") {
+            ForEach(MeetingApps.all.filter { !$0.isBrowser }, id: \.id) { a in
+                appRow(a.name, note: c.meetingApps.contains(a.id) ? nil : "never", ids: [a.id], tile: a.id)
+                RowDivider()
+            }
+            appRow("Browsers", note: Self.browsers.map(\.name).joined(separator: ", ") + " · for Meet and Teams on the web",
+                   ids: Self.browsers.map(\.id), tile: "browsers")
+        }
+        SettingsGroup(title: "Calendar") {
+            Row(title: "Apple Calendar", hint: "Adds the event title and attendees to a recording. Only the matched event leaves this Mac.") {
+                if !app.calendars.isEmpty {
+                    Picker("", selection: Binding(get: { c.appleCalendar }, set: { s.setAppleCalendar($0) })) {
+                        Text("Off").tag("")
+                        ForEach(app.calendars) { Text($0.title).tag($0.id) }
+                    }
+                    .labelsHidden().fixedSize().accessibilityLabel("Apple Calendar")
+                } else if app.permissions.calendars == .denied {
+                    Button("Open System Settings") { app.actions.openPrivacy("Privacy_Calendars") }
+                } else {
+                    // The only place the Calendars prompt may appear (never from a render, a test or a call).
+                    Button("Allow Access…") { app.actions.requestCalendars() }
+                }
+            }
+            RowDivider()
+            Row(title: "Console calendars", hint: "Microsoft 365, Google and calendar links are set up in the console.") {
+                Button(action: {
+                    if let url = URL(string: app.config.appURL + "/#/system?tab=connections") { NSWorkspace.shared.open(url) }
+                }) {
+                    Text("Open ↗").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.link.color)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open the console's calendars in the browser")
+            }
+        }
+    }
+
+    /// One app (or every browser) on / off; on = all of `ids` are in MEETING_APPS.
+    func appRow(_ name: String, note: String?, ids: [String], tile: String) -> some View {
+        HStack(spacing: 10) {
+            Group {
+                if tile == "browsers" { Image(systemName: "globe") } else { Text(String(name.prefix(1))) }
+            }
+            .font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+            .frame(width: 20, height: 20)
+            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.appTile(tile).color))
+            .accessibilityHidden(true)
+            Text(name).font(.system(size: 13))
+            if let note { Text(note).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
+            Spacer(minLength: 8)
+            SwiftUI.Toggle("", isOn: Binding(get: { ids.allSatisfy(s.saved.meetingApps.contains) },
+                                             set: { s.setMeetingApps(ids, on: $0) }))
+                .toggleStyle(SettingsSwitch()).labelsHidden().accessibilityLabel(name)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 36)
+    }
+}
+
 struct PastePage: View {
     @Bindable var app: DictateModel
     @Bindable var s: SettingsModel
@@ -575,6 +661,7 @@ struct PermissionsPage: View {
 
     var body: some View {
         PermissionRowsCard(content: app.permissionsContent, press: { perform($0, app.actions) })
+        PermissionRowsCard(content: app.permissionsContent, press: { perform($0, app.actions) }, title: "For calls", calls: true)
         Footnote(symbol: "info.circle", text: "Each one is asked once. Change them later in System Settings → Privacy & Security.") {
             EmptyView()
         }

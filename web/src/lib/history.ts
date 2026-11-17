@@ -10,7 +10,7 @@ import { parseSearchFilters, type SearchLang, type SearchRange } from "./search"
  * The URL is the state (`#/history?q=…&lang=…&range=…&model=…&source=…&status=…&by=meaning`), so a query, a
  * filter set or a meaning search is bookmarkable and `#/search?q=…` (change 35a, retired) redirects here.
  */
-export type SourceFilter = "" | "upload" | "record" | "call" | "link" | "api" | "dictation";
+export type SourceFilter = "" | "upload" | "record" | "call" | "meeting" | "link" | "api" | "dictation";
 /** P11 (#57i): `parakeet-v2` = some audio ran on Parakeet; `fallback` = asked for Parakeet, Whisper ran (some of) it. */
 export type ModelFilter = "" | "turbo" | "large-v3" | "parakeet-v2" | "turbo-ar" | "fallback" | "other";
 
@@ -19,6 +19,8 @@ export const SOURCE_OPTIONS: readonly { value: SourceFilter; label: string }[] =
   { value: "upload", label: "Upload" },
   { value: "record", label: "Recording" },
   { value: "call", label: "Call" },
+  // P5 #80-14: a call recorded as a meeting (the Mac app, or a recording linked to a calendar event).
+  { value: "meeting", label: "Meeting" },
   { value: "link", label: "Link" },
   { value: "api", label: "API" },
   // #72-1 (option B): dictation takes live on their own page; History hides them unless this is picked.
@@ -36,7 +38,7 @@ export const MODEL_OPTIONS: readonly { value: ModelFilter; label: string }[] = [
 ];
 
 export const isSourceFilter = (v: string | null | undefined): v is Exclude<SourceFilter, ""> =>
-  v === "upload" || v === "record" || v === "call" || v === "link" || v === "api" || v === "dictation";
+  v === "upload" || v === "record" || v === "call" || v === "meeting" || v === "link" || v === "api" || v === "dictation";
 
 export const isModelFilter = (v: string | null | undefined): v is Exclude<ModelFilter, ""> =>
   v === "turbo" || v === "large-v3" || v === "parakeet-v2" || v === "turbo-ar" || v === "fallback" || v === "other";
@@ -77,6 +79,7 @@ export const DEFAULT_HISTORY: HistoryFilters = {
  */
 export function sourceOf(j: Pick<Job, "source" | "channels">): Exclude<SourceFilter, ""> {
   if (j.source === "record") return j.channels === 2 ? "call" : "record";
+  if (j.source === "meeting") return "meeting";
   if (j.source === "link") return "link";
   if (j.source === "upload") return "upload";
   if (j.source === "dictation") return "dictation";
@@ -87,6 +90,7 @@ export const SOURCE_LABEL: Record<Exclude<SourceFilter, "">, string> = {
   upload: "Upload",
   record: "Recording",
   call: "Call",
+  meeting: "Meeting",
   link: "Link",
   api: "API",
   dictation: "Dictation",

@@ -1,10 +1,12 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
-import type { Note, NoteVersion, NoteVersionText } from "../api/types";
+import { upsertJob } from "../api/store";
+import type { Note, NoteVersion, NoteVersionText, TextModelState } from "../api/types";
 import { fmtDate, fmtTimeHM, plural } from "../lib/format";
+import { hrefFor, navigate } from "../lib/router";
 import { Icon } from "./Icons";
 import { day, dirOf, notesError } from "./NoteBar";
-import { TimeRef } from "./NoteSummary";
+import { refusal, TimeRef } from "./NoteSummary";
 
 /*
  * P9 79-3 A (approved 11 Nov): a light rich editor — H · B · I | list · checklist · link — stored as Markdown.
@@ -171,6 +173,10 @@ export function NoteEditor({ note, onNote }: { note: Note; onNote: (n: Note) => 
   const versBtn = useRef<HTMLButtonElement>(null);
   const [pv, setPv] = useState<{ v: NoteVersion; text?: NoteVersionText; err?: boolean } | null>(null);
   const [kept, setKept] = useState<{ body: string; at: string } | null>(null);
+  /** #84: a refused Draft / Find speakers click (its text), and a Draft click on its way. */
+  const [drErr, setDrErr] = useState<string | null>(null);
+  const [drBusy, setDrBusy] = useState(false);
+  const [tm, setTm] = useState<TextModelState | null>(null);
   // A draft left by an earlier visit: offered while it differs from the note (a late leave-save that landed drops it).
   useEffect(() => {
     const d = draft.get(note.id);
@@ -229,6 +235,12 @@ export function NoteEditor({ note, onNote }: { note: Note; onNote: (n: Note) => 
     } finally {
       if (inflight.current === req) inflight.current = null;
     }
+  };
+  /** A restore/undo that lost to a save from another tab shows the same conflict strip as a save. */
+  const restoreFailed = (e: unknown) => {
+    const code = e instanceof ApiError ? (e.body as { code?: string } | null)?.code : undefined;
+    if (code === "edited_elsewhere") setSt({ k: "conflict", theirs: (e as ApiError & { body: { note: Note } }).body.note });
+    else setSt({ k: "failed", retry: false, msg: notesError(e) });
   };
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -331,16 +343,100 @@ export function NoteEditor({ note, onNote }: { note: Note; onNote: (n: Note) => 
     await save(); // the restore keeps the current text as a version; unsaved typing goes in first
     if (dirty.current) return; // it didn't save: the strip says why, the typing stays
     try {
-      const n = await api.restoreNoteVersion(note.id, v.n);
+      const n = await api.restoreNoteVersion(note.id, v.n, base.current);
       setPv(null);
       load(n);
       onNote(n);
       setSt({ k: "saved", at: n.updated_at });
       setVers(await api.noteVersions(note.id));
     } catch (e) {
-      setSt({ k: "failed", retry: false, msg: notesError(e) });
+      restoreFailed(e);
     }
   };
+
+  // #84 (approved 16 Nov): Draft from what I said — a strip above an empty Your notes (84-1), the drafted badge + Undo (84-2).
+  const vo = note.owner_voice, dr = note.draft, part = note.jobs[0];
+  // "too little speech" is hidden (owner, 16 Nov); a note without a recording has no voice to draft from.
+  const offer = empty && !ro && !pv && !!part && !!vo && vo !== "too_little";
+  useEffect(() => {
+    if (offer && vo === "found" && !tm) api.textModel().then(setTm, () => {});
+  }, [offer, vo]); // eslint-disable-line react-hooks/exhaustive-deps
+  const startDraft = async () => {
+    setDrErr(null);
+    setDrBusy(true);
+    try {
+      onNote({ ...note, draft: await api.draftNote(note.id) });
+    } catch (e) {
+      setDrErr(refusal(e).text);
+    } finally {
+      setDrBusy(false);
+    }
+  };
+  // shortcut: Find speakers runs on the first part without speakers (NotePart has no speakers status); the server refuses the rest.
+  const noSpk = note.jobs.find((j) => j.speakers == null && j.audio_available);
+  const findSpeakers = async () => {
+    if (!noSpk) return;
+    setDrErr(null);
+    try {
+      upsertJob(await api.speakers.run(noSpk.id));
+      navigate(hrefFor.jobTab(noSpk.id, "speakers"));
+    } catch (e) {
+      setDrErr(notesError(e));
+    }
+  };
+  /** Full draft: back to an empty note. Append: the version just before the newest `ai_todos` one (the text before the to-dos). */
+  const undo = async () => {
+    try {
+      let n: Note;
+      if (note.ai_draft) n = await api.patchNote(note.id, { body: "", base_updated_at: note.updated_at });
+      else {
+        const vs = (await api.noteVersions(note.id)).sort((a, b) => b.n - a.n);
+        const ai = vs.find((x) => x.label === "ai_todos");
+        const v = ai && vs.find((x) => x.n < ai.n);
+        if (!v) return setSt({ k: "failed", retry: false, msg: "the text before the to-dos isn't in Versions any more — remove them by hand." });
+        n = await api.restoreNoteVersion(note.id, v.n, base.current);
+      }
+      load(n);
+      onNote(n);
+      setSt({ k: "saved", at: n.updated_at });
+      ed.current?.focus();
+    } catch (e) {
+      restoreFailed(e);
+    }
+  };
+  const strip = (cls: string, icon: ReactNode, text: ReactNode, action?: ReactNode) => (
+    <div className={`spstrip ne-ai${cls}`} role={cls.includes("bad") ? "alert" : "status"}>
+      {icon}
+      <span>{text}</span>
+      {action && <span className="end">{action}</span>}
+    </div>
+  );
+  const fix = (t: string) => <span className="muted">{t}</span>;
+  const speakersLink = part && <a className="btn sm" href={hrefFor.jobTab(part.id, "speakers")}>Open Speakers</a>;
+  const pr = dr?.progress;
+  const aiStrip = !offer ? null
+    : drBusy || dr?.status === "running" ? strip("", <span className="spin" aria-hidden="true" />,
+        <><b>Drafting from what you said…</b>{pr && pr.total > 1 ? ` part ${Math.min(pr.done + 1, pr.total)} of ${pr.total}` : ""} · you can leave this page. {fix("Typing here stops the draft.")}</>)
+    : drErr || dr?.status === "failed" ? strip(" bad", <Icon name="alert" />,
+        <><b>Couldn't draft</b> — {drErr ?? refusal(new ApiError(409, "the draft didn't finish.", dr?.error?.detail || null, dr?.error)).text}</>,
+        <button type="button" className="btn sm" onClick={() => void startDraft()}>Try again</button>)
+    : vo === "found" ? strip("", <Icon name="spark" />,
+        <><b>Your voice is in this recording</b> — draft your notes and to-dos from your lines.{tm && <> {fix(`${tm.model} · ${tm.source === "cloud" ? "cloud: your lines leave this machine" : "local"}`)}</>}</>,
+        <button type="button" className="btn sm primary" onClick={() => void startDraft()}><Icon name="spark" />Draft from what I said</button>)
+    : vo === "no_me" ? strip("", <Icon name="people" />,
+        <><b>Your voice isn't marked yet</b> — nobody is set as This is me. {fix("Fix: Speakers tab → ⋯ on your speaker → This is me.")}</>, speakersLink)
+    : vo === "not_diarized" ? strip("", <Icon name="people" />,
+        <><b>Speakers aren't found in this recording</b>, so your lines can't be picked out. {fix("Fix: Re-run ▾ → Find speakers.")}</>,
+        noSpk && <button type="button" className="btn sm" onClick={() => void findSpeakers()}><Icon name="people" />Find speakers</button>)
+    : strip("", <Icon name="people" />,
+        <><b>No speaker here matched your voice</b> — 65 % needed. {fix("Fix: if one of them is you, Speakers tab → that speaker → This is me.")}</>, speakersLink);
+  const undoBtn = <button type="button" className="btn sm" onClick={() => void undo()}>Undo</button>;
+  // The badge goes with the first edit (typing here, or `ai_draft` / `updated_at` moving on the server).
+  const badge = ro || pv || empty || st.k !== "saved" ? null
+    : note.ai_draft ? strip(" drafted", <Icon name="spark" />, <><b>Drafted from what you said</b> · not used by the AI summary until you edit it</>, undoBtn)
+    : dr?.status === "done" && dr.counts?.todos && dr.finished_at === note.updated_at
+      ? strip(" drafted", <Icon name="spark" />, <><b>{plural(dr.counts.todos, "to-do")} added at the end</b> from what you said{dr.model ? ` · ${dr.model}` : ""}</>, undoBtn)
+      : null;
 
   const pill =
     st.k === "saved" ? <span className="ne-save"><i />Saved {fmtTimeHM(st.at)}</span>
@@ -384,6 +480,8 @@ export function NoteEditor({ note, onNote }: { note: Note; onNote: (n: Note) => 
           <span className="end"><button type="button" className="btn sm" onClick={() => { dirty.current = true; void save(); }}>Try again</button></span>
         </div>
       )}
+      {aiStrip}
+      {badge}
       <div className={`ne${showVers ? " vers" : ""}`}>
         <div className="ne-main">
           <div className="ne-tb" role="toolbar" aria-label="Formatting">

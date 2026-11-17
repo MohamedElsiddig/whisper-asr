@@ -101,6 +101,21 @@ describe("change 39: edit a line", () => {
     expect(screen.getByRole("button", { name: "Undo the edit at 00:04" })).toBeInTheDocument();
   });
 
+  it("drops its saved-text overlay when the segments reload, so a renumbered line shows the server's text", async () => {
+    const next = "the request from Nawaf Al-Harbi about the budget";
+    stub({ "PATCH /api/jobs/j1/segments/0": patchOk(next, EN), "GET /api/jobs/j1": () => json(base) });
+    const { rerender } = render(<JobCard job={base} onNew={() => {}} />);
+    fireEvent.click(pencil(0));
+    fireEvent.change(screen.getByRole("textbox", { name: "Edit line at 00:04" }), { target: { value: next } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Edit line at 00:04" }), { key: "Enter" });
+    expect(await screen.findByText("✓ Line saved")).toBeInTheDocument();
+    expect(screen.getByText(next)).toBeInTheDocument();
+    const other = "a different line now at index zero";
+    rerender(<JobCard job={{ ...base, segments: [{ idx: 0, start: 4, end: 9, text: other }, ORIGINAL[1]] }} onNew={() => {}} />);
+    expect(await screen.findByText(other)).toBeInTheDocument();
+    expect(screen.queryByText(next)).not.toBeInTheDocument();
+  });
+
   it("cancels with Esc: the draft is discarded and nothing is sent", async () => {
     const f = stub();
     render(<JobCard job={base} onNew={() => {}} />);

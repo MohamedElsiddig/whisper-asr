@@ -1,0 +1,182 @@
+{
+  "_doc": "CallMachine vectors (dictate/mac Meeting.swift). Each step: t = epoch seconds; ev = tick|mic(users: bundle ids, all input+output)|dictating(value)|answer(answer)|consentNeeded|consentOK|manual|levels(you,others dBFS; null = -inf)|stop|keep|retry|dismiss|uploaded(url)|failed(reason)|event(title). Optional expectations: state (idle|prompt|notice|recording|callEnded|uploading|done|failed), effects (exact list), warning, title. setup: consent (default false), detect (default true), enabled (default all).",
+  "cases": [
+    {"name": "zoom held 8 s prompts once", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"], "state": "idle", "effects": []},
+      {"t": 7, "ev": "tick", "state": "idle", "effects": []},
+      {"t": 8, "ev": "tick", "state": "prompt", "effects": ["showPrompt:zoom"]},
+      {"t": 9, "ev": "mic", "users": ["us.zoom.xos"], "state": "prompt", "effects": []}
+    ]},
+    {"name": "a quick voice note never prompts", "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 5, "ev": "mic", "users": []},
+      {"t": 6, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 12, "ev": "tick", "state": "idle", "effects": []},
+      {"t": 13, "ev": "mic", "users": ["us.zoom.xos"], "state": "idle", "effects": []}
+    ]},
+    {"name": "browser helper maps to the browser", "steps": [
+      {"t": 0, "ev": "mic", "users": ["com.google.Chrome.helper.Renderer"]},
+      {"t": 8, "ev": "tick", "state": "prompt", "effects": ["showPrompt:chrome"]}
+    ]},
+    {"name": "not an allowlisted app", "steps": [
+      {"t": 0, "ev": "mic", "users": ["com.apple.VoiceMemos"]},
+      {"t": 30, "ev": "tick", "state": "idle", "effects": []}
+    ]},
+    {"name": "app switched off in MEETING_APPS", "setup": {"enabled": ["teams"]}, "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 30, "ev": "tick", "state": "idle", "effects": []}
+    ]},
+    {"name": "detect off", "setup": {"detect": false}, "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 30, "ev": "tick", "state": "idle", "effects": []}
+    ]},
+    {"name": "prompt times out after 30 s and does not return in the same session", "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 8, "ev": "tick", "state": "prompt"},
+      {"t": 37, "ev": "tick", "state": "prompt", "effects": []},
+      {"t": 38, "ev": "tick", "state": "idle", "effects": ["hidePrompt"]},
+      {"t": 40, "ev": "mic", "users": ["us.zoom.xos"], "state": "idle", "effects": []},
+      {"t": 100, "ev": "tick", "state": "idle", "effects": []}
+    ]},
+    {"name": "Not this call: quiet until the mic is released 60 s", "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 8, "ev": "tick", "state": "prompt"},
+      {"t": 9, "ev": "answer", "answer": "notThisCall", "state": "idle", "effects": ["hidePrompt"]},
+      {"t": 10, "ev": "mic", "users": []},
+      {"t": 40, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 60, "ev": "tick", "state": "idle", "effects": []},
+      {"t": 61, "ev": "mic", "users": []},
+      {"t": 130, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 138, "ev": "tick", "state": "prompt", "effects": ["showPrompt:zoom"]}
+    ]},
+    {"name": "Never switches the app off", "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 8, "ev": "tick", "state": "prompt"},
+      {"t": 9, "ev": "answer", "answer": "never", "state": "idle", "effects": ["disableApp:zoom", "hidePrompt"]},
+      {"t": 10, "ev": "mic", "users": []},
+      {"t": 200, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 220, "ev": "tick", "state": "idle", "effects": []}
+    ]},
+    {"name": "never while dictating; the prompt waits for the take to end", "steps": [
+      {"t": 0, "ev": "dictating", "value": true},
+      {"t": 1, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 20, "ev": "tick", "state": "idle", "effects": []},
+      {"t": 21, "ev": "dictating", "value": false},
+      {"t": 22, "ev": "tick", "state": "prompt", "effects": ["showPrompt:zoom"]}
+    ]},
+    {"name": "a take starting closes the prompt and the prompt comes back", "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 8, "ev": "tick", "state": "prompt"},
+      {"t": 9, "ev": "dictating", "value": true, "state": "idle", "effects": ["hidePrompt"]},
+      {"t": 15, "ev": "dictating", "value": false},
+      {"t": 16, "ev": "mic", "users": ["us.zoom.xos"], "state": "prompt", "effects": ["showPrompt:zoom"]}
+    ]},
+    {"name": "Record with consent acknowledged", "setup": {"consent": true}, "steps": [
+      {"t": 100, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 108, "ev": "tick", "state": "prompt"},
+      {"t": 110, "ev": "answer", "answer": "record", "state": "recording", "effects": ["hidePrompt", "startRecording:zoom"]}
+    ]},
+    {"name": "Record without consent shows the notice first", "steps": [
+      {"t": 100, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 108, "ev": "tick", "state": "prompt"},
+      {"t": 110, "ev": "answer", "answer": "record", "state": "notice", "effects": []},
+      {"t": 140, "ev": "tick", "state": "notice", "effects": []},
+      {"t": 150, "ev": "consentOK", "state": "recording", "effects": ["hidePrompt", "startRecording:zoom"]}
+    ]},
+    {"name": "declining the notice records nothing", "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 8, "ev": "tick", "state": "prompt"},
+      {"t": 9, "ev": "answer", "answer": "record", "state": "notice"},
+      {"t": 10, "ev": "answer", "answer": "notNow", "state": "idle", "effects": ["hidePrompt"]}
+    ]},
+    {"name": "consentNeeded withdraws an earlier acknowledgement", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "consentNeeded"},
+      {"t": 1, "ev": "manual", "state": "notice", "effects": ["showPrompt:manual"]}
+    ]},
+    {"name": "manual record, no detection, taps everything", "setup": {"consent": true}, "steps": [
+      {"t": 50, "ev": "manual", "state": "recording", "effects": ["hidePrompt", "startRecording:all"]},
+      {"t": 500, "ev": "tick", "state": "recording", "effects": []},
+      {"t": 501, "ev": "stop", "state": "uploading", "effects": ["stopRecording", "upload:c50"]}
+    ]},
+    {"name": "call ended: ask after 30 s, auto-stop after 2 min, upload, done clears", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 8, "ev": "tick", "state": "prompt"},
+      {"t": 9, "ev": "answer", "answer": "record", "state": "recording"},
+      {"t": 100, "ev": "mic", "users": ["us.zoom.xos"], "state": "recording"},
+      {"t": 102, "ev": "mic", "users": []},
+      {"t": 129, "ev": "tick", "state": "recording"},
+      {"t": 130, "ev": "tick", "state": "callEnded", "effects": []},
+      {"t": 249, "ev": "tick", "state": "callEnded", "effects": []},
+      {"t": 250, "ev": "tick", "state": "uploading", "effects": ["stopRecording", "upload:c9"]},
+      {"t": 260, "ev": "uploaded", "url": "/#/jobs/j1", "state": "done", "effects": []},
+      {"t": 267, "ev": "tick", "state": "done"},
+      {"t": 268, "ev": "tick", "state": "idle", "effects": []}
+    ]},
+    {"name": "the app takes the mic back: callEnded returns to recording", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 8, "ev": "tick"},
+      {"t": 9, "ev": "answer", "answer": "record", "state": "recording"},
+      {"t": 10, "ev": "mic", "users": []},
+      {"t": 40, "ev": "tick", "state": "callEnded"},
+      {"t": 50, "ev": "mic", "users": ["us.zoom.xos"], "state": "recording", "effects": []}
+    ]},
+    {"name": "Keep recording does not ask again until the app returns", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 8, "ev": "tick"},
+      {"t": 9, "ev": "answer", "answer": "record"},
+      {"t": 10, "ev": "mic", "users": []},
+      {"t": 40, "ev": "tick", "state": "callEnded"},
+      {"t": 41, "ev": "keep", "state": "recording"},
+      {"t": 500, "ev": "tick", "state": "recording", "effects": []},
+      {"t": 501, "ev": "mic", "users": ["us.zoom.xos"], "state": "recording"},
+      {"t": 502, "ev": "mic", "users": []},
+      {"t": 540, "ev": "tick", "state": "callEnded"}
+    ]},
+    {"name": "Stop from the ended ask uploads", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "manual", "state": "recording"},
+      {"t": 5, "ev": "stop", "state": "uploading", "effects": ["stopRecording", "upload:c0"]}
+    ]},
+    {"name": "Others silent for 20 s warns; audio clears it", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 8, "ev": "tick"},
+      {"t": 10, "ev": "answer", "answer": "record", "state": "recording"},
+      {"t": 11, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 20, "ev": "levels", "you": -30, "others": null, "warning": null},
+      {"t": 30, "ev": "levels", "you": -30, "others": null, "state": "recording", "warning": "othersSilent"}
+    ]},
+    {"name": "Others heard once: never the silent warning", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "manual", "state": "recording"},
+      {"t": 3, "ev": "levels", "you": -30, "others": -40},
+      {"t": 20, "ev": "levels", "you": -30, "others": null},
+      {"t": 100, "ev": "levels", "you": -30, "others": null, "warning": null}
+    ]},
+    {"name": "mic quiet while Others has audio, after 10 s", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "manual", "state": "recording"},
+      {"t": 1, "ev": "levels", "you": -60, "others": -30, "warning": null},
+      {"t": 10, "ev": "levels", "you": -60, "others": -30, "warning": null},
+      {"t": 11, "ev": "levels", "you": -60, "others": -30, "warning": "micQuiet"},
+      {"t": 12, "ev": "levels", "you": -20, "others": -30, "warning": null}
+    ]},
+    {"name": "upload fails, Retry uploads again, Dismiss clears", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "manual"},
+      {"t": 5, "ev": "stop", "state": "uploading"},
+      {"t": 6, "ev": "failed", "reason": "offline", "state": "failed", "effects": []},
+      {"t": 7, "ev": "retry", "state": "uploading", "effects": ["upload:c0"]},
+      {"t": 8, "ev": "failed", "reason": "offline", "state": "failed"},
+      {"t": 9, "ev": "dismiss", "state": "idle", "effects": []}
+    ]},
+    {"name": "calendar event enriches the prompt and the recording", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 8, "ev": "tick", "state": "prompt", "title": null},
+      {"t": 9, "ev": "event", "title": "Design review", "state": "prompt"},
+      {"t": 10, "ev": "answer", "answer": "record", "state": "recording", "title": "Design review"}
+    ]},
+    {"name": "a new prompt can follow a failed upload", "setup": {"consent": true}, "steps": [
+      {"t": 0, "ev": "manual"},
+      {"t": 1, "ev": "stop"},
+      {"t": 2, "ev": "failed", "reason": "x", "state": "failed"},
+      {"t": 10, "ev": "mic", "users": ["us.zoom.xos"]},
+      {"t": 18, "ev": "tick", "state": "prompt", "effects": ["showPrompt:zoom"]}
+    ]}
+  ]
+}

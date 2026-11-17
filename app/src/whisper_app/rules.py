@@ -1,4 +1,5 @@
 """Transcription behaviour carried over from the record-transcripting skill."""
+import json
 import re
 
 ARABIC_RE = re.compile(r"[؀-ۿ]")
@@ -42,6 +43,28 @@ def _collapse_segment_loops(segs: list[dict]) -> list[dict]:
     return out
 
 
+def attach_words(segments: list[dict], words: list | None) -> None:
+    """P4 S2: hand each worker word {word, start, end} (OpenAI shape, chunk-relative) to the segment whose [start, end]
+    holds its midpoint, as `words` [[start, end], ...] (times only: the tokens stay `text.split()`). A word in no
+    segment is dropped (the count then differs from the text, and split_line falls back to the proportional cut)."""
+    i = 0
+    for w in words or []:
+        try:
+            a, b = float(w["start"]), float(w["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        mid = (a + b) / 2
+        while i < len(segments) and mid > segments[i]["end"]:
+            i += 1
+        if i < len(segments) and mid >= segments[i]["start"]:
+            segments[i].setdefault("words", []).append([a, b])
+
+
+def words_json(words: list | None) -> str | None:
+    """The `segments.words` value: compact JSON of [[start, end], ...] absolute seconds at 10 ms, NULL for none."""
+    return json.dumps([[round(a, 2), round(b, 2)] for a, b in words], separators=(",", ":")) if words else None
+
+
 def clean_segments(raw: list[dict], offset: float = 0.0, start_idx: int = 0,
                    max_end: float | None = None) -> list[dict]:
     """Apply the repeat-collapse filter (inside a segment and across identical consecutive segments), drop
@@ -59,5 +82,9 @@ def clean_segments(raw: list[dict], offset: float = 0.0, start_idx: int = 0,
         if max_end is not None:
             start, end = min(start, max_end), min(end, max_end)
         prev_start = start
-        segs.append({"start": round(start, 3), "end": round(max(end, start), 3), "text": text})
+        seg = {"start": round(start, 3), "end": round(max(end, start), 3), "text": text}
+        if s.get("words"):     # same shift and clamp as the line; the count guard in split_line catches edits
+            hi = max_end if max_end is not None else float("inf")
+            seg["words"] = [[min(a + offset, hi), min(b + offset, hi)] for a, b in s["words"]]
+        segs.append(seg)
     return [{"idx": start_idx + k, **s} for k, s in enumerate(_collapse_segment_loops(segs))]

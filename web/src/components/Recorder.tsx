@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { fmtChip } from "../lib/format";
 import { callWarning, type Recorder, type Track } from "../lib/recorder";
 import { Icon } from "./Icons";
@@ -113,7 +113,8 @@ function PickStep({ onCancel }: { onCancel: () => void }) {
   );
 }
 
-export function RecorderPanel({ rec, onStop, busy }: { rec: Recorder; onStop: () => void; busy: boolean }) {
+/** `children` sit under the timer row (#80-16: the calendar event strip). */
+export function RecorderPanel({ rec, onStop, busy, children }: { rec: Recorder; onStop: () => void; busy: boolean; children?: ReactNode }) {
   const st = rec.st;
   if (st.phase === "picking") return <PickStep onCancel={rec.discard} />;
   const call = st.mode === "call" && st.phase === "recording";
@@ -138,6 +139,7 @@ export function RecorderPanel({ rec, onStop, busy }: { rec: Recorder; onStop: ()
           <LiveSpeedLabelled />
         </span>
       </div>
+      {children}
       {call ? (
         <>
           {warn && st.call === "ended" ? (

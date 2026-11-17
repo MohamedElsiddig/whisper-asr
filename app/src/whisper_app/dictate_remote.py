@@ -26,6 +26,7 @@ from .auth import is_loopback, request_key_id
 from .health import HealthMonitor
 from .ids import ulid
 from .worker_setup import _clean, _iso, new_code
+from .workers import is_cloud
 
 log = logging.getLogger(__name__)
 
@@ -251,6 +252,12 @@ def auth_block(request) -> dict:
     return {"via": via, "key": key, "can_change_settings": can_change}
 
 
+def _default_worker(svc) -> dict | None:
+    """`job_default_worker` as `{name, cloud}` (the Mac's call pill says where a call will go); None = the local default."""
+    r = svc.workers.row(svc.db.get_setting("job_default_worker"))
+    return {"name": r["name"], "cloud": bool(is_cloud(r))} if r is not None and r["enabled"] else None
+
+
 def state(request) -> dict:
     svc = request.app.state.services
     health = svc.health
@@ -268,4 +275,5 @@ def state(request) -> dict:
         "assistant": {"enabled": bool(svc.assistant.settings().get("enabled", True))},
         "preview": {"enabled": bool(svc.dictation_preview.enabled())},
         "history": {"enabled": bool(svc.dictations.keep())},
+        "jobs": {"default_worker": _default_worker(svc)},
     }

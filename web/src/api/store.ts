@@ -399,6 +399,8 @@ export const TOPICS = [
   "people",
   // P9: a note, folder, chat or summary changed (the Notes page reads its lists again).
   "notes",
+  // P5: a meeting, attendee or action item changed · a calendar account was added, removed or synced.
+  "meetings", "calendars",
 ] as const;
 export type Topic = (typeof TOPICS)[number];
 

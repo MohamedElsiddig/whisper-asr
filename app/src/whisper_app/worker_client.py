@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from .rules import attach_words
+
 log = logging.getLogger(__name__)
 
 
@@ -241,7 +243,7 @@ class TranscriptionWorker(Protocol):
     async def unload(self) -> dict: ...
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
                          start_byte: int = 0, length: int | None = None, model: str | None = None,
-                         task: str = "transcribe") -> dict: ...
+                         task: str = "transcribe", words: bool = False) -> dict: ...
     async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict: ...
     async def text_generate(self, system: str, user: str, max_tokens: int = 1024,
                             timeout: float = 120.0, model: str | None = None,
@@ -340,9 +342,10 @@ class WorkerClient:
 
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
                          start_byte: int = 0, length: int | None = None, model: str | None = None,
-                         task: str = "transcribe") -> dict:
+                         task: str = "transcribe", words: bool = False) -> dict:
         """Send one chunk (byte range of the PCM file), streamed from disk. `model` = repo id (None = default).
-        `task='translate'` (P8) adds X-Options `task`; a transcription's header is unchanged."""
+        `task='translate'` (P8) adds X-Options `task`; `words` (P4 S2) adds `"words": true` and the answer's top-level
+        `words` are handed to their segments; a transcription's header is otherwise unchanged."""
         size = os.path.getsize(pcm_path) - start_byte if length is None else length
 
         async def body() -> AsyncIterator[bytes]:
@@ -356,12 +359,17 @@ class WorkerClient:
         options = {"language": language, "prompt": prompt, **({"model": model} if model else {})}
         if task == "translate":
             options["task"] = "translate"
+        if words:
+            options["words"] = True
         headers = {"Content-Length": str(size), "Content-Type": "application/octet-stream",
                    "X-Options": json.dumps(options, ensure_ascii=True)}
         # Generous read timeout: even at 1x realtime the job finishes within audio_sec + model load.
         # Watchdog timeout: ~1.5x the chunk's audio + 2 min (model load included); past it the call is a stall.
         timeout = httpx.Timeout(connect=5.0, read=audio_sec * 1.5 + 120, write=120.0, pool=5.0)
-        return await self._request("POST", "/transcribe", content=body(), headers=headers, timeout=timeout)
+        res = await self._request("POST", "/transcribe", content=body(), headers=headers, timeout=timeout)
+        if words and isinstance(res, dict):
+            attach_words(res.get("segments") or [], res.pop("words", None))
+        return res
 
     async def download(self, model_id: str | None = None) -> dict:
         return await self._request("POST", "/download", json={"model_id": model_id} if model_id else {})
@@ -1153,7 +1161,7 @@ class OpenAICompatWorker:
 
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
                          start_byte: int = 0, length: int | None = None, model: str | None = None,
-                         task: str = "transcribe") -> dict:
+                         task: str = "transcribe", words: bool = False) -> dict:
         """`task='translate'` (P8) posts to `/audio/translations` (the OpenAI route our CUDA worker also serves)
         with the same `task` form field; a transcription's request is unchanged."""
         import time as _time
@@ -1170,8 +1178,14 @@ class OpenAICompatWorker:
                 data["prompt"] = prompt
             if task == "translate":
                 data["task"] = "translate"
+            if words and fmt == "verbose_json":      # P4 S2: only a verbose answer can carry word times
+                data["timestamp_granularities[]"] = ["segment", "word"]
             r = await self._send("POST", f"{self.base_url}{route}", data=data,
                                  files={"file": ("chunk.wav", wav, "audio/wav")}, timeout=timeout)
+            if r.status_code == 400 and "timestamp_granularities[]" in data:
+                del data["timestamp_granularities[]"]    # a generic server that rejects the field: retry once without it
+                r = await self._send("POST", f"{self.base_url}{route}", data=data,
+                                     files={"file": ("chunk.wav", wav, "audio/wav")}, timeout=timeout)
             if r.status_code in (409, 429, 503):
                 raise WorkerBusy(f"{self.base_url} is busy ({r.status_code}): {self._error(r)}")
             err = self._error(r)
@@ -1225,6 +1239,8 @@ class OpenAICompatWorker:
         else:
             text = str(body.get("text", "")).strip()   # json / text only: one segment for the whole chunk
             segments = [{"start": 0.0, "end": round(audio_sec, 3), "text": text}] if text else []
+        if isinstance(segs, list) and segs:
+            attach_words(segments, body.get("words"))
         out = {"language": _lang_code(body.get("language")), "segments": segments,
                "processing_sec": round(wall, 3), "audio_sec": round(audio_sec, 3)}
         prob = body.get("language_probability")
