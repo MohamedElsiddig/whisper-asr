@@ -11,6 +11,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import (__version__, api, api_keys_api, assistant_api, cleanup, dictate_api, dictate_remote, dictate_remote_api, dictation_tones_api, dictations_api, calendars_api, edits, gpu_share_api, host_api, imports, lm_proxy_api, meetings_api,
+               connectors_api,
                notes_ai, notes_api, notes_chat, notes_export, notes_mac_api, openai_api, search_api, speakers_api, textmodel_api, tts_api, vocabulary_api, worker_dashboard, worker_setup,
                workers_api, wyoming_api)
 from .auth import AccessAuthMiddleware, is_loopback
@@ -113,6 +114,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.include_router(notes_chat.build_router())    # P9 B3: /api/notes/chats (before /api/notes/{id})
     app.include_router(notes_ai.build_router())      # P9 B2a: /api/notes/{id}/summary (first: GET /notes/draft-past)
     app.include_router(notes_api.build_router())     # P9 B1: /api/notes, /api/consent
+    app.include_router(connectors_api.build_router())  # P9.2: /api/connectors, /api/notes/{id}/send
     app.include_router(notes_export.build_router())  # P9 B4: /api/notes/{id}/export
     app.include_router(meetings_api.build_router())  # P5 S2: /api/jobs/{id}/meeting, /api/action-items
     app.include_router(speakers_api.build_router())  # P4 S1: /api/jobs/{id}/speakers, /api/people, /api/voices

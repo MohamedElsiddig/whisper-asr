@@ -1,6 +1,6 @@
 import type { JobSpeaker, Person, Segment, VoiceMatch, CloudCatalogue, Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderKind, ProviderModels, KeyCheck, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyArSwitch, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest, WorkerIdle, WorkerIdlePut, ApiKey, ApiKeyNew, ApiKeyScope, ApiKeysState, DictatePairing, DictatePairingStatus, TlsInfo, Dictation, DictationCleanupBody, DictationEditBody, DictationList, DictationQuery, DictationRetranscribeBody, ToneAnswer, ToneResolve, ToneSettings, AssistantReply, AssistantSettings } from "./types";
 import type { ActionItem, Attendee, CalendarAccount, CalendarEvent, Meeting, NamesProposal } from "./types";
-import type { Chat, ChatItem, ChatScope, Consent, Note, NoteCreate, DraftPast, DraftPastStart, NoteDraft, NoteEmail, NoteExportBody, NoteFolder, NoteList, NotePatch, NoteQuery, NoteSearchQuery, NoteSearchResponse, NoteSummary, NoteVersion, NoteVersionText } from "./types";
+import type { Connector, ConnectorInput, ConnectorPatch, ConnectorTarget, ConnectorTest, NoteSendBody, NoteSendResult, Chat, ChatItem, ChatScope, Consent, Note, NoteCreate, DraftPast, DraftPastStart, NoteDraft, NoteEmail, NoteExportBody, NoteFolder, NoteList, NotePatch, NoteQuery, NoteSearchQuery, NoteSearchResponse, NoteSummary, NoteVersion, NoteVersionText } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 import { isTurboArRefusal } from "../lib/turboAr";
 
@@ -350,6 +350,14 @@ export const api = {
     req<KeyCheck>("/api/providers/check", { ...json("POST", { kind: b.kind, api_key: b.api_key, ...(b.provider_id ? { provider_id: b.provider_id } : {}), ...(b.base_url ? { base_url: b.base_url } : {}) }), ...(signal ? { signal } : {}) }),
   checkLmStudioToken: (token: string, signal?: AbortSignal) =>
     req<KeyCheck>("/api/textmodel/lmstudio-token/check", { ...json("POST", { token }), ...(signal ? { signal } : {}) }),
+  // #92 Connectors (P9.2). The secret goes out on add/edit only and never comes back (`secret_hint`).
+  connectors: () => req<Connector[]>("/api/connectors", { cache: "no-store" }),
+  addConnector: (b: ConnectorInput) => req<Connector>("/api/connectors", json("POST", b)),
+  updateConnector: (id: string, b: ConnectorPatch) => req<Connector>(`/api/connectors/${encodeURIComponent(id)}`, json("PATCH", b)),
+  removeConnector: (id: string) => req<void>(`/api/connectors/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testConnector: (id: string) => req<ConnectorTest>(`/api/connectors/${encodeURIComponent(id)}/test`, { method: "POST" }),
+  connectorTargets: (id: string) => req<ConnectorTarget[]>(`/api/connectors/${encodeURIComponent(id)}/targets`, { cache: "no-store" }),
+  sendNote: (noteId: string, b: NoteSendBody) => req<NoteSendResult>(`/api/notes/${encodeURIComponent(noteId)}/send`, json("POST", b)),
   testProvider: (id: string) => req<Provider>(`/api/providers/${encodeURIComponent(id)}/test`, { method: "POST" }),
   providerModels: (id: string, refresh = false) =>
     req<ProviderModels>(`/api/providers/${encodeURIComponent(id)}/models${refresh ? "?refresh=1" : ""}`),

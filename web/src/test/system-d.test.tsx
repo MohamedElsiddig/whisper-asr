@@ -90,7 +90,7 @@ describe("#71 d · landing and tiles", () => {
     expect(names("Dictionary")).toEqual(["Dictionary"]);
     expect(names("Text & documents")).toEqual(["Text model", "Tone per app", "Cloud AI", "Prompts"]);
     expect(names("Storage & access")).toEqual(["Retention", "Transcription defaults", "Notes", "Access password", "API keys"]);
-    expect(names("Connections")).toEqual(["Home Assistant", "LM Studio proxy", "Calendars"]);
+    expect(names("Connections")).toEqual(["Home Assistant", "LM Studio proxy", "Connectors", "Calendars"]);
   });
 
   it("a tile click shows only that section, rewrites the URL and the crumb", () => {

@@ -1,5 +1,5 @@
 # Whisper ASR tracker
-<!-- eyebrow: For the owner · status 17 Nov 2026 -->
+<!-- eyebrow: For the owner · status 18 Nov 2026 -->
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
@@ -10,6 +10,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 - **Just finished:** P4 Speakers, live on the Mac (13 Nov, e7a7d96) with the fixes: "✓ Remembered" after Remember voice, clearer reasons when a voice can't be remembered, names from introductions read the whole transcript. #81 Cloud AI wording is live too.
 - **Done:** P4 Speakers is complete (owner, 13 Nov): you tested it (8/9; a later recording named its speakers from your saved voices). Follow-ups, not blocking: two people talking in one line, a real call without headphones (echo). The laptop CPU run is done (14 Nov): 80 min in 5 min 12 s, 1.6 GB, app stayed responsive.
 - **Decided 16 Nov:** #83 "Maybe <name>?" for voices scoring 50–65% dropped (you: too low a match); speakers under 65% stay unnamed. P4 + P9 pushed to GitHub.
+- **Live 18 Nov (6a8aa79):** #92 Connectors (Slack, GitHub, Linear), Send from a note and note templates. Test page: (private test page).
 - **Live 17 Nov (c9f72fe):** P5 Integrations (all but Microsoft/Google sign-in and Linux) + old recordings get auto-drafted notes (Past recordings row). You tested #84 on 17 Nov: 13/13 pass.
 - **Live 16 Nov (335d557):** #84 auto-drafted My notes + notes polish (restore conflict check, clearer email/summary failures). Your history was cleared by mistake at 16:33 and restored from the 12:48 backup (134 recordings; audio files could not come back).
 - **Earlier:** P9 Notes, live on the Mac (16 Nov, a62f073). You tested it 16 Nov: 13/13 pass. Fixed after your test: the English hint in an empty Arabic note now sits on the left.
@@ -21,8 +22,8 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 84 |
 | Done (live) | Live and checked by QA, no owner test recorded | 25 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 0 |
-| In progress | Being built, designed or investigated now | 2 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 1 |
+| In progress | Being built, designed or investigated now | 1 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 1 |
 | Dropped | Dropped or parked by your decision | 10 |
@@ -314,7 +315,7 @@ Score: 80 done · 3 partly · 8 not yet (91 requests)
 | Speakers, what's left | — | Lines where two people talk at once: a line is now split where the voice changes, using word times (live on the Mac 16 Nov, fe03414; 9/10 cuts right on a real check). The laptop worker update is pending. Echo tuning waits for one real call of yours without headphones | P4 follow-ups | In progress |
 | Notes & Collaboration | No notes; the AI only wrote the two documents | Notes workspace (folders, pin, Trash, versions, search), AI Summary with time links, ask a note or all notes, follow-up email draft (never sent by the app), PDF/Markdown export, consent notice, Record more into the same note, Mac "Add Last Dictation to Notes"; you tested 16 Nov (13/13) | P9, #79, #82 | Done & tested |
 | Auto-drafted My notes | My notes were typed by hand only | Draft My notes from what you said (your saved voice): a button, an automatic draft after each recording (local model), and your to-dos as checkboxes. Designs approved 16 Nov (#84); built, QA'd (all checks pass after 3 fixes), reviewed, live on the Mac 16 Nov (335d557); old recordings too (17 Nov, c9f72fe). You tested it 17 Nov: 13/13 pass. | Owner, 16 Nov, #84 | Done & tested |
-| Connectors | — | Slack, Linear/GitHub issues, after your approval; note templates. Backend built (16 Nov); you approved all 3 screens on the review board 17 Nov (connectors setup, Send from a note, templates); screens being built now | P9.2 | In progress |
+| Connectors | — | Slack, Linear/GitHub issues, after your approval; note templates. Backend built (16 Nov); you approved all 3 screens on the review board 17 Nov (connectors setup, Send from a note, templates); built, QA'd (230/230 browser checks), reviewed twice, live on the Mac 18 Nov (6a8aa79). Your test: (private test page) | P9.2 | Built – awaiting owner test |
 | Integrations (P5) | Meetings were plain recordings; no calendar, attendees or action items | Calendar link (ICS, internet or home network), Meeting box with title/time/attendees, Action items tab (assign, due, done, from Meeting notes), Meeting notes list attendees and action-item owners, History "Meeting" filter, Teams/Meet transcript-file import with names on speakers, web recorder links a take to the event happening now, Mac "Record this call?" (mic + call audio, consent, Apple Calendar). Live 17 Nov (c9f72fe), QA + review passed; owner test skipped (owner, 17 Nov). Microsoft/Google sign-in and Linux detection still to come | P5, #80 | Done (live) |
 | Small items | — | "thinking" level per task (refusals remembered only after a retry works), keys checked as you type (format at once, then a free live check; link-local/metadata blocked), a visible far-field boost switch, laptop Restart/Stop (QA + 2 reviews; merged 318eb8a; you tested on the Mac 11 Nov; laptop Stop/Restart tested 11 Nov) | OpenWhispr sweep, #70, A64/A65/A76 | Done & tested |
 | Linux mini app in GTK 4 | Linux mini app in GTK 3 (Breeze-GTK look, hand-built pickers, last take only) | GTK 4 + libadwaita: settings pages that save at once, History, Welcome/pairing with the certificate check, own tray; dark pill on layer-shell and KDE shortcuts with hold to talk (part 2); KDE Plasma only, GNOME dropped for now (owner, 11 Nov) | P8.2 — you tested on KDE 11 Nov | Done & tested |

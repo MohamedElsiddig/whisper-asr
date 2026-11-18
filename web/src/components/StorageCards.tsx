@@ -23,7 +23,8 @@ import { hrefFor } from "../lib/router";
 import { fmtDb, QUIET_HINT, quietNumbers } from "../lib/quiet";
 import { hoursLabel, sizeLabel } from "../lib/link";
 import { useChange } from "../api/changes";
-import type { Consent, DraftPast, QuietMode, Settings, TlsInfo } from "../api/types";
+import type { Consent, DraftPast, NoteTemplate, QuietMode, Settings, TlsInfo } from "../api/types";
+import { builtinOf } from "../lib/noteTemplates";
 
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 const RET_ROWS: { key: RetKey; label: string; note?: string }[] = [
@@ -689,6 +690,82 @@ const PAST_WHY: Record<string, string> = {
   too_little: "too little of your own speech to draft from",
 };
 /**
+ * #92-3 (approved 17 Nov): Templates — the chips on an empty note. Edit inline (name + Markdown), Reset to built-in /
+ * Delete, + New template; the whole list is saved with the settings PUT (<= 20, name <= 60, body <= 5 000).
+ */
+function TemplatesRow({ list }: { list: NoteTemplate[] }) {
+  const [ed, setEd] = useState<(NoteTemplate & { at: number }) | null>(null); // at = the index, -1 = new
+  const [err, setErr] = useState<{ name?: string; body?: string; save?: string; add?: string }>({});
+  const [busy, setBusy] = useState(false);
+  const heads = (b: string) => b.split("\n").flatMap((l) => l.match(/^#{1,6}\s+(.+)/)?.[1] ?? []).join(" · ") || b.split("\n")[0];
+  // shortcut: two tabs editing templates at once overwrite each other, upgrade to per-template PATCH if that ever matters
+  const put = async (next: NoteTemplate[]) => {
+    setBusy(true);
+    try {
+      setSettings(await api.saveSettings({ note_templates: next }));
+      setEd(null);
+      setErr({});
+    } catch (e) {
+      setErr({ save: `Couldn't save: ${errText(e)}` });
+    }
+    setBusy(false);
+  };
+  const save = () => {
+    if (!ed) return;
+    const name = ed.name.trim();
+    const e = { name: !name || name.length > 60 ? "A name is 1 to 60 characters." : undefined, body: ed.body.length > 5000 ? `Up to 5 000 characters — this one has ${ed.body.length}.` : undefined };
+    if (e.name || e.body) return setErr(e);
+    const t = { id: ed.id, name, body: ed.body };
+    void put(ed.at < 0 ? [...list, t] : list.map((x, i) => (i === ed.at ? t : x)));
+  };
+  const add = () => (list.length >= 20 ? setErr({ add: "Up to 20 templates — delete one first." }) : (setErr({}), setEd({ id: `t-${Date.now().toString(36)}`, name: "", body: "", at: -1 })));
+  const editor = (b: NoteTemplate | undefined) => ed && (
+    <li className="editing" key="ed">
+      <label className="field narrow"><span className="sr">Template name</span>
+        <input dir="auto" value={ed.name} autoFocus aria-invalid={!!err.name || undefined} onChange={(e) => setEd({ ...ed, name: e.target.value })} />
+      </label>
+      {err.name && <span className="msg bad" role="alert">{err.name}</span>}
+      <textarea dir="auto" className="nd-ta" aria-label={`${ed.name || "New"} template (Markdown)`} aria-invalid={!!err.body || undefined} value={ed.body} onChange={(e) => setEd({ ...ed, body: e.target.value })} />
+      {err.body && <span className="msg bad" role="alert">{err.body}</span>}
+      <span className="nt-sub">Markdown: ## headings, - [ ] to-dos.{b && " Editing a built-in uses your text for Arabic notes too."}</span>
+      <div className="row">
+        {b ? <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setEd({ ...ed, name: b.name, body: b.body })}>Reset to built-in</button>
+          : ed.at >= 0 && <button type="button" className="btn sm ghost danger" disabled={busy} onClick={() => void put(list.filter((_, i) => i !== ed.at))}>Delete</button>}
+        <span className="sp" />
+        <button type="button" className="btn sm" disabled={busy} onClick={() => (setEd(null), setErr({}))}>Cancel</button>
+        <button type="button" className="btn sm primary" disabled={busy} onClick={save}>Save</button>
+      </div>
+      {err.save && <span className="msg bad" role="alert">{err.save}</span>}
+    </li>
+  );
+  return (
+    <>
+      <dt id="set-tpl-l">Templates</dt>
+      <dd>
+        <div className="nt-tpl-box">
+          {(list.length > 0 || ed) && (
+            <ul className="nt-tpl-list" aria-labelledby="set-tpl-l">
+              {list.map((t, i) => ed?.at === i ? editor(builtinOf(t.id)) : (
+                <li key={t.id}>
+                  <b>{t.name}</b>
+                  <span className="nt-sub">{heads(t.body)}</span>
+                  {builtinOf(t.id) && <span className="nt-chip">Built-in</span>}
+                  <button type="button" className="btn sm ghost" aria-label={`Edit ${t.name}`} onClick={() => (setErr({}), setEd({ ...t, at: i }))}>Edit</button>
+                </li>
+              ))}
+              {ed?.at === -1 && editor(undefined)}
+            </ul>
+          )}
+          <button type="button" className="btn sm addbtn" onClick={add}><span aria-hidden="true">+</span>New template</button>
+          {err.add && <span className="msg bad" role="alert">{err.add}</span>}
+          <span className="sub">Chips on an empty note. Clicking one fills the note once; nothing is added automatically, and a draft from what you said comes first.</span>
+        </div>
+      </dd>
+    </>
+  );
+}
+
+/**
  * #84-4 (approved 16 Nov): Past recordings — the one-time "Draft notes for past recordings" run and its status. It
  * works while "Draft my notes automatically" is off. Progress comes from `notes` change events (GET again).
  */
@@ -841,6 +918,7 @@ export function NotesCard() {
             </span>
             {err?.k === "notes_auto_draft" && <span className="msg bad" role="alert">{err.msg}</span>}
           </dd>
+          {s.note_templates && <TemplatesRow list={s.note_templates} />}
           <PastRow />
           <dt>Trash</dt>
           <dd><span>30 days</span><span className="sub">then deleted for good</span></dd>

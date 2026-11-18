@@ -24,13 +24,32 @@
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
 
-> **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac 2e1c63e → GitHub ee4e8b3 (17 Nov).**
+> **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac f4b5187 → GitHub ec3c630 (17 Nov).**
+
+## ▶ LAPTOP: next (Mac, 17 Nov) — READ THIS FIRST; replaces the 16 Nov lists below (they are not done yet and are folded in here)
+GitHub has everything up to ec3c630 (P4 split + word times, #84 auto-drafted notes, P9 Notes, P5 Integrations). The Mac moved to Kiri; that changes nothing on the laptop. **No DB backup on the laptop**; delete any `/data/app.db.bak-*` after the update. Report each item under "## Laptop results", then push.
+1. **Update the app:** `git pull` → `make redeploy-app` → `make verify-live`. Smoke: `/api/health` shows `features.notes: true`; Home Assistant Assist EN/AR still transcribe; a meeting import / Calendars card loads (P5 adds tables on first start).
+2. **CUDA worker, word times (P4 overlap split):** build (`Dockerfile.base` → `whisper-asr:cuda` if missing, then `Dockerfile.api`), run the full `worker/cuda/tests` in the image (the Mac had 5 env-related failures with faster_whisper stubbed; confirm they pass on real CUDA), recreate with `--force-recreate`. Check: `verbose_json` + `timestamp_granularities[]=word` returns `words`; a plain `json` request decodes as before; Hermes + HA still transcribe.
+3. **Turbo-AR (#68):** check word times on one Arabic file. If unusable, report it: the app must then not request words for `turbo-ar`.
+4. **Docker Hub:** push `mohamedelsiddig/whisper-asr-cuda-worker:latest` only (sanitised: no .env, tokens, IPs); record digest + size here.
+5. **Echo tuning (P4 follow-up, A59):** one real call without headphones on the laptop; report how much of the other side leaks into "You" (no tuning on the Mac until this lands).
+6. **Arabic dialect model + fixed language per listener:** send the plan's questions for the owner (owed by LAPTOP-B).
+7. **P5 S10 — Linux meeting detection + call recording** (`docs/P5-MEETINGS-PLAN.md` §7.9, contract `docs/API-CONTRACT.md`): **only after the owner says go.** The server side (meetings, calendars, `file_others` upload) is already live.
+Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar sign-in (owner setup first), P12 desktop app (parked).
+
+## 18 Nov — #92 Connectors + note templates live (6a8aa79)
+- tech-lead ran it: backend-dev (Sent-log fields, GitHub label, review fixes; `slack_bot` dropped: webhooks only, egress limited to hooks.slack.com / api.linear.app / api.github.com), frontend-dev x2 (92-1 Connectors card, 92-2 Send dialog + Sent log, 92-3 template chips + Templates row), code-reviewer x2 (re-review: no Critical/Warning), qa-engineer x2 on 46787fb: pytest 5879 pass / 3 load flakes (pass alone), web 116/117 (known flaky note-summary, passes alone), tsc clean, offline browser QA 230/230 at 2560 + 390, light + dark.
+- Merged to main 6a8aa79; DB backup `/data/app.db.bak-pre-p92` (integrity ok, 160 jobs); `make redeploy-app` + `make verify-live` PASS (container d99b2bc14f0c). Smoke: `/api/connectors` 200 `[]`, `note_templates` in settings.
+- Deviations from the approved images (webhooks can't report a channel etc.): see the tech-lead report list — Slack target shows the label, Linear "Team set" until Test, "Creating N issues…", error text names the reason not the HTTP code, timeout says "it may have arrived".
+- Known flaky (pre-existing, #84): `tests/test_notes_draft_past.py:247` asserts running right after a POST (timing race).
+- Owner test page: (private test page) (s1–s18; real Slack/GitHub sends with the owner's own secrets).
+- 18 Nov ~10:12: the Kiri VM froze for ~6 min (Mac out of memory: ~170 MB free, 13 GB compressed); every container stalled, then recovered on its own. Not caused by the deploy.
 
 ## 17 Nov midday — moved to Kiri (Docker Desktop removed); data recovered from the 12:31 snapshot
 - The owner switched the Mac to **Kiri** (runkiri.com) and asked to remove Docker Desktop. Another session's migration loaded images into Kiri but Docker Desktop's data (incl. the `whisper-asr_whisper-data` volume) was gone before our volumes were moved.
 - Recovered from `ownertest-base.db` (read-only snapshot of the live DB at ~12:31, made for the #84 test copy): 178 jobs, 3835 segments, 4 notes, 7 people + voiceprints, 173 dictations, integrity ok. Lost: all audio files (44 jobs marked audio unavailable), the cloud provider key and Wyoming/HA listener settings (removed in that snapshot), calendar accounts, anything 12:31→move. Safety copies: scratchpad `incident/`, and `/data/app.db.bak-restored-1231` in the new volume.
 - Now on Kiri: app 72cf0e2 (container 086e6fa7ad50, verify-live PASS), tts-paradee healthy, helper re-registered with ~/.kiri/bin on PATH, Whisper Dictate unchanged. `docker` = ~/.kiri/bin/docker (context kiri); credsStore osxkeychain (helper copied to ~/.local/bin). Docker Desktop app + Library data + its ~/.docker parts deleted (owner OK); no privileged helpers existed.
-- **Owner to redo:** cloud provider key (System → providers) and the Home Assistant / Wyoming listeners (System → Home Assistant) if used; re-upload any recording whose audio is needed. The #84 test copy (port 9300) lived in Docker Desktop and must be re-seeded on Kiri.
+- **Owner to redo:** cloud provider key — owner (17 Nov): will add it when needed, don't remind. The Home Assistant / Wyoming listeners (System → Home Assistant) if used; re-upload any recording whose audio is needed. The #84 test copy (port 9300) lived in Docker Desktop and must be re-seeded on Kiri.
 
 ## 17 Nov — #84 owner test passed
 - Owner ran the #84 test page on the test copy: 13/13 pass, no notes. Tracker row → Done & tested.

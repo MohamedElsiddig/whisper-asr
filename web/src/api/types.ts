@@ -815,6 +815,8 @@ export interface Settings {
   dictation_history?: boolean;
   /** P8.1 item 5 (#76-3): the console master "Live preview" switch. Default true; off = every preview open is refused. */
   dictation_live_preview?: boolean;
+  /** #92: note templates, replaced as a whole on PUT (<= 20). Absent on an older server. */
+  note_templates?: NoteTemplate[];
 }
 /**
  * The write side of `PUT /api/settings`. The access password is write-only: it lives here, never on
@@ -2504,6 +2506,8 @@ export interface Note extends NoteListItem {
   summary_detail: NoteSummary | null;
   email: NoteEmail | null;
   versions: number;
+  /** #92 the last 10 sends, newest first (absent on an older server). */
+  sends?: NoteSend[];
 }
 export interface NoteList {
   items: NoteListItem[];
@@ -2609,4 +2613,71 @@ export interface Consent {
   acknowledged_at: string | null;
   version: 1;
   text: { en: string; ar: string };
+}
+
+// ---- P9.2 (#92) Connectors and templates (docs/API-CONTRACT.md "P9.2 — Connectors and templates")
+export type ConnectorKind = "slack_webhook" | "linear" | "github";
+export interface Connector {
+  id: string;
+  kind: ConnectorKind;
+  label: string;
+  /** linear: team_id; github: repos = the send allowlist (<= 10, owner/name), label = the issue label (<= 50, no commas). */
+  config: { team_id?: string; repos?: string[]; label?: string };
+  has_secret: boolean;
+  /** "••••abcd"; the secret itself is never returned. */
+  secret_hint: string | null;
+  enabled: boolean;
+  last_test: { ok: boolean; at: string; error: string | null } | null;
+}
+export interface ConnectorInput {
+  kind: ConnectorKind;
+  secret: string;
+  label?: string;
+  config?: Connector["config"];
+}
+/** No `secret` (or "") keeps the saved one. */
+export interface ConnectorPatch {
+  label?: string;
+  secret?: string;
+  config?: Connector["config"];
+  enabled?: boolean;
+}
+export interface ConnectorTest {
+  ok: boolean;
+  error: string | null;
+}
+export interface ConnectorTarget {
+  id: string;
+  name: string;
+}
+export interface NoteSendBody {
+  connector_id: string;
+  client_send_id: string;
+  target?: string;
+  message?: string;
+  issues?: { title: string; body: string }[];
+  what?: "summary" | "todos" | "next_steps";
+  items?: number;
+}
+export interface NoteSendResult {
+  status: "sent" | "partial";
+  urls: string[];
+  failed: { index: number; code: string }[];
+}
+export interface NoteSend {
+  connector_label: string;
+  connector_kind: ConnectorKind;
+  target: string;
+  kind: "message" | "issues";
+  what: "summary" | "todos" | "next_steps" | null;
+  count: number;
+  failed: number;
+  status: "sent" | "partial";
+  urls: string[];
+  at: string;
+}
+export interface NoteTemplate {
+  id: string;
+  name: string;
+  body: string;
 }

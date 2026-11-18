@@ -36,6 +36,7 @@ export type SystemSectionId =
   | "api-keys"
   | "home-assistant"
   | "lm-proxy"
+  | "connectors"
   | "calendars";
 
 export interface SystemSectionDef {
@@ -103,7 +104,7 @@ export const SYSTEM_LAYOUT: readonly SystemTabDef[] = [
   {
     tab: "connections",
     label: "Connections",
-    groups: [{ label: "", sections: [{ id: "home-assistant", title: "Home Assistant" }, { id: "lm-proxy", title: "LM Studio proxy" }, { id: "calendars", title: "Calendars" }] }],
+    groups: [{ label: "", sections: [{ id: "home-assistant", title: "Home Assistant" }, { id: "lm-proxy", title: "LM Studio proxy" }, { id: "connectors", title: "Connectors" }, { id: "calendars", title: "Calendars" }] }],
   },
 ];
 

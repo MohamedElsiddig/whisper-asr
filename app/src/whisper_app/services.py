@@ -43,10 +43,11 @@ from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
 from .meetings import Meetings
-from .notes import NoteError, Notes
+from .notes import BUILTIN_TEMPLATES, NoteError, Notes
 from .notes_mac import NotesMac
 from .notes_ai import NotesAi
 from .notes_chat import NotesChat
+from .connectors import Connectors
 from .people import PeopleService
 from .search import SearchIndex
 from .speaker_names import SpeakerNames
@@ -269,6 +270,7 @@ class Services:
         self.notes_ai = NotesAi(self.db, self.notes, self.store, self.text_models)   # P9 B2a: AI summary
         self.notes_ai.speakers = self.speakers
         self.people.on_voice = self.notes_ai.voice_changed   # owner's voice saved / This is me: re-match past recordings
+        self.connectors = Connectors(self.db, self.notes)   # P9.2: Slack / Linear / GitHub, the one note send
         self.notes_chat = NotesChat(self.db, self.notes, self.notes_ai, self.store, self.text_models)   # P9 B3: chat
         self.meetings = Meetings(self)          # P5 S2: meetings, attendees, action items (a side table of the jobs)
         self.docs.meeting_context = self.meetings.doc_context
@@ -588,7 +590,8 @@ class Services:
                      # P4 S1: find speakers after every upload / recording / link over `speakers_min_sec` (owner 10 Nov)
                      speakers_auto=True, speakers_min_sec=60,
                      notes_auto_create=True,                       # P9: one note per finished recording
-                     notes_auto_draft=True)                        # P9 auto notes (owner 16 Nov): on by default
+                     notes_auto_draft=True,                        # P9 auto notes (owner 16 Nov): on by default
+                     note_templates=BUILTIN_TEMPLATES)             # P9.2
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -661,6 +664,7 @@ class Services:
                    dictation_live_preview=bool(self.db.get_setting("dictation_live_preview", True)),
                    notes_auto_create=bool(self.db.get_setting("notes_auto_create", True)),
                    notes_auto_draft=bool(self.db.get_setting("notes_auto_draft", True)),
+                   note_templates=self.db.get_setting("note_templates", BUILTIN_TEMPLATES),
                    speakers_auto=bool(self.db.get_setting("speakers_auto", True)),
                    speakers_min_sec=self.db.get_setting("speakers_min_sec", 60),
                    speakers_engine=self.speakers.engine is not None,   # read-only: models are in the image

@@ -36,6 +36,15 @@ CONSENT_TEXT = {
            "يظهر مرة واحدة، ولا يظهر عند الإملاء."),
 }
 
+# P9.2: the seeded `note_templates` setting (editable in Settings; picking one is a normal PATCH body, never automatic).
+# shortcut: English headings only; the frontend can translate the built-ins by id for an Arabic note, upgrade here if it must be stored
+BUILTIN_TEMPLATES = [
+    {"id": "one-on-one", "name": "1:1", "body": "## Updates\n\n## Blockers\n\n## My to-dos\n- [ ] "},
+    {"id": "standup", "name": "Standup", "body": "## Yesterday\n\n## Today\n\n## Blockers\n"},
+    {"id": "interview", "name": "Interview", "body": "## Candidate\n\n## Strengths\n\n## Concerns\n\n## Decision\n"},
+    {"id": "meeting", "name": "Meeting", "body": "## Agenda\n\n## Decisions\n\n## My to-dos\n- [ ] "},
+]
+
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"      # the same shape as ids.now_iso()
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS note_folders (
@@ -88,6 +97,15 @@ CREATE TABLE IF NOT EXISTS note_chat_messages (
   model TEXT, engine TEXT, cloud INTEGER NOT NULL DEFAULT 0, provider TEXT, flags TEXT NOT NULL DEFAULT '[]',
   error_code TEXT, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS note_chat_messages_chat ON note_chat_messages(chat_id, created_at);
+
+CREATE TABLE IF NOT EXISTS note_sends (         -- P9.2: the "Sent" log + idempotency; never the sent text
+  id TEXT PRIMARY KEY, note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  connector_id TEXT NOT NULL, connector_label TEXT NOT NULL,      -- no FK: deleting a connector keeps the log
+  connector_kind TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, what TEXT, count INTEGER NOT NULL,
+  urls TEXT NOT NULL DEFAULT '[]', failed TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL,                         -- sending | sent | partial (a failed send leaves no row)
+  error_code TEXT, client_send_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS note_sends_note ON note_sends(note_id, created_at);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
   title, body, summary, note_id UNINDEXED, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');
@@ -349,7 +367,12 @@ class Notes:
                 # shortcut: PATCH/append responses may show a stale owner_voice (segments aren't edited there); the next page GET fixes it
                 "owner_voice": self._voice(note_id, voice),
                 "summary_detail": self.ai.detail(note_id) if self.ai else None, "email": self.ai.email(note_id) if self.ai else None,
-                "versions": self.db.one("SELECT COUNT(*) AS n FROM note_versions WHERE note_id=?", (note_id,))["n"]}
+                "versions": self.db.one("SELECT COUNT(*) AS n FROM note_versions WHERE note_id=?", (note_id,))["n"],
+                "sends": [{"connector_label": s["connector_label"], "connector_kind": s["connector_kind"], "target": s["target"],
+                           "kind": s["kind"], "what": s["what"], "count": s["count"], "failed": len(json.loads(s["failed"])),
+                           "status": s["status"], "urls": json.loads(s["urls"]), "at": s["created_at"]}
+                          for s in self.db.all("SELECT * FROM note_sends WHERE note_id=? AND status!='sending'"
+                                               " ORDER BY created_at DESC, rowid DESC LIMIT 10", (note_id,))]}
 
     def _voice(self, note_id: str, fresh: bool) -> str:
         if not self.ai:

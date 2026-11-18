@@ -8,6 +8,7 @@
  *   #84-4: &past=idle|running|done|none|no_model|cloud_off (System → Notes → Past recordings)
  *   #77: &dictate=remote|unreachable|local (the Dictation card's app_url) · &tls=off · &pair=http|loopback|full|slow
  *        (POST /api/dictate/pairings; a waiting code is traded by the [sample] "Studio Mac" after 12 s, slow = never)
+ *   #92: &conn=empty (System → Connections → Connectors with none saved). A secret containing "bad" fails Test.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
@@ -149,8 +150,15 @@ function job(p: Partial<Job> & { filename: string; created: number; dur: number 
 
 // ------------------------------------------------------------------ state
 function defaultSettings() {
-  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, speakers_auto: true, speakers_min_sec: 60, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false, dictation_history: true, dictation_live_preview: true, notes_auto_create: true, notes_auto_draft: true };
+  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, speakers_auto: true, speakers_min_sec: 60, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false, dictation_history: true, dictation_live_preview: true, notes_auto_create: true, notes_auto_draft: true, note_templates: TEMPLATES.map((t) => ({ ...t })) };
 }
+/** #92: the four built-in note templates (app/src/whisper_app/notes.py BUILTIN_TEMPLATES). */
+const TEMPLATES = [
+  { id: "one-on-one", name: "1:1", body: "## Updates\n\n## Blockers\n\n## My to-dos\n- [ ] " },
+  { id: "standup", name: "Standup", body: "## Yesterday\n\n## Today\n\n## Blockers\n" },
+  { id: "interview", name: "Interview", body: "## Candidate\n\n## Strengths\n\n## Concerns\n\n## Decision\n" },
+  { id: "meeting", name: "Meeting", body: "## Agenda\n\n## Decisions\n\n## My to-dos\n- [ ] " },
+];
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 
 /** What a retention change would delete right now (and optionally do it). */
@@ -724,6 +732,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     seedPast(url.searchParams.get("past") ?? "idle");
     seedMeetings(url.searchParams);
     seedProviders(url.searchParams.get("providers") ?? "all");
+    seedConnectors(url.searchParams.get("conn") === "empty");
     S.loaded = url.searchParams.get("loaded") !== "0";
     S.freeze = url.searchParams.get("freeze") === "1";
     S.models = (url.searchParams.get("models") as typeof S.models) || "ok";
@@ -893,6 +902,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       if ("notes_auto_draft" in b) {
         if (typeof b.notes_auto_draft !== "boolean") return send(res, 422, { error: "notes_auto_draft must be a boolean" }), true;
         next.notes_auto_draft = b.notes_auto_draft;
+      }
+      // #92: templates are replaced as a whole (the backend's limits)
+      if ("note_templates" in b) {
+        const t = b.note_templates;
+        const ok = Array.isArray(t) && t.length <= 20 && new Set(t.map((x: { id?: unknown }) => x?.id)).size === t.length &&
+          t.every((x: { id?: unknown; name?: unknown; body?: unknown }) => typeof x?.id === "string" && /^[A-Za-z0-9_-]{1,60}$/.test(x.id) && typeof x.name === "string" && !!x.name.trim() && x.name.length <= 60 && typeof x.body === "string" && x.body.length <= 5000);
+        if (!ok) return send(res, 422, { error: "note_templates is invalid", code: "invalid" }), true;
+        next.note_templates = t.map((x: { id: string; name: string; body: string }) => ({ id: x.id, name: x.name, body: x.body }));
       }
       if (typeof b.live_default === "boolean") next.live_default = b.live_default;
       if (["faster", "balanced", "accurate"].includes(b.live_latency)) next.live_latency = b.live_latency;
@@ -1122,6 +1139,57 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     }
     if (sub === "versions") return send(res, 200, st.versions.map((v) => ({ ...v, is_current: v.text === st.text }))), true;
     return send(res, 200, promptOut(kind)), true;
+  }
+
+  // #92 connectors ([sample] names, hints and results; the secret is never returned)
+  if (path === "/api/connectors") {
+    if (M === "POST") {
+      const b = await readJson(req);
+      if (!CONN_KINDS.includes(b.kind)) return send(res, 422, { error: "unknown kind", code: "invalid" }), true;
+      if (typeof b.secret !== "string" || !CONN_SECRET[b.kind as MConn["kind"]].test(b.secret)) return send(res, 422, { error: "that does not look like a valid secret", code: "invalid" }), true;
+      if (CONN.list.length >= 20) return send(res, 422, { error: "at most 20 connectors", code: "too_many" }), true;
+      const config = connConfig(b.kind, b.config);
+      if (!config) return send(res, 422, { error: CONN_CFG_ERR, code: "invalid" }), true;
+      const c: MConn = { id: `con_${ulid()}`, kind: b.kind, label: String(b.label ?? "").trim().slice(0, 80) || CONN_LABEL[b.kind as MConn["kind"]], config, enabled: true, last_test: null, _secret: b.secret };
+      CONN.list.push(c);
+      return send(res, 201, pubConn(c)), true;
+    }
+    return send(res, 200, CONN.list.map(pubConn)), true;
+  }
+  const cm = path.match(/^\/api\/connectors\/([^/]+)(?:\/(test|targets))?$/);
+  if (cm) {
+    const c = CONN.list.find((x) => x.id === decodeURIComponent(cm[1]));
+    if (!c) return send(res, 404, { error: "connector not found", code: "connector_not_found" }), true;
+    if (cm[2] === "test" && M === "POST") {
+      await new Promise((r) => setTimeout(r, 600));
+      const ok = !c._secret.includes("bad");
+      c.last_test = { ok, at: iso(Date.now()), error: ok ? null : "secret_rejected" };
+      return send(res, 200, { ok, error: c.last_test.error }), true;
+    }
+    if (cm[2] === "targets") {
+      const t = c.kind === "github" ? (c.config.repos ?? []).map((r) => ({ id: r, name: r }))
+        : c.kind === "linear" ? [{ id: "team-eng", name: "ENG Engineering" }, { id: "team-ops", name: "OPS Operations" }] : [];
+      return send(res, 200, t), true;
+    }
+    if (M === "PATCH") {
+      const b = await readJson(req);
+      if (b.secret) {
+        if (!CONN_SECRET[c.kind].test(b.secret)) return send(res, 422, { error: "that does not look like a valid secret", code: "invalid" }), true;
+        c._secret = b.secret;
+      }
+      if (typeof b.label === "string") c.label = b.label.trim().slice(0, 80) || CONN_LABEL[c.kind];
+      if (b.config) {
+        const config = connConfig(c.kind, b.config);
+        if (!config) return send(res, 422, { error: CONN_CFG_ERR, code: "invalid" }), true;
+        c.config = config;
+      }
+      if (typeof b.enabled === "boolean") c.enabled = b.enabled;
+      return send(res, 200, pubConn(c)), true;
+    }
+    if (M === "DELETE") {
+      CONN.list = CONN.list.filter((x) => x !== c);
+      return send(res, 204), true;
+    }
   }
 
   // providers
@@ -2223,6 +2291,7 @@ export function mockApi(): Plugin {
   seedNotes();
   seedMeetings(new URLSearchParams());
   seedProviders("all");
+  seedConnectors(false);
   S.dictations = seedDictations();
   startLoops();
   const mw = (req: IncomingMessage, res: ServerResponse, next: () => void) => {
@@ -2517,6 +2586,8 @@ interface MNote {
   summaries: { auto?: MSummary; en?: MSummary }; email: MEmail | null;
   /** #84 */
   voice?: string; ai_draft?: boolean; draft?: { at: number; failed: boolean; todos: number; notes: number; finished_at: string | null } | null;
+  /** #92 the sent log (newest first, <= 10). */
+  sends?: Record<string, unknown>[];
 }
 interface MChat { id: string; note_id: string | null; folder_id: string | null; title: string; updated_at: string; messages: any[] }
 const NOTE = {
@@ -2527,6 +2598,32 @@ const NOTE = {
   v: 0,
 };
 const NOTE_WRITE_MS = 2000;
+
+// #92 connectors ([sample]; secrets are obvious fakes and never leave the mock)
+interface MConn { id: string; kind: "slack_webhook" | "linear" | "github"; label: string; config: { team_id?: string; repos?: string[]; label?: string }; enabled: boolean; last_test: { ok: boolean; at: string; error: string | null } | null; _secret: string }
+const CONN_KINDS = ["slack_webhook", "linear", "github"];
+const CONN_LABEL = { slack_webhook: "Slack", linear: "Linear", github: "GitHub" };
+const CONN_SECRET = { slack_webhook: /^https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{8,200}$/, linear: /^[A-Za-z0-9_-]{10,200}$/, github: /^[A-Za-z0-9_]{10,255}$/ };
+const CONN = { list: [] as MConn[], sent: new Map<string, unknown>() };
+const CONN_CFG_ERR = "config.label must be 1 to 50 characters, no commas or control characters";
+/** The backend's config.label rule (github only; "" = none); null = invalid. */
+function connConfig(kind: string, cfg: MConn["config"] | undefined): MConn["config"] | null {
+  if (!cfg || cfg.label === undefined) return cfg ?? {};
+  const label = typeof cfg.label === "string" ? cfg.label.trim() : null;
+  if (kind !== "github" || label === null || !/^[^\x00-\x1f\x7f,]{0,50}$/.test(label)) return null;
+  const { label: _, ...rest } = cfg;
+  return label ? { ...rest, label } : rest;
+}
+const pubConn = ({ _secret, ...c }: MConn) => ({ ...c, has_secret: !!_secret, secret_hint: _secret ? `••••${_secret.slice(-4)}` : null });
+function seedConnectors(empty: boolean) {
+  const at = iso(Date.now() - 3600_000);
+  CONN.sent.clear();
+  CONN.list = empty ? [] : [
+    { id: "con_slack", kind: "slack_webhook", label: "Team updates", config: {}, enabled: true, last_test: { ok: true, at, error: null }, _secret: "https://hooks.slack.com/services/T000/B000/XXXXx7Qa" },
+    { id: "con_github", kind: "github", label: "Work repos", config: { repos: ["acme/console", "acme/worker"], label: "from-notes" }, enabled: true, last_test: { ok: true, at, error: null }, _secret: "github_pat_SAMPLE00009fK2" },
+    { id: "con_linear", kind: "linear", label: "Linear", config: { team_id: "team-eng" }, enabled: false, last_test: { ok: false, at, error: "secret_rejected" }, _secret: "lin_api_badSAMPLELm4d" },
+  ];
+}
 const bumpNotes = () => emit("change", { topic: "notes", v: ++NOTE.v });
 const noteErr = (res: ServerResponse, code: number, c: string, error = c.replace(/_/g, " ")) => send(res, code, { error, code: c, detail: error });
 const findNote = (id: string) => NOTE.notes.find((n) => n.id === id);
@@ -2566,6 +2663,11 @@ function seedNotes(voice = "found") {
   NOTE.notes = [
     // the two-part note of design #82: the two seeded recordings are its parts
     mk({ id: "01JMOCKNOTE0001", title: "Thursday standup [sample]", folder_id: "meetings", origin: "job", pinned: true, ago: 2, parts: ["01JMOCKCONV", "01JMOCKCALL"],
+      sends: [
+        { connector_label: "Team updates", connector_kind: "slack_webhook", target: "", kind: "message", what: "summary", count: 3, failed: 0, status: "sent", urls: [], at: iso(now - 2 * D + 9000_000) },
+        { connector_label: "Work repos", connector_kind: "github", target: "acme/console", kind: "issues", what: "todos", count: 2, failed: 0, status: "sent", urls: ["https://example.com/acme/console/issues/142", "https://example.com/acme/console/issues/143"], at: iso(now - 2 * D + 8000_000) },
+        { connector_label: "Linear", connector_kind: "linear", target: "team-eng", kind: "issues", what: "next_steps", count: 2, failed: 1, status: "partial", urls: ["https://example.com/linear/ENG-88"], at: iso(now - 3 * D) },
+      ],
       body: "[sample] Agenda\n\n- Deployment timeline\n- API compatibility\n\n**Action:** Sara sends the schedule.", summaries: { auto: { lang: "auto", at: now - 2 * D + 7200_000, parts: ["01JMOCKCONV", "01JMOCKCALL"], body: "[sample] Agenda\n\n- Deployment timeline\n- API compatibility\n\n**Action:** Sara sends the schedule.", marks: 0 } } }),
     // #84: to-dos appended by a draft (the append badge + Undo); the version before them is kept
     mk({ id: "01JMOCKNOTE0002", title: "Site visit [sample]", folder_id: "meetings", origin: "job", ago: 5, parts: ["01JMOCKCLIP20"], body: `[sample] Bring the pricing sheet.${TODOS_EN}`,
@@ -2661,6 +2763,7 @@ const noteFull = (n: MNote) => ({
   marks: noteJobs(n).flatMap((j) => (j.marks ?? []).map((m) => ({ job_id: j.id, t: m.t, note: m.note }))),
   summary_detail: noteSummary(n, "auto"), email: noteEmail(n), versions: n.versions.length,
   ai_draft: !!n.ai_draft, draft: noteDraft(n), owner_voice: n.voice ?? (n.parts.length ? "found" : "not_diarized"),
+  sends: n.sends ?? [],
 });
 /** The `note` field every Job answer carries (79-10, #82-6). */
 const jobNote = (jobId: string) => {
@@ -2872,6 +2975,28 @@ async function noteRoutes(req: IncomingMessage, res: ServerResponse, url: URL, M
     NOTE.notes.push(n);
     bumpNotes();
     return send(res, 201, noteFull(n)), true;
+  }
+  m = path.match(/^\/api\/notes\/([^/]+)\/send$/);
+  if (m && M === "POST") {
+    // #92 a fake send: Slack posts (no link), GitHub creates every issue, Linear makes the first and fails the rest
+    const n = findNote(m[1]);
+    if (!n) return noteErr(res, 404, "note_not_found"), true;
+    if (n.deleted_at) return noteErr(res, 409, "note_in_trash"), true;
+    const c = CONN.list.find((x) => x.id === b.connector_id);
+    if (!c) return noteErr(res, 404, "connector_not_found"), true;
+    if (!c.enabled) return noteErr(res, 409, "connector_off"), true;
+    if (CONN.sent.has(b.client_send_id)) return send(res, 200, CONN.sent.get(b.client_send_id)), true;
+    const issues: { title: string; body: string }[] | null = Array.isArray(b.issues) ? b.issues : null;
+    if (issues ? !issues.length || issues.length > 20 || b.items != null : typeof b.message !== "string" || !b.message.trim() || b.message.length > 4000) return noteErr(res, 422, "invalid"), true;
+    await new Promise((r) => setTimeout(r, 900));
+    const made = !issues ? 0 : c.kind === "linear" ? 1 : issues.length;
+    const urls = Array.from({ length: made }, (_, i) => (c.kind === "linear" ? `https://example.com/linear/ENG-${88 + i}` : `https://example.com/acme/console/issues/${142 + i}`));
+    const failed = issues ? issues.slice(made).map((_, i) => ({ index: made + i, code: i ? "not_attempted" : "send_failed" })) : [];
+    const out = { status: failed.length ? "partial" : "sent", urls, failed };
+    CONN.sent.set(b.client_send_id, out);
+    n.sends = [{ connector_label: c.label, connector_kind: c.kind, target: b.target ?? "", kind: issues ? "issues" : "message", what: b.what ?? null, count: issues ? issues.length : b.items ?? 1, failed: failed.length, status: out.status, urls, at: now() }, ...(n.sends ?? [])].slice(0, 10);
+    bumpNotes();
+    return send(res, 200, out), true;
   }
   m = path.match(/^\/api\/notes\/([^/]+)(?:\/(restore|versions|summary|email|export|jobs|draft)(?:\/([^/]+)(?:\/(restore))?)?)?$/);
   if (!m) return false;

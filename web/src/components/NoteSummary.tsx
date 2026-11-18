@@ -87,7 +87,7 @@ export function TimeRef({ r, note }: { r: Pick<SummaryRef, "t" | "job_id">; note
   return <a className="nt-t" href={hrefFor.job(r.job_id, r.t)} aria-label={`Play ${multi ? `part ${part.n} ` : ""}from ${fmtChip(r.t)}`} dir="ltr">{label}</a>;
 }
 
-const refText = (r: SummaryRef, note: Note | null) => {
+export const refText = (r: SummaryRef, note: Note | null) => {
   if (r.t == null || !r.job_id) return "";
   const jobs = note?.jobs ?? [];
   const part = jobs.find((j) => j.id === r.job_id);

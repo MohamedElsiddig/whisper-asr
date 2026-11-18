@@ -7,6 +7,7 @@ import { hrefFor, navigate } from "../lib/router";
 import { PortalMenu, useProviderMenu } from "./ExportBar";
 import { ExportDialog } from "./ExportDialog";
 import { Icon } from "./Icons";
+import { SendDialog } from "./SendDialog";
 
 const CODES: Record<string, string> = {
   name_taken: "A folder with that name already exists.",
@@ -81,6 +82,7 @@ export function NoteBar({ note, onNote }: { note: Note; onNote: (n: Note) => voi
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [sending, setSending] = useState(false);
   const m = useProviderMenu();
   const ro = !!note.deleted_at;
   useEffect(() => {
@@ -144,6 +146,12 @@ export function NoteBar({ note, onNote }: { note: Note; onNote: (n: Note) => voi
           {/* #82-1: the next recording, upload or link goes into this note as its next part */}
           {!ro && <a className="btn sm nb-rec" href={hrefFor.transcribeInto(note.id)} title="Record or upload the next part of this note"><span className="rdot" aria-hidden="true" />Record more</a>}
           {!ro && <button type="button" className="btn sm" onClick={() => setSharing(true)}><Icon name="up" />Share</button>}
+          {/* #92-2: the only way a note leaves for Slack / GitHub / Linear (preview + one click) */}
+          {!ro && (
+            <button type="button" className="btn sm nd-issues-send" aria-haspopup="dialog" aria-label="Send to Slack, GitHub or Linear" onClick={() => setSending(true)}>
+              <Icon name="ext" /><span className="bt">Send</span>
+            </button>
+          )}
           <button ref={m.toggle} type="button" className="iconbtn" aria-label="More note actions" aria-haspopup="menu" aria-expanded={m.open} onClick={() => m.setOpen((o) => !o)}>
             <Icon name="more" />
           </button>
@@ -172,6 +180,7 @@ export function NoteBar({ note, onNote }: { note: Note; onNote: (n: Note) => voi
         </span>
       </div>
       {sharing && <ExportDialog note={note} onClose={() => setSharing(false)} />}
+      {sending && <SendDialog note={note} onClose={() => setSending(false)} onSent={() => void api.note(note.id).then(onNote, () => {})} />}
       {ro && note.deleted_at && (
         <div className="spstrip" role="status">
           <Icon name="trash" />

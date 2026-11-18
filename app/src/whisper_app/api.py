@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from .auth import MAX_PASSWORD_LEN, MIN_PASSWORD_LEN
 from .cleanup import CleanupError
@@ -104,6 +104,14 @@ class RetryBody(BaseModel):
     model: str | None = Field(None, max_length=100)
 
 
+class NoteTemplate(BaseModel):
+    """P9.2: one entry of the `note_templates` setting."""
+    model_config = ConfigDict(extra="forbid")
+    id: StrictStr = Field(..., pattern=r"^[A-Za-z0-9_-]{1,60}$")
+    name: StrictStr = Field(..., min_length=1, max_length=60, pattern=r"\S")
+    body: StrictStr = Field(..., max_length=5000)
+
+
 class SettingsPatch(BaseModel):
     """Partial update. Retention windows accept null (= keep forever); the others must not be null."""
     audio_retention_days: int | None = Field(None, ge=0, le=36500)
@@ -119,6 +127,7 @@ class SettingsPatch(BaseModel):
     dictation_live_preview: StrictBool | None = None       # P8.1 item 5: the streaming preview's master switch
     notes_auto_create: StrictBool | None = None            # P9: one note per finished console recording
     notes_auto_draft: StrictBool | None = None             # P9 auto notes: draft My notes / to-dos from the owner's voice
+    note_templates: list[NoteTemplate] | None = Field(None, max_length=20)   # P9.2: the whole list is replaced
     speakers_auto: StrictBool | None = None                # P4: find speakers after every upload / recording / link
     speakers_min_sec: int | None = Field(None, ge=0, le=36000)   # P4: ...longer than this (default 60)
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
@@ -562,9 +571,11 @@ def build_router() -> APIRouter:
                   "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db",
                   "import_enabled", "import_max_minutes", "import_max_mb",
                   "search_semantic", "search_embed_model", "wyoming_enhance", "wyoming_denoise", "dictation_history",
-                  "dictation_live_preview", "notes_auto_create", "notes_auto_draft"):
+                  "dictation_live_preview", "notes_auto_create", "notes_auto_draft", "note_templates"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
+        if len({t["id"] for t in changes.get("note_templates") or []}) != len(changes.get("note_templates") or []):
+            return _err(422, "note_templates ids must be unique")
         if changes.get("job_default_worker"):
             row = _svc(request).workers.row(changes["job_default_worker"])
             if row is None or not row["enabled"]:

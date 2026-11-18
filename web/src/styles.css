@@ -5315,6 +5315,70 @@ button.spk:focus-visible, .segs .bname:focus-visible, .segs .lv:focus-visible { 
   .menu.p80-pop .p80-popb .btn, .menu.p80-pop .p80-in { height: 44px; }
 }
 
+/* ===================== #92-1 Connectors (approved 17 Nov; prototype changes/92-connectors.js, `p92-` → `cn-`) ===================== */
+.cn-sw { justify-self: start; }
+.prow .cn-tg { font-size: 12px; color: var(--text-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .cn-tg small { display: block; font-size: 11px; color: var(--faint); }
+.pedit .cn-hint { flex-basis: 100%; font-size: 12px; color: var(--muted); }
+.pedit .cn-hint.bad { color: var(--red); font-weight: 500; }
+.cn-repos { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.cn-repos .nt-chip { height: 26px; font-family: var(--mono); }
+.cn-repos .nt-chip button { all: unset; cursor: pointer; color: var(--muted); padding: 0 2px; }
+.cn-repos .nt-chip button:focus-visible { outline: 2px solid var(--primary); } /* all: unset drops the ring */
+.cn-del { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 13px 12px; margin-inline-start: 64px; padding: 8px 12px; border-radius: var(--r-ctl); background: var(--red-soft); border: 1px solid color-mix(in srgb, var(--red) 30%, var(--border)); font-size: 12.5px; }
+.cn-del .end { margin-inline-start: auto; display: flex; gap: 8px; }
+@media (max-width: 700px) {
+  .cn-del { margin-inline-start: 13px; } .prow .cn-tg { white-space: normal; }
+}
+
+/* #92-2 Send dialog (nd-issues-*) + Sent log (nt-sent), #92-3 template chips + Templates row (nt-tpl-*) — from changes/92-connectors.js */
+.nd-issues-to { display: flex; gap: 8px; flex-wrap: wrap; justify-self: start; min-width: 0; }
+.nd-dlg .nd-issues-pv { margin: 0; min-height: 0; height: 200px; font: 13px/1.55 var(--mono); }
+.nd-issues-cnt { justify-self: end; font-size: 11.5px; color: var(--faint); margin-top: -6px; }
+.nd-issues-out { color: var(--text-2); font-weight: 500; }
+.nd-issues-out svg.i { color: var(--amber); }
+.nd-issues { display: grid; gap: 6px; }
+.nd-issues .nd-ck { align-items: center; padding: 0; }
+.nd-issues .field { flex: 1; min-width: 0; display: flex; }
+.nd-issues .field input { height: 30px; flex: 1; width: auto; min-width: 0; }
+.nd-issues .sub { margin-inline-start: 26px; font-size: 11.5px; color: var(--faint); }
+.nd-issues-res { display: grid; gap: 2px; margin: 4px 0 0; padding: 0; list-style: none; }
+.nd-issues-res a { font-weight: 600; }
+.spstrip.nd-issues-st > span:not(.end) { min-width: 0; }
+.spstrip.nd-issues-st .end { margin-inline-start: auto; display: flex; gap: 8px; }
+.nt-sent { max-width: 1180px; }
+.nt-sent h4 { margin: 0 0 6px; font: 600 10.5px var(--sans); text-transform: uppercase; letter-spacing: .05em; color: var(--faint); }
+.nt-sent ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 12.5px; color: var(--text-2); }
+.nt-sent li.amb { color: var(--amber-ink, var(--text-2)); }
+.nt-sent .nt-sub { margin-inline-start: 6px; }
+.nt-sent a { font-weight: 600; margin-inline-start: 6px; }
+.nt-tpl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 1180px; }
+.nt-tpl .micro { margin-inline-end: 4px; }
+.nt-tpl .nt-tpl-ed { margin-inline-start: auto; font-size: 12px; font-weight: 600; }
+.ne-wrap > .nt-tpl-st { max-width: 1180px; }
+.spstrip.nt-tpl-st .end { margin-inline-start: auto; display: flex; gap: 8px; }
+.nt-tpl-box { flex: 1; min-width: 0; max-width: 960px; }
+.nt-tpl-box > .sub { display: block; margin-top: 6px; }
+.nt-tpl-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 0; border: 1px solid var(--border); border-radius: var(--r-ctl); }
+.nt-tpl-list li { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--row); font-size: 12.5px; }
+.nt-tpl-list li:last-child { border-bottom: 0; }
+.nt-tpl-list li b { min-width: 84px; }
+.nt-tpl-list li .nt-sub { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nt-tpl-list li.editing { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; background: color-mix(in srgb, var(--primary-soft) 45%, transparent); }
+.nt-tpl-list li.editing .nd-ta { min-height: 150px; font: 12.5px/1.6 var(--mono); }
+.nt-tpl-list .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.nt-tpl-list .row .sp { flex: 1; }
+@media (max-width: 700px) {
+  .nt-tpl .btn { height: 40px; }
+  .nt-tpl .micro { flex-basis: 100%; }
+  .nt-tpl .nt-tpl-ed { margin-inline-start: 0; flex-basis: 100%; }
+  .nb .nd-issues-send .bt { display: none; }
+  .nd-issues .field input { height: 40px; }
+  .nd-dlg .nd-issues-pv { height: 220px; }
+  .nt-tpl-list li { flex-wrap: wrap; } .nt-tpl-list li .nt-sub { flex-basis: 100%; order: 3; white-space: normal; }
+  .nt-tpl-list .btn { height: 40px; }
+}
+
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the
    same controls sit at 30–33 px on a desktop. This block raises the measured ones to ≥44 px (40 px for a

@@ -3760,6 +3760,7 @@ confirm and a same-origin check, and it can never run over live work.
 - **CSRF:** a browser POST from another site carries its `Origin` and is refused with
   `403 {"error": "cross-origin request refused"}`. No `Origin` (curl, server-side clients, tests) and the Vite dev
   origins are allowed. Auth is the app-wide access password, like every other `/api` route.
+- **`what` / `items` (B3):** `what` = `summary` \| `todos` \| `next_steps` (anything else 422 `invalid`) is a label for the "Sent" log, stored and returned, `null` when absent; the server still stores no sent text. `items` = int 1 to 100, message sends only (with `issues` 422 `invalid`), stored as `count` (default 1) so the log can say "summary + 3 next steps"; an issue send's `count` is its number of issues.
 - **Idempotent:** a second clear after one finished is accepted, not a `409`, and reports `total: 0`, `done: 0`,
   `bytes_freed: 0` — there is nothing left to delete.
 - **`503` — no new job while a clear runs.** While `GET /api/history/clear` reports `state: "running"`, the ingest
@@ -5900,3 +5901,38 @@ interface NameRow { speaker_key: string; label: string;      // label = the name
 ### Planned, not built
 
 `POST /api/calendars/microsoft/start`, `GET /api/calendars/flows/{flow_id}`, `POST /api/calendars/google/start`, `GET …/google/callback`, `POST …/google/paste` (S8, S9); `GET /api/meetings/remote`, `POST /api/jobs/{id}/meeting/import`, `POST /api/meetings/import-recording` (S8, S9). Shapes: docs/P5-MEETINGS-PLAN.md §7.3, §7.5, §7.6.
+
+## P9.2 — Connectors and templates (B1 + B2, 16 Nov; plan = docs/P9.2-CONNECTORS-PLAN.md; owner direction 16 Nov: Slack webhook first, GitHub issues with a repo allowlist, Linear; templates never auto-inserted)
+
+All routes are under `/api`: behind the access password, **never** opened by a `wak_` key (scopes are `v1`/`mcp`/`lm_proxy` only), and every write refuses a cross-site browser request (`403 cross_origin`, as Notes). Errors use the Notes shape `{error, detail, code}`. Responses are `no-store`.
+
+```ts
+type ConnectorKind = "slack_webhook" | "linear" | "github";
+interface Connector { id: string; kind: ConnectorKind; label: string;          // label <= 80, defaults per kind
+  config: { team_id?: string; repos?: string[]; label?: string }; // linear: team_id; github: repos = the send allowlist (<= 10, owner/name), label = optional issue label (trimmed, 1 to 50, no commas or control characters; "" or absent = none; other kinds or bad values 422 `invalid`)
+  has_secret: boolean; secret_hint: string | null;      // "••••abcd" (last 4); the secret itself is never returned
+  enabled: boolean; last_test: { ok: boolean; at: string; error: string | null } | null }
+```
+
+| Route | Body | Result |
+|---|---|---|
+| `GET /connectors` | | `Connector[]` |
+| `POST /connectors` (201) | `{kind, secret, label?, config?}` | `Connector`. `secret` must match its kind (webhook `https://hooks.slack.com/services/…`, Linear key, GitHub token) else 422 `invalid`. At most 20 (422 `too_many`). |
+| `PATCH /connectors/{id}` | `{label?, secret?, config?, enabled?}` | `Connector`. No `secret` (or `""`) keeps the saved one. `kind` cannot change. |
+| `DELETE /connectors/{id}` | | 204. Sent logs on notes stay (they hold the label). |
+| `POST /connectors/{id}/test` | | `{ok, error: code \| null}`, saved in `last_test`. 10 a minute per client (429 `rate_limited`). Free and read-only: webhook = an empty POST (Slack answers `400 no_text`, nothing is posted), Linear = `viewer`, GitHub = `GET /repos/{r}` per allowlisted repo (read + `has_issues`; write access cannot be proven without writing). |
+| `GET /connectors/{id}/targets` | | `{id, name}[]`: Linear = teams, GitHub = the saved repos, webhook = `[]` (one fixed channel). |
+| `POST /notes/{id}/send` | `{connector_id, client_send_id, target?, message? \| issues?, what?, items?}` | `{status: "sent" \| "partial", urls: string[], failed: {index, code}[]}` |
+
+- **The send is the previewed payload, nothing else.** `message` (Slack, 1 to 4 000 chars) or `issues` (Linear/GitHub, 1 to 20 of `{title <= 256, body <= 10 000}`; `body` required) is exactly what the dialog showed; the server builds, adds and stores no text. `client_send_id` is 8 to 64 of `[A-Za-z0-9_-]`. `target`: webhook `""` (the fixed channel), Linear the connector's `config.team_id`, GitHub a repo in `config.repos` (each issue then carries `"labels": [config.label]` when a label is set, else no `labels`); anything else 422 `target_not_allowed`. Issues are created one by one and stop at the first failure: `partial` lists the made `urls` and `failed` = the failing index with its code plus the rest as `not_attempted`; nothing made is a plain error.
+- **Idempotent:** the same `client_send_id` returns the first result (`sent`/`partial`) and posts nothing; reused for another note or connector = 409 `send_id_reused`, while still running = 409 `send_in_progress` (a `sending` row older than 900 s is a crashed send: it is dropped and the retry runs). A send that failed completely leaves no record, so a retry may reuse its id.
+- Errors: 404 `note_not_found` / `connector_not_found`; 409 `note_in_trash` / `connector_off`; 422 `invalid` / `too_long` / `target_not_allowed`; 502 `secret_rejected` (the service answered 401/403) and 502 `send_failed` (+ `service_status`).
+- **Reachability:** only these routes send. Nothing in the assistant, MCP tools, `/v1`, `/openai/v1`, the summary/chat/draft code or any scheduler imports the connector module (a test greps for it), and the send is never retried in the background.
+- **Egress:** fixed hosts `hooks.slack.com` (webhook URL regex `^https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+$`), `api.linear.app/graphql`, `api.github.com`; https only; one client per call with `trust_env=False`, `follow_redirects=False`, 10 s timeout. A redirect is `send_failed`. No user-set base URL.
+- **Secrets and privacy:** the secret lives in `connectors.secret` (`/data/app.db`, like provider keys); never returned, never logged (logs carry kind, status and counts only; httpx's URL-printing log is raised to WARNING), never in an error body. Sent text is not stored or logged. Connectors do not depend on `text_model_cloud_allowed`: the dialog's "leaves this machine" line plus the per-send click is the gate.
+- **`Note.sends`:** `GET /notes/{id}` gains `sends: {connector_label, connector_kind: "slack_webhook" \| "linear" \| "github", target, kind: "message" \| "issues", what: "summary" \| "todos" \| "next_steps" \| null, count, failed (the number of failed + not_attempted entries), status: "sent" \| "partial", urls, at}[]` (newest first, at most 10). Tables (additive, `CREATE … IF NOT EXISTS`; back up `app.db.bak-pre-p92` before the first deploy): `connectors`, and `note_sends` (`ON DELETE CASCADE` from the note; holds `connector_label`, `connector_kind`, `target`, `what`, `count`, `urls`, `failed`, `status`, `client_send_id UNIQUE`).
+
+### Note templates (a setting)
+
+- `GET /api/settings` returns, and `PUT /api/settings` replaces as a whole, `note_templates: {id, name, body}[]`. Seeded with four built-ins (ids `one-on-one` "1:1", `standup` "Standup", `interview` "Interview", `meeting` "Meeting"; English headings, the client may localise built-ins by id). Limits: at most 20, `id` `[A-Za-z0-9_-]{1,60}` and unique, `name` 1 to 60 and not blank, `body` at most 5 000; `null` and any other shape are 422. An empty list is allowed (the owner deleted them all; built-ins are not re-seeded).
+- **Never inserted by the server.** A new note's body stays `''`; choosing a template is an ordinary client `PATCH /notes/{id}` of `body` (versioned, Undo as #84), so #84's empty-body rules and the untouched-note delete trigger are unchanged.

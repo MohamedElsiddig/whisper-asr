@@ -1,12 +1,14 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
-import { upsertJob } from "../api/store";
-import type { Note, NoteVersion, NoteVersionText, TextModelState } from "../api/types";
+import { upsertJob, useStore } from "../api/store";
+import type { Note, NoteSend, NoteTemplate, NoteVersion, NoteVersionText, TextModelState } from "../api/types";
 import { fmtDate, fmtTimeHM, plural } from "../lib/format";
 import { hrefFor, navigate } from "../lib/router";
 import { Icon } from "./Icons";
 import { day, dirOf, notesError } from "./NoteBar";
 import { refusal, TimeRef } from "./NoteSummary";
+import { linkLabel, SERVICE } from "./SendDialog";
+import { arabicOf } from "../lib/noteTemplates";
 
 /*
  * P9 79-3 A (approved 11 Nov): a light rich editor — H · B · I | list · checklist · link — stored as Markdown.
@@ -177,6 +179,9 @@ export function NoteEditor({ note, onNote }: { note: Note; onNote: (n: Note) => 
   const [drErr, setDrErr] = useState<string | null>(null);
   const [drBusy, setDrBusy] = useState(false);
   const [tm, setTm] = useState<TextModelState | null>(null);
+  /** #92-3: the template just applied (its strip + Undo last until the text changes). */
+  const [tpl, setTpl] = useState<{ name: string; body: string; ar: boolean } | null>(null);
+  const templates = useStore((x) => x.settings?.note_templates) ?? [];
   // A draft left by an earlier visit: offered while it differs from the note (a late leave-save that landed drops it).
   useEffect(() => {
     const d = draft.get(note.id);
@@ -279,6 +284,7 @@ export function NoteEditor({ note, onNote }: { note: Note; onNote: (n: Note) => 
     // A new line in a checklist gets its box.
     el.querySelectorAll("ul.ck > li").forEach((li) => li.querySelector("input") || li.insertAdjacentHTML("afterbegin", BOX(false)));
     dirty.current = true; // compared with the saved text when the save runs
+    setTpl(null);
     const isEmpty = !el.textContent?.trim() && !el.querySelector("input,li");
     // The browser leaves a <br> / empty block behind; clearing it puts the hint right after the caret (79-3 empty).
     if (isEmpty && el.innerHTML) el.innerHTML = "";
@@ -404,6 +410,21 @@ export function NoteEditor({ note, onNote }: { note: Note; onNote: (n: Note) => 
       restoreFailed(e);
     }
   };
+  /** #92-3: one PATCH with the template (an Arabic note gets an untouched built-in's Arabic headings); Undo = back to ''. */
+  const applyTpl = async (t: NoteTemplate | null) => {
+    const ar = t && note.lang === "ar" ? arabicOf(t) : null;
+    const body = t ? (ar ?? t.body) : "";
+    try {
+      const n = await api.patchNote(note.id, { body, base_updated_at: base.current });
+      load(n);
+      onNote(n);
+      setSt({ k: "saved", at: n.updated_at });
+      setTpl(t && { name: t.name, body, ar: !!ar });
+      ed.current?.focus();
+    } catch (e) {
+      restoreFailed(e);
+    }
+  };
   const strip = (cls: string, icon: ReactNode, text: ReactNode, action?: ReactNode) => (
     <div className={`spstrip ne-ai${cls}`} role={cls.includes("bad") ? "alert" : "status"}>
       {icon}
@@ -430,6 +451,14 @@ export function NoteEditor({ note, onNote }: { note: Note; onNote: (n: Note) => 
         noSpk && <button type="button" className="btn sm" onClick={() => void findSpeakers()}><Icon name="people" />Find speakers</button>)
     : strip("", <Icon name="people" />,
         <><b>No speaker here matched your voice</b> — 65 % needed. {fix("Fix: if one of them is you, Speakers tab → that speaker → This is me.")}</>, speakersLink);
+  // #92-3: not while a #84 draft runs (a template would race it), nor on a past version or in Trash.
+  const tplChips = empty && !ro && !pv && !drBusy && dr?.status !== "running" && templates.length > 0 && (
+    <div className="nt-tpl" role="group" aria-labelledby="nt-tpl-l">
+      <span className="micro" id="nt-tpl-l">{aiStrip ? "Or start from a template" : "Start from a template"}</span>
+      {templates.map((t) => <button key={t.id} type="button" className="btn sm" onClick={() => void applyTpl(t)}>{t.name}</button>)}
+      <a className="nt-tpl-ed" href={hrefFor.systemSection("notes")}>Edit templates</a>
+    </div>
+  );
   const undoBtn = <button type="button" className="btn sm" onClick={() => void undo()}>Undo</button>;
   // The badge goes with the first edit (typing here, or `ai_draft` / `updated_at` moving on the server).
   const badge = ro || pv || empty || st.k !== "saved" ? null
@@ -482,6 +511,14 @@ export function NoteEditor({ note, onNote }: { note: Note; onNote: (n: Note) => 
       )}
       {aiStrip}
       {badge}
+      {tplChips}
+      {tpl && !ro && !pv && note.body === tpl.body && (
+        <div className="spstrip nt-tpl-st" role="status">
+          <Icon name="notes" />
+          <span><b>{tpl.name} template added</b>{tpl.ar && " · Arabic headings, as the note is in Arabic"}</span>
+          <span className="end"><button type="button" className="btn sm" onClick={() => void applyTpl(null)}>Undo</button></span>
+        </div>
+      )}
       <div className={`ne${showVers ? " vers" : ""}`}>
         <div className="ne-main">
           <div className="ne-tb" role="toolbar" aria-label="Formatting">
@@ -580,6 +617,28 @@ export function NoteEditor({ note, onNote }: { note: Note; onNote: (n: Note) => 
           </aside>
         )}
       </div>
+      {!!note.sends?.length && (
+        <section className="nt-sent" aria-label="Sent from this note">
+          <h4>Sent</h4>
+          <ul>{note.sends.slice(0, 10).map((s, i) => <SentLine key={i} s={s} />)}</ul>
+        </section>
+      )}
     </div>
+  );
+}
+
+/** #92-2 one Sent log line: `✓ GitHub · acme/console  2 issues · today 14:05  #142 ↗`. The sent text is never stored. */
+function SentLine({ s }: { s: NoteSend }) {
+  const part = s.status === "partial";
+  const what = s.kind === "issues"
+    ? part ? `${s.count - s.failed} of ${plural(s.count, "issue")} · ${s.failed} failed` : plural(s.count, "issue")
+    : s.what === "summary" ? `summary + ${plural(s.count, "next step")}` : s.what === "todos" ? `my to-dos · ${s.count}` : plural(s.count, "item");
+  return (
+    <li className={part ? "amb" : undefined}>
+      <Icon name={part ? "alert" : "check"} />
+      {SERVICE[s.connector_kind]} · {s.connector_kind === "github" ? s.target : s.connector_label}
+      <span className="nt-sub">{what} · {when(s.at).replace(/^(Today|Yesterday)/, (w) => w.toLowerCase())}</span>
+      {s.kind === "issues" && s.urls.map((u) => <a key={u} href={u} target="_blank" rel="noopener noreferrer">{linkLabel(u)} ↗</a>)}
+    </li>
   );
 }
