@@ -366,6 +366,11 @@ Microsoft/Google stages.
 
 ## Laptop results
 
+### 8 Dec 23:06 — LAPTOP-B: worker refused the app 19:39–23:06 (my recreate), fixed
+- Cause: for the 17 Nov list I recreated the worker with `docker compose up -d --force-recreate` **inside `worker/cuda`**. Compose then read the stale `worker/cuda/.env` (10 Nov, a different WORKER_TOKEN) instead of the repo `.env`, so every app → worker call got 401 and the app said "worker offline" (Hermes STT 503, Conduit, dictation, HA voice through the app). `make ha-test` (throwaway mode) still passed, so it did not catch it.
+- Fix: `sh worker/setup.sh gpu-restart` (passes WORKER_TOKEN / WHISPER_BIND / WORKER_HOST_BIND from the repo `.env`). App → worker `/v1/models` 200 again, `make verify-live` PASS, live `/v1/audio/transcriptions` on a sample clip OK.
+- **Rule: recreate the CUDA worker only with `sh worker/setup.sh gpu-restart`**, never plain compose in `worker/cuda`. The stray `worker/cuda/.env` is left in place (owner's local file); delete it to remove the trap.
+
 ### 8 Dec — LAPTOP-B: item 7 built — P5 S10 Linux call detection + recording (owner said go)
 - tech-lead ran it: architect → backend-dev (engine, `dictate_core.py` "P5 S10 calls" section) + frontend-dev (GTK: `gtk4/dictate_gtk4/calls.py`, pill, prompt/notice cards, tray rows, Calls settings page) → qa-engineer x2 (incl. a real upload to a throwaway app on :8099: 201, `source=meeting`, 2 channels, marks/meeting/recorded_at, folder deleted; failed upload keeps it) → code-reviewer x3 (no Critical; last Warning, a lingering call pill hiding an assistant card, fixed with a test).
 - Detection: `pactl -f json list source-outputs`/`sink-inputs` every 2 s, allowlist by binary; Meeting.swift constants (8 s debounce, 30 s prompt, "Call ended?" 30 s, auto-stop 2 min); consent via `/api/consent` (`client: linux`). Capture: two `pw-record` (16 kHz mono) under `setpriv --pdeathsig`; Others = the app's sink-input, fallback the default sink monitor (logged once per call). Parts in `~/.local/state/whisper-asr/calls/<id>/` (0700/0600); upload `file` + `file_others` streamed.
