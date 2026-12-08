@@ -4,7 +4,7 @@ A self-hosted transcription app for meetings, calls and voice notes. It runs **W
 
 - **Fast and private:** about 30–45× realtime on an M-series Mac, so a 26-minute meeting takes about 40 s. No cloud is needed for transcription; Groq or OpenAI can be added as an option.
 - **Arabic + English (any language):** automatic language detection. A detect-first step stops Whisper from translating the opening of the recording.
-- **Call recording:** records your mic **and** the other side of a Slack, Meet or Teams call (Chrome system audio), on two channels labelled **You / Others**.
+- **Call recording:** records your mic **and** the other side of a Slack, Meet or Teams call (Chrome system audio), on two channels labelled **You / Others**. The Mac and Linux dictation apps also notice a call starting and ask "Record this call?", then upload it as a meeting.
 - **Live transcript (optional):** text a few seconds behind the speakers, with Faster, Balanced or Accurate latency, and **⚑ Mark** for important moments.
 - **Documents:** turns a transcript into a **requirements spec or meeting notes** (the type is detected automatically), plus a full **English translation**, as HTML and PDF. Uses the LLM provider you choose (Claude, OpenAI, OpenCode Zen/Go or any OpenAI-compatible API), or your MCP client (e.g. Claude Desktop) writes them on its own subscription.
 - **Speakers:** labels who spoke (sherpa-onnx + TitaNet-S, on the CPU), remembers voices so later recordings name people automatically, mark your own voice with **This is me**, and picks up names from self-introductions ("I'm Sara…").

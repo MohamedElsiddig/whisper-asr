@@ -34,7 +34,7 @@ GitHub has everything up to ec3c630 (P4 split + word times, #84 auto-drafted not
 4. **Docker Hub:** push `mohamedelsiddig/whisper-asr-cuda-worker:latest` only (sanitised: no .env, tokens, IPs); record digest + size here.
 5. **Echo tuning (P4 follow-up, A59):** one real call without headphones on the laptop; report how much of the other side leaks into "You" (no tuning on the Mac until this lands).
 6. **Arabic dialect model + fixed language per listener:** send the plan's questions for the owner (owed by LAPTOP-B).
-7. **P5 S10 — Linux meeting detection + call recording** (`docs/P5-MEETINGS-PLAN.md` §7.9, contract `docs/API-CONTRACT.md`): **only after the owner says go.** The server side (meetings, calendars, `file_others` upload) is already live.
+7. **P5 S10 — Linux meeting detection + call recording** (`docs/P5-MEETINGS-PLAN.md` §7.9, contract `docs/API-CONTRACT.md`): **BUILT 8 Dec by LAPTOP-B (see Laptop results); owner real-call test owed.** The server side (meetings, calendars, `file_others` upload) is already live.
 Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar sign-in (owner setup first), P12 desktop app (parked).
 
 ## 18 Nov — #92 Connectors + note templates live (6a8aa79)
@@ -365,6 +365,15 @@ Microsoft/Google stages.
 `app/src/whisper_app/farfield.py`: "looks like speech" = at least 20% of the speech frames' energy in 300-8000 Hz (not 300-3400: TTS and reverberant commands measured 0.27-0.39 there), spectral flatness under 0.40, and 100 ms of contiguous speech frames. QA corpus: TTS/real speech band 0.31-0.97, flatness 0.01-0.36; knock 0.08-0.09, slam 0.22-0.26 (flatness 0.45-0.55), clicks/hiss/fan flatness 0.52-1.0. A refused loud clip still reaches the worker through the old -44 dBFS gate (off/on parity). **Known and accepted:** loud music or TV makes Whisper hallucinate ("آه.") with enhancement off and on alike; a bass-heavy TV at -50 dBFS (band 0.35) now looks like speech and is boosted, and a bark is boosted but answered silent by the worker. Regression clips: `app/tests/data/farfield/`.
 
 ## Laptop results
+
+### 8 Dec — LAPTOP-B: item 7 built — P5 S10 Linux call detection + recording (owner said go)
+- tech-lead ran it: architect → backend-dev (engine, `dictate_core.py` "P5 S10 calls" section) + frontend-dev (GTK: `gtk4/dictate_gtk4/calls.py`, pill, prompt/notice cards, tray rows, Calls settings page) → qa-engineer x2 (incl. a real upload to a throwaway app on :8099: 201, `source=meeting`, 2 channels, marks/meeting/recorded_at, folder deleted; failed upload keeps it) → code-reviewer x3 (no Critical; last Warning, a lingering call pill hiding an assistant card, fixed with a test).
+- Detection: `pactl -f json list source-outputs`/`sink-inputs` every 2 s, allowlist by binary; Meeting.swift constants (8 s debounce, 30 s prompt, "Call ended?" 30 s, auto-stop 2 min); consent via `/api/consent` (`client: linux`). Capture: two `pw-record` (16 kHz mono) under `setpriv --pdeathsig`; Others = the app's sink-input, fallback the default sink monitor (logged once per call). Parts in `~/.local/state/whisper-asr/calls/<id>/` (0700/0600); upload `file` + `file_others` streamed.
+- Tests (Docker): test_whisper_dictate 755 OK, test_calls_qa 6, test_dictate.sh 179/179, shared vectors 32 OK + **meeting vectors 26/26**, GTK 4 pure 49 / tls 6 / bus 10 / controller 69 / render 26, smoke OK. `gtk4/Dockerfile.test`: openssl pin moved to 3.5.10-1~deb13u1 (Debian dropped the old one).
+- Installed on the laptop through `worker/dictate-install.sh` (step app, stop, start): running, shortcuts bound, listener ready.
+- Deviations from #80 (plan-accepted): no live words in the pill, flat "Calls not uploaded" rows, no Delete Recording, no permissions group, prompt above the pill (bottom centre); no "Mark added" toast; tray header has no event title (no meeting content in tray labels); "Fix" opens the Calls page.
+- **Owner test owed (real call, no headphones = also item 5 echo):** real `pactl` names for Zoom / teams-for-linux / Chrome / Firefox, per-app capture, monitor fallback, headset switch, levels + "Others silent", prompt focus and the ⋯ popover on KWin, a worker transcribing the meeting job, drift.
+- **Owner questions:** (1) "Only the meeting app" with no/several app streams: fall back to everything (now) or record nothing from Others? (2) Count Vivaldi/Opera as browsers? (3) Record anyway if the consent POST fails after "I understand" (now: yes, logged)?
 
 ### 8 Dec — LAPTOP-B: the 17 Nov list (items 1–4 and 6 done; 5 and 7 wait for the owner)
 1. **App:** `make redeploy-app` → `make verify-live` **PASS** on 0fba9e7 (container c716fb32f587). `features.notes: true`; `/api/notes`, `/api/calendars`, `/api/action-items`, `/api/connectors` 200. `make ha-test` **42/42** (EN parakeet, AR turbo-ar) before and after the worker swap. No `app.db.bak-*` on the laptop.

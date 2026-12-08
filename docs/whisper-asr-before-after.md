@@ -1,5 +1,5 @@
 # Whisper ASR tracker
-<!-- eyebrow: For the owner · status 18 Nov 2026 -->
+<!-- eyebrow: For the owner · status 8 Dec 2026 -->
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
@@ -7,6 +7,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 ## Now
 
+- **Built 8 Dec (laptop):** Linux call recording (P5 S10): the Linux dictation app spots a call app using the mic, asks "Record this call?", records You and Others separately and uploads the call as a meeting. Same design as the Mac (#80). Tests green (26/26 shared call cases); your real call on the laptop is owed.
 - **Just finished:** P4 Speakers, live on the Mac (13 Nov, e7a7d96) with the fixes: "✓ Remembered" after Remember voice, clearer reasons when a voice can't be remembered, names from introductions read the whole transcript. #81 Cloud AI wording is live too.
 - **Done:** P4 Speakers is complete (owner, 13 Nov): you tested it (8/9; a later recording named its speakers from your saved voices). Follow-ups, not blocking: two people talking in one line, a real call without headphones (echo). The laptop CPU run is done (14 Nov): 80 min in 5 min 12 s, 1.6 GB, app stayed responsive.
 - **Decided 16 Nov:** #83 "Maybe <name>?" for voices scoring 50–65% dropped (you: too low a match); speakers under 65% stay unnamed. P4 + P9 pushed to GitHub.
@@ -22,12 +23,12 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 84 |
 | Done (live) | Live and checked by QA, no owner test recorded | 25 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 1 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 2 |
 | In progress | Being built, designed or investigated now | 1 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 1 |
 | Dropped | Dropped or parked by your decision | 10 |
-| **Total** |  | **122** |
+| **Total** |  | **123** |
 
 ## Phase plan
 
@@ -44,7 +45,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | P3.7 More accurate model | Large-v3 + Turbo per worker and per job, Compare, This machine card, mic picker | QA passed 22 Oct (Compare tested in P7, 23 Oct); you tested (confirmed 6 Nov) | ✅ |
 | P3.8 Vocabulary, search, clean-up | Vocabulary, quiet speech, search by words and meaning, link import, Clean up, line editing | Built 23–24 Oct; you tested (confirmed 6 Nov) | ✅ |
 | P4 Speakers | Speaker labels, voice fingerprints, echo removal, names from introductions (A87) | Live on the Mac 13 Nov (e7a7d96); you tested 13 Nov (8/9 pass) and declared P4 complete. Follow-ups: overlapping speech in one line, echo call. Laptop CPU run done: 80 min → 5 min 12 s (~15× realtime), 1.6 GB, app responsive | ✅ |
-| P5 Integrations (Meet, Teams, calendars) | Meeting import with real names, calendars, "Record this call?", action items; started from the dictation mini app (Whisper Dictate, Mac and Linux), which detects a meeting and offers to record it (owner, 9 Nov) | Built and live on the Mac 17 Nov (c9f72fe): calendar link (ICS), meetings + attendees + action items, Meeting notes with attendees/owners, History filter, transcript-file import + names, web recorder event link, Mac "Record this call?" + Apple Calendar (Whisper Dictate reinstalled). Owner test skipped (owner, 17 Nov). Still to build: Microsoft 365/Teams (S8) and Google/Meet (S9) after your Entra/Google setup; Linux call detection (laptop) | 🟡 |
+| P5 Integrations (Meet, Teams, calendars) | Meeting import with real names, calendars, "Record this call?", action items; started from the dictation mini app (Whisper Dictate, Mac and Linux), which detects a meeting and offers to record it (owner, 9 Nov) | Built and live on the Mac 17 Nov (c9f72fe): calendar link (ICS), meetings + attendees + action items, Meeting notes with attendees/owners, History filter, transcript-file import + names, web recorder event link, Mac "Record this call?" + Apple Calendar (Whisper Dictate reinstalled). Owner test skipped (owner, 17 Nov). Linux call detection + recording built 8 Dec (laptop, your real-call test owed). Still to build: Microsoft 365/Teams (S8) and Google/Meet (S9) after your Entra/Google setup | 🟡 |
 | P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); built, QA-passed and live on the Mac 6 Nov | ✅ |
 | P7 Laptop and merge | Laptop app + CUDA worker from this repo, Turbo/Large-v3, VRAM, password, stats-only dashboard | 23 Oct; you tested 23 Oct | ✅ |
 | P8 Dictation anywhere | Whisper Dictate on the Mac and Linux: hotkey, hold-to-talk, translate, clean-up | Mac you tested 1 Nov; Linux you tested 2 Nov | ✅ |
@@ -149,6 +150,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Translate key | — | Second key translates into 26 languages; English uses the text model first, Large-v3 as backup | P8, D3 | Done & tested |
 | Dictation clean-up | Raw text pasted | Cleaned by the text model, with guards (never pastes a word list; says when no model is available) | P8 GS-5/GS-6, #58 | Done & tested |
 | Mac/Linux parity | Linux behind the Mac | Same core on both: clean-up, Retry, refused shortcuts, clipboard restore | GS-6, L10 | Done & tested |
+| Linux call recording | Only the Mac could record calls | The Linux app spots a call app using the mic (8 s), asks "Record this call?" (one-time notice first), records You + Others, uploads as a meeting; kept with Retry if the upload fails | P5 S10, A79, #80 | Built – awaiting owner test |
 
 ## 7. Home Assistant & LM Studio proxy
 
@@ -206,7 +208,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 ## Requirements coverage
 
-Score: 80 done · 3 partly · 8 not yet (91 requests)
+Score: 80 done · 4 partly · 7 not yet (91 requests)
 
 | Ref | What was asked | Covered by | Coverage |
 |---|---|---|---|
@@ -292,7 +294,7 @@ Score: 80 done · 3 partly · 8 not yet (91 requests)
 | A76 | Laptop: Restart/Stop instead of "Set up"; warn when open on the network | Clean-up batch — Mac Restart tested by you 11 Nov; laptop Stop/Restart tested 11 Nov (pass after a helper restart; HA 42/42 after) | ✅ |
 | A77 | Remember people's voices; a rename sticks | 2 › Speakers in a transcript — Remember voice and rename you tested 13 Nov; a new recording you uploaded afterwards named its speakers automatically from the saved voices (you confirmed 13 Nov). Voices scoring under 65% stay unnamed (#83 suggestion dropped by you, 16 Nov) | ✅ |
 | A78 | Calendar link + calendars for title and attendees | not yet: P5 | ⬜ |
-| A79 | Offer "Record this call?" when a call starts, with a consent notice | not yet: P5 — the mini app detects the call (owner, 9 Nov) | ⬜ |
+| A79 | Offer "Record this call?" when a call starts, with a consent notice | 6 › Linux call recording (8 Dec) + the Mac app (17 Nov); your real-call test owed | 🟡 |
 | A80 | OpenCode Go works from this app | 3 › Document provider | ✅ |
 | A81 | Simpler layout (#52) | 8 › One page per recording | ✅ |
 | A82 | System page opens on This machine; pages jump to the top | 8 › System page | ✅ |

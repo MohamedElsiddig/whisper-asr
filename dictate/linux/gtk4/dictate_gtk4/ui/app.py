@@ -73,6 +73,7 @@ class DictateApplication(Adw.Application):
         GLib.timeout_add(ctl_mod.APP_WATCH_MS, ctl.watch_app)
         ctl.probe()
         ctl.adopt_failed_take()
+        ctl.calls.start()                                 # P5 S10: kept calls, then the 1 s tick
         Adw.StyleManager.get_default().connect("notify::dark", lambda *_a: self._refresh_tray())
         GLib.idle_add(self._first_actions)
 
@@ -135,8 +136,8 @@ class DictateApplication(Adw.Application):
     def _verb(self, verb: str) -> None:
         if verb == "settings":
             self.open_settings()
-        elif verb == "history":
-            self.open_settings("history")
+        elif verb in ("history", "calls"):
+            self.open_settings(verb)
         elif verb == "quit":
             self.quit_app()
 
@@ -157,14 +158,16 @@ class DictateApplication(Adw.Application):
         issue = ctl.certificate_issue()
         server = ctl.server or {}
         header = server_state.tray_header(server, config.app_url if config.exists else "", ctl.state)
+        call = ctl.calls.view()
         rows = tray_model.menu_items(ctl.state, header=header, chords=ctl.chords(), target=config.translate_target,
                                      has_last_text=bool(ctl.last_text), can_retry=ctl.can_retry(),
                                      reachable=False if server.get("state") in ("unreachable", "http") else True,
                                      certificate=issue.kind if issue else "", assistant=server.get("assistant"),
-                                     sign_in_refused=server.get("state") == "password")
+                                     sign_in_refused=server.get("state") == "password", call=call)
         self.tray.set_menu(rows)
         scheme = "dark" if Adw.StyleManager.get_default().get_dark() else "light"
-        icon = tray_model.icon_state(ctl.state, offline=server.get("state") == "unreachable", mode=ctl.mode,
+        state = "listening" if call["state"] in tray_model.CALL_LIVE else ctl.state     # the mic is the call's
+        icon = tray_model.icon_state(state, offline=server.get("state") == "unreachable", mode=ctl.mode,
                                      certificate=issue is not None)
         self.tray.set_icon(core.tray_icon_name(icon, scheme), header)
 
@@ -194,6 +197,26 @@ class DictateApplication(Adw.Application):
             ctl.probe()
         elif row_id == "quit":
             self.quit_app()
+        elif row_id.startswith("call_"):
+            self._call_action(row_id)
+
+    def _call_action(self, row_id: str) -> None:
+        engine = self.controller.calls
+        if row_id == "call_record":
+            engine.manual()
+        elif row_id == "call_detect":
+            engine.set_detect(not engine.view().get("detect"))
+        elif row_id == "call_mark":
+            engine.mark()
+        elif row_id == "call_stop":
+            engine.stop()
+        elif row_id == "call_retry":
+            engine.retry()
+        elif row_id == "call_show":
+            try:
+                Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(core.calls_dir()).get_uri(), None)
+            except GLib.Error:
+                pass
 
     def _open_console(self) -> None:
         config = self.controller.config

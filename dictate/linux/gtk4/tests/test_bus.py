@@ -144,6 +144,20 @@ class TrayOnBus(unittest.TestCase):
         _rev, (_r, _p, children) = self.menu("GetLayout", GLib.Variant("(iias)", (0, -1, [])), "(u(ia{sv}av))")
         self.assertIn("Stop and Transcribe", [c[1].get("label") for c in children])
 
+    def test_call_detect_is_a_checkmark(self):
+        """P5 S10 (#80-4): `Ask to Record Calls` carries dbusmenu toggle-type/-state, and a click reaches the app."""
+        spin(lambda: self.item.registered)
+        view = {"state": "idle", "detect": True, "pending": 0}
+        self.item.set_menu(tray_model.menu_items(call=view))
+        _rev, (_r, _p, children) = self.menu("GetLayout", GLib.Variant("(iias)", (0, -1, [])), "(u(ia{sv}av))")
+        number, props, _c = next(c for c in children if c[1].get("label") == "Ask to Record Calls")
+        self.assertEqual((props["toggle-type"], props["toggle-state"]), ("checkmark", 1))
+        self.item.set_menu(tray_model.menu_items(call=dict(view, detect=False)))
+        state = self.menu("GetProperty", GLib.Variant("(is)", (number, "toggle-state")), "(v)")[0]
+        self.assertEqual(state, 0)
+        self.menu("Event", GLib.Variant("(isvu)", (number, "clicked", GLib.Variant("s", ""), 0)), "()")
+        self.assertTrue(spin(lambda: self.clicked == ["call_detect"]))
+
 
 def start_keyring():
     """gnome-keyring-daemon on this private bus, its login collection unlocked with a throwaway password."""

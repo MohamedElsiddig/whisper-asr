@@ -40,7 +40,7 @@ def _get(config, path: str, timeout: float = TIMEOUT, *, opener=None) -> tuple[i
 
 def classify(status: int, data, ms: int, error=None, *, fallback=None) -> dict:
     """The one dict the UI reads: {state, line, ms, model, can_change_settings, via, key, history, assistant, preview,
-    text_model, gpu_policy, issue}. state ∈ connected | password | unreachable | certificate | http."""
+    jobs_cloud, text_model, gpu_policy, issue}. state ∈ connected | password | unreachable | certificate | http."""
     issue = tls.issue_from_error(error) if error is not None else None
     if issue is not None:
         word = "Certificate changed" if issue.kind == "changed" else "Certificate not trusted yet"
@@ -60,6 +60,8 @@ def classify(status: int, data, ms: int, error=None, *, fallback=None) -> dict:
     text_model = data.get("text_model") if isinstance(data.get("text_model"), dict) else None
     model = worker.get("loaded_model") or worker.get("model")
     online = worker.get("online", True)
+    jobs = data.get("jobs") if isinstance(data.get("jobs"), dict) else {}
+    default_worker = jobs.get("default_worker") if isinstance(jobs.get("default_worker"), dict) else {}
 
     def flag(name):
         block = data.get(name)
@@ -70,6 +72,8 @@ def classify(status: int, data, ms: int, error=None, *, fallback=None) -> dict:
             "can_change_settings": bool(auth.get("can_change_settings", True)),
             "via": str(auth.get("via") or ""), "key": auth.get("key") if isinstance(auth.get("key"), dict) else None,
             "history": flag("history"), "assistant": flag("assistant"), "preview": flag("preview"),
+            # P5 S10: the cloud worker calls go to (the prompt says so), else None
+            "jobs_cloud": (str(default_worker.get("name") or "a cloud worker") if default_worker.get("cloud") else None),
             "text_model": core.text_model_status_from(text_model) if text_model is not None else None,
             "gpu_policy": (data.get("gpu_share") or {}).get("policy") if isinstance(data.get("gpu_share"), dict)
             else None}
@@ -87,7 +91,7 @@ def fetch(config, *, opener=None, clock=time.monotonic) -> dict:
             fallback = {"state": "connected", "line": f"Connected · {health.get('ms')} ms", "ms": health.get("ms"),
                         "model": health.get("model"), "worker_online": True, "can_change_settings": True,
                         "via": "", "key": None, "history": None, "assistant": None, "preview": None,
-                        "text_model": None, "gpu_policy": None}
+                        "jobs_cloud": None, "text_model": None, "gpu_policy": None}
         else:
             fallback = {"state": health.get("reason") or "unreachable", "line": health.get("message") or "",
                         "ms": None}

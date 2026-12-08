@@ -14,6 +14,7 @@ No network, no display, no real config: every file lives in a temp dir.
 import contextlib
 import dataclasses
 import json
+import math
 import os
 import shutil
 import stat
@@ -38,6 +39,8 @@ with open(os.path.join(DATA, "cleanup.json"), encoding="utf-8") as _f:
     CLEANUP = json.load(_f)
 with open(os.path.join(DATA, "retry.json"), encoding="utf-8") as _f:
     RETRY = json.load(_f)
+with open(os.path.join(DATA, "meeting.json"), encoding="utf-8") as _f:
+    MEETING = json.load(_f)
 with open(os.path.join(DATA, "shortcuts.json"), encoding="utf-8") as _f:
     SHORTCUTS = json.load(_f)
 with open(os.path.join(DATA, "single-keys.json"), encoding="utf-8") as _f:
@@ -534,6 +537,62 @@ class SingleKeyVectors(Sandbox):
                         self.assertEqual(chords.get(name), LINUX_KEY_NAMES[expect], name)
                     else:
                         self.assertEqual(chords.get(name), expect, name)
+
+
+# The Mac's bundle ids in meeting.json -> the Linux binary of the same app (the vectors are not changed).
+VECTOR_BINARY = {"us.zoom.xos": "zoom", "com.google.Chrome.helper.Renderer": "chrome",
+                 "com.apple.VoiceMemos": "gnome-sound-recorder"}
+
+
+class MeetingVectors(unittest.TestCase):
+    """dictate/testdata/meeting.json through the Linux CallMachine (the Mac's MeetingTests.vectors)."""
+
+    @staticmethod
+    def users(ids):
+        return [{"binary": VECTOR_BINARY[i], "name": "", "pid": 100 + n, "input": True, "output": True}
+                for n, i in enumerate(ids)]
+
+    @staticmethod
+    def event(step):
+        def db(key):
+            return -math.inf if step.get(key) is None else float(step[key])     # null = digital silence
+        kind = step["ev"]
+        return {"mic": lambda: ("mic", {"users": MeetingVectors.users(step["users"])}),
+                "dictating": lambda: ("dictating", {"value": step["value"]}),
+                "answer": lambda: ("answer", {"answer": step["answer"]}),
+                "levels": lambda: ("levels", {"you": db("you"), "others": db("others")}),
+                "uploaded": lambda: ("uploaded", {"url": step["url"]}),
+                "failed": lambda: ("failed", {"reason": step["reason"]}),
+                "event": lambda: ("event", {"event": {"title": step.get("title")}}),
+                }.get(kind, lambda: (kind, {}))()
+
+    def test_every_case(self):
+        self.assertEqual(len(MEETING["cases"]), 26)
+        passed = 0
+        for case in MEETING["cases"]:
+            setup = case.get("setup", {})
+            machine = core.CallMachine()
+            machine.detect = setup.get("detect", True)
+            if "enabled" in setup:
+                machine.enabled = set(setup["enabled"])
+            if setup.get("consent"):
+                machine.step("consentOK", -1)
+            for i, step in enumerate(case["steps"]):
+                name, data = self.event(step)
+                effects = machine.step(name, float(step["t"]), **data)
+                at = f"{case['name']} step {i} (t={step['t']}, {step['ev']})"
+                if "state" in step:
+                    self.assertEqual(machine.state, step["state"], f"{at}: state")
+                if "effects" in step:
+                    self.assertEqual(effects, step["effects"], f"{at}: effects")
+                if "warning" in step:
+                    self.assertEqual(machine.warning if machine.state == "recording" else None, step["warning"],
+                                     f"{at}: warning")
+                if "title" in step:
+                    self.assertEqual(machine.title if machine.state in ("prompt", "notice", "recording", "callEnded")
+                                     else None, step["title"], f"{at}: title")
+            passed += 1
+        print(f"meeting vectors: {passed}/26")
 
 
 if __name__ == "__main__":

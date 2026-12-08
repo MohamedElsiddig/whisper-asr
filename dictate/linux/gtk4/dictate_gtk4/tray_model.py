@@ -16,9 +16,12 @@ ICONS = {"start": "audio-input-microphone-symbolic", "translate": "preferences-d
          "history": "document-open-recent-symbolic", "console": "internet-web-browser-symbolic",
          "settings": "preferences-system-symbolic", "quit": "application-exit-symbolic",
          "cancel": "process-stop-symbolic", "retry": "view-refresh-symbolic",
-         "certificate": "security-medium-symbolic", "pair": "network-wired-symbolic"}
+         "certificate": "security-medium-symbolic", "pair": "network-wired-symbolic",
+         "call": "media-record-symbolic", "mark": "bookmark-new-symbolic", "stop": "media-playback-stop-symbolic",
+         "folder": "folder-open-symbolic"}
 _MODIFIER_KEYS = {"Meta": "Super", "Ctrl": "Control", "Alt": "Alt", "Shift": "Shift"}
 LIVE = ("transcribing", "limit-reached", "cleaning-up", "editing")
+CALL_LIVE = ("recording", "callEnded")              # P5 S10: the mic is the call's
 
 
 def dbus_shortcut(chord: str) -> list[list[str]]:
@@ -41,15 +44,23 @@ def dbus_shortcut(chord: str) -> list[list[str]]:
 def menu_items(state: str = "idle", *, header: str = "Whisper Dictate", chords: dict | None = None,
                target: str = core.DEFAULT_TRANSLATE_TARGET, has_last_text: bool = False, can_retry: bool = False,
                reachable: bool | None = True, certificate: str = "", assistant: bool | None = True,
-               sign_in_refused: bool = False) -> list[dict]:
-    """[{id, label, enabled, icon, shortcut, kind}] — `kind` is item | separator | header."""
+               sign_in_refused: bool = False, call: dict | None = None) -> list[dict]:
+    """[{id, label, enabled, icon, shortcut, kind}] — `kind` is item | separator | header. `call` is the call view
+    (P5 S10, #80-4); only its state, timer, pending count and MEETING_DETECT reach a label (W5: no event title)."""
     chords = dict(chords or {})
+    call_state = (call or {}).get("state", "idle")
+    on_call = call_state in CALL_LIVE
+    if on_call:
+        header = f"● Recording call · {core.mmss(call.get('elapsed') or 0)}"
     listening = state == "listening"
     busy = state in LIVE
     blocked = bool(certificate)                       # 77-12: certificate changed / not trusted → Start disabled
     offline = reachable is False
-    can_start = not busy and not blocked and not offline
+    can_start = not busy and not blocked and not offline and not on_call
     rows: list[dict] = [{"id": "header", "label": header, "enabled": False, "kind": "header"}]
+    if on_call:
+        rows.append({"id": "call_mark", "label": "Add Mark", "icon": ICONS["mark"]})
+        rows.append({"id": "call_stop", "label": "Stop Recording Call", "icon": ICONS["stop"]})
     if certificate:
         rows.append({"id": "certificate", "label": "Review Certificate…", "icon": ICONS["certificate"]})
     if sign_in_refused:
@@ -74,6 +85,15 @@ def menu_items(state: str = "idle", *, header: str = "Whisper Dictate", chords: 
     if assistant is not False:
         rows.append({"id": "assistant", "label": "Ask Assistant", "enabled": idle_ok, "icon": ICONS["assistant"],
                      "shortcut": dbus_shortcut(chords.get("assistant", ""))})
+    if call is not None and not on_call and not offline:
+        free = call_state in ("idle", "prompt", "done", "failed") and not listening and not busy and not blocked
+        rows.append({"id": "call_record", "label": "Record a Call", "enabled": free and not call.get("blocked"),
+                     "icon": ICONS["call"]})
+        rows.append({"id": "call_detect", "label": "Ask to Record Calls", "toggle": bool(call.get("detect"))})
+    if (call or {}).get("pending"):
+        rows.append({"id": "call_retry", "label": f"Retry Call Upload ({int(call['pending'])})",
+                     "enabled": call_state in ("idle", "done", "failed"), "icon": ICONS["retry"]})
+        rows.append({"id": "call_show", "label": "Show Unsent Calls", "icon": ICONS["folder"]})
     rows.append({"id": "sep2", "kind": "separator"})
     if can_retry and not listening and not busy:
         rows.append({"id": "retry", "label": "Retry Last Take", "enabled": not blocked, "icon": ICONS["retry"]})
@@ -108,6 +128,9 @@ def properties(row: dict) -> dict:
         props["icon-name"] = row["icon"]
     if row.get("shortcut"):
         props["shortcut"] = row["shortcut"]
+    if "toggle" in row:                                 # dbusmenu checkmark (Ask to Record Calls)
+        props["toggle-type"] = "checkmark"
+        props["toggle-state"] = 1 if row["toggle"] else 0
     return props
 
 

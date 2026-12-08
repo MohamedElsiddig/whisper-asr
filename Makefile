@@ -232,7 +232,7 @@ agent-test:  ## remote worker agent script tests (#50, stubbed docker/curl/nvidi
 dictate-linux-test:  ## Linux dictation tests (whisper-dictate, dictate.sh, shared vectors), in Docker
 	docker build -q -t whisper-asr-linux-test -f dictate/linux/Dockerfile.test dictate/linux >/dev/null
 	docker run --rm --init --network none -v "$(CURDIR)/dictate:/d:ro" whisper-asr-linux-test sh -c \
-	  "python3 -I -B /d/linux/test_whisper_dictate.py && sh /d/linux/test_dictate.sh && python3 -I -B /d/linux/test_shared_vectors.py"
+	  "python3 -I -B /d/linux/test_whisper_dictate.py && python3 -I -B /d/linux/test_calls_qa.py && sh /d/linux/test_dictate.sh && python3 -I -B /d/linux/test_shared_vectors.py"
 
 # The GTK 4 + libadwaita app (P12, dictate/linux/gtk4): pure parts, the pin check on a real TLS socket, the tray and the
 # keyring on a private D-Bus, the take controller with fakes, and a Broadway render of every window. Nothing on the host.

@@ -69,6 +69,16 @@ main = window()
 for key in ("connection", "shortcuts", "language", "cleanup", "recording", "paste", "access"):
     main.show_page(key)
     shoot(main, f"settings-{key}")
+main.show_page("calls")
+shoot(main, "settings-calls")
+scroller = main.content_stack.get_child_by_name("calls")      # Broadway caps the window at 768 px: scroll capture
+while not isinstance(scroller, Gtk.ScrolledWindow):
+    scroller = scroller.get_first_child()
+scroller.get_vadjustment().set_value(scroller.get_vadjustment().get_upper())
+shoot(main, "settings-calls-end")
+main.controller.calls._detect_available = False         # no pactl: the "Can't see meeting apps" row
+main.show_page("calls")
+shoot(main, "settings-calls-no-pactl")
 main.show_page("history")
 render_util.pump(0.3)
 main.history.open_first()
@@ -127,4 +137,8 @@ surface = pill_ctl.surface = pill_view.LayerShellPill(pill_ctl, None)
 for scene, fields in sample.pill_scenes():
     sample.show_scene(pill_ctl, fields)
     shoot(surface, f"pill-{scene}")
+call_surface = pill_view.LayerShellPill(sample.CallSurfaceController(), None)      # P5 S10 call states
+for scene, view in sample.call_scenes():
+    sample.show_call(call_surface, view)
+    shoot(call_surface, scene)
 render_util.stop(PROC)

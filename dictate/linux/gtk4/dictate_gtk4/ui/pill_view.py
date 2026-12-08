@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 
-from gi.repository import Gdk, Gtk, Pango
+from gi.repository import Adw, Gdk, Gtk, Pango
 
 import dictate_core as core
 
@@ -141,7 +141,7 @@ class PillView(Gtk.Box):
             self.preview.set_direction(Gtk.TextDirection.RTL if preview[1] else Gtk.TextDirection.LTR)
         self.update_property([Gtk.AccessibleProperty.LABEL],
                              [" — ".join(p for p in (model.line1, model.line2) if p) or "Whisper Dictate"])
-        key = (model.action, model.action2, bool(model.cancel and not model.action))
+        key = (model.action, model.action2, bool(model.cancel and (not model.action or model.offer)))
         if key != self._buttons_key:
             self._buttons_key = key
             self._build_buttons(*key)
@@ -150,6 +150,9 @@ class PillView(Gtk.Box):
         while (child := self.buttons.get_first_child()) is not None:
             self.buttons.remove(child)
         if action == "Stop":
+            if action2:                                 # P5 S10 call pill: Mark / Fix before the Stop circle
+                self.buttons.append(w.button(action2, css=["wd-pill-button"],
+                                             on_click=lambda: self._on_action(action2)))
             self.buttons.append(w.button(icon="media-playback-stop-symbolic", tooltip="Stop",
                                          css=["circular", "destructive-action", "wd-stop"],
                                          on_click=lambda: self._on_action("Stop")))
@@ -164,6 +167,14 @@ class PillView(Gtk.Box):
 
     def _draw_bars(self, area, cr, width, height) -> None:
         color = area.get_color()
+        if len(self._levels) == 2:                      # P5 S10 (#80-3 A): a call's You / Others meters, 0..1
+            accent = Adw.StyleManager.get_default().get_accent_color_rgba()
+            for index, (value, ink) in enumerate(zip(self._levels, (color, accent))):
+                bar = core.MIN_BAR + max(0.0, min(1.0, float(value or 0))) * (core.MAX_BAR - core.MIN_BAR)
+                cr.set_source_rgba(ink.red, ink.green, ink.blue, 1.0)
+                cr.rectangle(width / 2.0 - 8 + index * 10, (height - bar) / 2.0, 6, bar)
+                cr.fill()
+            return
         heights = self._levels or WAVE                  # the waveform glyph until the first level arrives
         bar, gap = 4, 3
         x0 = (width - (5 * bar + 4 * gap)) / 2.0
@@ -175,7 +186,8 @@ class PillView(Gtk.Box):
 
 
 class CardView(Gtk.Box):
-    """The answer / confirm / choose card (`answer_card()` words). `on_action(action, arg=None)`."""
+    """The answer / confirm / choose card (`answer_card()` words) and the P5 S10 call prompt / notice
+    (`pill.call_words`: avatar, ⋯ menu, warning lines). `on_action(action, arg=None)`."""
 
     def __init__(self, on_action):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["card", "wd-answer"],
@@ -194,17 +206,28 @@ class CardView(Gtk.Box):
             label.set_direction(direction)
             return label
 
+        call = str(card.get("kind", "")).startswith("call")
+        self.update_property([Gtk.AccessibleProperty.LABEL], [card["title"] if call else "Whisper Dictate answer"])
         head = Gtk.Box(spacing=10)
-        head.append(Gtk.Image(icon_name="dialog-question-symbolic", css_classes=["accent"], valign=Gtk.Align.START))
-        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, spacing=2)
+        if card.get("avatar"):                          # #80-1 A: the meeting app's initials, never a vendor logo
+            head.append(Adw.Avatar(size=34, text=card["avatar"], show_initials=True, valign=Gtk.Align.CENTER))
+        elif call:                                      # a manual call: the app's own glyph
+            head.append(Gtk.Image(icon_name=w.app_icon(), pixel_size=28, css_classes=["accent"]))
+        else:
+            head.append(Gtk.Image(icon_name="dialog-question-symbolic", css_classes=["accent"],
+                                  valign=Gtk.Align.START))
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, spacing=2, valign=Gtk.Align.CENTER)
         titles.append(text(card.get("title") or "", ["wd-answer-title"]))
         if card.get("meta"):
-            titles.append(text(card["meta"], ["success", "caption"]))
+            titles.append(text(card["meta"], ["dim-label" if call else "success", "caption"]))
         head.append(titles)
-        head.append(w.button(icon="window-close-symbolic", tooltip="Close (Escape)", css=["flat", "circular"],
-                             valign=Gtk.Align.START, on_click=lambda: self._on_action("dismiss")))
+        if not call:                                    # the call prompt has no ×: Escape / Not now (Mac parity)
+            head.append(w.button(icon="window-close-symbolic", tooltip="Close (Escape)", css=["flat", "circular"],
+                                 valign=Gtk.Align.START, on_click=lambda: self._on_action("dismiss")))
         self.append(head)
-        if card.get("body"):
+        if call and card.get("body"):                   # the consent notice is short and must never be clipped
+            self.append(text(card["body"], ["body"]))
+        elif card.get("body"):
             scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
                                         max_content_height=CARD_BODY_HEIGHT)
             scroll.set_child(text(card["body"], ["body"]))
@@ -217,18 +240,37 @@ class CardView(Gtk.Box):
         for index, title, meta, token in card.get("choices") or []:
             self.append(w.button(f"{index}  {title}" + (f" · {meta}" if meta else ""),
                                  on_click=lambda t=token: self._on_action("choice", t)))
-        for note in (card.get("cloud"), card.get("footer")):
+        for note, css in ((card.get("cloud"), "dim-label"), (card.get("warning"), "warning"),
+                          (card.get("footer"), "dim-label"), (card.get("blocked"), "warning")):
             if note:
-                self.append(text(note, ["dim-label", "caption"]))
+                self.append(text(note, [css, "caption"]))
         row = Gtk.Box(spacing=8, halign=Gtk.Align.END, margin_top=4)
+        if card.get("menu"):
+            row.append(self._menu(card["menu"]))
         for action, label, enabled, default, tooltip in card.get("buttons") or []:
             if action == "speak" and speaking:
                 label = "Stop"
-            button = w.button(label, css=["pill"] + (["suggested-action"] if default else []), tooltip=tooltip,
+            accent = default or label == card.get("accent")
+            button = w.button(label, css=["pill"] + (["suggested-action"] if accent else []), tooltip=tooltip,
                               on_click=lambda a=action: self._on_action(a))
+            if label.startswith("● "):                  # the screen reader says "Record", not the dot
+                button.update_property([Gtk.AccessibleProperty.LABEL], [label[2:]])
             button.set_sensitive(bool(enabled))
             row.append(button)
         self.append(row)
+
+    def _menu(self, items) -> Gtk.MenuButton:
+        """#80-1 A ⋯: Not This Call · Never for <app> · Calls Settings… (a popover from the layer surface)."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        popover = Gtk.Popover(child=box)
+        for action, label in items:
+            item = w.button(label, css=["flat"], on_click=lambda a=action: (popover.popdown(), self._on_action(a)))
+            item.get_child().set_xalign(0.0)
+            box.append(item)
+        more = Gtk.MenuButton(icon_name="view-more-horizontal-symbolic", popover=popover, tooltip_text="More options",
+                              css_classes=["circular"], valign=Gtk.Align.CENTER)
+        more.update_property([Gtk.AccessibleProperty.LABEL], ["More options"])
+        return more
 
 
 class LayerShellPill(Gtk.Window):
@@ -268,8 +310,9 @@ class LayerShellPill(Gtk.Window):
     def render(self, model, *, state: str = "", mode: str = "dictate", card=None, levels=None,
                speaking: bool = False) -> None:
         showing_card = card is not None
-        if showing_card and (id(card), speaking) != self._card_key:
-            self._card_key = (id(card), speaking)
+        # By value: the call prompt is rebuilt every tick, and a redraw would close its ⋯ popover and the keyboard.
+        if showing_card and (card, speaking) != self._card_key:
+            self._card_key = (card, speaking)
             self.card.render(card, speaking)
         if not showing_card:
             self._card_key = None

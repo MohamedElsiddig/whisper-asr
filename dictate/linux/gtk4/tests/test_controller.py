@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths  # noqa: E402,F401
 
 import dictate_core as core  # noqa: E402
-from dictate_gtk4 import conf, controller, tls  # noqa: E402
+from dictate_gtk4 import calls, conf, controller, tls  # noqa: E402
 from dictate_gtk4.keyring_store import SecretStore  # noqa: E402
 from test_pure import FakeSecret  # noqa: E402
 
@@ -617,6 +617,386 @@ class ServerChange(Base):
         self.assertEqual((line1, line2), ("Sign-in refused", "pair again in Settings"))
         self.ctl._apply(core.Result("wrong-password", message="set PASSWORD in dictate.conf"))
         self.assertEqual(self.notes[-1], "Sign-in refused — pair again in Settings")
+
+
+class FakeRecording:
+    """Stands in for core.CallRecording: no pw-record, nothing on disk but what the test puts there."""
+    made = []
+
+    def __init__(self, call_id, *, root, app, tap, mic, serials, logger):
+        self.call_id, self.root, self.app, self.tap, self.mic, self.serials = call_id, root, app, tap, mic, serials
+        self.folder = os.path.join(root, call_id)
+        self.started = self.stopped = False
+        self.marks = 0
+        self.targets = []
+        self.db = (-20.0, -25.0)
+        FakeRecording.made.append(self)
+
+    def start(self):
+        if getattr(FakeRecording, "fail", None):
+            raise core.RecorderError(FakeRecording.fail)
+        self.started = True
+        os.makedirs(self.folder, exist_ok=True)
+        with open(os.path.join(self.folder, "you.wav"), "wb") as handle:
+            handle.write(b"x" * 100)
+
+    def stop(self):
+        self.stopped = True
+
+    def levels(self):
+        return self.db
+
+    def add_mark(self):
+        self.marks += 1
+        return True
+
+    def retarget(self, serials):
+        self.targets.append(list(serials))
+
+
+ZOOM = {"binary": "zoom", "name": "", "pid": 7, "input": True, "output": True, "serials": ["777"]}
+
+
+class Calls(Base):
+    """P5 S10: the call controller on fakes (no pactl, no pw-record, no network, no real clock)."""
+
+    def setUp(self):
+        super().setUp()
+        FakeRecording.made, FakeRecording.fail = [], None
+        self.clock = [1000.0]
+        self.opened, self.written, self.uploads, self.acks = [], [], [], []
+        self.poll = [ZOOM]
+        self.consent_known = True
+        self.ack_ok = True
+        self.upload_ok = True
+        self.keys = {"detect": True, "apps": list(core.MEETING_APP_IDS), "tap": "app"}
+        self.event = {"title": "Weekly sync", "starts_at": "2026-11-18T10:00:00+00:00",
+                      "ends_at": "2026-11-18T10:45:00+00:00"}
+        self.root = os.path.join(os.environ["XDG_STATE_HOME"], "whisper-asr", "calls-test-" + self.id().split(".")[-1])
+        self.cc = self.ctl.calls = calls.CallController(
+            self.ctl, scheduler=self.ctl.scheduler, spawn=lambda fn, name: fn(), now=lambda: self.clock[0],
+            users=lambda: self.poll, recorder=FakeRecording, upload=self.fake_upload,
+            consent=lambda config: self.consent_known, ack=self.fake_ack, calendar=lambda config: self.event,
+            keys=lambda path: dict(self.keys), write_key=lambda key, value, path: self.written.append((key, value)),
+            root=self.root)
+        self.ctl._open_console = lambda path: self.opened.append(path) or True
+        self.verbs = []
+        self.ctl.verb_handlers.append(self.verbs.append)
+        self.ctl.load_config()
+
+    def fake_ack(self, config):
+        self.acks.append(config.app_url)
+        return self.ack_ok
+
+    def fake_upload(self, config, root, call_id, logger):
+        self.uploads.append(call_id)
+        return core.CallUpload(True, "job-1", "/#/job/job-1") if self.upload_ok else core.CallUpload(False, reason="the app said no")
+
+    def tick(self, seconds=1):
+        for _ in range(seconds):
+            self.clock[0] += 1
+            self.cc._tick()
+
+    def prompt(self):
+        self.tick(10)                                        # the mic is seen at 2 s (a poll); 8 s later it prompts
+        self.assertEqual(self.cc.view()["state"], "prompt")
+
+    def record(self):
+        self.prompt()
+        self.cc.card_action("record")
+        self.assertEqual(self.cc.view()["state"], "recording")
+
+    def test_a_meeting_app_on_the_mic_for_8_seconds_prompts_with_the_calendar_event(self):
+        self.tick(9)
+        self.assertEqual(self.cc.view()["state"], "idle")
+        self.tick(1)
+        view = self.cc.view()
+        self.assertEqual((view["state"], view["app"], view["title"]),
+                         ("prompt", {"id": "zoom", "name": "Zoom", "is_browser": False}, "Weekly sync"))
+        self.assertEqual((view["when"] is not None, view["first_time"], view["blocked"], view["detect_available"]),
+                         (True, False, False, True))
+        self.assertIn("recording", view["consent_text"])
+
+    def test_record_starts_you_and_the_apps_stream_and_stop_uploads_then_open_shows_the_job(self):
+        self.record()
+        rec = FakeRecording.made[0]
+        self.assertEqual((rec.call_id, rec.app.id, rec.tap, rec.serials, rec.started), ("c1010", "zoom", "app", ["777"], True))
+        self.tick(2)
+        self.assertEqual(self.cc.view()["levels"], (40 / 60, 35 / 60))
+        self.cc.mark()
+        self.assertEqual((rec.marks, self.cc.view()["marks"]), (1, 1))
+        self.cc.pill_action("Stop")
+        self.assertTrue(rec.stopped)
+        self.assertEqual(self.uploads, ["c1010"])
+        view = self.cc.view()
+        self.assertEqual((view["state"], view["job_url"]), ("done", "/#/job/job-1"))
+        self.cc.pill_action("Open")
+        self.assertEqual(self.opened, ["/#/job/job-1"])
+        self.assertEqual(self.cc.view()["state"], "idle")
+
+    def test_first_time_shows_the_notice_and_understand_records_even_if_the_save_fails(self):
+        self.consent_known = False
+        self.prompt()
+        self.cc.card_action("record")
+        self.assertEqual((self.cc.view()["state"], self.cc.view()["first_time"]), ("notice", True))
+        self.assertEqual(FakeRecording.made, [])                      # nothing records before "I understand"
+        self.cc.card_key("Return")                                    # a stray Return never acknowledges
+        self.assertEqual((self.cc.view()["state"], self.acks), ("notice", []))
+        self.ack_ok = False
+        self.cc.card_action("understand")
+        self.assertEqual(len(self.acks), 1)
+        self.assertEqual(self.cc.view()["state"], "recording")
+        self.assertTrue(any("not saved" in line for line in self.logs))
+
+    def test_return_records_on_the_prompt_only_after_0_6_seconds_and_escape_is_not_now(self):
+        self.prompt()
+        self.cc._card_at = self.clock[0]                              # it just appeared
+        self.assertTrue(self.cc.card_key("Return"))
+        self.assertEqual(self.cc.view()["state"], "prompt")           # a stray Return: nothing recorded
+        self.clock[0] += 1
+        self.cc.card_key("Return")
+        self.assertEqual(self.cc.view()["state"], "recording")
+        self.cc.stop()
+        self.cc.dismiss()
+        self.poll = []
+        self.cc.manual()
+        self.assertEqual(self.cc.view()["state"], "recording")
+
+    def test_escape_on_the_prompt_is_not_now(self):
+        self.prompt()
+        self.assertTrue(self.cc.card_key("Escape"))
+        self.assertEqual(self.cc.view()["state"], "idle")
+
+    def test_never_writes_meeting_apps_without_the_app_and_not_this_call_stays_quiet(self):
+        self.prompt()
+        self.cc.card_action("never")
+        self.assertEqual(self.written, [("MEETING_APPS", "teams,webex,slack,discord,chrome,edge,firefox,brave")])
+        self.assertEqual(self.cc.view()["state"], "idle")
+        self.keys["apps"] = ["zoom"]
+        self.cc.machine.enabled.add("zoom")
+        self.tick(20)
+        self.assertEqual(self.cc.view()["state"], "idle")             # prompted once per mic session
+
+    def test_settings_asks_the_app_for_the_calls_page(self):
+        self.prompt()
+        self.cc.card_action("settings")
+        self.assertEqual(self.verbs, ["calls"])
+        self.assertEqual(self.cc.view()["state"], "prompt")
+
+    def test_a_failed_upload_keeps_the_call_and_retry_goes_again(self):
+        self.upload_ok = False
+        self.record()
+        self.cc.stop()
+        view = self.cc.view()
+        self.assertEqual((view["state"], view["reason"]), ("failed", "the app said no"))
+        self.upload_ok = True
+        self.cc.pill_action("Retry")
+        self.assertEqual((self.uploads, self.cc.view()["state"]), (["c1010", "c1010"], "done"))
+
+    def test_a_start_failure_says_why_and_retry_just_dismisses(self):
+        FakeRecording.fail = "pw-record didn't start: no node"
+        self.prompt()
+        self.cc.card_action("record")
+        view = self.cc.view()
+        self.assertEqual((view["state"], view["reason"]), ("failed", "Couldn't record: pw-record didn't start: no node"))
+        self.assertEqual(self.uploads, [])
+        self.cc.pill_action("Retry")
+        self.assertEqual(self.cc.view()["state"], "idle")
+
+    def test_a_call_kept_on_disk_is_counted_and_retry_uploads_it(self):
+        folder = os.path.join(self.root, "c5")
+        core.private_dir(folder)
+        with open(os.path.join(folder, "you.wav"), "wb") as handle:
+            handle.write(b"x" * 100)
+        self.cc.start()
+        self.assertEqual(self.cc.view()["pending"], 1)
+        self.cc.retry()
+        self.assertEqual((self.uploads, self.cc.view()["pending"]), (["c5"], 1))      # the fake kept the folder
+
+    def test_the_call_ends_after_30_s_and_stops_by_itself_after_2_minutes(self):
+        self.record()
+        self.poll = []
+        self.tick(33)                                                 # 30 s after the app was last on the mic
+        self.assertEqual(self.cc.view()["state"], "callEnded")
+        self.tick(30)
+        self.assertEqual(round(self.cc.view()["ended_for"]), 31)   # ended at 1042, now 1073
+        self.cc.pill_action("Keep")
+        self.assertEqual(self.cc.view()["state"], "recording")
+        self.tick(200)
+        self.assertEqual(self.cc.view()["state"], "recording")        # Keep means keep: no second question
+
+    def test_a_call_that_ended_stops_by_itself(self):
+        self.record()
+        self.poll = []
+        self.tick(30 + 3 + 120)
+        self.assertEqual((self.cc.view()["state"], self.uploads), ("done", ["c1010"]))
+        self.assertTrue(FakeRecording.made[0].stopped)
+
+    def test_the_apps_new_stream_is_followed(self):
+        self.record()
+        self.poll = [dict(ZOOM, serials=["888"])]
+        self.tick(2)
+        self.assertIn(["888"], FakeRecording.made[0].targets)
+
+    def test_a_key_cannot_record_calls(self):
+        self.creds.set_secret(self.URL, "wak_paired")
+        self.ctl.load_config()
+        self.tick(12)                                        # no prompt at all: it could never record
+        self.assertTrue(self.cc.view()["blocked"])
+        self.cc.manual()
+        self.assertEqual((self.cc.view()["state"], FakeRecording.made), ("idle", []))
+
+    def test_manual_record_and_the_off_switch(self):
+        self.poll = []
+        self.cc.manual()
+        self.assertEqual((self.cc.view()["state"], FakeRecording.made[0].tap, FakeRecording.made[0].app), ("recording", "all", None))
+        self.cc.set_detect(False)
+        self.assertEqual((self.written, self.cc.view()["detect"]), ([("MEETING_DETECT", "off")], False))
+
+    def test_a_detection_switch_off_never_prompts_and_missing_pactl_is_reported(self):
+        self.keys["detect"] = False
+        self.tick(20)
+        self.assertEqual(self.cc.view()["state"], "idle")
+        self.keys["detect"] = True
+        self.poll = None
+        self.tick(4)
+        self.assertFalse(self.cc.view()["detect_available"])
+
+    def test_dictating_blocks_the_prompt_and_a_recording_blocks_dictating(self):
+        self.assertTrue(self.ctl.start("dictate"))                     # a take is live: the controller tells the calls
+        self.tick(20)
+        self.assertEqual(self.cc.view()["state"], "idle")
+        self.ctl.cancel()
+        self.record()
+        self.assertFalse(self.ctl.start("dictate"))                    # one microphone: refused, the call goes on
+        self.assertEqual((self.engines[0].started, len(self.engines), self.cc.view()["state"]), (True, 1, "recording"))
+
+    def test_the_controller_routes_the_pill_card_and_keys_to_the_call(self):
+        self.prompt()
+        self.ctl.card_action("notNow")
+        self.assertEqual(self.cc.view()["state"], "idle")
+        self.poll = []
+        self.ctl.calls.manual()
+        self.ctl.pill_action("Stop")
+        self.assertEqual(self.cc.view()["state"], "done")
+        self.ctl.pill_cancel()
+        self.assertEqual(self.cc.view()["state"], "idle")
+
+    def test_the_pill_surface_shows_the_call_and_not_the_take(self):
+        surface = self.ctl.surface = FakeSurface()
+        self.record()
+        state, model, card = surface.last
+        self.assertEqual((model.line1[-6:], model.bars, card), ("· Call", True, None))
+        self.cc.stop()
+        self.assertEqual(surface.last[1].action, "Open")
+
+    def test_shutdown_stops_the_streams_and_keeps_the_folder(self):
+        self.record()
+        self.cc.shutdown()
+        self.assertTrue(FakeRecording.made[0].stopped)
+        self.assertTrue(os.path.isdir(FakeRecording.made[0].folder))
+        self.assertFalse(self.cc._tick())
+
+
+    def test_nothing_records_before_i_understand_and_the_ack_is_sent_once(self):
+        self.consent_known = False
+        self.prompt()
+        self.cc.card_action("record")
+        self.assertEqual((self.cc.view()["state"], FakeRecording.made), ("notice", []))
+        self.cc.card_key("Return")                               # a stray Return never acknowledges
+        self.assertEqual((self.cc.view()["state"], self.acks), ("notice", []))
+        self.cc.card_action("understand")
+        self.assertEqual((self.cc.view()["state"], len(self.acks), len(FakeRecording.made)), ("recording", 1, 1))
+
+    def test_a_kept_call_is_retried_by_a_fresh_controller_after_a_restart(self):
+        self.record()
+        self.upload_ok = False
+        self.cc.stop()
+        self.assertEqual(self.cc.view()["state"], "failed")
+        fresh = calls.CallController(self.ctl, scheduler=self.ctl.scheduler, spawn=lambda fn, name: fn(),
+                                     now=lambda: self.clock[0], users=lambda: [], recorder=FakeRecording,
+                                     upload=self.fake_upload, consent=lambda c: True, ack=self.fake_ack,
+                                     calendar=lambda c: None, keys=lambda p: dict(self.keys),
+                                     write_key=lambda *a: None, root=self.root)
+        fresh.start()
+        self.assertEqual(fresh.view()["pending"], 1)
+        self.upload_ok = True
+        fresh.retry()
+        self.assertEqual((self.uploads[-1], fresh.view()["pending"]), ("c1010", 1))   # fake upload does not delete
+
+    def test_a_take_is_refused_while_recording_and_no_prompt_while_dictating(self):
+        self.record()
+        self.assertFalse(self.ctl.start("dictate"))
+
+    def test_a_lingering_failed_call_pill_never_hijacks_a_dictation_take(self):
+        self.upload_ok = False
+        self.record()
+        self.cc.stop()
+        self.assertEqual(self.cc.view()["state"], "failed")
+        self.ctl.surface = FakeSurface()
+        self.assertTrue(self.ctl.start("dictate"))
+        self.assertEqual(self.ctl.surface.last[0], "listening")      # the take's pill, not the call's
+        self.ctl.pill_action("Stop")                                       # Stop acts on the take, not the call
+        self.assertTrue(self.engines[-1].finished)
+        self.assertEqual(self.cc.view()["state"], "failed")
+        self.assertTrue(self.ctl.start("dictate"))
+        self.ctl.pill_cancel()                                             # x acts on the take, the call pill stays
+        self.assertEqual((self.cc.view()["state"], self.ctl.state), ("failed", "idle"))
+
+    def test_a_lingering_failed_call_pill_never_covers_a_finished_take(self):
+        self.upload_ok = False
+        self.record()
+        self.cc.stop()
+        self.ctl.surface = FakeSurface()
+        self.ctl.state = "paste-denied"                                    # a take that ended, with its buttons
+        self.ctl.refresh_pill()
+        self.assertEqual(self.ctl.surface.last[0], "paste-denied")         # the take's pill, not the call's
+        copied = []
+        self.ctl.copy_last = lambda: copied.append(1)
+        self.ctl.pill_action("Copy")                                       # the take's button acts on the take
+        self.assertEqual((copied, self.cc.view()["state"]), ([1], "failed"))
+
+    def test_a_lingering_failed_call_pill_never_hides_an_assistant_card(self):
+        self.upload_ok = False
+        self.record()
+        self.cc.stop()
+        self.ctl.state, self.ctl.card = "idle", object()                  # an answer card shows while state is idle
+        self.assertIsNone(self.ctl._call_view())
+
+    def test_an_error_in_a_tick_is_logged_and_the_timer_lives_on(self):
+        self.cc._read_levels = lambda: 1 / 0
+        self.cc.machine.state = "recording"
+        self.assertTrue(self.cc._tick())
+        self.assertIn("call: tick failed (ZeroDivisionError)", self.logs)
+
+    def test_a_failed_consent_post_keeps_the_notice_for_next_time(self):
+        self.consent_known, self.ack_ok = False, False
+        self.prompt()
+        self.cc.card_action("record")
+        self.cc.card_action("understand")
+        self.assertEqual((self.cc.view()["state"], self.cc.view()["first_time"]), ("recording", True))
+
+    def test_a_late_consent_answer_after_cancel_starts_nothing(self):
+        self.cc._acknowledged(True)
+        self.assertEqual((self.cc.view()["state"], FakeRecording.made), ("idle", []))
+
+    def test_a_stale_unknown_consent_answer_after_i_understand_is_ignored(self):
+        self.cc._consent_needed = False
+        self.cc._prepared(None, None)
+        self.assertFalse(self.cc.view()["first_time"])
+
+    def test_a_failed_retry_of_a_kept_call_tells_the_owner(self):
+        folder = os.path.join(self.root, "c5")
+        core.private_dir(folder)
+        with open(os.path.join(folder, "you.wav"), "wb") as handle:
+            handle.write(b"x" * 100)
+        self.upload_ok = False
+        said = []
+        self.ctl.say = lambda *a, **k: said.append(a)
+        self.cc.start()
+        self.cc.retry()
+        self.assertEqual(said, [("Call upload failed", "the app said no")])
+        self.assertEqual(self.cc.view()["pending"], 1)
 
 
 if __name__ == "__main__":

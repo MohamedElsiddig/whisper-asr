@@ -22,7 +22,8 @@ from . import server_url
 from .keyring_store import SecretStore
 
 SERVER_KEYS = ("AUTH", "TLS_PIN", "ALLOW_PLAIN_PASSWORD")
-WRITABLE_KEYS = tuple(core.PLATFORM_KEYS) + SERVER_KEYS
+MEETING_KEYS = ("MEETING_DETECT", "MEETING_APPS", "MEETING_TAP")     # P5 S10: the calls page writes these
+WRITABLE_KEYS = tuple(core.PLATFORM_KEYS) + SERVER_KEYS + MEETING_KEYS
 AUTH_KEYRING = "keyring"
 AUTH_CONF = "conf"
 _KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
@@ -44,6 +45,18 @@ def server_keys(path: str | None = None) -> dict:
     return {"auth": AUTH_KEYRING if auth == AUTH_KEYRING else AUTH_CONF,
             "tls_pin": str(values.get("TLS_PIN") or "").strip(),
             "allow_plain_password": str(values.get("ALLOW_PLAIN_PASSWORD") or "").strip()}
+
+
+def meeting_keys(path: str | None = None) -> dict:
+    """{detect, apps, tap} with the Mac's Config.swift semantics: missing = on / every app / "app"; MEETING_APPS present
+    but empty = every app off; unknown ids dropped (table order); MEETING_TAP is "all" or else "app"."""
+    values = read_keys(MEETING_KEYS, path)
+    apps = list(core.MEETING_APP_IDS)
+    if "MEETING_APPS" in values:
+        wanted = {part.strip() for part in values["MEETING_APPS"].split(",")}
+        apps = [app for app in core.MEETING_APP_IDS if app in wanted]
+    return {"detect": core.parse_bool(values.get("MEETING_DETECT"), True), "apps": apps,
+            "tap": "all" if values.get("MEETING_TAP", "").strip() == "all" else "app"}
 
 
 def write_key(key: str, value: str, path: str | None = None) -> None:

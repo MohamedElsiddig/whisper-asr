@@ -17,6 +17,7 @@ from dictate_gtk4 import conf, history, pairing, pill, server_state, server_url,
 from dictate_gtk4 import gtk3_helpers as g3  # noqa: E402
 from dictate_gtk4 import tray_model  # noqa: E402
 from dictate_gtk4.keyring_store import SecretStore  # noqa: E402
+from sample import CHROME, call_view  # noqa: E402
 
 
 # --------------------------------------------------------------------------- URL policy (shared vectors)
@@ -447,6 +448,129 @@ class Tray(unittest.TestCase):
         self.assertEqual(tray_model.dbus_shortcut("not a chord+"), [])
         self.assertEqual(tray_model.icon_state("listening", mode="translate"), "translating")
         self.assertEqual(tray_model.icon_state("idle", certificate=True), "error")
+
+
+# --------------------------------------------------------------------------- P5 S10 calls: pill words + tray rows
+class CallWords(unittest.TestCase):
+    def buttons(self, card):
+        return [(b[0], b[1], b[2], b[3]) for b in card["buttons"]]
+
+    def test_idle_is_nothing(self):
+        self.assertEqual(pill.call_words(call_view()), (None, None))
+        self.assertEqual(pill.call_words(None), (None, None))
+
+    def test_prompt(self):
+        model, card = pill.call_words(call_view("prompt"))
+        self.assertIsNone(model)
+        self.assertEqual((card["kind"], card["title"], card["meta"], card["avatar"]),
+                         ("call-prompt", "Record this call?", "Teams · Q4 launch sync · 10:00–10:45", "Teams"))
+        self.assertEqual(card["footer"], "Let everyone know you're recording.")
+        self.assertEqual([a for a, _l in card["menu"]], ["notThisCall", "never", "settings"])
+        self.assertEqual(card["menu"][1][1], "Never for Teams")
+        self.assertEqual(self.buttons(card), [("notNow", "Not now", True, False), ("record", "● Record", True, True)])
+        self.assertEqual(g3.card_return_action(card, 1.0), "record")          # Return = Record
+        self.assertIsNone(card["warning"])
+        _m, browser = pill.call_words(call_view("prompt", app=CHROME, title=None))
+        self.assertEqual(browser["meta"], "Google Chrome is using the microphone")
+        _m, cloud = pill.call_words(call_view("prompt", cloud="Groq"))
+        self.assertEqual(cloud["warning"], "Groq (cloud) transcribes it — the call audio leaves this computer.")
+        _m, manual = pill.call_words(call_view("prompt", app=None, title=None))
+        self.assertEqual((manual["title"], manual["avatar"], manual.get("menu")), ("Record a call", None, None))
+        self.assertEqual(manual["buttons"][0][:2], ("notNow", "Cancel"))
+
+    def test_prompt_before_consent_and_notice(self):
+        _m, first = pill.call_words(call_view("prompt", first_time=True))
+        self.assertEqual(first["buttons"][1][1], "● Record…")
+        _m, notice = pill.call_words(call_view("notice", consent_text="Tell everyone."))
+        self.assertEqual((notice["kind"], notice["title"], notice["body"]),
+                         ("call-notice", "Before you record other people", "Tell everyone."))
+        self.assertEqual(self.buttons(notice), [("cancel", "Cancel", True, False),
+                                                ("understand", "● I understand · Record", True, False)])
+        self.assertIsNone(g3.card_return_action(notice, 5.0))                # no Return on the consent notice
+        self.assertEqual(notice["accent"], "● I understand · Record")
+        self.assertNotIn("menu", notice)
+
+    def test_blocked(self):
+        _m, card = pill.call_words(call_view("prompt", blocked=True))
+        self.assertFalse(card["buttons"][1][2])
+        self.assertEqual(card["blocked"], "Sign in with the password to record calls")
+        self.assertIsNone(g3.card_return_action(card, 1.0))
+        _m, notice = pill.call_words(call_view("notice", blocked=True))
+        self.assertFalse(notice["buttons"][1][2])
+
+    def test_recording_and_warnings(self):
+        model, card = pill.call_words(call_view("recording"))
+        self.assertIsNone(card)
+        self.assertEqual((model.line1, model.line2, model.action, model.action2, model.bars),
+                         ("12:04 · Call", "Q4 launch sync · Teams", "Stop", "Mark", True))
+        manual, _c = pill.call_words(call_view("recording", app=None, title=None))
+        self.assertEqual(manual.line2, "Your mic and this computer's sound")
+        silent, _c = pill.call_words(call_view("recording", warning="othersSilent"))
+        self.assertEqual((silent.line2, silent.action, silent.action2), ("Others are silent", "Stop", "Fix"))
+        self.assertTrue(silent.tooltip)
+        quiet, _c = pill.call_words(call_view("recording", warning="micQuiet"))
+        self.assertEqual((quiet.line2, quiet.action2), ("Your mic is quiet", "Mark"))
+
+    def test_after_the_call(self):
+        ended, _c = pill.call_words(call_view("callEnded", ended_for=30))
+        self.assertEqual((ended.line1, ended.line2, ended.action, ended.action2),
+                         ("Call ended?", "Teams left · stops in 01:30", "Keep", "Stop"))
+        uploading, _c = pill.call_words(call_view("uploading"))
+        self.assertEqual((uploading.line1, uploading.spinner, uploading.action), ("Uploading the call…", True, None))
+        done, _c = pill.call_words(call_view("done", job_url="/#/job/j1"))
+        self.assertEqual((done.line1, done.action), ("Transcribing Q4 launch sync", "Open"))
+        failed, _c = pill.call_words(call_view("failed", reason="cannot reach the app at https://gpu-laptop"))
+        self.assertEqual((failed.line1, failed.line2, failed.action, failed.tone, failed.cancel),
+                         ("Upload failed", "Kept on this computer", "Retry", "error", True))
+        self.assertEqual(failed.tooltip, "Cannot reach the app at https://gpu-laptop — Retry uploads it again")
+        self.assertIsNone(pill.call_words(call_view("failed"))[0].tooltip)
+
+
+class CallTray(unittest.TestCase):
+    def ids(self, rows):
+        return [r["id"] for r in rows if r["kind"] != "separator"]
+
+    def test_idle_rows_after_ask_assistant(self):
+        rows = tray_model.menu_items(call=call_view())
+        ids = self.ids(rows)
+        self.assertEqual(ids[ids.index("assistant") + 1:ids.index("assistant") + 3], ["call_record", "call_detect"])
+        record = next(r for r in rows if r["id"] == "call_record")
+        self.assertEqual((record["label"], record["enabled"]), ("Record a Call", True))
+        self.assertNotIn("call_retry", ids)
+        self.assertNotIn("call_record", self.ids(tray_model.menu_items()))     # no call engine: no call rows
+
+    def test_detect_toggle(self):
+        on = next(r for r in tray_model.menu_items(call=call_view()) if r["id"] == "call_detect")
+        self.assertEqual(on["label"], "Ask to Record Calls")
+        self.assertEqual(tray_model.properties(on)["toggle-type"], "checkmark")
+        self.assertEqual(tray_model.properties(on)["toggle-state"], 1)
+        off = next(r for r in tray_model.menu_items(call=call_view(detect=False)) if r["id"] == "call_detect")
+        self.assertEqual(tray_model.properties(off)["toggle-state"], 0)
+        self.assertNotIn("toggle-type", tray_model.properties({"label": "Settings…"}))
+
+    def test_recording(self):
+        rows = tray_model.menu_items(header="Whisper Dictate · Ready · host", call=call_view("recording"))
+        self.assertEqual(self.ids(rows)[:3], ["header", "call_mark", "call_stop"])
+        self.assertEqual(rows[0]["label"], "● Recording call · 12:04")
+        self.assertEqual([r["label"] for r in rows[1:3]], ["Add Mark", "Stop Recording Call"])
+        for row_id in ("start", "translate", "edit", "assistant"):
+            self.assertFalse(next(r for r in rows if r["id"] == row_id)["enabled"], row_id)
+        self.assertNotIn("call_record", self.ids(rows))
+        self.assertNotIn("Q4 launch sync", " ".join(r.get("label", "") for r in rows))   # W5: no event title
+        self.assertIn("call_stop", self.ids(tray_model.menu_items(call=call_view("callEnded"))))
+        self.assertEqual(tray_model.icon_state("listening"), "listening")
+
+    def test_pending_and_blocked(self):
+        rows = tray_model.menu_items(call=call_view(pending=2))
+        labels = {r["id"]: r["label"] for r in rows if r["kind"] == "item"}
+        self.assertEqual((labels["call_retry"], labels["call_show"]), ("Retry Call Upload (2)", "Show Unsent Calls"))
+        uploading = tray_model.menu_items(call=call_view("uploading", pending=1))
+        self.assertFalse(next(r for r in uploading if r["id"] == "call_retry")["enabled"])
+        self.assertFalse(next(r for r in uploading if r["id"] == "call_record")["enabled"])
+        blocked = tray_model.menu_items(call=call_view(blocked=True))
+        self.assertFalse(next(r for r in blocked if r["id"] == "call_record")["enabled"])
+        listening = tray_model.menu_items("listening", call=call_view())
+        self.assertFalse(next(r for r in listening if r["id"] == "call_record")["enabled"])
 
 
 # --------------------------------------------------------------------------- pill + portal (their pure parts)

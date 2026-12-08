@@ -85,7 +85,8 @@ class Render(unittest.TestCase):
         for scheme in (Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK):
             manager.set_color_scheme(scheme)
             win = self.window()
-            for key in ("connection", "shortcuts", "language", "cleanup", "recording", "paste", "access", "history"):
+            for key in ("connection", "shortcuts", "language", "cleanup", "recording", "calls", "paste", "access",
+                        "history"):
                 win.show_page(key)
                 texture = self.drawn(win)
                 self.assertIsNotNone(texture, key)
@@ -96,9 +97,9 @@ class Render(unittest.TestCase):
     def test_no_apply_button_and_eight_pages(self):
         win = self.window()
         sidebar = [getattr(row, "key", None) for row in walk(win.nav) if isinstance(row, Gtk.ListBoxRow)]
-        self.assertEqual(sidebar, ["connection", "shortcuts", "language", "cleanup", "recording", "paste", "access",
-                                   "history"])
-        for key in ("connection", "shortcuts", "language", "cleanup", "recording", "paste", "access"):
+        self.assertEqual(sidebar, ["connection", "shortcuts", "language", "cleanup", "recording", "calls", "paste",
+                                   "access", "history"])
+        for key in ("connection", "shortcuts", "language", "cleanup", "recording", "calls", "paste", "access"):
             win.show_page(key)
             render_util.pump(0.05)
             words = labels(win.content_stack.get_visible_child())
@@ -184,6 +185,31 @@ class Render(unittest.TestCase):
             render_util.pump(0.1)
         self.assertIn(("PUT", core.TEXT_MODEL_PATH, {"source": "lmstudio", "model": "lfm3-1.7b"}), calls)
 
+    def test_calls_page_writes_the_meeting_keys(self):
+        win = self.window()
+        win.show_page("calls")
+        page = win.content_stack.get_visible_child()
+        rows = {r.get_title(): r for r in walk(page) if isinstance(r, Adw.PreferencesRow)}
+        for title in ("Ask to record calls", "Call audio", "When the call ends", "Zoom", "Teams", "Browsers",
+                      "Console calendars"):
+            self.assertIn(title, rows)
+        self.assertTrue(rows["Zoom"].get_active())                       # missing MEETING_APPS = every app on
+        rows["Zoom"].set_active(False)
+        rows["Browsers"].set_active(False)
+        keys = conf.meeting_keys(win.credentials.path)
+        self.assertNotIn("zoom", keys["apps"])
+        self.assertFalse([a for a in keys["apps"] if core.meeting_app(a).is_browser])
+        self.assertIn("teams", keys["apps"])
+        rows["Call audio"].set_selected(1)
+        rows["Ask to record calls"].set_active(False)
+        keys = conf.meeting_keys(win.credentials.path)
+        self.assertEqual((keys["tap"], keys["detect"]), ("all", False))
+        win.show_page("calls")
+        rows = {r.get_title(): r for r in walk(win.content_stack.get_visible_child())
+                if isinstance(r, Adw.PreferencesRow)}
+        self.assertFalse(rows["Zoom"].get_active())
+        self.assertEqual(rows["Call audio"].get_selected(), 1)
+
     def test_empty_state(self):
         win = self.window(items=[])
         win.show_page("history")
@@ -194,7 +220,7 @@ class Render(unittest.TestCase):
 
     def test_icon_only_buttons_are_labelled(self):
         win = self.window()
-        for key in ("connection", "cleanup", "history"):
+        for key in ("connection", "cleanup", "calls", "history"):
             win.show_page(key)
             if key == "history":
                 win.history.open_first()
@@ -394,6 +420,98 @@ class PillRender(unittest.TestCase):
         self.assertTrue(self.surface._on_key(None, Gdk.KEY_Escape, 0, 0))
         self.assertIsNone(self.ctl.card)
         self.assertFalse(self.surface.get_visible())
+
+
+@unittest.skipUnless(HAVE_DISPLAY, "no broadwayd")
+class CallRender(unittest.TestCase):
+    """P5 S10 (#80-1/2/3 A): the call prompt, notice and pill on the same surface, from plain `view()` dicts."""
+
+    def setUp(self):
+        from dictate_gtk4.ui import pill_view
+        self.ctl = sample.CallSurfaceController()
+        self.surface = pill_view.LayerShellPill(self.ctl, None)
+        self.addCleanup(self.surface.destroy)
+
+    def show(self, name):
+        sample.show_call(self.surface, dict(sample.call_scenes())[name])
+        render_util.pump(0.2)
+
+    def buttons(self, widget):
+        return [b for b in walk(widget) if isinstance(b, Gtk.Button) and b.get_mapped()]
+
+    def test_every_call_state_draws_light_and_dark(self):
+        manager = Adw.StyleManager.get_default()
+        for scheme in (Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK):
+            manager.set_color_scheme(scheme)
+            for name, _view in sample.call_scenes():
+                self.show(name)
+                self.assertTrue(self.surface.get_visible(), name)
+                texture = None
+                for _ in range(20):
+                    texture = render_util.snapshot_texture(self.surface, 1.0)
+                    if texture is not None:
+                        break
+                    render_util.pump(0.1)
+                self.assertIsNotNone(texture, name)
+        manager.set_color_scheme(Adw.ColorScheme.DEFAULT)
+
+    def test_prompt_card(self):
+        self.show("call-prompt")
+        self.assertFalse(self.surface.pill.get_visible())
+        found = labels(self.surface.card)
+        for word in ("Record this call?", "Teams · Q4 launch sync · 10:00–10:45", "Let everyone know you're recording.",
+                     "Not now", "● Record"):
+            self.assertIn(word, found)
+        self.assertTrue([a for a in walk(self.surface.card) if isinstance(a, Adw.Avatar)])
+        self.assertNotIn("window-close-symbolic", [b.get_icon_name() for b in self.buttons(self.surface.card)])
+        record = next(b for b in self.buttons(self.surface.card) if b.get_label() == "● Record")
+        self.assertTrue(record.has_css_class("suggested-action"))
+        self.assertTrue(Gtk.test_accessible_has_property(record, Gtk.AccessibleProperty.LABEL))
+        more = next(b for b in walk(self.surface.card) if isinstance(b, Gtk.MenuButton))
+        self.assertEqual(more.get_tooltip_text(), "More options")
+        self.assertTrue(Gtk.test_accessible_has_property(more, Gtk.AccessibleProperty.LABEL))
+        items = [b.get_label() for b in walk(more.get_popover()) if isinstance(b, Gtk.Button)]
+        self.assertEqual(items, ["Not This Call", "Never for Teams", "Calls Settings…"])
+        first = self.surface.card.get_first_child()
+        self.show("call-prompt")                                         # the 1 s tick: same words, no rebuild
+        self.assertIs(self.surface.card.get_first_child(), first)
+        record.emit("clicked")
+        self.assertEqual(self.ctl.acted[-1], ("card", "record"))
+        for key, name in ((Gdk.KEY_Return, "Return"), (Gdk.KEY_Escape, "Escape")):
+            self.assertTrue(self.surface._on_key(None, key, 0, 0))        # the existing card rule (card_key)
+            self.assertEqual(self.ctl.acted[-1], ("key", name))
+
+    def test_notice_and_blocked(self):
+        self.show("call-notice")
+        understand = next(b for b in self.buttons(self.surface.card) if b.get_label() == "● I understand · Record")
+        self.assertTrue(understand.has_css_class("suggested-action"))
+        self.assertIn("Before you record other people", labels(self.surface.card))
+        self.show("call-prompt-blocked")
+        record = next(b for b in self.buttons(self.surface.card) if b.get_label() == "● Record")
+        self.assertFalse(record.get_sensitive())
+        self.assertIn("Sign in with the password to record calls", labels(self.surface.card))
+
+    def test_recording_pill_buttons(self):
+        self.show("call-recording")
+        self.assertFalse(self.surface.card.get_visible())
+        self.assertEqual(self.surface.pill.lead.get_visible_child_name(), "bars")
+        self.assertEqual(self.surface.pill._levels, [0.45, 0.8])
+        named = [b.get_label() or b.get_tooltip_text() for b in self.buttons(self.surface.pill)]
+        self.assertEqual(named, ["Mark", "Stop"])
+        self.buttons(self.surface.pill)[0].emit("clicked")
+        self.assertEqual(self.ctl.acted[-1], ("pill", "Mark"))
+        self.show("call-others-silent")
+        self.assertEqual([b.get_label() or b.get_tooltip_text() for b in self.buttons(self.surface.pill)],
+                         ["Fix", "Stop"])
+        self.show("call-ended")
+        self.assertEqual([b.get_label() for b in self.buttons(self.surface.pill)], ["Keep", "Stop"])
+        self.show("call-failed")
+        failed = self.buttons(self.surface.pill)
+        self.assertEqual([b.get_label() or b.get_tooltip_text() for b in failed], ["Retry", "Cancel"])
+        failed[1].emit("clicked")
+        self.assertEqual(self.ctl.acted[-1], ("pill", "×"))
+        self.show("call-uploading")
+        self.assertEqual(self.surface.pill.lead.get_visible_child_name(), "spinner")
 
 
 def tearDownModule():

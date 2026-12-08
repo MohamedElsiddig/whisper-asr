@@ -11615,6 +11615,357 @@ class GS6FixRoundGuiTests(unittest.TestCase):
             self.assertIn("main_thread_guard=True", f.read())
 
 
+# --------------------------------------------------------------------------- P5 S10: call recording (engine half)
+def _tone(count: int, value: int = 1000) -> list:
+    return [value] * count
+
+
+def _pcm_of(path: str) -> list:
+    """The samples of a mono WAV, read the way an uploader would (past its `data` chunk header)."""
+    with open(path, "rb") as handle:
+        data = handle.read()
+    offset = core.wav_data_offset(data[:4096])
+    return list(array.array("h", data[offset:len(data) - (len(data) - offset) % 2]))
+
+
+def _parse_form(headers: dict, body: bytes) -> list:
+    """[(field name, filename or None, bytes)] of a multipart request, in order."""
+    import email
+    from email import policy
+    message = email.message_from_bytes(
+        b"Content-Type: " + headers["content-type"].encode() + b"\r\n\r\n" + body, policy=policy.HTTP)
+    return [(part.get_param("name", header="content-disposition"), part.get_filename(), part.get_payload(decode=True))
+            for part in message.iter_parts()]
+
+
+PACTL_SOURCE_OUTPUTS = [
+    {"index": 11, "corked": False, "properties": {"application.process.binary": "zoom", "application.name": "ZOOM VoiceEngine",
+                                                  "application.process.id": "4242", "object.serial": "501"}},
+    {"index": 12, "corked": True, "properties": {"application.process.binary": "firefox", "application.name": "Firefox"}},
+    {"index": 13, "corked": False, "properties": {"application.process.binary": "pw-record", "application.name": "pw-record"}},
+    {"index": 14, "corked": False, "properties": {"application.process.binary": "gnome-sound-recorder"}},
+]
+PACTL_SINK_INPUTS = [
+    {"index": 21, "corked": False, "properties": {"application.process.binary": "zoom", "application.process.id": "4242",
+                                                  "object.serial": "777"}},
+    {"index": 22, "corked": False, "properties": {"application.process.binary": "electron", "application.name": "Teams",
+                                                  "application.process.id": "99", "object.serial": "800"}},
+    {"index": 23, "corked": False, "properties": {"application.process.binary": "Chrome", "object.serial": "801"}},
+]
+
+
+class CallsEngineBase(SandboxCase):
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.box.root, "calls")
+
+    def only_stubs_on_path(self, **scripts) -> str:
+        """A PATH holding nothing but stub binaries: a test can never reach a real pw-record or pactl."""
+        bindir = os.path.join(self.box.root, "stubs")
+        os.makedirs(bindir, exist_ok=True)
+        for name, body in scripts.items():
+            path = os.path.join(bindir, name.replace("_", "-"))
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(body)
+            os.chmod(path, 0o755)
+        os.environ["PATH"] = bindir
+        return bindir
+
+    def make_call(self, call_id: str, *, you=None, others=(), **meta) -> str:
+        folder = os.path.join(self.root, call_id)
+        core.private_dir(folder)
+        _write_wav(os.path.join(folder, "you.wav"), you if you is not None else _tone(16000))
+        for offset_ms, samples in others:
+            _write_wav(os.path.join(folder, f"others-{offset_ms}.wav"), samples)
+        core.write_call_meta(folder, {"call_id": call_id, "started_at": "2026-11-18T10:00:00+01:00", "app": "zoom",
+                                      "tap": "app", "event": None, "marks": [], **meta})
+        return folder
+
+
+class CallsDetectionTests(CallsEngineBase):
+    def test_the_allowlist_is_matched_by_binary_then_by_name_casefolded(self):
+        self.assertEqual(core.meeting_app_for("Zoom", "").id, "zoom")
+        self.assertEqual(core.meeting_app_for("electron", "Teams").id, "teams")       # Electron reports "electron"
+        self.assertEqual(core.meeting_app_for("google-chrome", "").id, "chrome")
+        self.assertTrue(core.meeting_app_for("chromium", "").is_browser)
+        self.assertIsNone(core.meeting_app_for("gnome-sound-recorder", "Sound Recorder"))
+        self.assertIsNone(core.meeting_app_for("pw-record", "pw-record"))               # our own recorder never matches
+        self.assertEqual(core.MEETING_APP_IDS, ("zoom", "teams", "webex", "slack", "discord", "chrome", "edge",
+                                                "firefox", "brave"))
+
+    def test_streams_become_one_user_per_allowlisted_app(self):
+        users = core.parse_audio_users(PACTL_SOURCE_OUTPUTS, PACTL_SINK_INPUTS)
+        by_id = {core.meeting_app_for(u["binary"], u["name"]).id: u for u in users}
+        self.assertEqual(sorted(by_id), ["chrome", "teams", "zoom"])
+        self.assertEqual((by_id["zoom"]["input"], by_id["zoom"]["output"], by_id["zoom"]["pid"], by_id["zoom"]["serials"]),
+                         (True, True, 4242, ["777"]))
+        self.assertEqual((by_id["teams"]["input"], by_id["teams"]["output"], by_id["teams"]["serials"]),
+                         (False, True, ["800"]))              # only a sink-input: the call app is not on the mic
+        self.assertEqual(by_id["chrome"]["serials"], ["801"])
+        self.assertEqual(core.parse_audio_users("not a list", None), [])
+        self.assertEqual(core.parse_audio_users([{"properties": "bad"}, 7], []), [])
+
+    def test_pactl_output_is_read_and_a_missing_or_broken_pactl_is_none(self):
+        data = os.path.join(self.box.root, "data")
+        os.makedirs(data)
+        for name, rows in (("source-outputs", PACTL_SOURCE_OUTPUTS), ("sink-inputs", PACTL_SINK_INPUTS)):
+            with open(os.path.join(data, name), "w", encoding="utf-8") as handle:
+                json.dump(rows, handle)
+        script = f'#!/bin/sh\ncase "$*" in\n  *source-outputs*) /bin/cat {data}/source-outputs;;\n' \
+                 f'  *sink-inputs*) /bin/cat {data}/sink-inputs;;\n  get-default-sink) echo sink-example;;\nesac\n'
+        self.only_stubs_on_path(pactl=script)
+        self.assertEqual(len(core.list_audio_users()), 3)
+        self.assertEqual(core.default_sink(), "sink-example")
+        with open(os.path.join(data, "sink-inputs"), "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        self.assertIsNone(core.list_audio_users())
+        self.only_stubs_on_path()
+        os.unlink(os.path.join(self.box.root, "stubs", "pactl"))
+        self.assertIsNone(core.list_audio_users())              # no pactl: the Calls page says "needs pactl"
+
+
+class CallsStoreTests(CallsEngineBase):
+    def test_a_streaming_header_is_repaired_from_the_file_size(self):
+        path = os.path.join(self.box.root, "crash.wav")
+        _write_wav(path, _tone(100))
+        with open(path, "r+b") as handle:                        # what pw-record leaves when it is killed
+            handle.seek(4)
+            handle.write(b"\xff\xff\xff\xff")
+            handle.seek(40)
+            handle.write(b"\x00\x00\x00\x00")
+            handle.seek(0, 2)
+            handle.write(b"\x01")                                # a torn last sample
+        self.assertTrue(core.repair_wav_header(path))
+        with open(path, "rb") as handle:
+            data = handle.read()
+        self.assertEqual(int.from_bytes(data[40:44], "little"), 200)
+        self.assertEqual(int.from_bytes(data[4:8], "little"), 36 + 200)
+        self.assertEqual(_pcm_of(path)[:3], [1000, 1000, 1000])
+        self.assertFalse(core.repair_wav_header(os.path.join(self.box.root, "missing.wav")))
+
+    def test_others_are_laid_at_their_offsets_with_silence_in_the_gap_and_at_the_end(self):
+        folder = self.make_call("c1", you=_tone(9000), others=[(0, _tone(100, 1000)), (500, _tone(50, 2000))])
+        you, others = core.call_wavs(folder)
+        self.assertEqual([offset for offset, _ in others], [0, 500])
+        out = os.path.join(self.box.root, "others.wav")
+        core.assemble_others(others, 9000 * 2, out)
+        samples = _pcm_of(out)
+        self.assertEqual(len(samples), 9000)                      # padded to the You length
+        self.assertEqual((samples[0], samples[99], samples[100], samples[7999]), (1000, 1000, 0, 0))
+        self.assertEqual((samples[8000], samples[8049], samples[8050]), (2000, 2000, 0))
+        core.assemble_others([], 400, out)                        # no Others file at all: silence, still a valid WAV
+        self.assertEqual(_pcm_of(out), [0] * 200)
+
+    def test_call_ids_are_validated_and_never_leave_the_folder(self):
+        folder = self.make_call("c1700000000")
+        for bad in ("", "..", "../c1", "a/b", "c1;rm", "x" * 65, None, 5):
+            self.assertFalse(core.valid_call_id(bad), repr(bad))
+            self.assertFalse(core.delete_call(self.root, bad))
+            self.assertFalse(core.upload_call(self.make_config("http://127.0.0.1:1"), self.root, bad).ok)
+        outside = os.path.join(self.box.root, "outside")
+        os.makedirs(outside)
+        os.symlink(outside, os.path.join(self.root, "c2"))       # a planted symlink is not a call folder
+        self.assertFalse(core.delete_call(self.root, "c2"))
+        self.assertTrue(os.path.isdir(outside))
+        self.assertEqual([row["id"] for row in core.pending_calls(self.root)], ["c1700000000"])
+        self.assertTrue(core.delete_call(self.root, "c1700000000"))
+        self.assertFalse(os.path.exists(folder))
+
+    def test_pending_calls_are_the_folders_with_audio_oldest_first(self):
+        self.make_call("c2", started_at="2026-11-18T11:00:00+01:00", event={"title": "Sync"})
+        self.make_call("c1", started_at="2026-11-18T09:00:00+01:00")
+        core.private_dir(os.path.join(self.root, "c3"))           # an empty folder is not a call
+        rows = core.pending_calls(self.root)
+        self.assertEqual([row["id"] for row in rows], ["c1", "c2"])
+        self.assertEqual((rows[1]["title"], rows[1]["app"]), ("Sync", "zoom"))
+
+    def test_marks_are_added_to_call_json_atomically(self):
+        folder = self.make_call("c1")
+        self.assertTrue(core.add_call_mark(folder, 12.34))
+        self.assertTrue(core.add_call_mark(folder, 20))
+        self.assertEqual(core.read_call_meta(folder)["marks"], [{"t": 12.3, "note": ""}, {"t": 20.0, "note": ""}])
+        self.assertFalse(core.add_call_mark(os.path.join(self.root, "nope"), 1))
+
+
+_ARGV_STUB = "#!{python}\nimport os, sys\nwith open(os.environ['STUB_LOG'], 'a') as f:\n    f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+
+
+class CallsRecordingTests(CallsEngineBase):
+    def stub_tools(self, setpriv: bool = True):
+        log = os.path.join(self.box.root, "argv.log")
+        os.environ["STUB_LOG"] = log
+        scripts = {"pw_record": _ARGV_STUB.format(python=sys.executable) + core._STUB_PW_RECORD.split("\n", 1)[1],
+                   "pactl": "#!/bin/sh\n[ \"$1\" = get-default-sink ] && echo sink-example\n"}
+        if setpriv:
+            scripts["setpriv"] = "#!/bin/sh\necho \"setpriv $*\" >> \"$STUB_LOG\"\nshift 2\nexec \"$@\"\n"
+        self.only_stubs_on_path(**scripts)
+        return log
+
+    def argv_lines(self, log: str) -> list:
+        with open(log, encoding="utf-8") as handle:
+            return handle.read().splitlines()
+
+    def test_the_app_stream_is_recorded_by_its_serial_and_the_mic_by_its_node(self):
+        log = self.stub_tools()
+        recording = core.CallRecording("c1", root=self.root, app=core.meeting_app("zoom"), tap="app", mic="mic-example",
+                                       serials=["777"])
+        recording.start()
+        try:
+            lines = self.argv_lines(log)
+            self.assertEqual(len([line for line in lines if line.startswith("setpriv --pdeathsig INT")]), 2)
+            mic = next(line for line in lines if "you.wav" in line and not line.startswith("setpriv"))
+            others = next(line for line in lines if "others-" in line and not line.startswith("setpriv"))
+            self.assertEqual(mic, f"--format=s16 --rate=16000 --channels=1 --target mic-example "
+                                  f"{self.root}/c1/you.wav")
+            self.assertRegex(others, r"^--format=s16 --rate=16000 --channels=1 --target 777 -P node\.dont-reconnect=true "
+                                     + re.escape(self.root) + r"/c1/others-\d+\.wav$")
+            folder = os.path.join(self.root, "c1")
+            self.assertEqual(stat.S_IMODE(os.stat(self.root).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
+            for name in os.listdir(folder):
+                self.assertEqual(stat.S_IMODE(os.stat(os.path.join(folder, name)).st_mode), 0o600, name)
+            meta = core.read_call_meta(folder)
+            self.assertEqual((meta["call_id"], meta["app"], meta["tap"], meta["event"], meta["marks"]),
+                             ("c1", "zoom", "app", None, []))
+            self.assertRegex(meta["started_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+            you_db, others_db = recording.levels()
+            self.assertTrue(-30 < you_db < 0 and -30 < others_db < 0)
+            self.assertTrue(recording.add_mark())
+            self.assertEqual(len(core.read_call_meta(folder)["marks"]), 1)
+            recording.retarget(["777"])                           # the same stream: nothing restarts
+            self.assertEqual(len(core.call_wavs(folder)[1]), 1)
+            recording.retarget(["888"])                           # a new stream: a new others-<ms>.wav
+            self.assertEqual(len(core.call_wavs(folder)[1]), 2)
+            self.assertIn("--target 888 -P node.dont-reconnect=true", self.argv_lines(log)[-1])
+        finally:
+            recording.stop()
+        self.assertEqual([n for n in os.listdir(os.path.join(self.root, "c1")) if n.endswith(".out")], [])
+
+    def test_a_manual_call_or_an_ambiguous_app_records_the_default_sink_monitor(self):
+        log = self.stub_tools(setpriv=False)
+        for serials, app, tap in (([], None, "all"), (["1", "2"], core.meeting_app("chrome"), "app"),
+                                  (["777"], core.meeting_app("zoom"), "all")):
+            shutil.rmtree(self.root, ignore_errors=True)
+            open(log, "w").close()
+            recording = core.CallRecording("c1", root=self.root, app=app, tap=tap, serials=serials)
+            recording.start()
+            recording.stop()
+            others = next(line for line in self.argv_lines(log) if "others-" in line)
+            self.assertIn("--target sink-example -P stream.capture.sink=true", others, (serials, tap))
+            self.assertNotIn("--target mic", self.argv_lines(log)[0])      # empty MIC_DEVICE: the system default
+
+    def test_start_failures_are_errors_not_silence(self):
+        self.only_stubs_on_path()
+        with self.assertRaises(core.MissingTool):
+            core.CallRecording("c1", root=self.root).start()
+        self.stub_tools()
+        os.unlink(os.path.join(self.box.root, "stubs", "pactl"))     # nothing to record Others from
+        with self.assertRaises(core.RecorderError):
+            core.CallRecording("c1", root=self.root).start()
+        self.assertRaises(ValueError, core.CallRecording, "../c1", root=self.root)
+
+
+class CallsUploadTests(CallsEngineBase):
+    EVENT = {"ical_uid": "uid-example", "starts_at": "2026-11-18T10:00:00+01:00", "title": "Weekly sync",
+             "attendees": [{"name": "Alex Example", "email": "alex@example.com"}]}
+
+    def test_the_upload_posts_the_exact_fields_and_deletes_the_folder_only_after_201(self):
+        folder = self.make_call("c1", you=_tone(16000), others=[(250, _tone(160, 2000))], event=self.EVENT,
+                                marks=[{"t": 3.5, "note": ""}])
+        with core.FakeApp() as fake:
+            config = self.make_config(fake.url, language="ar", model="large-v3")
+            result = core.upload_call(config, self.root, "c1")
+            post = next(r for r in fake.requests if r["method"] == "POST")
+        self.assertEqual((result.ok, result.job_id, result.job_url, result.reason),
+                         (True, "job-example-1", "/#/job/job-example-1", ""))
+        self.assertFalse(os.path.exists(folder))
+        self.assertEqual((post["path"], post["headers"]["content-length"]), ("/api/jobs", str(len(post["body"]))))
+        parts = _parse_form(post["headers"], post["body"])
+        self.assertEqual([name for name, *_ in parts], ["model", "source", "channels", "recorded_at", "marks", "meeting",
+                                                        "language", "file", "file_others"])
+        form = {name: value for name, _file, value in parts}
+        self.assertEqual((form["model"], form["source"], form["channels"], form["language"]),
+                         (b"large-v3", b"meeting", b"2", b"ar"))
+        self.assertEqual(form["recorded_at"], b"2026-11-18T10:00:00+01:00")
+        self.assertEqual(json.loads(form["marks"]), [{"note": "", "t": 3.5}])
+        self.assertEqual(form["meeting"].decode(), json.dumps(
+            {"detected_app": "zoom", "event": self.EVENT, "platform": "zoom", "title": "Weekly sync"}, sort_keys=True))
+        self.assertEqual([filename for _n, filename, _v in parts[-2:]], ["you.wav", "others.wav"])
+        self.assertEqual(len(form["file"]), 44 + 32000)
+        self.assertEqual(len(form["file_others"]), 44 + 32000)           # padded to the You length
+        self.assertEqual(form["file_others"][44 + 250 * 32:44 + 250 * 32 + 2], (2000).to_bytes(2, "little"))
+
+    def test_no_language_field_on_auto_and_no_meeting_extras_for_a_manual_call(self):
+        self.make_call("c1", app=None, tap="all")
+        with core.FakeApp() as fake:
+            core.upload_call(self.make_config(fake.url, language="auto"), self.root, "c1")
+            post = next(r for r in fake.requests if r["method"] == "POST")
+        form = {name: value for name, _f, value in _parse_form(post["headers"], post["body"])}
+        self.assertNotIn("language", form)
+        self.assertEqual(form["meeting"], b"{}")
+
+    def test_a_refusal_keeps_the_folder_and_leaves_no_temp_files(self):
+        folder = self.make_call("c1")
+        with core.FakeApp(jobs_code=500) as fake:
+            result = core.upload_call(self.make_config(fake.url), self.root, "c1")
+        self.assertEqual((result.ok, result.reason), (False, "the app said no"))
+        self.assertEqual(sorted(os.listdir(folder)), ["call.json", "others-0.wav"][:0] or ["call.json", "you.wav"])
+
+    def test_an_unreachable_app_keeps_the_folder(self):
+        folder = self.make_call("c1")
+        result = core.upload_call(self.make_config(core.closed_port_url()), self.root, "c1")
+        self.assertFalse(result.ok)
+        self.assertIn("cannot reach the app", result.reason)
+        self.assertTrue(os.path.isdir(folder))
+        self.assertTrue(core.upload_call(self.make_config(core.closed_port_url()), self.root, "c9").reason)   # no folder
+
+    def test_a_crashed_recording_is_repaired_before_it_is_sent(self):
+        folder = self.make_call("c1")
+        with open(os.path.join(folder, "you.wav"), "r+b") as handle:
+            handle.seek(40)
+            handle.write(b"\x00\x00\x00\x00")
+        with core.FakeApp() as fake:
+            result = core.upload_call(self.make_config(fake.url), self.root, "c1")
+            post = next(r for r in fake.requests if r["method"] == "POST")
+        self.assertTrue(result.ok)
+        form = {name: value for name, _f, value in _parse_form(post["headers"], post["body"])}
+        self.assertEqual(len(form["file"]), 44 + 32000)
+
+    def test_meeting_json_drops_what_is_null_and_sorts_keys(self):
+        self.assertEqual(core.meeting_json(None, None), "{}")
+        self.assertEqual(core.meeting_json(core.meeting_app("chrome"), None), '{"detected_app": "chrome"}')
+        self.assertEqual(core.meeting_json(core.meeting_app("slack"), {"title": "Standup"}),
+                         '{"detected_app": "slack", "event": {"title": "Standup"}, "platform": "other", "title": "Standup"}')
+
+
+class CallsServerTests(CallsEngineBase):
+    def test_consent_is_read_and_acknowledged_as_the_linux_client(self):
+        with core.FakeApp() as fake:
+            config = self.make_config(fake.url)
+            self.assertIs(core.consent_state(config), False)
+            self.assertTrue(core.acknowledge_consent(config))
+            self.assertIs(core.consent_state(config), True)
+            post = next(r for r in fake.requests if r["method"] == "POST")
+            self.assertEqual(json.loads(post["body"]), {"acknowledged": True, "client": "linux"})
+        self.assertIsNone(core.consent_state(self.make_config(core.closed_port_url())))     # unknown: show the notice
+        self.assertFalse(core.acknowledge_consent(self.make_config(core.closed_port_url())))
+
+    def test_the_calendar_event_is_the_first_item_as_the_upload_event(self):
+        item = {"uid": "uid-example", "starts_at": "2026-11-18T10:00:00+01:00", "ends_at": "2026-11-18T10:45:00+01:00",
+                "title": "Weekly sync", "attendees": [{"name": "Alex Example", "email": "alex@example.com"},
+                                                      {"name": "", "email": "sam@example.com"}, {"name": ""}]}
+        with core.FakeApp(calendar_items=[item, {"uid": "other"}]) as fake:
+            event = core.calendar_now(self.make_config(fake.url))
+            self.assertTrue(fake.requests[-1]["path"].endswith("margin_min=5"))
+        self.assertEqual(event, {"ical_uid": "uid-example", "starts_at": "2026-11-18T10:00:00+01:00",
+                                 "ends_at": "2026-11-18T10:45:00+01:00", "title": "Weekly sync",
+                                 "attendees": [{"name": "Alex Example", "email": "alex@example.com"},
+                                               {"name": "sam@example.com", "email": "sam@example.com"}]})
+        with core.FakeApp() as fake:
+            self.assertIsNone(core.calendar_now(self.make_config(fake.url)))                 # nothing on now
+        self.assertIsNone(core.calendar_now(self.make_config(core.closed_port_url())))
+
+
 # P8.1 (dictate/linux/test_p81.py) runs in this same process, so `make dictate-linux-test` picks it up without a
 # new Makefile line. Prefixed, so no class here is ever shadowed by one there.
 import test_p81 as _p81                                                 # noqa: E402

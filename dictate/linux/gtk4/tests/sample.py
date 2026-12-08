@@ -166,3 +166,71 @@ def show_scene(ctl, fields) -> None:
     for key, value in fields.items():
         setattr(ctl, key, value)
     ctl.refresh_pill()
+
+
+# --------------------------------------------------------------------------- P5 S10 calls (#80-1/2/3 A)
+TEAMS = {"id": "teams", "name": "Teams", "is_browser": False}
+CHROME = {"id": "chrome", "name": "Google Chrome", "is_browser": True}
+
+
+# The approved #79-8 notice (reused by 80-2) as the server sends it in `GET /api/consent` `text.en`.
+CONSENT_TEXT = ("Recording other people? Tell everyone on the call or in the room that you're recording, and get their OK "
+                "before you start. Recording laws differ by country and state — in some places everyone has to agree. A "
+                "reminder, not legal advice. Shown once; dictation never asks.")
+
+
+def call_view(state="idle", **kw):
+    """A `calls.CallController.view()` dict with the mockup's values (Teams, Q4 launch sync, 12:04)."""
+    view = {"state": state, "app": TEAMS, "title": "Q4 launch sync", "when": "10:00–10:45", "elapsed": 724,
+            "ended_for": 0, "warning": None, "levels": (0.45, 0.8), "marks": 0, "consent_text": CONSENT_TEXT,
+            "first_time": False, "cloud": None, "blocked": False, "reason": "", "job_url": "", "pending": 0,
+            "detect": True, "detect_available": True}
+    view.update(kw)
+    return view
+
+
+def call_scenes():
+    """(name, view) for every call state the pill surface draws."""
+    return [
+        ("call-prompt", call_view("prompt")),
+        ("call-prompt-browser", call_view("prompt", app=CHROME, title=None)),
+        ("call-prompt-cloud", call_view("prompt", cloud="Groq")),
+        ("call-prompt-first", call_view("prompt", first_time=True)),
+        ("call-prompt-blocked", call_view("prompt", blocked=True)),
+        ("call-prompt-manual", call_view("prompt", app=None, title=None)),
+        ("call-notice", call_view("notice")),
+        ("call-recording", call_view("recording")),
+        ("call-others-silent", call_view("recording", warning="othersSilent", levels=(0.5, 0.0))),
+        ("call-mic-quiet", call_view("recording", warning="micQuiet", levels=(0.0, 0.7))),
+        ("call-ended", call_view("callEnded", ended_for=30)),
+        ("call-uploading", call_view("uploading")),
+        ("call-done", call_view("done", job_url="/#/job/j1")),
+        ("call-failed", call_view("failed", reason="cannot reach the app at https://gpu-laptop.local:8443")),
+    ]
+
+
+class CallSurfaceController:
+    """What LayerShellPill calls back, recorded (the call scenes don't need the take controller)."""
+
+    def __init__(self):
+        self.acted = []
+
+    def card_action(self, action, arg=None):
+        self.acted.append(("card", action))
+
+    def pill_action(self, label):
+        self.acted.append(("pill", label))
+
+    def pill_cancel(self):
+        self.acted.append(("pill", "×"))
+
+    def card_key(self, key, control=False):
+        self.acted.append(("key", key))
+        return True
+
+
+def show_call(surface, view) -> None:
+    from dictate_gtk4 import gtk3_helpers as g3, pill
+    model, card = pill.call_words(view)
+    surface.render(model or g3.PillModel("", ""), state=f"call-{view['state']}", card=card,
+                   levels=view.get("levels") if model is not None and model.bars else None)

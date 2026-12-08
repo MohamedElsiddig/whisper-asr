@@ -627,6 +627,29 @@ engine) and `whisper-dictate` (pill, tray, card, desktop pieces); tests in `test
   Meta+Alt+E / Meta+Alt+A (shortcuts.json `chords.edit` / `chords.assistant` when set). `--edit` / `--assistant` work
   as commands for any desktop's own shortcut settings.
 
+## Calls — meeting detection and call recording (P5 S10, GTK 4 app)
+
+The Mac's approved #80 designs in GTK 4: the same prompt, pill and Calls page.
+
+- **Ask to record.** When Zoom, Teams, Webex, Slack, Discord or a browser (Chrome, Edge, Firefox, Brave) uses the mic
+  for 8 s, the pill surface shows **Record this call?** (`Teams · <event> · 10:00–10:45`, or `Chrome is using the
+  microphone`), *Let everyone know you're recording.*, ⋯ (Not This Call · Never for <app> · Calls Settings…) ·
+  **Not now** · **● Record**. It never takes the keyboard from the call; point at it, then Return = Record and
+  Escape = Not now. The first Record shows the one-time notice **Before you record other people** with **● I
+  understand · Record** (no Return there). An amber line says when a cloud worker would transcribe it. A paired
+  `wak_` key can't record calls (Record greyed: *Sign in with the password to record calls*).
+- **Recording.** The pill shows two meters (You, Others), `12:04 · Call`, the event and app, **Mark** and Stop.
+  `Others are silent` + **Fix** (opens Calls settings) and `Your mic is quiet` replace line 2. After the meeting app
+  stops: **Call ended? Keep / Stop** (stops by itself after 2 min), then *Uploading the call…*, *Transcribing <title>*
+  + **Open**, or *Upload failed* + **Retry** (the call stays on this computer).
+- **Tray.** **Record a Call** and **✓ Ask to Record Calls** after Ask Assistant. While recording: `● Recording call ·
+  12:04`, **Add Mark**, **Stop Recording Call**, dictation disabled. Kept calls: **Retry Call Upload (n)** and **Show
+  Unsent Calls** (opens `~/.local/state/whisper-asr/calls/`). No event title ever goes into the menu (W5).
+- **Settings → Calls.** Ask to record calls (`MEETING_DETECT`), Call audio *Only the meeting app* / *Everything this
+  computer plays* (`MEETING_TAP` = `app` / `all`), a switch per meeting app plus one for Browsers (`MEETING_APPS`,
+  off = never asked), **Console calendars — Open ↗**. Detection needs `pactl` (pipewire-pulse); without it the page
+  says so.
+
 ## Setup (4 steps)
 
 1. **Dependencies:** `pw-record` (PipeWire), `curl`, `python3`, `wtype` (already installed), and

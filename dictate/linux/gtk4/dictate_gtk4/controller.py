@@ -24,7 +24,7 @@ import time
 
 import dictate_core as core
 
-from . import conf, gtk3_helpers as g3, pill, server_state, server_url, tls
+from . import calls, conf, gtk3_helpers as g3, pill, server_state, server_url, tls
 
 LIVE_STATES = ("listening", "transcribing", "limit-reached", "cleaning-up", "editing")
 DONE_STATES = ("done-typed", "done-pasted", "done-copied", "paste-denied", "done-cleaned-copied", "done-edited",
@@ -169,6 +169,7 @@ class TakeController:
         self._speaking = None
         self._speaker = None
         self._speech_path = ""
+        self.calls = calls.CallController(self, scheduler=self.scheduler, spawn=self._spawn)   # P5 S10
 
     # -- config ------------------------------------------------------------------------------------------------
     def load_config(self) -> core.Config | None:
@@ -189,6 +190,7 @@ class TakeController:
             self.trust.load(tls.Fingerprint.from_pin(keys["tls_pin"]), origin)
 
     def changed(self) -> None:
+        self.calls.dictating(self.state in LIVE_STATES)      # no call prompt while a take runs
         for listener in list(self.listeners):
             listener()
         self.refresh_pill()
@@ -232,10 +234,25 @@ class TakeController:
             model.line1 = "Pasted · cleaned up"
         return model
 
+    def _call_view(self) -> dict | None:
+        """The call's view while its pill/card is the one on screen: a lingering uploading/failed/done pill never
+        covers a take, live or just finished (a prompt or a recording can't coexist with one anyway)."""
+        view = self.calls.view()
+        # an assistant answer card is shown while state == "idle", so it counts as the take's too
+        live_take = (self.state != "idle" or self.card is not None) and view["state"] not in ("prompt", "notice", "recording", "callEnded")
+        return None if view["state"] == "idle" or live_take else view
+
     def refresh_pill(self) -> None:
-        if self.surface is not None:
-            self.surface.render(self.pill_words(), state=self.state, mode=self.mode, card=self.card, levels=self._levels,
-                                speaking=self._speaking is not None)
+        if self.surface is None:
+            return
+        view = self._call_view()
+        words, card = pill.call_words(view) if view else (None, None)
+        if words is not None or card is not None:           # P5 S10: a call prompt, the recording pill and its results win
+            self.surface.render(words or self.pill_words(), state=self.state, mode=self.mode, card=card,
+                                levels=list(view["levels"]) if view["state"] == "recording" else None, speaking=False)
+            return
+        self.surface.render(self.pill_words(), state=self.state, mode=self.mode, card=self.card, levels=self._levels,
+                            speaking=self._speaking is not None)
 
     def _arm_hide(self, seconds: float) -> None:
         self.scheduler.cancel(self._hide)
@@ -287,6 +304,9 @@ class TakeController:
 
     def start(self, mode: str = "dictate") -> bool:
         if self.state in LIVE_STATES:
+            return False
+        if self.calls.recording():                   # P5 S10: one microphone, one recording at a time
+            self.say("Recording a call", "stop it first to dictate")
             return False
         self._end_assistant("dismissed")             # a new key press replaces the card or the question
         self.scheduler.cancel(self._hide)
@@ -745,6 +765,9 @@ class TakeController:
 
     # -- the pill's buttons --------------------------------------------------------------------------------------
     def pill_action(self, action: str) -> None:
+        if self._call_view():                        # P5 S10: the call's pill is the one on screen
+            self.calls.pill_action(action)
+            return
         state = self.state
         if action == "Stop":
             self.stop()
@@ -765,6 +788,10 @@ class TakeController:
 
     def pill_cancel(self) -> None:
         """× : the take is thrown away; while an edit runs it stops waiting; while thinking the question ends."""
+        view = self._call_view()
+        if view and view["state"] in ("done", "failed"):
+            self.calls.dismiss()
+            return
         if self.state == "editing" and self.engine is not None:
             self.engine.cancel_edit()
         elif self.state == "thinking":
@@ -915,6 +942,9 @@ class TakeController:
 
     def card_action(self, action: str, arg=None) -> None:
         """A card button, a source link (`arg` = its path), a choice (`arg` = its token), Escape (`dismiss`)."""
+        if self.calls.view()["state"] in ("prompt", "notice"):       # P5 S10: the call prompt / notice card
+            self.calls.card_action(action)
+            return
         reply, engine, card = self._assistant_reply, self._assistant_engine, self.card
         if card is None or reply is None:
             return
@@ -966,6 +996,8 @@ class TakeController:
 
     def card_key(self, key: str, control: bool = False) -> bool:
         """`Escape` · `Return` (Ctrl+Return; nothing in the first 0.6 s) · `1`–`3` on a choose card."""
+        if self.calls.view()["state"] in ("prompt", "notice"):
+            return self.calls.card_key(key)
         card = self.card
         if card is None:
             return False
@@ -1128,6 +1160,7 @@ class TakeController:
 
     def shutdown(self) -> None:
         self._quitting = True
+        self.calls.shutdown()
         self._stop_listener()
         self._end_assistant(None)
         if self.shortcuts is not None:

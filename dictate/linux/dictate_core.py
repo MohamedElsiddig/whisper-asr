@@ -17,6 +17,7 @@ import contextlib
 import dataclasses
 import datetime
 import http.client
+import io
 import json
 import math
 import os
@@ -1248,13 +1249,16 @@ class RecorderError(Exception):
 
 
 class Recorder:
-    def __init__(self, wav: str | None = None, logger=log, target: str | None = None):
+    def __init__(self, wav: str | None = None, logger=log, target: str | None = None,
+                 extra_args: tuple = (), guard: bool = False):
         self.logger = logger
+        self.extra_args = tuple(extra_args)          # P5 S10: `-P node.dont-reconnect=true` and friends
+        self.guard = guard                           # P5 S10: setpriv --pdeathsig INT, so a crash never leaves it recording
         self.target = normalise_mic_device(target)   # MIC_DEVICE: `pw-record --target`, "" = system default
         self.wav_path = wav or os.path.join(runtime_dir(), "rec.wav")
         self._proc: subprocess.Popen | None = None
         self._out = None
-        self._out_path = os.path.join(os.path.dirname(self.wav_path), "rec.out")
+        self._out_path = os.path.splitext(self.wav_path)[0] + ".out"      # rec.wav -> rec.out; one per call stream
         self.started_mono = 0.0
         self.started_wall = 0
 
@@ -1269,12 +1273,16 @@ class Recorder:
         with contextlib.suppress(OSError):
             os.unlink(self.wav_path)
         try:
-            self._out = open(self._out_path, "wb")
+            self._out = os.fdopen(os.open(self._out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb")
             command = [exe, "--format=s16", "--rate=16000", "--channels=1"]
             if self.target:
                 command += ["--target", self.target]
-            command.append(self.wav_path)
-            self._proc = subprocess.Popen(command, stdout=self._out, stderr=subprocess.STDOUT)
+            command += [*self.extra_args, self.wav_path]
+            setpriv = shutil.which("setpriv") if self.guard else None
+            if setpriv:
+                command = [setpriv, "--pdeathsig", "INT", *command]
+            self._proc = subprocess.Popen(command, stdout=self._out, stderr=subprocess.STDOUT,
+                                          umask=0o077 if self.guard else -1)   # call files are born 0600
         except OSError as exc:
             self._close_out()
             raise RecorderError(f"pw-record could not start: {exc.strerror or exc}") from exc
@@ -2801,7 +2809,7 @@ class AppAnswer:
             return None
 
 
-def app_call(config: Config, method: str, path: str, *, json_body=None, data: bytes | None = None,
+def app_call(config: Config, method: str, path: str, *, json_body=None, data: bytes | io.BufferedReader | None = None,
              content_type: str = "", headers: dict | None = None, timeout: float = HEALTH_TIMEOUT,
              limit: int = 4 * 1024 * 1024) -> AppAnswer:
     """One request to the app (Bearer when set). Never raises; never logs the body."""
@@ -5690,6 +5698,669 @@ def bubble_palette(background, foreground):
     return ((*BUBBLE_FALLBACK_DISC, 1.0), (*BUBBLE_FALLBACK_GLYPH, 0.95))
 
 
+# --------------------------------------------------------------------------- P5 S10 calls
+# The Linux half of "Record this call?" (docs/P5-MEETINGS-PLAN.md §2, §3; the Mac's Meeting.swift, CallParts.swift,
+# CallRecorder.swift). Pure parts (the machine, the allowlist, the store) are driven by dictate/testdata/meeting.json.
+@dataclasses.dataclass(frozen=True)
+class MeetingApp:
+    id: str                      # the key written in MEETING_APPS (the Mac's ids)
+    name: str
+    binaries: tuple              # application.process.binary / application.name, case-folded match
+    platform: str | None         # the contract's `platform`; None for a browser (the app cannot tell)
+    is_browser: bool = False
+
+
+# Mac order and ids; no FaceTime / WhatsApp / Safari / Arc on Linux.
+MEETING_APPS = (
+    MeetingApp("zoom", "Zoom", ("zoom", "zoom.real"), "zoom"),
+    MeetingApp("teams", "Teams", ("teams-for-linux", "teams"), "teams"),
+    MeetingApp("webex", "Webex", ("webex", "ciscocollabhost"), "webex"),
+    MeetingApp("slack", "Slack", ("slack",), "other"),
+    MeetingApp("discord", "Discord", ("discord",), "other"),
+    MeetingApp("chrome", "Chrome", ("chrome", "chromium", "chromium-browser", "google-chrome"), None, True),
+    MeetingApp("edge", "Edge", ("msedge",), None, True),
+    MeetingApp("firefox", "Firefox", ("firefox", "firefox-bin", "firefox-esr"), None, True),
+    MeetingApp("brave", "Brave", ("brave", "brave-browser"), None, True),
+)
+MEETING_APP_IDS = tuple(app.id for app in MEETING_APPS)
+
+
+def meeting_app_for(binary, name="") -> "MeetingApp | None":
+    """The allowlisted app for a stream's binary, else its application.name (Electron reports "electron")."""
+    for wanted in (str(binary or "").casefold(), str(name or "").casefold()):
+        for app in MEETING_APPS:
+            if wanted and wanted in app.binaries:
+                return app
+    return None
+
+
+def meeting_app(app_id) -> "MeetingApp | None":
+    return next((app for app in MEETING_APPS if app.id == app_id), None)
+
+
+def _serial(props) -> str:
+    return str(props.get("object.serial") or "").strip()
+
+
+def parse_audio_users(source_outputs, sink_inputs) -> list[dict]:
+    """`pactl -f json list source-outputs` / `sink-inputs` -> one user per allowlisted app:
+    {binary, name, pid, input (an uncorked source-output), output (an uncorked sink-input), serials (its sink-inputs)}.
+    Streams of apps that are not on the list are dropped here: nothing else is ever looked at."""
+    users: dict[str, dict] = {}
+    for kind, streams in (("input", source_outputs), ("output", sink_inputs)):
+        for stream in streams if isinstance(streams, list) else []:
+            props = stream.get("properties") if isinstance(stream, dict) else None
+            if not isinstance(props, dict) or stream.get("corked"):
+                continue
+            binary, name = props.get("application.process.binary"), props.get("application.name")
+            app = meeting_app_for(binary, name)
+            if app is None:
+                continue
+            try:
+                pid = int(props.get("application.process.id") or 0)
+            except (TypeError, ValueError):
+                pid = 0
+            user = users.setdefault(app.id, {"binary": str(binary or ""), "name": str(name or ""), "pid": pid,
+                                             "input": False, "output": False, "serials": []})
+            user[kind] = True
+            if kind == "output" and _serial(props):
+                user["serials"].append(_serial(props))
+    return list(users.values())
+
+
+def _pactl(*args, timeout: float = 2.0) -> str | None:
+    try:
+        done = subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def list_audio_users() -> list[dict] | None:
+    """The allowlisted apps using the mic / speakers right now; None = no pactl (pipewire-pulse) or it did not answer."""
+    parsed = []
+    for what in ("source-outputs", "sink-inputs"):
+        raw = _pactl("-f", "json", "list", what)
+        try:
+            parsed.append(json.loads(raw) if raw is not None else None)
+        except ValueError:
+            parsed.append(None)
+    if parsed[0] is None or parsed[1] is None:
+        return None
+    return parse_audio_users(*parsed)
+
+
+def default_sink() -> str:
+    return (_pactl("get-default-sink") or "").strip()
+
+
+class CallMachine:
+    """Line-by-line port of dictate/mac Meeting.swift CallMachine. Pure: no clock, no audio, no network.
+    `step(ev, now, **data)` takes tick | mic(users) | dictating(value) | answer(answer) | consentNeeded | consentOK |
+    manual | levels(you, others) | stop | keep | retry | dismiss | uploaded(url) | failed(reason) | event(event)
+    and returns the effects as strings: showPrompt:<id|manual> hidePrompt startRecording:<id|all> stopRecording
+    upload:<call id> disableApp:<id>."""
+
+    DEBOUNCE, PROMPT_TIMEOUT, SESSION_GAP, ENDED_ASK, AUTO_STOP = 8.0, 30.0, 60.0, 30.0, 120.0
+    SILENT_AFTER, QUIET_AFTER, DONE_SHOWN = 20.0, 10.0, 8.0
+    SILENT_DB, QUIET_DB = -120.0, -50.0
+
+    def __init__(self):
+        self.state = "idle"       # idle prompt notice recording callEnded uploading done failed
+        self.event = None
+        self.detect = True
+        self.enabled = set(MEETING_APP_IDS)
+        self.app = None           # prompt / notice / recording
+        self.title = None
+        self.call_id = ""
+        self.started_at = 0.0
+        self.warning = None       # recording: "othersSilent" | "micQuiet" | None
+        self.ended_since = 0.0
+        self.job_url = ""
+        self.reason = ""
+        self._sessions: dict[str, dict] = {}
+        self._current: dict[str, dict] = {}
+        self._consent_ok = False  # safe default: nothing records before "I understand"
+        self._dictating = False
+        self._state_at = 0.0
+        self._last_app_mic = 0.0
+        self._end_suppressed = False
+        self._saw_others = False
+        self._quiet_since = None
+
+    def step(self, ev: str, now: float, **data) -> list[str]:
+        fx: list[str] = []
+        if ev == "mic":
+            self._absorb(data.get("users") or [], now)
+        elif ev == "dictating":
+            self._dictating = bool(data.get("value"))
+            if self._dictating and self.state == "prompt":
+                if self.app is not None and self.app.id in self._sessions:
+                    self._sessions[self.app.id]["prompted"] = False
+                self._close(fx)
+        elif ev == "consentNeeded":
+            self._consent_ok = False
+        elif ev == "consentOK":
+            self._consent_ok = True
+            if self.state == "notice":
+                self._begin(now, fx)
+        elif ev == "answer":
+            self._answer(data.get("answer"), now, fx)
+        elif ev == "manual":
+            self._manual(now, fx)
+        elif ev == "levels":
+            you, others = data.get("you", -math.inf), data.get("others", -math.inf)
+            if others > self.SILENT_DB:
+                self._saw_others = True
+            self._quiet_since = (self._quiet_since if self._quiet_since is not None else now) \
+                if you < self.QUIET_DB < others else None
+        elif ev == "stop":
+            if self.state in ("recording", "callEnded"):
+                self._finish(fx)
+        elif ev == "keep":
+            if self.state == "callEnded":
+                self.state, self._last_app_mic, self._end_suppressed = "recording", now, True
+        elif ev == "retry":
+            if self.state == "failed":
+                self.state = "uploading"
+                fx.append(f"upload:{self.call_id}")
+        elif ev == "dismiss":
+            if self.state in ("done", "failed"):
+                self.state, self.event = "idle", None
+        elif ev == "uploaded":
+            if self.state == "uploading":
+                self.state, self.job_url, self._state_at = "done", str(data.get("url") or ""), now
+        elif ev == "failed":
+            if self.state == "uploading":
+                self.state, self.reason = "failed", str(data.get("reason") or "")
+        elif ev == "event":
+            self._enrich(data.get("event"))
+        if ev in ("tick", "mic", "levels"):
+            self._evaluate(now, fx)
+        return fx
+
+    def _absorb(self, users, now) -> None:
+        self._current = {}
+        for user in users:
+            if not user.get("input"):
+                continue
+            app = meeting_app_for(user.get("binary"), user.get("name"))
+            if app is not None:
+                self._current[app.id] = user
+        for app_id, session in self._sessions.items():
+            if app_id not in self._current:
+                session["since"] = None
+        for app_id in self._current:
+            session = self._sessions.setdefault(app_id, {"since": None, "last_seen": -math.inf, "prompted": False})
+            if session["since"] is None:
+                if now - session["last_seen"] >= self.SESSION_GAP:
+                    session["prompted"] = False          # a new mic session
+                session["since"] = now
+            session["last_seen"] = now
+
+    def _evaluate(self, now, fx) -> None:
+        state = self.state
+        if state in ("idle", "done", "failed"):
+            if state == "done" and now - self._state_at >= self.DONE_SHOWN:
+                self.state, self.event = "idle", None
+            # shortcut: a prompt replaces a lingering done/failed pill (the failed call stays on disk), fine until the pill queues.
+            app = self._ready_app(now) if self.detect and not self._dictating else None
+            if app is None:
+                return
+            self._sessions[app.id]["prompted"] = True    # one prompt per mic session
+            self.event, self.app, self.title = None, app, None
+            self.state, self._state_at = "prompt", now
+            fx.append(f"showPrompt:{app.id}")
+        elif state == "prompt":
+            if now - self._state_at >= self.PROMPT_TIMEOUT:
+                self._close(fx)
+        elif state == "recording":
+            app_on = self.app is None or self.app.id in self._current
+            if app_on:
+                self._last_app_mic, self._end_suppressed = now, False
+            elif not self._end_suppressed and now - self._last_app_mic >= self.ENDED_ASK:
+                self.state, self.ended_since = "callEnded", now
+                return
+            output = True if self.app is None else bool(self._current.get(self.app.id, {}).get("output"))
+            warning = None
+            if not self._saw_others and output and now - self.started_at >= self.SILENT_AFTER:
+                warning = "othersSilent"
+            elif self._quiet_since is not None and now - self._quiet_since >= self.QUIET_AFTER:
+                warning = "micQuiet"
+            self.warning = warning
+        elif state == "callEnded":
+            if self.app is None or self.app.id in self._current:
+                self.state, self._last_app_mic = "recording", now
+            elif now - self.ended_since >= self.AUTO_STOP:
+                self._finish(fx)
+
+    def _ready_app(self, now):
+        for app in MEETING_APPS:
+            session = self._sessions.get(app.id)
+            if app.id in self.enabled and session and session["since"] is not None \
+                    and not session["prompted"] and now - session["since"] >= self.DEBOUNCE:
+                return app
+        return None
+
+    def _answer(self, answer, now, fx) -> None:
+        if self.state not in ("prompt", "notice"):
+            return
+        if answer == "record":
+            if self.state != "prompt":
+                return
+            if self._consent_ok:
+                self._begin(now, fx)
+            else:
+                self.state = "notice"
+        # shortcut: "Not now" and "Not this call" both mute the app until it releases the mic 60 s; split if the designer wants "Not now" to end at any release.
+        elif answer in ("notNow", "notThisCall"):
+            self._close(fx)
+        elif answer == "never":
+            if self.app is not None:
+                self.enabled.discard(self.app.id)
+                fx.append(f"disableApp:{self.app.id}")
+            self._close(fx)
+
+    def _manual(self, now, fx) -> None:
+        if self.state == "prompt":
+            self._answer("record", now, fx)
+        elif self.state in ("idle", "done", "failed"):
+            self.event, self.app, self.title = None, None, None
+            if self._consent_ok:
+                self._begin(now, fx)
+            else:
+                self.state, self._state_at = "notice", now
+                fx.append("showPrompt:manual")
+
+    def _begin(self, now, fx) -> None:
+        self.call_id, self.started_at, self.warning = f"c{int(now)}", now, None
+        self._last_app_mic, self._end_suppressed, self._saw_others, self._quiet_since = now, False, False, None
+        self.state, self._state_at = "recording", now
+        fx += ["hidePrompt", f"startRecording:{self.app.id if self.app else 'all'}"]
+
+    def _close(self, fx) -> None:
+        self.state = "idle"
+        fx.append("hidePrompt")
+
+    def _finish(self, fx) -> None:
+        self.state = "uploading"
+        fx += ["stopRecording", f"upload:{self.call_id}"]
+
+    def _enrich(self, event) -> None:
+        self.event = event
+        title = event.get("title") if isinstance(event, dict) else None
+        if title and self.state in ("prompt", "notice", "recording", "callEnded"):
+            self.title = title
+
+
+# -- a call on disk: calls/<id>/you.wav, others-<offset_ms>.wav, call.json (dir 0700, files 0600) -----------------
+CALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def calls_dir() -> str:
+    return os.path.join(state_dir(), "calls")
+
+
+def valid_call_id(call_id) -> bool:
+    return isinstance(call_id, str) and bool(CALL_ID_RE.match(call_id))
+
+
+def call_path(root: str, call_id: str) -> str:
+    """The folder of a call, never outside `root` (a bad id raises ValueError)."""
+    if not valid_call_id(call_id):
+        raise ValueError("not a call id")
+    return os.path.join(root, call_id)
+
+
+def read_call_meta(folder: str) -> dict | None:
+    try:
+        with open(os.path.join(folder, "call.json"), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_call_meta(folder: str, meta: dict) -> None:
+    _atomic_write(os.path.join(folder, "call.json"), json.dumps(meta, indent=2, sort_keys=True) + "\n")
+
+
+def update_call_meta(folder: str, **fields) -> bool:
+    """Read-modify-write call.json (main loop only, so no lock). Raises OSError on a full disk."""
+    meta = read_call_meta(folder)
+    if meta is None:
+        return False
+    meta.update(fields)
+    write_call_meta(folder, meta)
+    return True
+
+
+def add_call_mark(folder: str, t: float) -> bool:
+    meta = read_call_meta(folder)
+    if meta is None:
+        return False
+    write_call_meta(folder, {**meta, "marks": [*(meta.get("marks") or []), {"t": round(float(t), 1), "note": ""}]})
+    return True
+
+
+def repair_wav_header(path: str) -> bool:
+    """pw-record killed mid-call leaves a streaming header (sizes 0 or max): rewrite both sizes from the file size."""
+    try:
+        with open(path, "r+b") as handle:
+            offset = wav_data_offset(handle.read(4096))
+            if offset is None:
+                return False
+            size = os.fstat(handle.fileno()).st_size
+            data = max(0, size - offset) // 2 * 2
+            handle.seek(4)
+            handle.write((offset - 8 + data).to_bytes(4, "little"))
+            handle.seek(offset - 4)
+            handle.write(data.to_bytes(4, "little"))
+    except OSError:
+        return False
+    return True
+
+
+def call_wavs(folder: str) -> tuple[str | None, list[tuple[int, str]]]:
+    """(you.wav or None, [(offset_ms, path)] of the others-<ms>.wav files in time order)."""
+    you = os.path.join(folder, "you.wav")
+    others = []
+    for name in os.listdir(folder):
+        found = re.fullmatch(r"others-(\d+)\.wav", name)
+        if found:
+            others.append((int(found.group(1)), os.path.join(folder, name)))
+    return (you if os.path.exists(you) else None), sorted(others)
+
+
+def pending_calls(root: str | None = None) -> list[dict]:
+    """Calls left on disk (the upload failed, or the app quit mid-call): [{id, title, app, started_at, size}], oldest first."""
+    root = root or calls_dir()
+    rows = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return rows
+    for name in names:
+        folder = os.path.join(root, name)
+        if not valid_call_id(name) or not os.path.isdir(folder):
+            continue
+        you, others = call_wavs(folder)
+        size = sum(os.path.getsize(path) for path in ([you] if you else []) + [p for _, p in others])
+        if you is None or size <= 44:
+            continue
+        meta = read_call_meta(folder) or {}
+        event = meta.get("event") if isinstance(meta.get("event"), dict) else {}
+        rows.append({"id": name, "title": event.get("title"), "app": meta.get("app"),
+                     "started_at": meta.get("started_at") or "", "size": size})
+    return sorted(rows, key=lambda row: (row["started_at"], row["id"]))
+
+
+def delete_call(root: str, call_id: str) -> bool:
+    try:
+        folder = call_path(root, call_id)
+    except ValueError:
+        return False
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        return False
+    shutil.rmtree(folder, ignore_errors=True)
+    return True
+
+
+def _dbfs(rms: float) -> float | None:
+    return 20 * math.log10(rms) if rms > 0 else None
+
+
+class CallRecording:
+    """You = the mic (`MIC_DEVICE`); Others = the meeting app's output stream (`--target <object.serial>`, tap=app and
+    exactly one stream) or the default sink's monitor. Two pw-record processes, 16 kHz mono s16 WAV each. Start it on
+    the main thread (setpriv --pdeathsig fires when the starting thread ends)."""
+
+    def __init__(self, call_id: str, *, root: str | None = None, app=None, tap: str = "app", mic: str = "",
+                 serials=(), logger=log):
+        self.call_id, self.app, self.tap, self.mic, self.logger = call_id, app, tap, mic, logger
+        self.folder = call_path(root or calls_dir(), call_id)
+        self._serials = list(serials)
+        self._serial = ""
+        self._you: Recorder | None = None
+        self._others: Recorder | None = None
+        self._others_path = ""
+        self._t0 = 0.0
+
+    def start(self) -> None:
+        private_dir(os.path.dirname(self.folder))
+        private_dir(self.folder)
+        started = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+        write_call_meta(self.folder, {"call_id": self.call_id, "started_at": started, "app": self.app.id if self.app else None,
+                                      "tap": self.tap, "event": None, "marks": []})
+        self._t0 = time.monotonic()
+        if not shutil.which("setpriv"):
+            self.logger("call: setpriv is missing; a crash could leave pw-record running")
+        self._you = Recorder(os.path.join(self.folder, "you.wav"), self.logger, self.mic or None, guard=True)
+        self._you.start()
+        try:
+            self._start_others()
+        except (MissingTool, RecorderError):
+            self._you.stop()
+            raise
+
+    def _start_others(self) -> None:
+        by_app = self.tap == "app" and self.app is not None and len(self._serials) == 1
+        if self.tap == "app" and self.app is not None and not by_app:
+            self.logger(f"others: whole-output fallback ({len(self._serials)} streams)")
+        extra, target = (("-P", "node.dont-reconnect=true"), self._serials[0]) if by_app \
+            else (("-P", "stream.capture.sink=true"), default_sink())
+        if not target:
+            raise RecorderError("no audio output to record the other side from (pactl get-default-sink)")
+        path = os.path.join(self.folder, f"others-{int((time.monotonic() - self._t0) * 1000)}.wav")
+        others = Recorder(path, self.logger, target, extra, guard=True)
+        others.start()
+        self._others, self._others_path, self._serial = others, path, self._serials[0] if by_app else ""
+
+    def retarget(self, serials) -> None:
+        """The app's stream changed (a browser opened a new one): follow it into a new others-<ms>.wav."""
+        self._serials = list(serials)
+        if self.tap != "app" or self.app is None or len(self._serials) != 1 or self._serials[0] == self._serial \
+                or self._others is None:
+            return
+        self._others.stop()
+        try:
+            self._start_others()
+        except (MissingTool, RecorderError) as exc:
+            self.logger(f"call: could not follow the app's new audio stream: {exc}")
+
+    def elapsed(self) -> float:
+        return max(0.0, time.monotonic() - self._t0) if self._t0 else 0.0
+
+    def add_mark(self) -> bool:
+        return add_call_mark(self.folder, self.elapsed())
+
+    def levels(self) -> tuple[float | None, float | None]:
+        """(You, Others) in dBFS from the tail of each file; None = digital silence."""
+        you = _dbfs(wav_meter(self._you.wav_path)[1]) if self._you else None
+        others = _dbfs(wav_meter(self._others_path)[1]) if self._others_path else None
+        return you, others
+
+    @property
+    def running(self) -> bool:
+        return bool(self._you and self._you.running)
+
+    def stop(self) -> None:
+        for recorder in (self._you, self._others):
+            if recorder is not None:
+                recorder.stop()
+        self._you = self._others = None
+        if not os.path.isdir(self.folder):
+            return
+        for name in os.listdir(self.folder):
+            path = os.path.join(self.folder, name)
+            if name.endswith(".wav"):
+                repair_wav_header(path)
+            elif name.endswith(".out"):
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+
+
+# -- upload --------------------------------------------------------------------------------------------------------
+def meeting_json(app, event) -> str:
+    """The `meeting` form field: {title?, platform?, detected_app?, event?}, keys sorted, nothing null."""
+    body = {"title": event.get("title") if isinstance(event, dict) else None,
+            "platform": app.platform if app else None, "detected_app": app.id if app else None, "event": event}
+    return json.dumps({k: v for k, v in body.items() if v is not None}, sort_keys=True)
+
+
+def _pcm_span(path: str) -> tuple[int, int]:
+    """(offset, length) of a WAV's samples, length rounded down to whole samples; (0, 0) when it has no header."""
+    with open(path, "rb") as handle:
+        offset = wav_data_offset(handle.read(4096))
+        size = os.fstat(handle.fileno()).st_size
+    return (0, 0) if offset is None else (offset, max(0, size - offset) // 2 * 2)
+
+
+def _copy_span(out, path: str, offset: int, length: int) -> None:
+    with open(path, "rb") as source:
+        source.seek(offset)
+        while length > 0:
+            chunk = source.read(min(length, 1 << 20))
+            if not chunk:
+                raise OSError(f"{os.path.basename(path)} is shorter than its header says")
+            out.write(chunk)
+            length -= len(chunk)
+
+
+def _zeros(out, count: int) -> None:
+    while count > 0:
+        out.write(bytes(min(count, 1 << 20)))
+        count -= 1 << 20
+
+
+def mono_wav_header(pcm_bytes: int) -> bytes:
+    return (b"RIFF" + (36 + pcm_bytes).to_bytes(4, "little") + b"WAVEfmt " + (16).to_bytes(4, "little")
+            + (1).to_bytes(2, "little") + (1).to_bytes(2, "little") + (16000).to_bytes(4, "little")
+            + (32000).to_bytes(4, "little") + (2).to_bytes(2, "little") + (16).to_bytes(2, "little")
+            + b"data" + pcm_bytes.to_bytes(4, "little"))
+
+
+def assemble_others(parts, pad_to_bytes: int, out_path: str) -> None:
+    """One mono WAV from the others-<ms>.wav files laid at their offsets, silence in the gaps and at the end up to
+    `pad_to_bytes` (so a call with no Others file still has both channels). Streamed in 1 MB chunks."""
+    plan, total = [], 0
+    for offset_ms, path in parts:
+        start, length = _pcm_span(path)
+        gap = max(0, offset_ms * 32 - total)         # 16 samples/ms * 2 bytes; an overlap just follows on
+        plan.append((gap, path, start, length))
+        total += gap + length
+    pad = max(0, pad_to_bytes - total)
+    with open(out_path, "wb") as out:
+        out.write(mono_wav_header(total + pad))
+        for gap, path, start, length in plan:
+            _zeros(out, gap)
+            _copy_span(out, path, start, length)
+        _zeros(out, pad)
+
+
+@dataclasses.dataclass
+class CallUpload:
+    ok: bool
+    job_id: str = ""
+    job_url: str = ""            # a console path: /#/job/<id>
+    reason: str = ""
+
+
+def upload_call(config: Config, root: str, call_id: str, logger=log) -> CallUpload:
+    """POST a call folder to /api/jobs (source=meeting, channels=2, file = You, file_others = Others), streamed from a
+    file. The folder is deleted only after a 201 with a job id; any other answer keeps it for a retry."""
+    try:
+        folder = call_path(root, call_id)
+    except ValueError:
+        return CallUpload(False, reason="that is not a call id")
+    meta = read_call_meta(folder)
+    if meta is None:
+        return CallUpload(False, reason="call.json is missing")
+    you, others = call_wavs(folder)
+    if you is None:
+        return CallUpload(False, reason="nothing was recorded")
+    for path in [you] + [p for _, p in others]:
+        repair_wav_header(path)
+    you_pcm = _pcm_span(you)[1]
+    if you_pcm <= 0:
+        return CallUpload(False, reason="nothing was recorded")
+    merged, body = os.path.join(folder, "others.wav"), os.path.join(folder, "upload.body")
+    try:
+        assemble_others(others, you_pcm, merged)
+        fields = [("model", config.model), ("source", "meeting"), ("channels", "2"),
+                  ("recorded_at", str(meta.get("started_at") or "")),
+                  ("marks", json.dumps(meta.get("marks") or [], sort_keys=True)),
+                  ("meeting", meeting_json(meeting_app(meta.get("app")), meta.get("event")))]
+        if config.language and config.language != "auto":
+            fields.append(("language", config.language))
+        boundary = "----whisperdictate" + uuid.uuid4().hex
+        fd = os.open(body, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            for name, value in fields:
+                out.write(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+            for field, path in (("file", you), ("file_others", merged)):
+                out.write((f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; '
+                           f'filename="{os.path.basename(path)}"\r\nContent-Type: audio/wav\r\n\r\n').encode())
+                with open(path, "rb") as source:
+                    shutil.copyfileobj(source, out, 1 << 20)
+                out.write(b"\r\n")
+            out.write(f"--{boundary}--\r\n".encode())
+        with open(body, "rb") as stream:
+            answer = app_call(config, "POST", "/api/jobs", data=stream, timeout=600,
+                              content_type=f"multipart/form-data; boundary={boundary}",
+                              headers={"Content-Length": str(os.path.getsize(body))})
+    except OSError as exc:
+        return CallUpload(False, reason=f"the recording could not be read: {exc.strerror or exc}")
+    finally:
+        for path in (merged, body):
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+    data = answer.json()
+    job_id = str(data.get("id") or "") if isinstance(data, dict) else ""
+    if answer.status == 201 and job_id:
+        delete_call(root, call_id)                   # only after the app answered 201
+        return CallUpload(True, job_id, f"/#/job/{job_id}")
+    if answer.status == 0:
+        reason = "the app took too long to answer" if answer.error == "timeout" else f"cannot reach the app at {config.app_url}"
+    elif answer.status == 401:
+        reason = _unauthorized_message()
+    else:
+        reason = answer_detail(data) or f"the app answered HTTP {answer.status}"
+    logger(f"call: upload of {call_id} failed ({answer.status or answer.error})")
+    return CallUpload(False, reason=reason)
+
+
+def consent_state(config: Config) -> bool | None:
+    """`GET /api/consent`: acknowledged? None = unknown (no answer, a key, an older app)."""
+    answer = app_call(config, "GET", "/api/consent")
+    data = answer.json()
+    if answer.status != 200 or not isinstance(data, dict):
+        return None
+    return isinstance(data.get("acknowledged_at"), str)
+
+
+def acknowledge_consent(config: Config) -> bool:
+    return 200 <= app_call(config, "POST", "/api/consent", json_body={"acknowledged": True, "client": "linux"}).status < 300
+
+
+def calendar_now(config: Config) -> dict | None:
+    """`GET /api/calendar/now?margin_min=5`: the first event as the upload's `meeting.event`; None = none or no answer."""
+    answer = app_call(config, "GET", "/api/calendar/now?margin_min=5")
+    data = answer.json()
+    items = data.get("items") if isinstance(data, dict) else None
+    if answer.status != 200 or not isinstance(items, list) or not items or not isinstance(items[0], dict):
+        return None
+    item, people = items[0], []
+    for person in item.get("attendees") or []:
+        if isinstance(person, dict):
+            name = person.get("name") or person.get("email")
+            if name:
+                people.append({k: v for k, v in (("name", name), ("email", person.get("email"))) if v})
+    event = {"ical_uid": item.get("uid"), "starts_at": item.get("starts_at"), "ends_at": item.get("ends_at"),
+             "title": item.get("title"), "attendees": people}
+    return {k: v for k, v in event.items() if v not in (None, [])}
+
+
 # --------------------------------------------------------------------------- test support
 class FakeApp:
     """A tiny stand-in for the FastAPI app, for `--self-test` and the unit tests.
@@ -5705,7 +6376,11 @@ class FakeApp:
                  translate_code: int = 200, translate_payload: dict | None = None,
                  translate_drop: bool = False, translate_skipped: bool = False,
                  cleanup_code: int = 200, cleanup_payload: dict | None = None,
-                 cleanup_delay: float = 0.0):
+                 cleanup_delay: float = 0.0, jobs_code: int = 201, consent_at: str | None = None,
+                 calendar_items: list | None = None):
+        self.jobs_code = jobs_code                # P5 S10: POST /api/jobs answers this (201 = {"id": "job-example-1"})
+        self.consent_at = consent_at              # GET/POST /api/consent
+        self.calendar_items = calendar_items or []   # GET /api/calendar/now
         self.translate_skipped = translate_skipped
         self.cleanup_code = cleanup_code          # GS-6: /v1/text/cleanup (no model is ever called)
         self.cleanup_payload = cleanup_payload
@@ -5757,6 +6432,10 @@ class FakeApp:
                 self._record()
                 if self.path == "/api/vocabulary":
                     self._reply(outer.vocab_code, outer.vocabulary)
+                elif self.path == "/api/consent":
+                    self._reply(200, {"acknowledged_at": outer.consent_at, "version": 1})
+                elif self.path.startswith("/api/calendar/now"):
+                    self._reply(200, {"items": outer.calendar_items})
                 elif self.path == "/api/health":
                     self._reply(200, {"status": "healthy",
                                       "worker": {"online": True, "model": "large-v3-turbo",
@@ -5768,6 +6447,14 @@ class FakeApp:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length)
                 self._record(body)
+                if self.path == "/api/jobs":
+                    self._reply(outer.jobs_code, {"id": "job-example-1"} if outer.jobs_code == 201
+                                else {"error": "refused", "detail": "the app said no"})
+                    return
+                if self.path == "/api/consent":
+                    outer.consent_at = outer.consent_at or "2026-01-01T00:00:00Z"
+                    self._reply(200, {"acknowledged_at": outer.consent_at, "version": 1})
+                    return
                 if self.path.endswith("/text/cleanup"):
                     if outer.cleanup_delay:
                         time.sleep(outer.cleanup_delay)

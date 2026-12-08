@@ -32,6 +32,7 @@ PASTE_CHORD_ITEMS = (("ctrl+v", "Ctrl+V"), ("shift+insert", "Shift+Insert"))
 SINGLE_KEY_ITEMS = (("", "None"), ("RightCtrl", "Right Ctrl"), ("RightAlt", "Right Alt"))
 ACTION_ROWS = (("dictate", "Dictate"), ("translate", "Translate"), ("edit", "Edit selection"),
                ("assistant", "Ask assistant"))
+CALL_TAP_ITEMS = (("app", "Only the meeting app"), ("all", "Everything this computer plays"))
 GTK4_AUTOSTART = "whisper-dictate.desktop"            # the installer's entry: one app, one autostart (GTK 3 is gone)
 
 
@@ -494,6 +495,63 @@ def recording_page(win) -> Adw.PreferencesPage:
     return page
 
 
+# --------------------------------------------------------------------------- Calls (P5 S10, #80-6 A)
+def calls_page(win) -> Adw.PreferencesPage:
+    keys = conf.meeting_keys(win.credentials.path)
+    page = _page("Calls", "call-start-symbolic")
+
+    record = _group("Record calls")
+    if win.controller.calls.view()["detect_available"] is False:
+        missing = Adw.ActionRow(title="Can't see meeting apps", subtitle="Needs pactl (pipewire-pulse)")
+        missing.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic", css_classes=["warning"]))
+        record.add(missing)
+    detect = Adw.SwitchRow(title="Ask to record calls",
+                           subtitle="When a meeting app uses the mic for 8 s. Nothing records until you press Record.")
+    detect.set_active(keys["detect"])
+    detect.connect("notify::active", lambda r, _p: win.write_key(
+        "MEETING_DETECT", core.bool_value(r.get_active()),
+        "Saved — asks to record calls" if r.get_active() else "Saved — never asks; Record a Call is in the tray"))
+    record.add(detect)
+    record.add(w.combo_row("Call audio", CALL_TAP_ITEMS, keys["tap"], subtitle="What the other side is recorded from",
+                           on_change=lambda k: win.write_key("MEETING_TAP", k,
+                                                             f"Saved — records {dict(CALL_TAP_ITEMS)[k].lower()}")))
+    record.add(Adw.ActionRow(title="When the call ends", subtitle="Asks after 30 s · stops by itself after 2 min"))
+    page.add(record)
+
+    apps = _group("Meeting apps", "Off = never asked for that app")
+    on = set(keys["apps"])
+    browsers = [a for a in core.MEETING_APPS if a.is_browser]
+
+    def switch(title, ids, prefix, subtitle=""):
+        row = Adw.SwitchRow(title=title, subtitle=subtitle)
+        row.add_prefix(prefix)
+        row.set_active(all(i in on for i in ids))
+
+        def toggled(r, _p):
+            (on.update if r.get_active() else on.difference_update)(ids)
+            win.write_key("MEETING_APPS", ",".join(i for i in core.MEETING_APP_IDS if i in on),
+                          f"Saved — {'asks' if r.get_active() else 'never asks'} for {title}")
+        row.connect("notify::active", toggled)
+        apps.add(row)
+
+    for app in (a for a in core.MEETING_APPS if not a.is_browser):
+        switch(app.name, [app.id], Adw.Avatar(size=32, text=app.name, show_initials=True))
+    switch("Browsers", [a.id for a in browsers], Adw.Avatar(size=32, icon_name="web-browser-symbolic"),
+           ", ".join(a.name for a in browsers) + " · for Meet and Teams on the web")
+    page.add(apps)
+
+    calendar = _group("Calendar")
+    console = Adw.ActionRow(title="Console calendars",
+                            subtitle="Microsoft 365, Google and calendar links are set up in the console.")
+    link = w.button("Open ↗", css=["flat"], tooltip="Open the console's calendars in the browser",
+                    on_click=lambda: win.open_console("/#/system?tab=connections"))
+    link.update_property([Gtk.AccessibleProperty.LABEL], ["Open the console's calendars in the browser"])
+    console.add_suffix(link)
+    calendar.add(console)
+    page.add(calendar)
+    return page
+
+
 # --------------------------------------------------------------------------- Paste
 def paste_row(win, title: str = "Paste at the cursor") -> Adw.ActionRow:
     ctl = win.controller
@@ -569,6 +627,7 @@ PAGES = (("connection", "Connection", "network-server-symbolic", connection_page
          ("language", "Language & Model", "preferences-desktop-locale-symbolic", language_page),
          ("cleanup", "Clean Up", "edit-clear-all-symbolic", cleanup_page),
          ("recording", "Recording", "audio-input-microphone-symbolic", recording_page),
+         ("calls", "Calls", "call-start-symbolic", calls_page),
          ("paste", "Paste", "edit-paste-symbolic", paste_page),
          ("access", "Access", "security-high-symbolic", access_page))
 
