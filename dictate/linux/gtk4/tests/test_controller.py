@@ -770,7 +770,7 @@ class Calls(Base):
     def test_never_writes_meeting_apps_without_the_app_and_not_this_call_stays_quiet(self):
         self.prompt()
         self.cc.card_action("never")
-        self.assertEqual(self.written, [("MEETING_APPS", "teams,webex,slack,discord,chrome,edge,firefox,brave")])
+        self.assertEqual(self.written, [("MEETING_APPS", "teams,webex,slack,discord,chrome,edge,firefox,brave,vivaldi,opera")])
         self.assertEqual(self.cc.view()["state"], "idle")
         self.keys["apps"] = ["zoom"]
         self.cc.machine.enabled.add("zoom")

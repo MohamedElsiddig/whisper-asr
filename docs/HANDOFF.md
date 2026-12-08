@@ -373,7 +373,7 @@ Microsoft/Google stages.
 - Installed on the laptop through `worker/dictate-install.sh` (step app, stop, start): running, shortcuts bound, listener ready.
 - Deviations from #80 (plan-accepted): no live words in the pill, flat "Calls not uploaded" rows, no Delete Recording, no permissions group, prompt above the pill (bottom centre); no "Mark added" toast; tray header has no event title (no meeting content in tray labels); "Fix" opens the Calls page.
 - **Owner test owed (real call, no headphones = also item 5 echo):** real `pactl` names for Zoom / teams-for-linux / Chrome / Firefox, per-app capture, monitor fallback, headset switch, levels + "Others silent", prompt focus and the ⋯ popover on KWin, a worker transcribing the meeting job, drift.
-- **Owner questions:** (1) "Only the meeting app" with no/several app streams: fall back to everything (now) or record nothing from Others? (2) Count Vivaldi/Opera as browsers? (3) Record anyway if the consent POST fails after "I understand" (now: yes, logged)?
+- **Owner decisions (8 Dec, as recommended):** "Only the meeting app" with no/several app streams keeps falling back to everything the laptop plays (logged once per call); Vivaldi and Opera added as call browsers (own entries, on by default). Open: record anyway if the consent POST fails after "I understand" (now: yes, logged).
 
 ### 8 Dec — LAPTOP-B: the 17 Nov list (items 1–4 and 6 done; 5 and 7 wait for the owner)
 1. **App:** `make redeploy-app` → `make verify-live` **PASS** on 0fba9e7 (container c716fb32f587). `features.notes: true`; `/api/notes`, `/api/calendars`, `/api/action-items`, `/api/connectors` 200. `make ha-test` **42/42** (EN parakeet, AR turbo-ar) before and after the worker swap. No `app.db.bak-*` on the laptop.

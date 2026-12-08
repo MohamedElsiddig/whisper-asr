@@ -631,7 +631,7 @@ engine) and `whisper-dictate` (pill, tray, card, desktop pieces); tests in `test
 
 The Mac's approved #80 designs in GTK 4: the same prompt, pill and Calls page.
 
-- **Ask to record.** When Zoom, Teams, Webex, Slack, Discord or a browser (Chrome, Edge, Firefox, Brave) uses the mic
+- **Ask to record.** When Zoom, Teams, Webex, Slack, Discord or a browser (Chrome, Edge, Firefox, Brave, Vivaldi, Opera) uses the mic
   for 8 s, the pill surface shows **Record this call?** (`Teams · <event> · 10:00–10:45`, or `Chrome is using the
   microphone`), *Let everyone know you're recording.*, ⋯ (Not This Call · Never for <app> · Calls Settings…) ·
   **Not now** · **● Record**. It never takes the keyboard from the call; point at it, then Return = Record and

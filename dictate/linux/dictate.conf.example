@@ -79,8 +79,8 @@ PREVIEW=on
 # P5 S10 — "Record this call?". The app watches (never listens) for a meeting app using the microphone and offers to
 # record the call: your mic and the app's sound, uploaded to the console as one meeting. Settings → Calls writes these.
 # MEETING_DETECT on|off (default on) · MEETING_APPS the apps that may prompt, from zoom,teams,webex,slack,discord,chrome,
-# edge,firefox,brave (missing = all, empty = none) · MEETING_TAP app = only the meeting app's sound (default) or all
+# edge,firefox,brave,vivaldi,opera (missing = all, empty = none) · MEETING_TAP app = only the meeting app's sound (default) or all
 # = everything this computer plays.
 #MEETING_DETECT=on
-#MEETING_APPS=zoom,teams,webex,slack,discord,chrome,edge,firefox,brave
+#MEETING_APPS=zoom,teams,webex,slack,discord,chrome,edge,firefox,brave,vivaldi,opera
 #MEETING_TAP=app

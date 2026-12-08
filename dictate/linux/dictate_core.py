@@ -5721,6 +5721,8 @@ MEETING_APPS = (
     MeetingApp("edge", "Edge", ("msedge",), None, True),
     MeetingApp("firefox", "Firefox", ("firefox", "firefox-bin", "firefox-esr"), None, True),
     MeetingApp("brave", "Brave", ("brave", "brave-browser"), None, True),
+    MeetingApp("vivaldi", "Vivaldi", ("vivaldi", "vivaldi-bin", "vivaldi-stable"), None, True),   # owner, 8 Dec
+    MeetingApp("opera", "Opera", ("opera",), None, True),
 )
 MEETING_APP_IDS = tuple(app.id for app in MEETING_APPS)
 

@@ -11691,7 +11691,8 @@ class CallsDetectionTests(CallsEngineBase):
         self.assertIsNone(core.meeting_app_for("gnome-sound-recorder", "Sound Recorder"))
         self.assertIsNone(core.meeting_app_for("pw-record", "pw-record"))               # our own recorder never matches
         self.assertEqual(core.MEETING_APP_IDS, ("zoom", "teams", "webex", "slack", "discord", "chrome", "edge",
-                                                "firefox", "brave"))
+                                                "firefox", "brave", "vivaldi", "opera"))
+        self.assertEqual(core.meeting_app_for("vivaldi-bin", "").id, "vivaldi")
 
     def test_streams_become_one_user_per_allowlisted_app(self):
         users = core.parse_audio_users(PACTL_SOURCE_OUTPUTS, PACTL_SINK_INPUTS)
