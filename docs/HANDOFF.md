@@ -366,6 +366,15 @@ Microsoft/Google stages.
 
 ## Laptop results
 
+### 8 Dec — LAPTOP-B: the 17 Nov list (items 1–4 and 6 done; 5 and 7 wait for the owner)
+1. **App:** `make redeploy-app` → `make verify-live` **PASS** on 0fba9e7 (container c716fb32f587). `features.notes: true`; `/api/notes`, `/api/calendars`, `/api/action-items`, `/api/connectors` 200. `make ha-test` **42/42** (EN parakeet, AR turbo-ar) before and after the worker swap. No `app.db.bak-*` on the laptop.
+2. **CUDA worker:** the build was **broken for everyone** — llama.cpp b11960's build downloads its web-UI bundle as `b<build number>`, and a `--depth 1` clone has no build number, so it asked for `b1` (404) and the `latest` fallback failed the asset check. Fix in `worker/cuda/Dockerfile.api`: `export HF_UI_VERSION="${LLAMA_CPP_TAG}"` before cmake. `whisper-asr:cuda` was already present. Full suite **in the image on real CUDA: 774 tests OK (2 skipped)** — run with the image's venv: `docker run --rm --gpus all -v "$PWD/worker/cuda:/src:ro" -e PYTHONPATH=/src --entrypoint sh whisper-asr-api:local -c 'cd /src/tests && /usr/src/.venv/bin/python3 -m unittest discover -p "test_*.py"'` (the Mac's 5 env failures pass here). Recreated with `--force-recreate`, healthy; previous image kept as `whisper-asr-cuda-worker:prev-1208`.
+   Word times on a 30 s Arabic call clip: `verbose_json` + `timestamp_granularities[]=word` returns `words` (Turbo 52 words / 5 segments); plain `json` unchanged (`text`, no `words`).
+3. **Turbo-AR word times: usable.** Same clip on `large-v3-turbo-ar`: 58 words, in order, none with end < start, span 2.3–29.9 s matching Turbo's 2.3–29.8 s and its first word start (2.32 s). Keep requesting words for `turbo-ar`. (One segment for the whole 30 s, as before.)
+4. **Docker Hub:** `mohamedelsiddig/whisper-asr-cuda-worker:latest` digest `sha256:c0692444f7e1fa6a29ad864d13dc59b3edcbbf9321868a2cf12c54f16816011e`, 5.49 GB. Image checked: no `.env`, no real IPs.
+6. **Arabic dialect questions: nothing owed** — #68 is Done & tested (owner, 8 Nov); its last open points are answered (Dictionary prompt off, 7 Nov; stored `auto` listeners are rewritten by the code). Please drop it from the list.
+5 (echo call without headphones) needs the owner; 7 (P5 S10 Linux meetings) waits for the owner's go.
+
 ### 13 Nov — LAPTOP-B: "LAPTOP: next (Mac, 13 Nov)" all four done
 1. `make redeploy-app` → `make verify-live` **PASS** on 4ba3fea (no helper change, no DB backup).
 2. **Find speakers, CPU speed run** (throwaway app container + own volume, live data untouched; i7-13650HX, default `SPEAKER_THREADS=2`): an 80.4-min Arabic recording (mono 48 kHz m4a, transcribed by the CUDA worker first) → **311.7 s wall = ~15.5× realtime**, `sherpa-onnx+titanet-s`, **3 speakers** (talk 2911 / 932 / 850 s), same result on the auto run and a manual re-run. **Peak container memory 1.58 GB.** App stayed responsive: 156 `/api/health` checks during the run, slowest **0.07 s**, none over 1 s.

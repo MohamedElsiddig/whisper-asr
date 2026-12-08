@@ -50,6 +50,7 @@ RUN git clone --depth 1 --branch "${LLAMA_CPP_TAG}" https://github.com/ggml-org/
     && if [ "${got}" != "${LLAMA_CPP_SHA}" ]; then \
          echo "llama.cpp ${LLAMA_CPP_TAG} is ${got}, expected ${LLAMA_CPP_SHA}" >&2; exit 1; \
        fi \
+    && export HF_UI_VERSION="${LLAMA_CPP_TAG}" `# shallow clone has no build number: fetch the UI bundle for this tag, not "b1"` \
     && cmake -S /src/llama.cpp -B /src/build -G Ninja \
          -DCMAKE_BUILD_TYPE=Release \
          -DGGML_CUDA=ON \
