@@ -7,7 +7,12 @@ import pytest
 
 from test_parakeet_routing import LARGE_ID, TURBO_ID, PkSTT
 from test_workers import add_remote
-from whisper_app.models import COHERE, COHERE_VOCAB_SKIPPED, ModelInvalid, check_model, supports, worker_id_for
+from test_wyoming_listeners import body, db, net, store, store_for  # noqa: F401 - fixtures
+from test_wyoming_server import SR  # noqa: F401
+from whisper_app.wyoming_listeners import ListenerInvalid
+from whisper_app.models import (COHERE, COHERE_VOCAB_SKIPPED, ModelInvalid, check_model, job_default, supports,
+                                worker_id_for)
+from whisper_app.utterance import EngineError, EngineRequest, WhisperEngine
 
 CO = "cohere-transcribe-2"
 CO_ROW = {"id": CO, "name": "Cohere Transcribe 2", "present": True, "loaded": False, "size_bytes": 4_000_000_000,
@@ -100,12 +105,58 @@ async def test_translate_runs_on_large_v3_with_the_note(make_harness, long_wav):
     assert co_calls(stt) == [] and all(m == LARGE_ID for m, _ in stt.seq)
 
 
-async def test_a_clip_under_four_seconds_runs_on_the_default_model_with_a_note(make_harness, wav):
+async def test_an_explicit_pick_under_four_seconds_still_runs_on_cohere(make_harness, wav):
     h, stt, w = await rig(make_harness)                          # the 3 s fixture
     r = await post(h, wav, worker_id=w["id"], language="en", model="cohere")
     done = await h.wait_status(r.json()["id"])
-    assert done["status"] == "done" and done["model_note"].startswith("Too short for Cohere Transcribe 2")
-    assert co_calls(stt) == [] and stt.seq and all(m == TURBO_ID for m, _ in stt.seq)
+    assert done["status"] == "done" and done["model"] == COHERE and not done["model_note"]
+    assert co_calls(stt)
+
+
+async def final_cohere(h):
+    assert (await h.client.put("/api/settings", json={"final_model": "cohere"})).status_code == 200
+
+
+async def test_final_cohere_runs_a_default_job_on_cohere(make_harness, long_wav):
+    h, stt, w = await rig(make_harness)
+    await final_cohere(h)
+    r = await post(h, long_wav, worker_id=w["id"], language="en")
+    done = await h.wait_status(r.json()["id"])
+    assert done["status"] == "done" and done["model"] == COHERE and co_calls(stt)
+    r = await post(h, long_wav, worker_id=w["id"], language="en", source="meeting")
+    assert (await h.wait_status(r.json()["id"]))["model"] == COHERE
+
+
+async def test_final_cohere_default_under_four_seconds_runs_on_turbo_with_a_note(make_harness, wav):
+    h, stt, w = await rig(make_harness)
+    await final_cohere(h)
+    r = await post(h, wav, worker_id=w["id"], language="en")
+    done = await h.wait_status(r.json()["id"])
+    assert done["model_note"].startswith("Too short for Cohere Transcribe 2")
+    assert co_calls(stt) == [] and all(m == TURBO_ID for m, _ in stt.seq)
+
+
+async def test_final_cohere_translate_runs_on_large_v3(make_harness, long_wav):
+    h, stt, w = await rig(make_harness)
+    await final_cohere(h)
+    r = await post(h, long_wav, worker_id=w["id"], language="en", task="translate")
+    done = await h.wait_status(r.json()["id"])
+    assert done["status"] == "done" and done["model_note"] and co_calls(stt) == []
+    assert all(m == LARGE_ID for m, _ in stt.seq)
+
+
+async def test_final_cohere_on_a_worker_without_it_runs_large_v3_with_a_note(make_harness, long_wav):
+    stt = PkSTT()
+    h = await make_harness(worker_transport=httpx.MockTransport(stt))
+    w = await add_remote(h)
+    await final_cohere(h)
+    r = await post(h, long_wav, worker_id=w["id"], language="en")
+    assert r.status_code == 201, r.text
+    done = await h.wait_status(r.json()["id"])
+    assert done["status"] == "done" and "isn't available" in done["model_note"]
+    assert stt.seq and all(m == LARGE_ID for m, _ in stt.seq)
+    r = await post(h, long_wav, worker_id=w["id"], language="en", model="cohere")     # an explicit pick still refuses
+    assert r.status_code == 422 and r.json()["code"] == "model_unsupported"
 
 
 async def test_a_stereo_call_is_not_split_into_islands(make_harness, gapped_call):
@@ -124,7 +175,8 @@ async def test_a_stereo_call_is_not_split_into_islands(make_harness, gapped_call
 # ---------------------------------------------------------------- refusals
 async def test_final_model_live_v1_and_other_sources_refuse_it(make_harness, long_wav):
     h, stt, w = await rig(make_harness)
-    assert (await h.client.put("/api/settings", json={"final_model": "cohere"})).status_code == 422
+    assert (await h.client.put("/api/settings", json={"live_model": "cohere"})).status_code == 422
+    assert (await h.client.put("/api/settings", json={"final_model": "cohere"})).status_code == 200
     assert (await h.client.put("/api/settings", json={"live_model": "cohere"})).status_code == 422
     r = await h.client.post("/api/live/sessions", json={"language": "en", "model": "cohere", "worker_id": w["id"]})
     assert r.status_code == 422
@@ -137,6 +189,13 @@ async def test_final_model_live_v1_and_other_sources_refuse_it(make_harness, lon
     for source in ("mcp", "dictation", "homeassistant"):
         with pytest.raises(Exception):
             h.svc.check_model("cohere", source)
+        assert h.svc.check_model(None, source) == "turbo"                # Final=cohere never reaches them
+    assert job_default("cohere") == "turbo" and job_default("large-v3") == "large-v3"
+    stt.seq.clear()
+    with open(long_wav, "rb") as f:
+        r = await h.client.post("/v1/audio/transcriptions", files={"file": ("a.wav", f, "audio/wav")},
+                                data={"language": "en"})
+    assert r.status_code == 200 and co_calls(stt) == [] and stt.seq
 
 
 async def test_a_cloud_worker_is_refused(make_harness, long_wav):
@@ -175,3 +234,51 @@ async def test_auto_without_turbo_is_409_but_a_chosen_language_is_fine(make_harn
     assert r.status_code == 409 and r.json()["code"] == "model_not_installed" and "set the language" in r.json()["error"]
     r = await post(h, long_wav, worker_id=w["id"], language="en", model="cohere")
     assert r.status_code == 201, r.text
+
+
+# ---------------------------------------------------------------- Home Assistant listeners
+def test_a_listener_may_use_cohere_by_key_or_id(store):
+    row = store.create(body(engine="whisper", model="cohere-transcribe-2", language="en"))
+    assert (row["engine"], row["model"]) == ("whisper", COHERE)
+
+
+def test_a_cohere_listener_with_auto_language_is_refused(store):
+    with pytest.raises(ListenerInvalid) as e:
+        store.create(body(engine="whisper", model="cohere", language="auto"))
+    assert (e.value.code, e.value.field) == ("bad_language", "language")
+
+
+def test_old_cohere_jobs_become_explicit_when_the_column_is_added(tmp_path):
+    from whisper_app.db import Database
+    from whisper_app.jobs import JobStore
+    path = str(tmp_path / "old.db")
+    d = Database(path)
+    st = JobStore(d, 1.0)
+    ids = [st.create(filename="a.wav", source="file", size_bytes=1, audio_sec=5, language_req="en", prompt="",
+                     audio_path="/x", audio_mime="audio/wav", model_req=m) for m in (COHERE, "turbo")]
+    d.close()
+    import sqlite3
+    c = sqlite3.connect(path)
+    c.execute("ALTER TABLE jobs DROP COLUMN model_explicit")      # the pre-default schema
+    c.commit()
+    c.close()
+    d = Database(path)
+    got = [d.one("SELECT model_explicit FROM jobs WHERE id=?", (i,))["model_explicit"] for i in ids]
+    d.close()
+    assert got == [1, 0]
+
+
+async def test_a_short_utterance_is_sent_to_cohere_and_a_worker_without_it_refuses(make_harness):
+    import numpy as np
+    pcm = (0.1 * np.sin(2 * np.pi * 1000 * np.arange(2 * SR) / SR)).astype(np.float32)      # 2 s: no 4 s rule here
+    h, stt, w = await rig(make_harness)
+    whisper = WhisperEngine(h.svc.pool, h.svc.runtime_settings, h.svc.vocabulary, h.svc.tmp)
+    r = await whisper.transcribe(EngineRequest(pcm=pcm, language="en", model=COHERE, worker_id=w["id"]))
+    assert r.model == COHERE and [m for m, _ in stt.seq] == [CO]
+    bare = PkSTT()
+    h2 = await make_harness(worker_transport=httpx.MockTransport(bare))
+    w2 = await add_remote(h2)
+    whisper = WhisperEngine(h2.svc.pool, h2.svc.runtime_settings, h2.svc.vocabulary, h2.svc.tmp)
+    with pytest.raises(EngineError) as e:
+        await whisper.transcribe(EngineRequest(pcm=pcm, language="en", model=COHERE, worker_id=w2["id"]))
+    assert e.value.code == "engine_unavailable" and bare.seq == []

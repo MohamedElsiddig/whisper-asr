@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from .auth import request_authorized, request_key_id
 from .exports import to_flat_text, to_srt, to_vtt
 from .jobs import TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, remove_file
-from .models import DISPLAY, PARAKEET, lenient
+from .models import DISPLAY, PARAKEET, job_default, lenient
 from . import dictations_api
 from .dictations import SOURCE as DICTATION_SOURCE, parse_take
 from .services import IngestError, Services
@@ -135,7 +135,7 @@ async def _audio_take(request: Request, svc: Services, task: str, take, cap):
         return oai_error(400, f"response_format must be one of {', '.join(FORMATS)}", "response_format")
     # model: a local model name (large-v3-turbo, large-v3) picks it; anything else ("whisper-1", ...) uses the
     # final_model setting. temperature / timestamp_granularities[] are accepted and ignored.
-    model = lenient(f.get("model"), svc.runtime_settings()["final_model"])
+    model = lenient(f.get("model"), job_default(svc.runtime_settings()["final_model"]))
     language = _language(f.get("language"))
     if task == TASK_TRANSLATE and language == "en":
         language = "auto"          # "translate from English" is a client default, not a fact: detect the take
@@ -224,7 +224,7 @@ async def _offline_take(request: Request, svc: Services, take, cap):
     except IngestError as e:
         return oai_error(e.status, str(e), "file", "file_too_large" if e.status == 413 else None)
     f = up.fields
-    model = lenient(f.get("model"), svc.runtime_settings()["final_model"])
+    model = lenient(f.get("model"), job_default(svc.runtime_settings()["final_model"]))
     language = _language(f.get("language"))
     try:
         job = await svc.ingest_upload(up, language=language, prompt=f.get("prompt"), source=DICTATION_SOURCE,

@@ -89,8 +89,9 @@ class JobStore:
                marks: list[dict] | None = None, model_req: str | None = None, parent_id: str | None = None,
                vocabulary: bool = True, status: str = "queued", source_url: str | None = None,
                fetch_status: str | None = None, task: str = "transcribe", created_at: str | None = None,
-               language_source: str | None = None, note_id: str | None = None) -> str:
-        """`parent_id`: an A/B compare run (hidden from lists; its result becomes a variant of the parent).
+               language_source: str | None = None, note_id: str | None = None,
+               model_explicit: bool = False) -> str:
+        """`model_explicit`: the request named the model. `parent_id`: an A/B compare run (hidden from lists; its result becomes a variant of the parent).
         `vocabulary`: 0 = an external API call (/v1, /openai/v1), which keeps its own prompt (P3.8 D5).
         `status="fetching"` (P3.8 S4): a link job that has no audio yet — the queue never picks it.
         `task` (P8): 'transcribe' (everything the console/API did before) or 'translate' (-> English).
@@ -103,12 +104,12 @@ class JobStore:
         self.db.transaction([(
             "INSERT INTO jobs(id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at,"
             " recorded_at, audio_path, audio_mime, worker_req, channels, marks, model_req, parent_id, vocabulary,"
-            " audio_available, source_url, fetch_status, task, language_source)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " audio_available, source_url, fetch_status, task, language_source, model_explicit)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at or now_iso(),
              recorded_at, audio_path, audio_mime, worker_req, channels, json.dumps(marks or [], ensure_ascii=False),
              model_req, parent_id, int(bool(vocabulary)), int(bool(audio_path)), source_url, fetch_status,
-             TASK_TRANSLATE if task == TASK_TRANSLATE else TASK_TRANSCRIBE, language_source)
+             TASK_TRANSLATE if task == TASK_TRANSLATE else TASK_TRANSCRIBE, language_source, int(model_explicit))
         )] + (note_attach_stmts(note_id, job_id) if note_id else []))
         return job_id
 

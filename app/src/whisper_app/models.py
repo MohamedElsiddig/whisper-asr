@@ -42,6 +42,13 @@ DISPLAY = {"turbo": "large-v3-turbo", "large-v3": "large-v3",
 SIZES = {"turbo": 1_613_977_880, "large-v3": 3_083_522_487, TURBO_AR: 1_617_884_929}
 TURBO_AR_DOWNLOAD_BYTES = 3_235_581_408
 DEFAULT_MODEL = "turbo"
+
+
+def job_default(final: str) -> str:
+    """The default model for everything but console jobs (dictation, MCP, /v1, previews, HA): never Cohere."""
+    return DEFAULT_MODEL if final == COHERE else final
+
+
 FALLBACK_MODELS = ("large-v3", "turbo")      # what runs when a Parakeet job's audio is not English
 DEFAULT_FALLBACK = "large-v3"
 NAMES = (*MODELS, PARAKEET)          # what Live / the API / final_model may name (turbo-ar: see `JOB_NAMES`)

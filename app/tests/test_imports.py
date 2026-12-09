@@ -419,6 +419,18 @@ async def test_retry_a_failed_fetch_starts_a_new_job(link, make_harness):
     assert done["status"] == "done", done.get("error")
 
 
+async def test_retry_keeps_a_default_model_default_and_an_explicit_one_explicit(link, make_harness):
+    h = await make_harness()
+    job = (await post_url(h, link_url("flaky"))).json()
+    await wait_job(h, job["id"], ("failed",))
+    r = await h.client.post(f"/api/jobs/{job['id']}/retry")
+    assert r.status_code == 201 and h.svc.store.row(r.json()["id"])["model_explicit"] == 0
+    await wait_job(h, r.json()["id"], ("done", "failed"))
+    h.svc.store.db.execute("UPDATE jobs SET model_explicit=1 WHERE id=?", (job["id"],))
+    r = await h.client.post(f"/api/jobs/{job['id']}/retry")
+    assert r.status_code == 201 and h.svc.store.row(r.json()["id"])["model_explicit"] == 1
+
+
 async def test_fetching_jobs_fail_on_restart_recovery(make_harness):
     h = await make_harness()
     job_id = h.svc.store.create(filename="x.m4a", source="link", size_bytes=0, audio_sec=None,

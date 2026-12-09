@@ -27,7 +27,7 @@ from .config import LANGS
 from .ids import ulid
 from .jobs import remove_file
 from .live import MAX_PROMPT, SPEECH_RMS, ChannelState, LiveError, LiveSession
-from .models import (LANGUAGES, TURBO_AR, ModelInvalid, check_model, supports, used_name, worker_id_for)
+from .models import (LANGUAGES, TURBO_AR, ModelInvalid, check_model, job_default, supports, used_name, worker_id_for)
 from .workers import is_cloud
 from . import boost
 
@@ -193,7 +193,7 @@ class PreviewManager:
         if not self.enabled():
             raise no("preview_off", "Live preview is turned off in the console")
         self._room(key_id)
-        default = self.settings_fn()["final_model"]
+        default = job_default(self.settings_fn()["final_model"])
         try:
             if check_model(model_in, default, allow_ar=True) == TURBO_AR:
                 raise no("model", "this model has no preview")

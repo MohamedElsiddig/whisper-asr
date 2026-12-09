@@ -30,7 +30,7 @@ from .chunking import SPEECH_RMS_MIN, plan_chunks, speech_window, speech_windows
 from .echo import echo_idx
 from .fillers import apply_filters
 from .ar_timing import split_blocks
-from .models import (COHERE, COHERE_MIN_SEC, COHERE_VOCAB_SKIPPED, DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, JOB_NAMES, PARAKEET, PARAKEET_MIN_EN_PROB, TURBO_AR,
+from .models import (COHERE, TRANSLATE_MODEL, COHERE_MIN_SEC, COHERE_VOCAB_SKIPPED, DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, JOB_NAMES, PARAKEET, PARAKEET_MIN_EN_PROB, TURBO_AR,
                      TURBO_AR_TIMING_NOTE, TURBO_AR_VOCAB_SKIPPED, arabic_only_message, supports,
                      VOCAB_SKIPPED_NO_PROMPT, check_fallback, fallback_note, unchecked_note, for_task, translate_missing, used_name,
                      worker_id_for)
@@ -566,21 +566,24 @@ class JobRunner:
         wrow = self.pool.store.row(wrow["id"]) or wrow      # picks up the model-management capability from the probe
         cloud = is_cloud(wrow)                              # P6: audio goes to a provider; the guards below key on it
         name = row["model_req"] if row["model_req"] in (*JOB_NAMES, COHERE) else DEFAULT_MODEL
-        if cloud and name in (TURBO_AR, COHERE):
+        if cloud and (name == TURBO_AR or (name == COHERE and row["model_explicit"])):
             # the worker became a cloud one after the job was queued: never a silent swap to another model
             return self._fail(job_id, f"{DISPLAY[name]} runs locally: pick a local worker, then retry",
                               "cloud_not_allowed")
-        if cloud and name == PARAKEET:
+        if cloud and name in (PARAKEET, COHERE):
             name = DEFAULT_MODEL                            # Parakeet never runs on the cloud (refused at ingest)
         # Owner 29 Oct: Turbo can't translate, so a translate job runs on Large-v3 (and says so). A worker that
         # serves its own configured model (plain OpenAI-compatible server) can't be switched: no note there.
         # Parakeet can't translate either, so it never reaches the routing below on a translation.
         name, note = for_task(name, row["task"] or TASK_TRANSCRIBE)
+        if name == COHERE and not supports(wrow, COHERE) and not row["model_explicit"]:  # default on the Mac: Large-v3
+            name, note = TRANSLATE_MODEL, (f"{DISPLAY[COHERE]} isn't available on {wrow['name']} — "
+                                           f"transcribed with {DISPLAY[TRANSLATE_MODEL]}")
         if name in (TURBO_AR, COHERE) and not supports(wrow, name):
             # #68: never silently run another model: a worker that doesn't list the row can't serve this job
             return self._fail(job_id, f"{DISPLAY[name]} isn't available on {wrow['name']}; pick another model "
                                       "or worker, then retry", "model_unsupported")
-        if name == COHERE and (row["audio_sec"] or 0) < COHERE_MIN_SEC:    # weak on very short clips
+        if name == COHERE and (row["audio_sec"] or 0) < COHERE_MIN_SEC and not row["model_explicit"]:  # weak on short clips
             name, note = DEFAULT_MODEL, f"Too short for {DISPLAY[COHERE]} — transcribed with {DISPLAY[DEFAULT_MODEL]}"
         ar_model = name == TURBO_AR
         cohere = name == COHERE

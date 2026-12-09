@@ -476,6 +476,45 @@ describe("68b1/68b2/68b5 · the listener form", () => {
 const row = (name = "Assist AR") => screen.getByText(name, { selector: ".ha-nm b" }).closest("tr") as HTMLElement;
 const subOf = (name = "Assist AR") => row(name).nextElementSibling as HTMLElement | null;
 
+describe("#93 · the listener form's Cohere card", () => {
+  const coRow: WorkerModelRow = { id: "cohere-transcribe-2", name: "cohere-transcribe-2", present: true, loaded: false, size_bytes: 2.3e9, default: false, downloadable: true };
+  it("shown with its hint only when the worker lists it; picking it saves model cohere", async () => {
+    mockApi({
+      "GET /api/wyoming": () => json(overview()),
+      "GET /api/tts/models": voices,
+      "POST /api/wyoming/listeners": (b) => json(listener({ ...b, id: "new" }), 201),
+    });
+    linux();
+    const { unmount } = render(<HomeAssistantCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add listener" }));
+    expect(within(eng()).queryByRole("radio", { name: /Cohere/ })).toBeNull();
+    unmount();
+    linux({ workers: [cuda({}, [...whisperRows(), coRow])] });
+    render(<HomeAssistantCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add listener" }));
+    fireEvent.change(within(form()).getByPlaceholderText("Assist EN"), { target: { value: "Assist CO" } });
+    const co = within(eng()).getByRole("radio", { name: /Cohere Transcribe 2/ });
+    expect(within(eng()).getByText("slower and weaker on short commands")).toBeInTheDocument();
+    fireEvent.click(co);
+    expect(co).toBeChecked();
+    expect(within(form()).getByText("Cohere Transcribe 2 runs on the worker's GPU.")).toBeInTheDocument();
+    expect(within(form()).getByText("Cohere can't take a word list.")).toBeInTheDocument();
+    fireEvent.click(within(form()).getByRole("button", { name: "Add listener" }));
+    await waitFor(() => expect(posts("/api/wyoming/listeners").length).toBe(1));
+    expect(posts("/api/wyoming/listeners")[0].body).toMatchObject({ engine: "whisper", model: "cohere" });
+  });
+  it("greyed with the reason on an Auto-language listener (the server refuses cohere + auto)", async () => {
+    mockApi({ "GET /api/wyoming": () => json(overview({ listeners: [listener({ language: "auto", model: "cohere" })] })), "GET /api/tts/models": voices });
+    linux({ workers: [cuda({}, [...whisperRows(), coRow])] });
+    render(<HomeAssistantCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Assist AR" }));
+    expect(within(eng()).getByRole("radio", { name: /Cohere Transcribe 2/ })).toBeDisabled();
+    expect(within(eng()).getByText("Needs a language: pick English or Arabic")).toBeInTheDocument();
+    fireEvent.click(within(form()).getByRole("button", { name: "English" }));
+    expect(within(eng()).getByRole("radio", { name: /Cohere Transcribe 2/ })).not.toBeDisabled();
+  });
+});
+
 describe("68b3 · the one-time switch note", () => {
   beforeEach(() => linux());
   const sw = { at: "2026-11-07T10:00:00Z", listener_ids: ["l1"], worker_id: "w1", seen: false };

@@ -378,6 +378,8 @@ COLUMNS = [
     # Owner 29 Oct (translate on Large-v3): why `model` differs from `model_req`, e.g. "large-v3-turbo can't
     # translate — translated with large-v3" (the model_note PARAKEET-PLAN §4.2 names). NULL = no substitution.
     ("jobs", "model_note", "TEXT"),
+    # the request named the model (1), not the Final default (0): a default Cohere clip under 4 s runs on Turbo
+    ("jobs", "model_explicit", "INTEGER NOT NULL DEFAULT 0"),
     # a dictation translation (/v1/audio/translations): the transcript as spoken; the segments hold the English
     ("jobs", "source_text", "TEXT"),
     # P11 MR (Parakeet routing): why some audio ran on the fallback model (not_english | timeout | unavailable),
@@ -494,6 +496,9 @@ class Database:
             # P3.8 S1: an old /v1 or /openai/v1 job keeps the client's own prompt (decision D5), so retrying
             # it must not start injecting the owner's terms. Mirrors the mic_note backfill above.
             self.conn.execute("UPDATE jobs SET vocabulary=0 WHERE source='api'")
+        if "model_explicit" in added:
+            # Cohere was per-job only before the default existed, so every old cohere row was an explicit pick
+            self.conn.execute("UPDATE jobs SET model_explicit=1 WHERE model_req='cohere'")
         # P3.8 S1: the vocabulary's unique indexes, live rows only. An earlier build shipped a full
         # `vocabulary_term` (deleted rows included, ASCII-only lower()) — replace it in place.
         idx = {r["name"]: (r["sql"] or "") for r in self.conn.execute(

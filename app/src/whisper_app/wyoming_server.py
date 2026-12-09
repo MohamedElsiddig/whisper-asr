@@ -41,7 +41,7 @@ from typing import Awaitable, Callable
 import numpy as np
 
 from . import __version__, farfield
-from .models import DISPLAY, PARAKEET, TURBO_AR
+from .models import COHERE, DISPLAY, PARAKEET, TURBO_AR
 from .utterance import MAX_UTTERANCE_SEC, rms_seconds, AudioFormat, Engine, EngineError, EngineRequest, EngineResult, to_mono16k
 from .wyoming import (MAX_HEADER_BYTES, FrameError, error_data, info_data, info_languages, pong_data, read_event,
                       transcript_data, write_event)
@@ -60,7 +60,8 @@ MAX_STREAM_SEC = 2 * MAX_UTTERANCE_SEC   # wall clock from audio-start before an
 LANGUAGES = ("en", "ar", "auto")
 MODEL_DESCRIPTION = {"turbo": "Whisper Large-v3 Turbo", "large-v3": "Whisper Large-v3",
                      PARAKEET: "NVIDIA Parakeet TDT 0.6B v2 (English)",
-                     TURBO_AR: "Whisper Large-v3 Turbo fine-tuned on Arabic dialects (Arabic only)"}
+                     TURBO_AR: "Whisper Large-v3 Turbo fine-tuned on Arabic dialects (Arabic only)",
+                     COHERE: "Cohere Transcribe 2 (no prompt)"}
 # Parakeet v2 is CC-BY-4.0: credit NVIDIA in `info` (what Home Assistant shows for the model)
 PARAKEET_ATTRIBUTION = {"model_attribution": {"name": "NVIDIA (CC-BY-4.0)",
                                               "url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2"},

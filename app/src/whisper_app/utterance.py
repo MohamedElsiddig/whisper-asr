@@ -32,7 +32,7 @@ from .audio import SAMPLE_RATE
 from .channels import span_silent
 from .fillers import apply_filters, is_filler_text, normalise
 from .ids import ulid
-from .models import (PARAKEET, PROMPTABLE, TURBO_AR, TURBO_AR_FALLBACK, WORKER_IDS, check_fallback, models_capable, supports,
+from .models import (COHERE, PARAKEET, PROMPTABLE, TURBO_AR, TURBO_AR_FALLBACK, WORKER_IDS, check_fallback, models_capable, supports,
                      worker_id_for)
 from .rules import clean_segments
 from .vocabulary import BUDGET_CHARS, build_prompt
@@ -413,7 +413,7 @@ class WhisperEngine:
 
     async def _call(self, row, path: str, req: EngineRequest, prompt: str, dur: float) -> dict:
         """One worker call; the caller's deadline (`timeout_sec`) bounds it."""
-        if req.model in (PARAKEET, TURBO_AR) and not supports(row, req.model):    # never silently run another model
+        if req.model in (PARAKEET, TURBO_AR, COHERE) and not supports(row, req.model):    # never silently run another model
             raise EngineError("engine_unavailable")
         client = self.pool.client(row)
         model = worker_id_for(row, req.model)

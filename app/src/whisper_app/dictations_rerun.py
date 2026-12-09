@@ -21,7 +21,7 @@ from .dictation_cleanup import AUTO, CLOUD_REFUSED, NO_MODEL_MESSAGE, STYLES, Cl
 from .dictations import DictationError, cap_text, scrub
 from .ids import now_iso
 from .jobs import TASK_TRANSCRIBE
-from .models import TURBO_AR, ModelInvalid, check_model, turbo_ar_translate_message
+from .models import TURBO_AR, ModelInvalid, check_model, job_default, turbo_ar_translate_message
 from .services import IngestError
 from .translate import TranslateRequest, translate
 from .workers import is_cloud
@@ -148,7 +148,7 @@ async def retranscribe(svc, entry_id: str, *, model: str | None, language: str |
     if do_cleanup:
         _text_model_ready(svc)
     try:
-        chosen = check_model(model or job["model_req"], svc.runtime_settings()["final_model"], allow_ar=True)
+        chosen = check_model(model or job["model_req"], job_default(svc.runtime_settings()["final_model"]), allow_ar=True)
     except ModelInvalid as e:
         raise DictationError(422, "bad_model", str(e)) from e
     if r["mode"] == "translate" and chosen == TURBO_AR:

@@ -41,6 +41,7 @@ const MODEL_LABEL: Record<string, string> = {
   // #68: the Arabic-dialect Turbo (key, worker id); modelShort strips "Whisper " → "Turbo · Arabic dialects".
   "turbo-ar": TURBO_AR_NAME,
   "large-v3-turbo-ar": TURBO_AR_NAME,
+  cohere: "Cohere Transcribe 2",
 };
 export const isParakeetModel = (m: string | null | undefined) => m === PARAKEET_MODEL || m === "parakeet-tdt-0.6b-v2";
 export function engineLabel(l: Pick<WyListener, "type" | "engine" | "model">): string {

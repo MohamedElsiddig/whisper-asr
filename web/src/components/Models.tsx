@@ -405,7 +405,11 @@ export function ModelsSection({ inCard = false }: { inCard?: boolean } = {}) {
           </Fragment>
         ))}
       </ul>
-      <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })}>
+      <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} extra={[COHERE]} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })}>
+        {/* #93: Cohere as the Final default still hands these jobs to other models (backend routing). */}
+        {finalM === COHERE && (
+          <span className="p57-fb" role="note">Dictation and the API use Turbo; clips under 4 s use Turbo, translations Large-v3; Auto language needs Turbo downloaded, or jobs are refused.</span>
+        )}
         {finalM === PARAKEET && isOffered(models, PARAKEET) && (
           <FallbackPick value={fallbackOf(settings)} models={models} disabled={saving || noSetup} onChange={(v) => save({ parakeet_fallback_model: v })} />
         )}
@@ -445,10 +449,10 @@ export function ModelsSection({ inCard = false }: { inCard?: boolean } = {}) {
   );
 }
 
-function DefaultRadios({ legend, name, value, models, disabled, onChange, children }: { legend: string; name: string; value: ModelKey; models: ModelView[]; disabled: boolean; onChange: (v: ModelKey) => void; children?: React.ReactNode }) {
+function DefaultRadios({ legend, name, value, models, extra = [], disabled, onChange, children }: { legend: string; name: string; value: ModelKey; models: ModelView[]; extra?: ModelKey[]; disabled: boolean; onChange: (v: ModelKey) => void; children?: React.ReactNode }) {
   // Parakeet is opt-in: it never joins the "download … first" nag, its own radio says it in a title.
   const missing = MODEL_KEYS.filter((k) => !isInstalled(models, k));
-  const keys = ALL_MODEL_KEYS.filter((k) => isOffered(models, k));
+  const keys = [...ALL_MODEL_KEYS, ...extra].filter((k) => isOffered(models, k));
   return (
     <fieldset className="mdef">
       <legend>{legend}</legend>

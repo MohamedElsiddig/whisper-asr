@@ -8,6 +8,7 @@ import { createContext, useContext, useEffect, useId, useRef, useState } from "r
 import { api } from "../api/client";
 import type { VoiceInfo, VoiceModelRow, WorkerInfo, WyKind, WyListener, WyListenerBody, WyOverview } from "../api/types";
 import { diskSize, errInfo, freePort, isIpOrCidr, isLan, isParakeetModel, languageDefault, nameError, PARAKEET_MODEL, parakeetCardWhy, portError, portHint, serverFieldError, ttsDefaultEngine, ttsEngineFor, TTS_ENGINE_LABEL, UTMOS, voiceAccent, voicesFor, voiceShort } from "../lib/wyoming";
+import { COHERE, COHERE_ID } from "../lib/models";
 import { isTurboAr, TURBO_AR, TURBO_AR_NAME, TURBO_AR_SHORT, turboArRow } from "../lib/turboAr";
 import { ChangedElsewhere } from "./ChangedElsewhere";
 import { RELOADED_TEXT } from "../lib/remoteDraft";
@@ -330,6 +331,8 @@ export function ListenerForm({
   /** #68: the chosen worker lists Turbo · Arabic dialects (never a Mac): only then is the fourth card shown. */
   const arOn = (id: string) => !!turboArRow(rowFor(id)) || (!!editing && isTurboAr(editing.model) && (editing.worker_id ?? "") === id);
   const arOffered = !tts && arOn(worker);
+  /** #93: Cohere Transcribe 2 card only when the chosen worker lists it (or the listener being edited already uses it). */
+  const coOn = (id: string) => !!rowFor(id)?.models?.some((r) => r.id === COHERE_ID) || (!!editing && editing.model === "cohere" && (editing.worker_id ?? "") === id);
   // The `assist_ar` preset says large-v3 when the default worker can never run it (a Mac, a cloud worker).
   const arPresetOff = ov.presets.some((p) => p.type === "stt" && p.language === "ar" && normModel(p.model) === "large-v3");
 
@@ -669,6 +672,7 @@ export function ListenerForm({
                   off: !ar,
                   offWhy: "Arabic only: set the language to Arabic",
                 })}
+              {!tts && coOn(worker) && engineCard({ id: COHERE, label: "Cohere Transcribe 2", d: "slower and weaker on short commands", off: lang === "auto", offWhy: "Needs a language: pick English or Arabic" })}
             </div>
             {arPicked && arMissing && (
               <div className="p68-hint" role="note">
@@ -702,6 +706,7 @@ export function ListenerForm({
                 setWorker(id);
                 // #68: a worker that can't run Turbo · Arabic dialects moves the listener to Large-v3 (never a hidden card).
                 if (shownModel === TURBO_AR && !arOn(id)) setModel("large-v3");
+                if (shownModel === COHERE && !coOn(id)) setModel("turbo");
               }}
             >
               <option value="">Default worker{(() => { const d = workers.find((w) => w.is_default); return d ? ` · ${d.name}` : ""; })()}</option>
@@ -714,7 +719,7 @@ export function ListenerForm({
                 return <option value={worker}>{w ? `${w.name} (disabled)` : "A removed worker"}</option>;
               })()}
             </select>
-            <span className="fh">{parakeet ? "Parakeet v2 and its fallback run here." : arPicked ? (arMissing ? "Large-v3 answers here until the download finishes." : `${TURBO_AR_SHORT} swaps in on the worker's GPU the first time (a few seconds).`) : shownModel === "large-v3" ? "Large-v3 swaps in on the worker's GPU the first time (a few seconds)." : "Turbo answers fastest."}</span>
+            <span className="fh">{parakeet ? "Parakeet v2 and its fallback run here." : arPicked ? (arMissing ? "Large-v3 answers here until the download finishes." : `${TURBO_AR_SHORT} swaps in on the worker's GPU the first time (a few seconds).`) : shownModel === "large-v3" ? "Large-v3 swaps in on the worker's GPU the first time (a few seconds)." : shownModel === COHERE ? "Cohere Transcribe 2 runs on the worker's GPU." : "Turbo answers fastest."}</span>
           </label>
           {parakeet && howOpen && (
             <div className="ha-how" id={`${uid}-how`} role="region" aria-label="How Parakeet v2 and the fallback work">
@@ -780,7 +785,7 @@ export function ListenerForm({
               ) : (
                 <label className="chk">
                   <input type="checkbox" checked={vocab} onChange={(e) => setVocab(e.target.checked)} />
-                  <span>Use Dictionary terms<small>{parakeet ? "Parakeet v2 can't take a word list — only the Whisper fallback uses it." : "Your names and words are sent as hints to Whisper."}</small></span>
+                  <span>Use Dictionary terms<small>{parakeet ? "Parakeet v2 can't take a word list — only the Whisper fallback uses it." : shownModel === COHERE ? "Cohere can't take a word list." : "Your names and words are sent as hints to Whisper."}</small></span>
                 </label>
               )}
               <label className="chk">

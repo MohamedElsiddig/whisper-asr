@@ -16,7 +16,7 @@ import { defaultWorker, jobDefaultCloud, WorkerSelect } from "./Workers";
 import { PrivacyNote } from "./Cloud";
 import { cloudOptionNote, cloudUsable, fmtUsdHour, isCloud, providerLabel, providerOf, useCloudCatalogue } from "../lib/cloud";
 import { LiveModelSeg, liveModelHint, ModelSelect, parakeetLiveHint } from "./Models";
-import { COHERE, fallbackOf, isEnglishOnly, isInstalled, isOffered, MODELS, setupMissing, turboArJobUsable, useWorkerModels } from "../lib/models";
+import { COHERE, COHERE_ID, fallbackOf, isEnglishOnly, isInstalled, isOffered, MODELS, setupMissing, turboArJobUsable, useWorkerModels } from "../lib/models";
 import { TURBO_AR, TURBO_AR_NAME, TURBO_AR_NO_WORDS, turboArPick, turboArRefusalText } from "../lib/turboAr";
 import { dropNoteTarget, hrefFor, useRoute } from "../lib/router";
 import { dirOf, useNote } from "./NoteBar";
@@ -321,7 +321,8 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const routed = (k: ModelKey) => (!pk ? MODELS[k].label : lang === "en" ? MODELS[k].label : lang === "auto" ? `${MODELS[k].label}, else ${fb}` : fb);
   const modelLabel = cloud ? cloud.model ?? "Worker's model" : showModel ? (modelOut && MODELS[modelOut as ModelKey] ? routed(modelOut as ModelKey) : `Default · ${routed(finalKey)}`) : "Worker's model";
   // #57g: with English + Parakeet no chunk takes a word list, so the names field says so instead of pretending.
-  const coPicked = modelOut === COHERE; // #93: Cohere takes no word list in any language
+  // #93: Cohere takes no word list; a Final-default Cohere only runs where the worker lists it (a Mac runs Large-v3).
+  const coPicked = modelOut === COHERE || (asked === COHERE && !!target?.models?.some((r) => r.id === COHERE_ID));
   const namesOff = (pk && lang === "en") || arPicked || coPicked;
   /** #68: the model has no word list (owner, 7 Nov: Dictionary prompt off for it). */
   const namesWhy = arPicked ? `${TURBO_AR_NAME} can't take a word list` : pk || coPicked ? `${MODELS[asked!].label} can't take a word list` : "";

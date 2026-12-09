@@ -38,7 +38,7 @@ from typing import Callable
 
 from .db import Database
 from .ids import now_iso, ulid
-from .models import DISPLAY, FALLBACK_MODELS, PARAKEET, TURBO_AR, WORKER_IDS, ModelInvalid, check_model
+from .models import COHERE, DISPLAY, FALLBACK_MODELS, PARAKEET, TURBO_AR, WORKER_IDS, ModelInvalid, check_model
 from .tts import SAMPLE, audio_sec, language_default, split_parts, voices_for, wav_bytes
 from .tts_paradee import MODEL_ID as PARADEE_MODEL, VOICES as PARADEE_VOICES
 from .tts_supertonic import MODEL_ID as SUPERTONIC_MODEL, VOICES as SUPERTONIC_VOICES
@@ -529,12 +529,15 @@ class ListenerStore:
         model = r.get("model")
         if typ == "stt":
             try:
-                model = check_model(model, PARAKEET if engine == "parakeet" else "turbo", allow_ar=True)
+                model = check_model(model, PARAKEET if engine == "parakeet" else "turbo", allow_ar=True,
+                                    allow_cohere=True)
             except ModelInvalid as e:
                 raise ListenerInvalid("bad_model", "model", str(e)) from None
             if model == TURBO_AR and language != "ar":      # #68: the dialect Turbo reads Arabic only
                 raise ListenerInvalid("bad_language", "language", f"{DISPLAY[TURBO_AR]} only reads Arabic: "
                                                                   "language must be ar")
+            if model == COHERE and language == "auto":      # the worker answers language_required for Cohere + auto
+                raise ListenerInvalid("bad_language", "language", f"{DISPLAY[COHERE]} needs a language, not auto")
             if (model == PARAKEET) != (engine == "parakeet"):
                 raise ListenerInvalid("bad_model", "model", "parakeet listeners use model parakeet-v2; "
                                                             "whisper listeners turbo or large-v3")
