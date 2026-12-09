@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 
 from faster_whisper import WhisperModel
 
+import cohere
 import models
 import parakeet
 
@@ -52,6 +53,10 @@ MB = 1024 * 1024
 PARAKEET_CUDA_MB = 3_800
 PARAKEET_LONG_MB = 5_450
 PARAKEET_LONG_AUDIO_S = 120.0
+# Cohere Transcribe 2 (q8_0 GGUF, a CrispASR child per request): the 2.2 GB weights plus the encoder/KV
+# workspace and the child's own CUDA context. Measured: about +2.4 GB on short clips and about +3.1 GB peak
+# on an 80-min Arabic file (79 s wall); 3,600 keeps a margin.
+COHERE_MB = 3_600
 # How many times the VRAM pre-flight may ask the sibling chain (text model, then an idle TTS child) to step
 # aside; one model per call, so this is "every sibling once" with a margin, never an endless loop.
 SIBLING_STEPS = 3
@@ -192,6 +197,8 @@ class ModelCache:
         L1's measured fp32 peak on CUDA — 3,800 MB for a normal clip, 5,450 MB for long audio, which is the
         case that OOMed beside a resident large-v3 and therefore has to plan for the whole card.
         """
+        if models.engine(model_id) == "cohere":
+            return COHERE_MB
         if models.engine(model_id) == "parakeet":
             if models.runs_on_cpu(model_id):
                 return 0
@@ -331,6 +338,16 @@ class ModelCache:
             extra = self.need_mb(model_id, audio_s) - self.need_mb(model_id)
             self._ensure_free(extra, model_id, self._detail(model_id, audio_s))
             return wm
+
+        if models.engine(model_id) == "cohere":
+            # A child process per request: it never takes a loaded slot (so idle unload has nothing to drop),
+            # and Turbo for Live is evicted by the pre-flight only when the card is really short.
+            if not models.present(model_id):
+                raise models.NotInstalled(model_id)
+            if not os.access(cohere.BIN, os.X_OK):      # a bind-mounted newer worker on an old image has no CLI
+                raise models.NotInstalled(model_id)
+            self._ensure_free(COHERE_MB, model_id)
+            return cohere.CohereEngine(models.snapshot(model_id) / models.COHERE_FILE, models.cohere_vad_path())
 
         path = models.snapshot(model_id)
         if path is None:

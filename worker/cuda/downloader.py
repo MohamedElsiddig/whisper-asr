@@ -234,20 +234,22 @@ class Downloader:
     @staticmethod
     def _remove_files(model_id: str, names: list[str]) -> None:
         """Delete only the named files (the snapshot link and its blob), never the folder: the good set stays."""
-        root = models.repo_dir(model_id)
-        folders = [root, *sorted((root / "snapshots").glob("*"))]
-        for folder in folders:
-            for name in names:
-                link = folder / name
-                if "/" in name or not (link.is_symlink() or link.is_file()):
-                    continue
-                try:
-                    blob = link.resolve()
-                    link.unlink()
-                    if blob != link and blob.is_file() and root.resolve() in blob.parents:
-                        blob.unlink()          # the cache blob behind the link, so the next download refetches it
-                except OSError:
-                    log.warning("could not remove %s", link, exc_info=True)
+        roots = [models.repo_dir(model_id)]
+        if models.engine(model_id) == "cohere":        # its Silero VAD lives in another cache repo
+            roots.append(Path(models.MODELS_ROOT) / f"models--{models.COHERE_VAD_REPO.replace('/', '--')}")
+        for root in roots:
+            for folder in [root, *sorted((root / "snapshots").glob("*"))]:
+                for name in names:
+                    link = folder / name
+                    if "/" in name or not (link.is_symlink() or link.is_file()):
+                        continue
+                    try:
+                        blob = link.resolve()
+                        link.unlink()
+                        if blob != link and blob.is_file() and root.resolve() in blob.parents:
+                            blob.unlink()          # the cache blob behind the link, so the next download refetches it
+                    except OSError:
+                        log.warning("could not remove %s", link, exc_info=True)
 
     def _download_child(self, specs: list[dict], cache_root: str) -> tuple[int, str]:
         """Run one model's downloads in a child process (terminable from `cancel`)."""
@@ -315,10 +317,13 @@ class Downloader:
             # Every repo this model needs counts towards the progress bar's total (the VAD is 2 MB, so in
             # practice this is the ASR repo's figure).
             total = None
-            for spec in ([] if convert_only else specs):
-                size = hub_total(spec["repo_id"])
-                if size:
-                    total = (total or 0) + size
+            if models.engine(model_id) == "cohere" and not convert_only:
+                total = models.size_bytes(model_id)       # the Hub repos hold other quantisations: only 2 files are fetched
+            else:
+                for spec in ([] if convert_only else specs):
+                    size = hub_total(spec["repo_id"])
+                    if size:
+                        total = (total or 0) + size
             with self._lock:
                 if self._state["status"] != "running":
                     return

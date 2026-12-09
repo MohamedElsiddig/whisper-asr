@@ -65,6 +65,47 @@ RUN git clone --depth 1 --branch "${LLAMA_CPP_TAG}" https://github.com/ggml-org/
     && rm -rf /src
 
 # ---------------------------------------------------------------------------------------------
+# Stage 1b — the CrispASR CLI (`crispasr`): Cohere Transcribe 2 runs as a child process of the worker
+# (`cohere.py`). Pinned by commit (v0.8.57), fetched by SHA and checked, built statically against ggml for
+# `CUDA_ARCHS` on the same toolchain image as stage 1 (so it also runs on this base's glibc). Only the
+# `crispasr-cli` target is built (binary `build/bin/crispasr`); curl is off: the worker downloads the pinned
+# weights itself and the binary never fetches anything.
+# ---------------------------------------------------------------------------------------------
+FROM nvidia/cuda:12.4.0-devel-ubuntu22.04 AS crispasr-builder
+
+ARG CUDA_ARCHS=89
+ARG CRISPASR_SHA=3846f0d46a75326ab7ba5b1519fcb682635f0432
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential cmake git ninja-build ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git init -q /src/crispasr && cd /src/crispasr \
+    && git remote add origin https://github.com/CrispStrobe/CrispASR \
+    && git fetch -q --depth 1 origin "${CRISPASR_SHA}" \
+    && git checkout -q FETCH_HEAD \
+    && got="$(git rev-parse HEAD)" \
+    && if [ "${got}" != "${CRISPASR_SHA}" ]; then \
+         echo "CrispASR is ${got}, expected ${CRISPASR_SHA}" >&2; exit 1; \
+       fi \
+    && git submodule update --init --recursive --depth 1 \
+    && cmake -S /src/crispasr -B /src/build -G Ninja \
+         -DCMAKE_BUILD_TYPE=Release \
+         -DGGML_CUDA=ON \
+         -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}" \
+         -DGGML_NATIVE=OFF \
+         -DBUILD_SHARED_LIBS=OFF \
+         -DCRISPASR_CURL=OFF \
+         -DCRISPASR_BUILD_TESTS=OFF \
+         -DCRISPASR_BUILD_SERVER=OFF \
+         -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
+    && cmake --build /src/build --target crispasr-cli -j"$(nproc)" \
+    && install -D -m 0755 /src/build/bin/crispasr /opt/crispasr/crispasr \
+    && rm -rf /src
+
+# ---------------------------------------------------------------------------------------------
 # Stage 2 — the worker image itself.
 # ---------------------------------------------------------------------------------------------
 FROM whisper-asr:cuda
@@ -131,7 +172,9 @@ ENV TEXT_MODELS_DIR=/models/text \
 # and arguments. TTS weights live in /models/tts (`POST /tts/download`), text weights in /models/text, both volumes,
 # sha256-pinned.
 COPY --from=llama-server-builder /opt/llama/llama-server /opt/llama/llama-server
-ENV LLAMA_SERVER_BIN=/opt/llama/llama-server \
+COPY --from=crispasr-builder /opt/crispasr/crispasr /opt/crispasr/crispasr
+ENV CRISPASR_BIN=/opt/crispasr/crispasr \
+    LLAMA_SERVER_BIN=/opt/llama/llama-server \
     TTS_MODELS_DIR=/models/tts \
     LLAMA_TTS_PORT=10480 \
     LLAMA_TEXT_PORT=10481 \
@@ -140,11 +183,11 @@ ENV LLAMA_SERVER_BIN=/opt/llama/llama-server \
 # Fail the build, not the first sentence, when the binary cannot load in this base: every shared library must
 # resolve (and every GLIBC/GLIBCXX version must exist) except the driver's libcuda.so.1, which the NVIDIA
 # runtime mounts at start.
-RUN missing="$(ldd /opt/llama/llama-server 2>&1 | grep -E 'not found' | grep -v 'libcuda\.so\.1' || true)"; \
-    if [ -n "$missing" ]; then echo "llama-server cannot load in this image:"; echo "$missing"; exit 1; fi
+RUN missing="$(ldd /opt/llama/llama-server /opt/crispasr/crispasr 2>&1 | grep -E 'not found' | grep -v 'libcuda\.so\.1' || true)"; \
+    if [ -n "$missing" ]; then echo "llama-server / crispasr cannot load in this image:"; echo "$missing"; exit 1; fi
 
 WORKDIR /work
-COPY models.py modelcache.py downloader.py parakeet.py textmodels.py textruntime.py textdownloader.py textcustom.py /work/
+COPY models.py modelcache.py downloader.py parakeet.py cohere.py textmodels.py textruntime.py textdownloader.py textcustom.py /work/
 COPY idletimers.py ct2convert.py /work/
 COPY llamaserver.py ttsmodels.py ttsruntime.py /work/
 COPY server.py /work/server.py

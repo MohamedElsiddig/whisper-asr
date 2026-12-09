@@ -3,7 +3,9 @@
 Two engines share this registry:
 
   * `whisper` — faster-whisper / ctranslate2 (`large-v3-turbo`, `large-v3`): every language;
-  * `parakeet` — onnx-asr / ONNX Runtime (`parakeet-tdt-0.6b-v2`): **English only** (P11 S1a).
+  * `parakeet` — onnx-asr / ONNX Runtime (`parakeet-tdt-0.6b-v2`): **English only** (P11 S1a);
+  * `cohere` — Cohere Transcribe 2 (q8_0 GGUF) through the CrispASR CLI as a child process: 14 languages,
+    the language must be given, no translate, no prompt.
 
 Models live in the Hugging Face cache at MODELS_ROOT (`/models` in the container, `worker/cuda/models`
 on the host), so a present model looks like:
@@ -122,6 +124,22 @@ PARAKEET_SHA256 = {
 }
 
 
+# ---------------------------------------------------------------- Cohere Transcribe 2 (CrispASR CLI)
+COHERE_ID = "cohere-transcribe-2"
+COHERE_REPO = "cstr/cohere-transcribe-2.0-GGUF"
+COHERE_REVISION = "22225efed010d41d55c7b6e188111088fab07be4"
+COHERE_FILE = "cohere-transcribe-2-q8_0.gguf"
+COHERE_BYTES = 2_313_732_064
+COHERE_SHA256 = "4f9e7fa9b5af1f4f993d6984f2218ffa38502a8578dc821f99aecefbea561820"
+COHERE_LANGUAGES = ("ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh")
+# The Silero VAD GGUF `crispasr -vm` takes: pinned, downloaded with the model, never fetched per job.
+COHERE_VAD_REPO = "cstr/silero-vad-GGUF"
+COHERE_VAD_REVISION = "baa429e63d02402131ff3ed4369e9b40d4981627"
+COHERE_VAD_FILE = "ggml-silero-v6.3.0.bin"
+COHERE_VAD_BYTES = 885_098
+COHERE_VAD_SHA256 = "93ecafbf3a42360a17ae2149ed24745587ce599d981c386ea48ab6fabcffdbd1"
+
+
 TURBO_AR_ID = "large-v3-turbo-ar"
 TURBO_AR_REPO = "oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2"
 TURBO_AR_REVISION = "b12b09bc6601f2116410ccc9716596de0301c24a"
@@ -237,11 +255,24 @@ def runs_on_cpu(model_id: str) -> bool:
 def verify_sha256(model_id: str) -> list[str]:
     """Names of the pinned files whose content does not hash to the pinned sha256 (empty = all good).
 
-    Streams each file (1 MiB reads), so a 2.4 GB blob never sits in memory. Only Parakeet is pinned; every
+    Streams each file (1 MiB reads), so a 2.4 GB blob never sits in memory. Parakeet and Cohere are pinned; every
     file of the sets this worker keeps is checked, a missing one counts as bad.
     """
     if source(model_id) is not None:
         return _verify_source(model_id)
+    if engine(model_id) == "cohere":     # the GGUF is the heavy file; the 885 KB VAD is hashed too
+        folder = snapshot(model_id)
+        vad = cohere_vad_path()
+        bad = []
+        for name, path, want in ((COHERE_FILE, folder and folder / COHERE_FILE, COHERE_SHA256),
+                                 (COHERE_VAD_FILE, vad, COHERE_VAD_SHA256)):
+            try:
+                ok = path is not None and _sha256_file(path) == want
+            except OSError:
+                ok = False
+            if not ok:
+                bad.append(name)
+        return bad
     if engine(model_id) != "parakeet":
         return []
     folder = snapshot(model_id)
@@ -292,6 +323,8 @@ KNOWN: dict[str, Model] = {
                       3_090_839_273, 3_087_284_237, licence="mit"),
     PARAKEET_ID: Model(PARAKEET_REPO, PARAKEET_ID, parakeet_bytes(), parakeet_weights_bytes(),
                        engine="parakeet", languages=("en",), licence="cc-by-4.0"),
+    COHERE_ID: Model(COHERE_REPO, "Cohere Transcribe 2", COHERE_BYTES + COHERE_VAD_BYTES, COHERE_BYTES,
+                     engine="cohere", languages=COHERE_LANGUAGES, licence="apache-2.0", promptable=False),
     # #68: an Arabic-dialect Turbo fine-tune (Apache-2.0), converted here to CTranslate2 float16. `label` is the
     # display name; `bytes` is the fp32 download, `weights` the converted model.bin (same size as Turbo's).
     TURBO_AR_ID: Model(TURBO_AR_REPO, "Whisper Turbo · Arabic dialects", 3_235_581_408, 1_617_884_929,
@@ -315,6 +348,10 @@ ALIASES = {
     "parakeet-v2": PARAKEET_ID,
     "parakeet": PARAKEET_ID,
     PARAKEET_REPO: PARAKEET_ID,
+    COHERE_ID: COHERE_ID,
+    "cohere": COHERE_ID,
+    COHERE_REPO: COHERE_ID,
+    COHERE_REPO.lower(): COHERE_ID,
     # #68: the Arabic-dialect Turbo.
     TURBO_AR_ID: TURBO_AR_ID,
     "turbo-ar": TURBO_AR_ID,
@@ -371,7 +408,7 @@ def name(model_id: str) -> str:
 
 
 def engine(model_id: str) -> str:
-    """`whisper` (default) or `parakeet`: which runtime loads and runs this model."""
+    """`whisper` (default), `parakeet` or `cohere`: which runtime loads and runs this model."""
     known = KNOWN.get(base_id(model_id))        # a CPU twin's cache key runs its model's engine
     return known.engine if known else "whisper"
 
@@ -422,6 +459,8 @@ def required_files(model_id: str) -> tuple[tuple[str, int | None], ...]:
     """
     if engine(model_id) == "parakeet":
         return parakeet_files()
+    if engine(model_id) == "cohere":
+        return ((COHERE_FILE, COHERE_BYTES),)
     known = KNOWN.get(model_id)
     if known is None:
         return ()
@@ -549,10 +588,19 @@ def vad_snapshot() -> Path | None:
     return None
 
 
+def cohere_vad_path() -> Path | None:
+    """The Silero GGUF under its pinned revision (size-checked), or None when it is not on disk."""
+    path = Path(MODELS_ROOT) / f"models--{COHERE_VAD_REPO.replace('/', '--')}" / "snapshots" \
+        / COHERE_VAD_REVISION / COHERE_VAD_FILE
+    return path if _size_matches(path, COHERE_VAD_BYTES) else None
+
+
 def present(model_id: str) -> bool:
-    """Can this model be loaded right now? For Parakeet that includes its Silero VAD."""
+    """Can this model be loaded right now? For Parakeet that includes its Silero VAD, for Cohere its GGUF VAD."""
     if snapshot(model_id) is None:
         return False
+    if engine(model_id) == "cohere":
+        return cohere_vad_path() is not None
     return engine(model_id) != "parakeet" or vad_snapshot() is not None
 
 
@@ -616,8 +664,10 @@ def drop_source(model_id: str) -> int:
 
 
 def download_repos(model_id: str) -> tuple[str, ...]:
-    """Every repo one `POST /download` of this model fetches: Parakeet brings its Silero VAD along."""
+    """Every repo one `POST /download` of this model fetches: Parakeet and Cohere bring their Silero VAD along."""
     main = repo(model_id) or model_id
+    if engine(model_id) == "cohere":
+        return (main, COHERE_VAD_REPO)
     return (main, VAD_REPO) if engine(model_id) == "parakeet" else (main,)
 
 
@@ -634,6 +684,9 @@ def download_specs(model_id: str) -> list[dict]:
         if index == 0 and engine(model_id) == "parakeet":
             spec["allow_patterns"] = list(parakeet_patterns())
             spec["revision"] = PARAKEET_REVISION
+        elif engine(model_id) == "cohere":      # one file each, at the pinned revision
+            spec["allow_patterns"] = [COHERE_FILE if index == 0 else COHERE_VAD_FILE]
+            spec["revision"] = COHERE_REVISION if index == 0 else COHERE_VAD_REVISION
         elif index == 0 and source(model_id) is not None:
             spec["allow_patterns"] = list(source(model_id).allow_patterns)
             spec["revision"] = source(model_id).revision
@@ -644,13 +697,13 @@ def download_specs(model_id: str) -> list[dict]:
 def download_allowlist() -> tuple[str, ...]:
     """Repos `POST /download` may fetch (`WHISPER_DOWNLOAD_ALLOWLIST`, comma separated).
 
-    The default covers every known model **and** the Silero VAD, because a Parakeet download needs both
+    The default covers every known model **and** the Silero VADs, because a Parakeet or Cohere download needs both
     (`download_repos`): a list that names only the ASR repo answers 403, which is the honest answer for a
     hand-edited allowlist.
     """
     raw = os.environ.get("WHISPER_DOWNLOAD_ALLOWLIST")
     if raw is None:
-        return tuple(dict.fromkeys([*(v[0] for v in KNOWN.values()), VAD_REPO]))
+        return tuple(dict.fromkeys([*(v[0] for v in KNOWN.values()), VAD_REPO, COHERE_VAD_REPO]))
     return tuple(x.strip() for x in raw.split(",") if x.strip())
 
 

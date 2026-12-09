@@ -35,7 +35,7 @@ from .jobs import (SOURCE_HOMEASSISTANT, JobStore, MarksInvalid, TASK_TRANSCRIBE
                    remove_file)
 from .dictation_preview import PreviewManager
 from .live import LiveManager
-from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES, PARAKEET, english_only_message,
+from .models import (COHERE, DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES, PARAKEET, english_only_message,
                      english_only_unknown_message, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, TURBO_AR,
                      ModelInvalid, arabic_only_message, check_fallback, check_model, for_task, models_capable, supports,
                      translate_missing, turbo_ar_translate_message, worker_id_for)
@@ -832,7 +832,8 @@ class Services:
         """A per-job model (422 if unknown); none = the final_model setting. A console job (upload / record / link)
         may also name the Arabic-dialect Turbo (#68); /v1, MCP and the other sources may not."""
         try:
-            return check_model(model, self.runtime_settings()["final_model"], allow_ar=source in CLOUD_SOURCES)
+            return check_model(model, self.runtime_settings()["final_model"], allow_ar=source in CLOUD_SOURCES,
+                               allow_cohere=source in CLOUD_SOURCES)
         except ModelInvalid as e:
             raise IngestError(422, str(e)) from e
 
@@ -862,10 +863,14 @@ class Services:
             return
         await self.pool.probe(row)                    # discovers whether this worker manages models
         row = self.workers.row(row["id"]) or row
-        if run_model == TURBO_AR and not supports(row, TURBO_AR):
+        if run_model in (TURBO_AR, COHERE) and not supports(row, run_model):
             # #68: only the CUDA worker (once it lists the row) has it; a native Mac worker never does
-            raise IngestError(422, f"{DISPLAY[TURBO_AR]} isn't available on {row['name']}: it runs on the GPU (CUDA) "
+            raise IngestError(422, f"{DISPLAY[run_model]} isn't available on {row['name']}: it runs on the GPU (CUDA) "
                                    "worker only; pick that worker or another model", "model_unsupported")
+        if run_model == COHERE and language in (None, "auto") and await self.pool.model_installed(
+                row, worker_id_for(row, DEFAULT_MODEL)) is False:     # Cohere outputs no language: Turbo detects it
+            raise IngestError(409, f"Cohere uses {DISPLAY[DEFAULT_MODEL]} to pick the language; download "
+                                   f"{DISPLAY[DEFAULT_MODEL]} or set the language", "model_not_installed")
         if run_model == PARAKEET and language not in (None, "auto", "en"):
             # Review W2: a chosen non-English language runs on the fallback Whisper, so that one must be there too
             # (Auto / English do not need it: Auto then runs Parakeet unchecked, with a note on the job)
@@ -911,8 +916,8 @@ class Services:
         if model == PARAKEET and model_explicit:
             raise IngestError(422, f"{DISPLAY[PARAKEET]} runs locally: pick a local worker, or Whisper for the cloud",
                               "cloud_not_allowed")
-        if model == TURBO_AR:
-            raise IngestError(422, f"{DISPLAY[TURBO_AR]} runs locally: pick a local worker, or Whisper for the cloud",
+        if model in (TURBO_AR, COHERE):
+            raise IngestError(422, f"{DISPLAY[model]} runs locally: pick a local worker, or Whisper for the cloud",
                               "cloud_not_allowed")
         if task == TASK_TRANSLATE:
             raise IngestError(422, "translate runs locally: pick a local worker", "cloud_not_allowed")
@@ -930,7 +935,7 @@ class Services:
         r = self.workers.row(wid)
         if r is None or not r["enabled"]:
             return None
-        if is_cloud(r) and ((model == PARAKEET and model_explicit) or model == TURBO_AR or task == TASK_TRANSLATE):
+        if is_cloud(r) and ((model == PARAKEET and model_explicit) or model in (TURBO_AR, COHERE) or task == TASK_TRANSLATE):
             return None
         self._check_cloud(r, source, model, task, model_explicit)
         return wid
@@ -1145,7 +1150,8 @@ class Services:
         409 `task_unsupported` / `language_unsupported` / `english_only` (the language is the request's, else what
         the recording was detected as) and 409 `model_not_installed` on the target worker."""
         try:
-            model = check_model(model, self.runtime_settings()["final_model"], allow_ar=True)
+            model = check_model(model, self.runtime_settings()["final_model"], allow_ar=True,
+                                allow_cohere=r["source"] in CLOUD_SOURCES)     # not a dictation take
         except ModelInvalid as e:
             raise IngestError(422, str(e), "bad_model") from e
         if model == TURBO_AR and task == TASK_TRANSLATE:

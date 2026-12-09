@@ -16,7 +16,7 @@ import { defaultWorker, jobDefaultCloud, WorkerSelect } from "./Workers";
 import { PrivacyNote } from "./Cloud";
 import { cloudOptionNote, cloudUsable, fmtUsdHour, isCloud, providerLabel, providerOf, useCloudCatalogue } from "../lib/cloud";
 import { LiveModelSeg, liveModelHint, ModelSelect, parakeetLiveHint } from "./Models";
-import { fallbackOf, isEnglishOnly, isInstalled, isOffered, MODELS, setupMissing, turboArJobUsable, useWorkerModels } from "../lib/models";
+import { COHERE, fallbackOf, isEnglishOnly, isInstalled, isOffered, MODELS, setupMissing, turboArJobUsable, useWorkerModels } from "../lib/models";
 import { TURBO_AR, TURBO_AR_NAME, TURBO_AR_NO_WORDS, turboArPick, turboArRefusalText } from "../lib/turboAr";
 import { dropNoteTarget, hrefFor, useRoute } from "../lib/router";
 import { dirOf, useNote } from "./NoteBar";
@@ -321,9 +321,10 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const routed = (k: ModelKey) => (!pk ? MODELS[k].label : lang === "en" ? MODELS[k].label : lang === "auto" ? `${MODELS[k].label}, else ${fb}` : fb);
   const modelLabel = cloud ? cloud.model ?? "Worker's model" : showModel ? (modelOut && MODELS[modelOut as ModelKey] ? routed(modelOut as ModelKey) : `Default · ${routed(finalKey)}`) : "Worker's model";
   // #57g: with English + Parakeet no chunk takes a word list, so the names field says so instead of pretending.
-  const namesOff = (pk && lang === "en") || arPicked;
+  const coPicked = modelOut === COHERE; // #93: Cohere takes no word list in any language
+  const namesOff = (pk && lang === "en") || arPicked || coPicked;
   /** #68: the model has no word list (owner, 7 Nov: Dictionary prompt off for it). */
-  const namesWhy = arPicked ? `${TURBO_AR_NAME} can't take a word list` : pk ? `${MODELS[asked!].label} can't take a word list` : "";
+  const namesWhy = arPicked ? `${TURBO_AR_NAME} can't take a word list` : pk || coPicked ? `${MODELS[asked!].label} can't take a word list` : "";
   const sourceLabel = mode === "call" && CALL_OK ? "Mic + call audio" : "Mic only";
   const pkLive = parakeetLiveHint(models, lang, recCtx.liveModel);
   const liveLabel = recCtx.liveOn ? "Live on" : "Live off";
@@ -359,12 +360,12 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
             <output className="cl-ro" aria-labelledby={mlId} title={`Set on the ${cloud.name} worker (System → Workers)`}>{cloud.model}</output>
           </span>
         )}
-        <label className={`field${namesOff ? " p57-off" : ""}`} title={namesOff ? (arPicked ? `Dictionary off: ${TURBO_AR_NO_WORDS}. Pick Large-v3 or Turbo to use names and terms.` : "Parakeet v2 can't take a word list. Pick a Whisper model to use names and terms.") : undefined}>
+        <label className={`field${namesOff ? " p57-off" : ""}`} title={namesOff ? (arPicked ? `Dictionary off: ${TURBO_AR_NO_WORDS}. Pick Large-v3 or Turbo to use names and terms.` : `${namesWhy}. Pick a Whisper model to use names and terms.`) : undefined}>
           <Icon name="tag" />
           <span className="sr">Names and terms</span>
           <input
             type="text"
-            placeholder={namesOff ? (arPicked ? `Names & terms — ${TURBO_AR_NO_WORDS}` : "Names & terms — Parakeet v2 doesn't use them") : "Names & terms (helps spelling)"}
+            placeholder={namesOff ? (arPicked ? `Names & terms — ${TURBO_AR_NO_WORDS}` : `Names & terms — ${MODELS[asked!].label} doesn't use them`) : "Names & terms (helps spelling)"}
             value={prompt}
             readOnly={namesOff}
             aria-describedby={namesOff ? "p57-nn" : undefined}

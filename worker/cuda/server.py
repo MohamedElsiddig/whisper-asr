@@ -5,9 +5,9 @@ OpenAI surface (unchanged, Hermes STT depends on this):
   GET  /health
   GET  /v1/models
   POST /v1/audio/transcriptions
-  POST /v1/audio/translations       (Whisper only: Parakeet answers 400 task_unsupported)
+  POST /v1/audio/translations       (Whisper only: Parakeet and Cohere answer 400 task_unsupported)
 
-Two engines (P11 S1a, `models.engine()`): Whisper in every language, and Parakeet TDT 0.6B v2 for English.
+Three engines (`models.engine()`): Whisper in every language, Parakeet TDT 0.6B v2 for English and Cohere Transcribe 2 (CrispASR child, 14 languages).
 `_infer` picks its path from the model, `_lock_for` decides which lock a request takes — CPU Parakeet has
 its own, so an English command answers while a meeting chunk is still running — and `_engine_refusal`
 answers `400 language_unsupported` / `400 task_unsupported` before the upload is even read.
@@ -1087,9 +1087,10 @@ def _row_prompt(served: str, prompt: str) -> str:
 def _engine_refusal(served: str, language: str, task: str, translating: bool) -> JSONResponse | None:
     """`400` for a request the chosen engine or model cannot serve, or None when it can.
 
-    A row with `languages` (Parakeet: English; the Arabic-dialect Turbo, #68: Arabic) transcribes only those:
-    any other code is `language_unsupported`, and an empty/`auto` one becomes the row's language
-    (`_row_language`). Neither has a translate task (Parakeet, PARAKEET-PLAN §4.2; the Arabic Turbo, #68):
+    A row with `languages` (Parakeet: English; the Arabic-dialect Turbo, #68: Arabic; Cohere Transcribe 2: 14)
+    transcribes only those: any other code is `language_unsupported`, and an empty/`auto` one becomes the row's
+    language (`_row_language`) — except Cohere, which has several and answers `language_required`. None has a
+    translate task (Parakeet, PARAKEET-PLAN §4.2; the Arabic Turbo, #68; Cohere):
     `task_unsupported` for `/v1/audio/translations` or `task=translate`. The app routes the other languages and the translate chord
     to a Whisper model; this worker is the backstop, so the answer is explicit instead of a transcript in the
     wrong language. The code rides in `error.code` (this route's OpenAI error shape) **and** at the top level,
@@ -1108,6 +1109,9 @@ def _engine_refusal(served: str, language: str, task: str, translating: bool) ->
         names = " / ".join(LANGUAGE_NAMES.get(c, c) for c in only)
         return _refuse("task_unsupported",
                        f"{models.name(served)} is {names} only and cannot translate; use a Whisper model")
+    if models.engine(served) == "cohere" and (language or "").strip().lower() in ("", "auto"):
+        # Cohere does not detect the language (and a wrong guess is a wrong-script transcript): the caller names it.
+        return _refuse("language_required", "Cohere Transcribe 2 needs the language (ar, en, …)")
     code = _row_language(served, language)
     if only and code not in ("", *only):
         names = " / ".join(LANGUAGE_NAMES.get(c, c) for c in only)
@@ -1227,6 +1231,9 @@ def _transcribe_call(wm, engine: str, path: str, language: str, task: str, temp_
         # English only, no prompt, no translate: `_parakeet_refusal` has already answered 400 for anything
         # else, and the engine swallows the kwargs it cannot use by design.
         return wm.transcribe(path)
+    if engine == "cohere":
+        # `_engine_refusal` has already required one of its 14 languages and refused translate; no prompt.
+        return wm.transcribe(path, language=(language or "").strip().lower())
     temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
     return wm.transcribe(
         path,

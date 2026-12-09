@@ -240,7 +240,7 @@ export interface Job {
   /** P11: Parakeet was asked for and some audio ran on the fallback Whisper model (`timeout` is Home Assistant's). */
   fallback_reason?: "not_english" | "timeout" | "unavailable" | null;
   /** P11 (#57g): a vocabulary/prompt existed and a Parakeet chunk could not take it. */
-  vocab_skipped?: "parakeet_no_prompt" | "turbo_ar_no_prompt" | null;
+  vocab_skipped?: "parakeet_no_prompt" | "turbo_ar_no_prompt" | "cohere_no_prompt" | null;
   /** #68: the line timings were spread over ~30 s blocks (true iff the transcript is Turbo · Arabic dialects'). */
   timestamps_approximate?: boolean;
   /** `translate` when the job translated to English (absent on an older backend = transcribe). */
@@ -427,7 +427,7 @@ export interface JobDetail extends Job {
  * P11: `parakeet-v2` is the English-only Parakeet TDT 0.6B v2 (CUDA worker only). #68: `turbo-ar` is Whisper Turbo ·
  * Arabic dialects (CUDA worker only, Arabic only) — per job and in Compare, never in Final / Live (settings refuse it).
  */
-export type ModelKey = "turbo" | "large-v3" | "parakeet-v2" | "turbo-ar";
+export type ModelKey = "turbo" | "large-v3" | "parakeet-v2" | "turbo-ar" | "cohere";
 export interface DownloadState {
   status: "idle" | "running" | "done" | "failed" | "cancelled";
   bytes: number;

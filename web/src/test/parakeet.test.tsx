@@ -132,6 +132,19 @@ describe("P11 job notes (57b, 57g, owner Q2)", () => {
   });
 });
 
+describe("#93 Cohere job notes", () => {
+  it("cohere_no_prompt: the Dictionary line", () => {
+    render(<ModelNotes job={job({ vocab_skipped: "cohere_no_prompt" })} />);
+    expect(screen.getByRole("note")).toHaveTextContent("Dictionary not used — Cohere Transcribe 2 can't take a word list.");
+  });
+  it("model_note as-is, hidden when the timings note already says it", () => {
+    const { rerender } = render(<ModelNotes job={job({ model_note: "Too short for Cohere Transcribe 2 — transcribed with Turbo" })} />);
+    expect(screen.getByRole("note")).toHaveTextContent("Too short for Cohere Transcribe 2 — transcribed with Turbo");
+    rerender(<ModelNotes job={job({ model_note: "[sample] timings", timestamps_approximate: true })} />);
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+});
+
 describe("P11 History (57i)", () => {
   const j = (o: Partial<Job>) => ({ ...job(), ...o }) as Job;
   it("Model column + fallback line", () => {

@@ -30,7 +30,7 @@ from .chunking import SPEECH_RMS_MIN, plan_chunks, speech_window, speech_windows
 from .echo import echo_idx
 from .fillers import apply_filters
 from .ar_timing import split_blocks
-from .models import (DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, JOB_NAMES, PARAKEET, PARAKEET_MIN_EN_PROB, TURBO_AR,
+from .models import (COHERE, COHERE_MIN_SEC, COHERE_VOCAB_SKIPPED, DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, JOB_NAMES, PARAKEET, PARAKEET_MIN_EN_PROB, TURBO_AR,
                      TURBO_AR_TIMING_NOTE, TURBO_AR_VOCAB_SKIPPED, arabic_only_message, supports,
                      VOCAB_SKIPPED_NO_PROMPT, check_fallback, fallback_note, unchecked_note, for_task, translate_missing, used_name,
                      worker_id_for)
@@ -565,10 +565,10 @@ class JobRunner:
         probe = await self.pool.probe(wrow)
         wrow = self.pool.store.row(wrow["id"]) or wrow      # picks up the model-management capability from the probe
         cloud = is_cloud(wrow)                              # P6: audio goes to a provider; the guards below key on it
-        name = row["model_req"] if row["model_req"] in JOB_NAMES else DEFAULT_MODEL
-        if cloud and name == TURBO_AR:
+        name = row["model_req"] if row["model_req"] in (*JOB_NAMES, COHERE) else DEFAULT_MODEL
+        if cloud and name in (TURBO_AR, COHERE):
             # the worker became a cloud one after the job was queued: never a silent swap to another model
-            return self._fail(job_id, f"{DISPLAY[TURBO_AR]} runs locally: pick a local worker, then retry",
+            return self._fail(job_id, f"{DISPLAY[name]} runs locally: pick a local worker, then retry",
                               "cloud_not_allowed")
         if cloud and name == PARAKEET:
             name = DEFAULT_MODEL                            # Parakeet never runs on the cloud (refused at ingest)
@@ -576,11 +576,14 @@ class JobRunner:
         # serves its own configured model (plain OpenAI-compatible server) can't be switched: no note there.
         # Parakeet can't translate either, so it never reaches the routing below on a translation.
         name, note = for_task(name, row["task"] or TASK_TRANSCRIBE)
-        if name == TURBO_AR and not supports(wrow, TURBO_AR):
+        if name in (TURBO_AR, COHERE) and not supports(wrow, name):
             # #68: never silently run another model: a worker that doesn't list the row can't serve this job
-            return self._fail(job_id, f"{DISPLAY[TURBO_AR]} isn't available on {wrow['name']}; pick another model "
+            return self._fail(job_id, f"{DISPLAY[name]} isn't available on {wrow['name']}; pick another model "
                                       "or worker, then retry", "model_unsupported")
+        if name == COHERE and (row["audio_sec"] or 0) < COHERE_MIN_SEC:    # weak on very short clips
+            name, note = DEFAULT_MODEL, f"Too short for {DISPLAY[COHERE]} — transcribed with {DISPLAY[DEFAULT_MODEL]}"
         ar_model = name == TURBO_AR
+        cohere = name == COHERE
         route = None if cloud else self._route_for(wrow, name)   # P11: a job that asked for Parakeet, else None
         if route is not None:
             # Detection (and every non-English chunk) runs on the fallback Whisper; Parakeet only ever gets a chunk
@@ -597,6 +600,8 @@ class JobRunner:
                           error_code=None, cloud_wait_until=None,
                           worker_id=wrow["id"], worker_label=wrow["name"], model_note=note if model else None,
                           **shown)
+        # Cohere outputs no detected language: detection runs on the default Whisper, never on Cohere
+        detect_model = worker_id_for(wrow, DEFAULT_MODEL) if cohere else model
         if ar_model:
             self.store.update(job_id, model_note=TURBO_AR_TIMING_NOTE)    # its line timings are estimated
         self.publish(job_id)
@@ -689,7 +694,7 @@ class JobRunner:
             elif not restricted:
                 # /v1, MCP, Home Assistant: any language (Decision 2a as it always was): one ~30 s window; unsure ->
                 # every chunk detects for itself and the first chunk's answer is kept.
-                language = await self._detect_any(job_id, client, self._detect_sources(lanes, rms)[0], model, wrow,
+                language = await self._detect_any(job_id, client, self._detect_sources(lanes, rms)[0], detect_model, wrow,
                                                   row["audio_sec"])
                 self._forget_vram(job_id)
             else:
@@ -697,7 +702,7 @@ class JobRunner:
                 # of a call), without the prompt, vote between Arabic and English, then fix the language for every
                 # chunk (so the Arabic lead-in applies and chunks can't re-detect differently). Unsure -> the
                 # Settings default language; that being Auto too -> every chunk detects for itself.
-                language, lean = await self._detect(job_id, client, self._detect_sources(lanes, rms), model, wrow,
+                language, lean = await self._detect(job_id, client, self._detect_sources(lanes, rms), detect_model, wrow,
                                                     row["audio_sec"])
                 self._forget_vram(job_id)                # W1: a finished detection is progress too
             # P3.8 S1: the owner's vocabulary + the Arabic lead-in (a /v1 job keeps its own prompt).
@@ -705,9 +710,10 @@ class JobRunner:
             prompt, vocab_used = self.prompt_fn(language or lang_req, r["prompt"], r)
             terms = list(vocab_used)                     # what a Whisper chunk sends (a Parakeet chunk sends none)
             has_prompt = bool(terms or (r["prompt"] or "").strip())
-            if ar_model:                                 # #68: no prompt, no word list (mirrors Parakeet)
+            if ar_model or cohere:                       # #68: no prompt, no word list (mirrors Parakeet)
                 prompt, vocab_used = "", []
-                self.store.update(job_id, vocab_skipped=TURBO_AR_VOCAB_SKIPPED if has_prompt else None)
+                self.store.update(job_id, vocab_skipped=(
+                    COHERE_VOCAB_SKIPPED if cohere else TURBO_AR_VOCAB_SKIPPED) if has_prompt else None)
             if route is not None:
                 self._sync_parts(job_id, wrow, probe, route, terms, has_prompt)    # a resumed job: re-derive the fields
                 vocab_used = json.loads(self.store.row(job_id)["vocab_used"] or "[]")
@@ -741,7 +747,7 @@ class JobRunner:
                     c0, c1 = start / SAMPLE_RATE, end / SAMPLE_RATE
                     # P6: a cloud worker gets the whole lane chunk (one request, not many tiny billed ones).
                     spans = (voiced_islands(rms[lane], c0, c1, mic_threshold(rms[lane]))
-                             if stereo and speaker == "you" and not cloud else [(c0, c1)])
+                             if stereo and speaker == "you" and not cloud and not cohere else [(c0, c1)])
                     result = {"segments": [], "language": None}
                     chunk_lang, chunk_model, chunk_prompt = language, model, prompt
                     if route is not None and spans:
@@ -755,7 +761,7 @@ class JobRunner:
                     elif language is None and restricted and spans and not cloud:
                         # W5: once per chunk window (from its first voiced span), reused by every island of it
                         chunk_lang = await self._chunk_language(
-                            client, pcm, int(spans[0][0] * SAMPLE_RATE), int(c1 * SAMPLE_RATE), model, wrow,
+                            client, pcm, int(spans[0][0] * SAMPLE_RATE), int(c1 * SAMPLE_RATE), detect_model, wrow,
                             row["audio_sec"], lean)
                     for a, b in spans:
                         if job_id in self._cancel:

@@ -31,6 +31,9 @@ export interface ModelMeta {
 export const PARAKEET: ModelKey = "parakeet-v2";
 /** The CUDA worker's own id for Parakeet (downloads, unload, remove, `/api/workers` → `models[].id`). */
 export const PARAKEET_ID = "parakeet-tdt-0.6b-v2";
+/** #93: Cohere Transcribe 2, recordings only (per job); the CUDA worker's id. */
+export const COHERE: ModelKey = "cohere";
+export const COHERE_ID = "cohere-transcribe-2";
 
 export const MODELS: Record<ModelKey, ModelMeta> = {
   turbo: { key: "turbo", label: "Turbo", name: "whisper-large-v3-turbo", repo: "mlx-community/whisper-large-v3-turbo", size: 1_610_000_000, speed: "fast · ~35–45× realtime", short: "turbo", languages: null, promptable: true },
@@ -39,6 +42,8 @@ export const MODELS: Record<ModelKey, ModelMeta> = {
   // #68 (owner, 8 Nov): per job and in Compare only — never in ALL_MODEL_KEYS, so the Final / Live radios, the Live
   // switch and the Models rows (TurboArRow draws its own) never list it. Arabic only, no word list, no translate.
   "turbo-ar": { key: "turbo-ar", label: TURBO_AR_NAME, name: TURBO_AR_ROW_NAME, repo: TURBO_AR_REPO, size: TURBO_AR_SIZE, speed: TURBO_AR_SPEED, short: TURBO_AR_SHORT, languages: ["ar"], promptable: false, translates: false, licence: "oddadmix · Apache-2.0" },
+  // #93: per job only (recordings), never in ALL_MODEL_KEYS, so the Final / Live radios never list it.
+  cohere: { key: "cohere", label: "Cohere Transcribe 2", name: COHERE_ID, repo: COHERE_ID, size: 2_300_000_000, speed: "recordings · ~60× realtime", short: "cohere", languages: null, promptable: false, translates: false, licence: "Cohere · Apache-2.0" },
 };
 /** #68: the console key of Whisper Turbo · Arabic dialects. */
 export const TURBO_AR_KEY: ModelKey = TURBO_AR;
@@ -61,6 +66,7 @@ export function modelKeyOf(s: string | null | undefined): ModelKey | null {
   // #68: the Arabic-dialect Turbo (`turbo-ar`, `large-v3-turbo-ar`, the repo id) is its own key, never Turbo.
   if (v === "turbo-ar" || v.endsWith("turbo-ar") || v.includes("arabic-dialectal")) return "turbo-ar";
   if (v.includes("parakeet")) return "parakeet-v2";
+  if (v.includes("cohere")) return "cohere";
   if (v.includes("turbo")) return "turbo";
   if (v.includes("large-v3")) return "large-v3";
   return null;
@@ -162,6 +168,25 @@ export function workerModels(h: Health | null, workers?: WorkerInfo[] | null): M
     const v = make(PARAKEET, { ...base, download: base.download ?? dl }, !!fromHealth || home === "listed");
     return [{ ...v, provider: row?.provider ?? null, cpu_max_audio_s: row?.cpu_max_audio_s ?? null }];
   };
+  /** #93: the Cohere row, only when the model worker lists it. */
+  const cohere = (): ModelView[] => {
+    const row = owner?.models?.find((r) => r.id === COHERE_ID);
+    if (!row) return [];
+    const dl = w?.download && modelKeyOf(w.download.model_id) === COHERE && w.download.status !== "idle" ? w.download : null;
+    return [
+      make(COHERE, {
+        model_id: row.id,
+        size_bytes: row.size_bytes ?? undefined,
+        installed: !!row.present,
+        loaded: !!row.loaded,
+        download: dl,
+        ...(row.disk_mb !== undefined ? { disk_mb: row.disk_mb } : {}),
+        ...(row.can_remove !== undefined ? { can_remove: row.can_remove } : {}),
+        ...(row.remove_reason !== undefined ? { remove_reason: row.remove_reason } : {}),
+        ...(row.remove_blocked_reason !== undefined ? { remove_blocked_reason: row.remove_blocked_reason } : {}),
+      }),
+    ];
+  };
   if (list?.length) {
     return [
       ...MODEL_KEYS.map((k) => {
@@ -169,6 +194,7 @@ export function workerModels(h: Health | null, workers?: WorkerInfo[] | null): M
         return make(k, m ?? {});
       }),
       ...parakeet(),
+      ...cohere(),
     ];
   }
   // Pre-P3.7 backend: the worker's single model is Turbo.

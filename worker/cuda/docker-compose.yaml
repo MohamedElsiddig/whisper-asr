@@ -62,7 +62,7 @@ services:
       # P11: the Parakeet rows are in the default too, together with the Silero VAD its download fetches
       # (`istupakov/silero-vad-onnx`): a list without that repo answers 403 for the Parakeet model, by design.
       # #68: the Arabic-dialect Turbo repo is in the default too (downloaded, then converted to CTranslate2 here).
-      WHISPER_DOWNLOAD_ALLOWLIST: ${WHISPER_DOWNLOAD_ALLOWLIST:-mobiuslabsgmbh/faster-whisper-large-v3-turbo,Systran/faster-whisper-large-v3,istupakov/parakeet-tdt-0.6b-v2-onnx,istupakov/silero-vad-onnx,oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2}
+      WHISPER_DOWNLOAD_ALLOWLIST: ${WHISPER_DOWNLOAD_ALLOWLIST:-mobiuslabsgmbh/faster-whisper-large-v3-turbo,Systran/faster-whisper-large-v3,istupakov/parakeet-tdt-0.6b-v2-onnx,istupakov/silero-vad-onnx,oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2,cstr/cohere-transcribe-2.0-GGUF,cstr/silero-vad-GGUF}
       # P11 S1c: `auto` (default) runs a clip up to PARAKEET_CPU_MAX_S seconds (a voice command) on a CPU int8
       # copy so Turbo stays on the card, and longer audio on the GPU (fp32); it keeps both file sets (+0.7 GB).
       # P11 S1a: `cuda` loads the fp32 file set on the CUDA EP (26 ms p50 on a 5 s clip, 134x realtime on
@@ -102,6 +102,7 @@ services:
       - ./modelcache.py:/work/modelcache.py:ro
       - ./downloader.py:/work/downloader.py:ro
       - ./parakeet.py:/work/parakeet.py:ro
+      - ./cohere.py:/work/cohere.py:ro
       - ./textmodels.py:/work/textmodels.py:ro
       - ./textruntime.py:/work/textruntime.py:ro
       - ./textdownloader.py:/work/textdownloader.py:ro

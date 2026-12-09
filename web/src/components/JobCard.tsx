@@ -115,7 +115,10 @@ export function ModelNotes({ job }: { job: Job }) {
   const skipped = job.vocab_skipped === "parakeet_no_prompt";
   // #68: Turbo · Arabic dialects takes no prompt (owner, 7 Nov), so a job with names/terms says it skipped them.
   const arSkipped = job.vocab_skipped === "turbo_ar_no_prompt";
-  if (!fb && !skipped && !arSkipped) return null;
+  const coSkipped = job.vocab_skipped === "cohere_no_prompt";
+  // #93: the backend's note, as-is; skipped when the timings note (by the transcript) or the Parakeet strip says it.
+  const note = job.timestamps_approximate || fb ? null : job.model_note;
+  if (!fb && !skipped && !arSkipped && !coSkipped && !note) return null;
   return (
     <>
       {fb && (
@@ -136,6 +139,18 @@ export function ModelNotes({ job }: { job: Job }) {
         <div className="p57-strip" role="note">
           <Icon name="alert" />
           <span><b>Dictionary not used</b> — {TURBO_AR_NAME} can't take a word list.</span>
+        </div>
+      )}
+      {coSkipped && (
+        <div className="p57-strip" role="note">
+          <Icon name="alert" />
+          <span><b>Dictionary not used</b> — {MODELS.cohere.label} can't take a word list.</span>
+        </div>
+      )}
+      {note && (
+        <div className="p57-strip" role="note">
+          <Icon name="note" />
+          <span>{note}</span>
         </div>
       )}
     </>

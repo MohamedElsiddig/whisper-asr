@@ -648,3 +648,31 @@ describe("#69 live updates: Models", () => {
     expect(w).toHaveBeenCalled();
   });
 });
+
+describe("#93: Cohere Transcribe 2 (recordings only)", () => {
+  const coRow = (present: boolean) => ({ id: "cohere-transcribe-2", name: "cohere-transcribe-2", present, loaded: false, size_bytes: 2.3e9, default: false, downloadable: true });
+  const linux = (rows: WorkerInfo["models"]) =>
+    act(() => setStateForTests({ host: hostInfo(), workers: [cuda({ models: rows })], health: cudaHealth(), settings: settings() }));
+
+  it("a row only when the worker lists it, after the others, never in the Final / Live radios", () => {
+    expect(workerModels(cudaHealth(), [cuda()]).some((m) => m.key === "cohere")).toBe(false);
+    linux([coRow(false)]);
+    render(<ModelsSection />);
+    expect(screen.getByText("cohere-transcribe-2")).toBeInTheDocument();
+    expect(screen.getByText("Cohere · Apache-2.0")).toBeInTheDocument();
+    expect(workerModels(cudaHealth(), [cuda({ models: [coRow(false)] })]).at(-1)!.key).toBe("cohere");
+    for (const g of ["Final transcripts:", "Live:"]) expect(within(screen.getByRole("group", { name: g })).queryByRole("radio", { name: /Cohere/ })).toBeNull();
+  });
+  it("the Model picker: a Recordings only option, greyed until downloaded, absent when not listed", () => {
+    linux([coRow(false)]);
+    const { rerender } = render(<ModelSelect value="" onChange={() => {}} />);
+    expect(screen.getByRole("option", { name: "Cohere Transcribe 2 (recordings) · not downloaded" })).toBeDisabled();
+    expect(screen.getByRole("group", { name: "Recordings only" })).toBeInTheDocument();
+    linux([coRow(true)]);
+    rerender(<ModelSelect value="" onChange={() => {}} />);
+    expect(screen.getByRole("option", { name: "Cohere Transcribe 2 (recordings)" })).not.toBeDisabled();
+    linux([]);
+    rerender(<ModelSelect value="" onChange={() => {}} />);
+    expect(screen.queryByRole("option", { name: /Cohere/ })).toBeNull();
+  });
+});

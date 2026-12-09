@@ -7,7 +7,7 @@ import { api } from "../api/client";
 import { loadHealth, pollResidency, setSettings, useStore } from "../api/store";
 import type { Lang, ModelKey, Settings, WorkerInfo } from "../api/types";
 import { fmtLeft, fmtProgressBytes } from "../lib/format";
-import { ALL_MODEL_KEYS, turboArJobUsable, fallbackOf, FALLBACK_KEYS, isEnglishOnly, isInstalled, isOffered, liveModelFor, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, managedWorker, PARAKEET, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type FallbackKey, type ModelView } from "../lib/models";
+import { ALL_MODEL_KEYS, COHERE, turboArJobUsable, fallbackOf, FALLBACK_KEYS, isEnglishOnly, isInstalled, isOffered, liveModelFor, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, managedWorker, PARAKEET, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type FallbackKey, type ModelView } from "../lib/models";
 import { useRecorderCtx } from "../lib/RecorderContext";
 import { CopyButton } from "./ExportBar";
 import { Icon } from "./Icons";
@@ -526,6 +526,7 @@ export function ModelSelect({
     </>
   );
   const pk = isOffered(models, PARAKEET);
+  const co = isOffered(models, COHERE);
   return (
     <label className={`wsel${wide ? " wide" : ""}`} htmlFor={`${uid}-m`}>
       <span className="lab">Model</span>
@@ -539,7 +540,7 @@ export function ModelSelect({
         onChange={(e) => onChange(e.target.value)}
       >
         <option value="">Default · {def.label}</option>
-        {pk || arOn ? (
+        {pk || arOn || co ? (
           <>
             {/* #57c / #68: grouped by what each model can read; greyed options keep their reason in words */}
             <optgroup label="Any language">{whisperOptions}</optgroup>
@@ -555,6 +556,13 @@ export function ModelSelect({
                 {/* a picked option stays selectable so the reason under it stays visible */}
                 <option value={TURBO_AR} disabled={!!ar.off && value !== TURBO_AR}>
                   {TURBO_AR_SHORT} (Arabic only){ar.off ? ` · ${ar.off}` : ""}
+                </option>
+              </optgroup>
+            )}
+            {co && (
+              <optgroup label="Recordings only">
+                <option value={COHERE} disabled={!isInstalled(models, COHERE)}>
+                  {MODELS[COHERE].label} (recordings){isInstalled(models, COHERE) ? "" : " · not downloaded"}
                 </option>
               </optgroup>
             )}

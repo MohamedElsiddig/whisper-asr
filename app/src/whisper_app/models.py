@@ -23,12 +23,19 @@ TURBO_AR = "turbo-ar"
 TURBO_AR_REPO = "oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2"
 TURBO_AR_ALIASES = ("large-v3-turbo-ar", TURBO_AR_REPO)
 TURBO_AR_FALLBACK = "large-v3"       # answers while the dialect Turbo is not downloaded on the serving worker (68b4)
+# Cohere Transcribe 2: a non-Whisper engine on the CUDA worker, a per-job pick for file / meeting jobs only
+# (`check_model(..., allow_cohere=True)`; Live, dictation, /v1, listeners and final_model never get it). It takes no
+# prompt, does not translate, outputs no detected language (Turbo detects it) and is weak on clips under ~4 s.
+COHERE = "cohere"
+COHERE_ALIASES = ("cohere-transcribe-2", "cstr/cohere-transcribe-2.0-GGUF")
+COHERE_MIN_SEC = 4.0
 # What a model-managing openai_compatible worker (worker/cuda: per-request `model`) understands.
 WORKER_IDS = {"turbo": "large-v3-turbo", "large-v3": "large-v3", PARAKEET: "parakeet-tdt-0.6b-v2",
-              TURBO_AR: "large-v3-turbo-ar"}
+              TURBO_AR: "large-v3-turbo-ar", COHERE: "cohere-transcribe-2"}
 DISPLAY = {"turbo": "large-v3-turbo", "large-v3": "large-v3",
            PARAKEET: "parakeet-tdt-0.6b-v2",                         # the model's own name (labels, /v1 ids)
-           TURBO_AR: "Whisper Turbo · Arabic dialects"}              # the worker's display name for the row
+           TURBO_AR: "Whisper Turbo · Arabic dialects",
+           COHERE: "Cohere Transcribe 2"}              # the worker's display name for the row
 # Sizes: `turbo`/`large-v3` are download sizes (worker/worker.py KNOWN_MODELS). `turbo-ar` is what the converted
 # model holds on the card and on disk (1.62 GB, Turbo-sized; its download is 3.24 GB fp32 and is converted and deleted
 # on the worker), so `gpu_share` plans it like Turbo when the worker publishes no `need_mb`.
@@ -39,9 +46,11 @@ FALLBACK_MODELS = ("large-v3", "turbo")      # what runs when a Parakeet job's a
 DEFAULT_FALLBACK = "large-v3"
 NAMES = (*MODELS, PARAKEET)          # what Live / the API / final_model may name (turbo-ar: see `JOB_NAMES`)
 JOB_NAMES = (*NAMES, TURBO_AR)       # what a console job, a Compare or a listener may name (`allow_ar=True`)
-ENGINE = {"turbo": "whisper", "large-v3": "whisper", PARAKEET: "parakeet", TURBO_AR: "whisper"}
-LANGUAGES = {"turbo": None, "large-v3": None, PARAKEET: ("en",), TURBO_AR: ("ar",)}     # None = every language
-PROMPTABLE = {"turbo": True, "large-v3": True, PARAKEET: False, TURBO_AR: False}      # takes a word list / prompt
+ENGINE = {"turbo": "whisper", "large-v3": "whisper", PARAKEET: "parakeet", TURBO_AR: "whisper", COHERE: "cohere"}
+LANGUAGES = {"turbo": None, "large-v3": None, PARAKEET: ("en",), TURBO_AR: ("ar",),
+             # shortcut: the app only offers ar/en/auto, both in Cohere's 14; list them if the app adds languages
+             COHERE: None}     # None = every language
+PROMPTABLE = {"turbo": True, "large-v3": True, PARAKEET: False, TURBO_AR: False, COHERE: False}      # takes a word list / prompt
 # A chunk goes to Parakeet only when Whisper's own P(en), averaged over the chunk's check windows, is at least this.
 PARAKEET_MIN_EN_PROB = 0.8
 # Why a Parakeet job's audio ran on the fallback model (jobs.fallback_reason).
@@ -49,13 +58,14 @@ FALLBACK_REASONS = ("not_english", "timeout", "unavailable")
 VOCAB_SKIPPED_NO_PROMPT = "parakeet_no_prompt"
 # Whisper's translate task (speech -> English). large-v3-turbo was trained on transcription only and just
 # transcribes when asked to translate (owner decision 29 Oct, option A): a translation runs on Large-v3.
-TRANSLATES = {"turbo": False, "large-v3": True, PARAKEET: False, TURBO_AR: False}
+TRANSLATES = {"turbo": False, "large-v3": True, PARAKEET: False, TURBO_AR: False, COHERE: False}
 TRANSLATE_MODEL = "large-v3"
 
 
 # #68 jobs: `jobs.vocab_skipped` when the dialect Turbo dropped a prompt / word list the job had; `jobs.model_note`
 # (and `timestamps_approximate` on the job) say its line timings are estimated.
 TURBO_AR_VOCAB_SKIPPED = "turbo_ar_no_prompt"
+COHERE_VOCAB_SKIPPED = "cohere_no_prompt"
 TURBO_AR_TIMING_NOTE = (f"{DISPLAY[TURBO_AR]} returns blocks of about 30 seconds, so the line timings are estimated "
                         "from the punctuation inside each block")
 
@@ -73,7 +83,8 @@ class ModelInvalid(ValueError):
     pass
 
 
-def check_model(value, default: str | None = None, *, allow_ar: bool = False) -> str:
+def check_model(value, default: str | None = None, *, allow_ar: bool = False,
+                allow_cohere: bool = False) -> str:
     """A key (`turbo`, `large-v3`), the model's name (`large-v3-turbo`) or its repo id -> the key.
     Empty -> `default`. Unknown -> ModelInvalid. `allow_ar=True` (a Home Assistant listener, a console job, Compare)
     also takes `turbo-ar` (#68), its worker id and its repo id; `final_model`, Live and /v1 never pass it."""
@@ -89,6 +100,9 @@ def check_model(value, default: str | None = None, *, allow_ar: bool = False) ->
         return PARAKEET
     if allow_ar and isinstance(v, str) and v.lower() in (TURBO_AR, *TURBO_AR_ALIASES, DISPLAY[TURBO_AR].lower()):
         return TURBO_AR
+    if allow_cohere and isinstance(v, str) and v.lower() in (COHERE, *(a.lower() for a in COHERE_ALIASES),
+                                                             DISPLAY[COHERE].lower()):
+        return COHERE
     raise ModelInvalid(f"model must be one of {', '.join(JOB_NAMES if allow_ar else NAMES)}")
 
 
@@ -155,8 +169,8 @@ def supports(row, key: str) -> bool:
     worker, or the Mac's native one once it lists the Parakeet row; a native worker whose list lacks it: no).
     `turbo-ar` (#68): only a model-managing worker whose model list has the row (the CUDA worker once redeployed); a
     native Mac worker never lists it, and a row with no list says nothing, so both are False (fail closed)."""
-    if key == TURBO_AR:
-        return row is not None and models_capable(row) and _lists(row, WORKER_IDS[TURBO_AR])
+    if key in (TURBO_AR, COHERE):
+        return row is not None and models_capable(row) and _lists(row, WORKER_IDS[key])
     if ENGINE.get(key) != "parakeet":
         return True
     if row is None or not models_capable(row):
@@ -211,10 +225,10 @@ def worker_id_for(row, key: str) -> str | None:
     model-managing openai_compatible worker (`large-v3-turbo` / `large-v3`), None = its own configured model."""
     if row is None:
         return None
-    if key in (PARAKEET, TURBO_AR) and not supports(row, key):
+    if key in (PARAKEET, TURBO_AR, COHERE) and not supports(row, key):
         return None
-    if key == TURBO_AR:
-        return WORKER_IDS[TURBO_AR]
+    if key in (TURBO_AR, COHERE):
+        return WORKER_IDS[key]
     if key == PARAKEET:
         return WORKER_IDS[PARAKEET]        # the CUDA row's id on every worker, native included (never the onnx repo)
     if row["kind"] == "native":
