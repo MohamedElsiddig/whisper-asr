@@ -1,5 +1,5 @@
 # Whisper ASR tracker
-<!-- eyebrow: For the owner · status 8 Dec 2026 -->
+<!-- eyebrow: For the owner · status 9 Dec 2026 -->
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
@@ -7,6 +7,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 ## Now
 
+- **Built 9 Dec (laptop):** Cohere Transcribe 2 on the laptop GPU worker, for recordings only (upload, record, link, meeting): your 80-min Arabic/English file in 79 s, English terms kept in English, word times. Pick it per job; Live, dictation, Home Assistant and translate stay on Whisper. Live (42d0b8c); 8 choices made on your behalf to confirm.
 - **Built 8 Dec (laptop):** Linux call recording (P5 S10): the Linux dictation app spots a call app using the mic, asks "Record this call?", records You and Others separately and uploads the call as a meeting. Same design as the Mac (#80). Tests green (26/26 shared call cases); your real call on the laptop is owed.
 - **Just finished:** P4 Speakers, live on the Mac (13 Nov, e7a7d96) with the fixes: "✓ Remembered" after Remember voice, clearer reasons when a voice can't be remembered, names from introductions read the whole transcript. #81 Cloud AI wording is live too.
 - **Done:** P4 Speakers is complete (owner, 13 Nov): you tested it (8/9; a later recording named its speakers from your saved voices). Follow-ups, not blocking: two people talking in one line, a real call without headphones (echo). The laptop CPU run is done (14 Nov): 80 min in 5 min 12 s, 1.6 GB, app stayed responsive.
@@ -22,13 +23,13 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Status | Meaning | Rows |
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 84 |
-| Done (live) | Live and checked by QA, no owner test recorded | 25 |
+| Done (live) | Live and checked by QA, no owner test recorded | 26 |
 | Built – awaiting owner test | Built and deployed, your test still owed | 2 |
 | In progress | Being built, designed or investigated now | 1 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 1 |
 | Dropped | Dropped or parked by your decision | 10 |
-| **Total** |  | **123** |
+| **Total** |  | **124** |
 
 ## Phase plan
 
@@ -71,6 +72,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Fake filler lines | "Thank you." and subtitle credits appeared in transcripts | Filler filter, English fillers on calls, 20-second rule; `Hidden lines: N (show)` on every transcript brings them back | #20, #21, change 27b | Done (live) |
 | Live transcription | Text only after Stop | Optional live text a few seconds behind; Faster / Balanced / Accurate; ⚑ Mark moments | P3.5, #23, #23a | Done & tested |
 | Model choice | Turbo only | Large-v3 is the default for final transcripts; Turbo for Live; choose per job | P3.7, #24, #26 | Done & tested |
+| Cohere Transcribe 2 (laptop) | Whisper only (Turbo-AR wrote English terms in Arabic script; Turbo dropped about 20% of a long file) | Pick Cohere per job for recordings: 80 min in 79 s, no dropped passages, word times; auto language voted on Turbo; translate → Large-v3; clips under 4 s → Turbo; dictionary not used | #93, owner 9 Dec | Done (live) |
 | Compare models | — | Compare a job on Turbo vs Large-v3 and keep the transcript you want | #26, P7 | Done & tested |
 | Mic picker and quiet-mic warning | Quiet-mic problem on the 22 Oct call | Mic picker, quiet-mic warning, "No speech detected on your mic" | #30 | Done & tested |
 | Transcribe from a link | — | Paste a YouTube or audio link, preview, then queue (with safety checks) | P3.8 S4 | Done & tested |
@@ -341,6 +343,7 @@ Score: 80 done · 4 partly · 7 not yet (91 requests)
 ## Open items
 
 **For you (the owner):**
+0. Cohere (9 Dec): confirm the 8 choices made for you (auto language from a Turbo vote, translate → Large-v3, under 4 s → Turbo, dictionary ignored, call apps still use the Final model, …) and look at design #93.
 1. P6: done — you added Groq, tested it and ran a real job (9 Nov, confirmed again 13 Nov). Optional only: Run on This Mac (shows only on a failed/waiting cloud job), one OpenAI call, an English job on Mac Parakeet.
 2. Were any of the remaining "Done (live)" features already tested by you? (P1.5, P1.6 and P3.4–P3.8 confirmed tested 6 Nov.)
 5. Arabic dialect model + fixed language per listener: answer the plan's questions when the laptop sends them.
