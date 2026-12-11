@@ -93,6 +93,8 @@ Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar
   - The echo check (no-headphones call) now runs on the laptop.
   - Microsoft/Google sign-in needs the owner's Entra/Google setup (`docs/P5-OWNER-SETUP.md`).
 
+- **Old Mac uninstalled (owner, 11 Dec):** Whisper Dictate, the helper, the native worker, the app/TTS containers, images and data volume, settings, logs, Keychain items (server pin, "Whisper Dictate Local" signing identity) and the converted turbo-ar model were all removed. Only the code is kept. A resuming Mac starts from a clean install (steps below); its history starts empty.
+
 **Resuming on a Mac (same or new):**
 1. Clone `git@github.com:MohamedElsiddig/whisper-asr.git` and work in that clone directly.
    - The repo is the sanitized copy: real IPs, host names and keys are entered in the app or `.env` on that machine, never committed.
