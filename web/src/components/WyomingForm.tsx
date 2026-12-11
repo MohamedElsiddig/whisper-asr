@@ -672,7 +672,7 @@ export function ListenerForm({
                   off: !ar,
                   offWhy: "Arabic only: set the language to Arabic",
                 })}
-              {!tts && coOn(worker) && engineCard({ id: COHERE, label: "Cohere Transcribe 2", d: "slower and weaker on short commands", off: lang === "auto", offWhy: "Needs a language: pick English or Arabic" })}
+              {!tts && coOn(worker) && engineCard({ id: COHERE, label: "Cohere Transcribe 2", d: "recommended · fewest made-up words · about 0.75 s", off: lang === "auto", offWhy: "Needs a language: pick English or Arabic" })}
             </div>
             {arPicked && arMissing && (
               <div className="p68-hint" role="note">

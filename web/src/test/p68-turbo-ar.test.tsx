@@ -497,7 +497,7 @@ describe("#93 · the listener form's Cohere card", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add listener" }));
     fireEvent.change(within(form()).getByPlaceholderText("Assist EN"), { target: { value: "Assist CO" } });
     const co = within(eng()).getByRole("radio", { name: /Cohere Transcribe 2/ });
-    expect(within(eng()).getByText("slower and weaker on short commands")).toBeInTheDocument();
+    expect(within(eng()).getByText("recommended · fewest made-up words · about 0.75 s")).toBeInTheDocument();
     fireEvent.click(co);
     expect(co).toBeChecked();
     expect(within(form()).getByText("Cohere Transcribe 2 runs on the worker's GPU.")).toBeInTheDocument();
