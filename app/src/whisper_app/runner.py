@@ -776,7 +776,9 @@ class JobRunner:
                             chunk_prompt = ""                   # a transducer / Cohere takes no word list
                         if chunk.key == COHERE:
                             spans = [(c0, c1)]                  # whole chunk, no call islands (as a Cohere job)
-                    elif language is None and restricted and spans and not cloud:
+                    elif language is None and (restricted or cohere) and spans and not cloud:
+                        # Cohere can't detect: an unsure /v1 job (short Hermes clip) picks ar/en per chunk, never none
+                        # shortcut: ar/en only, so an unsure fr/tr clip is read as ar/en; use detect's top language if that matters
                         # W5: once per chunk window (from its first voiced span), reused by every island of it
                         chunk_lang = await self._chunk_language(
                             client, pcm, int(spans[0][0] * SAMPLE_RATE), int(c1 * SAMPLE_RATE), detect_model, wrow,
@@ -1116,7 +1118,7 @@ class JobRunner:
             return ChunkRoute(fb_key, route.fallback, lang, reason)
 
         if route.parakeet is None:
-            if language is None and restricted:              # exactly what a Whisper job does for an unsure chunk
+            if language is None and (restricted or fb_key == COHERE):   # as a Whisper job; Cohere needs a language
                 language = await self._chunk_language(client, pcm, sa, sb, route.detect, wrow, audio_s, lean)
             return fallback(language, "unavailable")
         if lang_req != "auto":

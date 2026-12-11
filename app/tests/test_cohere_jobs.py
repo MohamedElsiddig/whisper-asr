@@ -400,6 +400,19 @@ async def test_a_mostly_arabic_chunk_that_opens_in_english_is_not_sent_to_cohere
     assert (c.key, c.language) == (COHERE, "ar")
 
 
+async def test_no_parakeet_and_an_unsure_v1_job_still_gives_cohere_a_language(make_harness):
+    from whisper_app.runner import Route
+    h, stt, w = await rig(make_harness)
+    wrow = h.svc.workers.row(w["id"])
+    route = Route(None, COHERE, CO, False, "turbo", TURBO_ID)        # worker without Parakeet
+
+    async def lang(*a):
+        return "ar"
+    h.svc.runner._chunk_language = lang
+    c = await h.svc.runner._route_chunk(route, None, "p", 0, 900 * 16000, wrow, 900.0, "auto", None, "en", False)
+    assert (c.key, c.language) == (COHERE, "ar")
+
+
 async def test_auto_without_turbo_runs_parakeet_unchecked_and_names_turbo(make_harness, long_wav):
     stt = CoSTT()
     for m in stt.models:
@@ -448,6 +461,15 @@ async def test_v1_cohere_auto_detects_on_turbo_and_sends_no_prompt(make_harness,
     assert r.json()["language"] == "ar"
     assert detects(stt) and all(m == TURBO_ID for m, _ in detects(stt))
     assert co_calls(stt) and all(f.get("language") == "ar" and not f.get("prompt") for f in co_calls(stt))
+
+
+async def test_v1_cohere_unsure_detection_still_sends_a_language(make_harness, long_wav):
+    # Hermes, 11 Dec: a short clip the job-level check is unsure of went to Cohere with no language -> worker 400
+    h, stt, w = await rig(make_harness, probs={"ar": 0.3, "en": 0.2})
+    await _use_remote(h, w)
+    r = await _v1(h, long_wav, model="cohere")
+    assert r.status_code == 200, r.text
+    assert co_calls(stt) and all(f.get("language") == "ar" for f in co_calls(stt))
 
 
 async def test_v1_cohere_detected_outside_its_languages_fails_clearly(make_harness, long_wav):
