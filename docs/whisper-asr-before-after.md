@@ -7,6 +7,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 ## Now
 
+- **Built 11 Dec (laptop):** Cohere for the Arabic pipeline: Settings → "Other languages use" can be Cohere (English on Parakeet, Arabic and others on Cohere; language checks on Turbo). Cohere and Turbo-AR are now on `/v1` by name (no silent swap). Live (7047c89).
 - **Built 9 Dec (laptop), later:** Cohere can be your default model and a Home Assistant listener model (your request). Live (c90ece0). You made Cohere your default on 11 Dec and tested it: a 48-min recording in 53 s (fix 000e40e: a .webm upload was wrongly sent to Turbo as "too short").
 - **Built 9 Dec (laptop):** Cohere Transcribe 2 on the laptop GPU worker, for recordings only (upload, record, link, meeting): your 80-min Arabic/English file in 79 s, English terms kept in English, word times. Pick it per job; Live, dictation, Home Assistant and translate stay on Whisper. Live (42d0b8c); 8 choices made on your behalf to confirm.
 - **Built 8 Dec (laptop):** Linux call recording (P5 S10): the Linux dictation app spots a call app using the mic, asks "Record this call?", records You and Others separately and uploads the call as a meeting. Same design as the Mac (#80). You tested it 11 Dec: a Google Meet in Brave was offered, recorded and transcribed.
@@ -73,7 +74,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Fake filler lines | "Thank you." and subtitle credits appeared in transcripts | Filler filter, English fillers on calls, 20-second rule; `Hidden lines: N (show)` on every transcript brings them back | #20, #21, change 27b | Done (live) |
 | Live transcription | Text only after Stop | Optional live text a few seconds behind; Faster / Balanced / Accurate; ⚑ Mark moments | P3.5, #23, #23a | Done & tested |
 | Model choice | Turbo only | Large-v3 is the default for final transcripts; Turbo for Live; choose per job | P3.7, #24, #26 | Done & tested |
-| Cohere Transcribe 2 (laptop) | Whisper only (Turbo-AR wrote English terms in Arabic script; Turbo dropped about 20% of a long file) | Cohere can be the default (Final) model and a Home Assistant listener model (en/ar; about 0.76 s per command vs Turbo 0.27 s, Parakeet 0.09 s). Pick it per job for recordings: 80 min in 79 s, no dropped passages, word times; auto language voted on Turbo; translate → Large-v3; clips under 4 s → Turbo; dictionary not used ; you tested it 11 Dec on a 48-min Arabic recording (53 s, "super great") | #93, owner 9 Dec | Done & tested |
+| Cohere Transcribe 2 (laptop) | Whisper only (Turbo-AR wrote English terms in Arabic script; Turbo dropped about 20% of a long file) | Cohere can be the default (Final) model and a Home Assistant listener model (en/ar; about 0.76 s per command vs Turbo 0.27 s, Parakeet 0.09 s). Pick it per job for recordings: 80 min in 79 s, no dropped passages, word times; auto language voted on Turbo; translate → Large-v3; clips under 4 s → Turbo; dictionary not used; can be the "Other languages use" model next to Parakeet, and is on `/v1` as `cohere-transcribe-2` (Turbo-AR as `large-v3-turbo-ar`), 11 Dec; you tested it 11 Dec on a 48-min Arabic recording (53 s, "super great") | #93, owner 9 Dec | Done & tested |
 | Compare models | — | Compare a job on Turbo vs Large-v3 and keep the transcript you want | #26, P7 | Done & tested |
 | Mic picker and quiet-mic warning | Quiet-mic problem on the 22 Oct call | Mic picker, quiet-mic warning, "No speech detected on your mic" | #30 | Done & tested |
 | Transcribe from a link | — | Paste a YouTube or audio link, preview, then queue (with safety checks) | P3.8 S4 | Done & tested |
@@ -344,7 +345,7 @@ Score: 81 done · 3 partly · 7 not yet (91 requests)
 ## Open items
 
 **For you (the owner):**
-0. Cohere (9 Dec): confirm the 8 choices made for you (auto language from a Turbo vote, translate → Large-v3, under 4 s → Turbo, dictionary ignored, call apps still use the Final model, …) and look at design #93.
+0. Cohere (9 Dec): confirm the 8 choices made for you (auto language from a Turbo vote, translate → Large-v3, under 4 s → Turbo, dictionary ignored, call apps still use the Final model, …) and look at design #93. New 11 Dec: a short file mixing English and Arabic goes whole to Cohere as Arabic (routing is one language per 15-min chunk). OK?
 1. P6: done — you added Groq, tested it and ran a real job (9 Nov, confirmed again 13 Nov). Optional only: Run on This Mac (shows only on a failed/waiting cloud job), one OpenAI call, an English job on Mac Parakeet.
 2. Were any of the remaining "Done (live)" features already tested by you? (P1.5, P1.6 and P3.4–P3.8 confirmed tested 6 Nov.)
 
