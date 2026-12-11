@@ -9,6 +9,7 @@ from test_parakeet_routing import LARGE_ID, TURBO_ID, PkSTT
 from test_workers import add_remote
 from test_wyoming_listeners import body, db, net, store, store_for  # noqa: F401 - fixtures
 from test_wyoming_server import SR  # noqa: F401
+from test_parakeet_routing import _use_remote, _v1
 from whisper_app.wyoming_listeners import ListenerInvalid
 from whisper_app.models import (COHERE, COHERE_VOCAB_SKIPPED, ModelInvalid, check_model, job_default, supports,
                                 worker_id_for)
@@ -198,8 +199,9 @@ async def test_final_model_live_v1_and_other_sources_refuse_it(make_harness, lon
     with open(long_wav, "rb") as f:
         r = await h.client.post("/v1/audio/transcriptions", files={"file": ("a.wav", f, "audio/wav")},
                                 data={"model": "cohere", "language": "en"})
-    assert r.status_code == 200 and co_calls(stt) == []          # lenient: the default model answered
+    assert r.status_code == 200 and co_calls(stt)                # /v1 takes Cohere by explicit name
     assert h.svc.check_model("cohere", "upload") == COHERE and h.svc.check_model("cohere", "meeting") == COHERE
+    assert h.svc.check_model("cohere", "api") == COHERE and h.svc.check_model(None, "api") == "turbo"
     for source in ("mcp", "dictation", "homeassistant"):
         with pytest.raises(Exception):
             h.svc.check_model("cohere", source)
@@ -296,3 +298,212 @@ async def test_a_short_utterance_is_sent_to_cohere_and_a_worker_without_it_refus
     with pytest.raises(EngineError) as e:
         await whisper.transcribe(EngineRequest(pcm=pcm, language="en", model=COHERE, worker_id=w2["id"]))
     assert e.value.code == "engine_unavailable" and bare.seq == []
+
+
+# ---------------------------------------------------------------- Parakeet job with the Cohere fallback
+@pytest.fixture(scope="session")
+def short_wav(tmp_path_factory):
+    p = tmp_path_factory.mktemp("co") / "two.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-ac", "1",
+                    "-ar", "16000", str(p)], check=True)
+    return p
+
+
+async def pk_cohere(make_harness, **kw):
+    h, stt, w = await rig(make_harness, **kw)
+    assert (await h.client.put("/api/settings", json={"parakeet_fallback_model": "cohere"})).status_code == 200
+    return h, stt, w
+
+
+async def pk_job(h, w, wav, **form):
+    r = await post(h, wav, worker_id=w["id"], model="parakeet-v2", **form)
+    assert r.status_code == 201, r.text
+    return await h.wait_status(r.json()["id"])
+
+
+async def test_parakeet_with_cohere_fallback_sends_arabic_to_cohere_without_a_prompt(make_harness, long_wav):
+    h, stt, w = await pk_cohere(make_harness)
+    assert (await h.client.post("/api/vocabulary", json={"term": "GoDaddy"})).status_code == 201
+    done = await pk_job(h, w, long_wav, language="ar", prompt="my words")
+    assert done["status"] == "done" and done["model"] == COHERE and done["fallback_reason"] == "not_english"
+    assert len(stt.seq) == 1 and len(co_calls(stt)) == 1 and not co_calls(stt)[0].get("prompt")
+    assert co_calls(stt)[0].get("language") == "ar"
+    assert done["model_parts"] == [{"model": COHERE, "audio_sec": 6.0, "chunks": 1}]
+    assert done["vocab_used"] == [] and done["vocab_skipped"] == COHERE_VOCAB_SKIPPED
+    assert "Cohere Transcribe 2" in done["model_note"]
+
+
+async def test_auto_arabic_detects_on_turbo_and_transcribes_on_cohere(make_harness, long_wav):
+    h, stt, w = await pk_cohere(make_harness, probs={"ar": 0.98, "en": 0.02})
+    done = await pk_job(h, w, long_wav, language="auto")
+    assert done["status"] == "done" and done["model"] == COHERE and done["language"] == "ar"
+    det = detects(stt)
+    assert det and all(m == TURBO_ID for m, _ in det)           # never Cohere, never Large-v3
+    assert co_calls(stt) and all(f.get("language") == "ar" for f in co_calls(stt))
+
+
+async def test_auto_english_with_cohere_fallback_stays_on_parakeet(make_harness, long_wav):
+    h, stt, w = await pk_cohere(make_harness, probs={"en": 0.97, "ar": 0.01})
+    done = await pk_job(h, w, long_wav, language="auto")
+    assert done["model"] == "parakeet-v2" and co_calls(stt) == [] and done["fallback_reason"] is None
+
+
+async def test_a_two_second_arabic_chunk_runs_on_turbo_not_cohere(make_harness, short_wav):
+    h, stt, w = await pk_cohere(make_harness)
+    done = await pk_job(h, w, short_wav, language="ar")
+    assert done["model"] == "turbo" and co_calls(stt) == [] and "large-v3-turbo" in done["model_note"]
+
+
+async def test_cohere_fallback_on_a_worker_without_cohere_uses_large_v3(make_harness, long_wav):
+    stt = PkSTT()
+    h = await make_harness(worker_transport=httpx.MockTransport(stt))
+    w = await add_remote(h)
+    assert (await h.client.put("/api/settings", json={"parakeet_fallback_model": "cohere"})).status_code == 200
+    done = await pk_job(h, w, long_wav, language="ar")          # 201 at ingest, no 409
+    assert done["model"] == "large-v3" and stt.seq and all(m == LARGE_ID for m, _ in stt.seq)
+    assert "isn't available on" in done["model_note"] and "large-v3" in done["model_note"]
+
+
+async def test_a_translation_with_the_cohere_fallback_runs_on_large_v3(make_harness, long_wav):
+    h, stt, w = await pk_cohere(make_harness)
+    done = await pk_job(h, w, long_wav, language="ar", task="translate")
+    assert done["status"] == "done" and co_calls(stt) == [] and all(m == LARGE_ID for m, _ in stt.seq)
+
+
+async def test_v1_parakeet_with_the_cohere_fallback_uses_turbo(make_harness, long_wav):
+    h, stt, w = await pk_cohere(make_harness)
+    await _use_remote(h, w)
+    r = await _v1(h, long_wav, model="parakeet-v2", language="ar")
+    assert r.status_code == 200, r.text
+    assert co_calls(stt) == [] and stt.seq and all(m == TURBO_ID for m, _ in stt.seq)
+
+
+async def test_v1_parakeet_cohere_fallback_not_downloaded_is_not_a_409(make_harness, long_wav):
+    h, stt, w = await pk_cohere(make_harness, co_present=False)      # a /v1 job runs the Turbo fallback, not Cohere
+    await _use_remote(h, w)
+    r = await _v1(h, long_wav, model="parakeet-v2", language="ar")
+    assert r.status_code == 200, r.text
+
+
+async def test_a_mostly_arabic_chunk_that_opens_in_english_is_not_sent_to_cohere_as_english(make_harness):
+    from whisper_app.runner import Route
+    h, stt, w = await rig(make_harness)
+    wrow = h.svc.workers.row(w["id"])
+    route = Route("parakeet-tdt-0.6b-v2", COHERE, CO, False, "turbo", TURBO_ID)
+
+    async def check(*a):
+        return 0.71, {"en": 0.71, "ar": 0.25}
+    h.svc.runner._check_chunk = check
+    c = await h.svc.runner._route_chunk(route, None, "p", 0, 900 * 16000, wrow, 900.0, "auto", "en", "ar", False)
+    assert (c.key, c.language, c.reason) == (COHERE, "ar", "not_english")
+    c = await h.svc.runner._route_chunk(route, None, "p", 0, 900 * 16000, wrow, 900.0, "auto", None, "ar", False)
+    assert (c.key, c.language) == (COHERE, "ar")
+
+
+async def test_auto_without_turbo_runs_parakeet_unchecked_and_names_turbo(make_harness, long_wav):
+    stt = CoSTT()
+    for m in stt.models:
+        if m["id"] == TURBO_ID:
+            m["present"] = False
+    h = await make_harness(worker_transport=httpx.MockTransport(stt))
+    w = await add_remote(h)
+    assert (await h.client.put("/api/settings", json={"parakeet_fallback_model": "cohere"})).status_code == 200
+    done = await pk_job(h, w, long_wav, language="auto")
+    assert done["model"] == "parakeet-v2" and "large-v3-turbo" in done["model_note"] and co_calls(stt) == []
+
+
+async def test_a_stereo_arabic_call_sends_each_lane_whole_to_cohere(make_harness, gapped_call):
+    h, stt, w = await pk_cohere(make_harness)
+    done = await pk_job(h, w, gapped_call, language="ar", channels="2")
+    assert done["status"] == "done" and len(co_calls(stt)) == 2 and len(stt.seq) == 2
+
+
+async def test_the_cohere_fallback_setting_round_trips_and_a_listener_refuses_it(make_harness, store):
+    h = await make_harness()
+    assert (await h.client.put("/api/settings", json={"parakeet_fallback_model": "cohere"})).status_code == 200
+    assert (await h.client.get("/api/settings")).json()["parakeet_fallback_model"] == "cohere"
+    with pytest.raises(ListenerInvalid) as e:
+        store.create(body(engine="parakeet", fallback_model="cohere"))
+    assert e.value.code == "bad_fallback_model"
+
+
+# ---------------------------------------------------------------- /v1 and /openai/v1 (explicit name only)
+@pytest.mark.parametrize("prefix", ["/v1", "/openai/v1"])
+@pytest.mark.parametrize("name", ["cohere-transcribe-2", "cohere"])
+async def test_v1_explicit_cohere_runs_on_cohere(make_harness, wav, prefix, name):
+    h, stt, w = await rig(make_harness)
+    await _use_remote(h, w)
+    with open(wav, "rb") as f:                                   # 3 s: an explicit pick is never swapped
+        r = await h.client.post(f"{prefix}/audio/transcriptions", files={"file": ("a.wav", f, "audio/wav")},
+                                data={"model": name, "language": "en"})
+    assert r.status_code == 200, r.text
+    assert co_calls(stt) and "served_by_note" not in r.json()
+
+
+async def test_v1_cohere_auto_detects_on_turbo_and_sends_no_prompt(make_harness, long_wav):
+    h, stt, w = await rig(make_harness, probs={"ar": 0.98, "en": 0.02})
+    await _use_remote(h, w)
+    r = await _v1(h, long_wav, model="cohere-transcribe-2", prompt="my words", response_format="verbose_json")
+    assert r.status_code == 200, r.text
+    assert r.json()["language"] == "ar"
+    assert detects(stt) and all(m == TURBO_ID for m, _ in detects(stt))
+    assert co_calls(stt) and all(f.get("language") == "ar" and not f.get("prompt") for f in co_calls(stt))
+
+
+async def test_v1_cohere_detected_outside_its_languages_fails_clearly(make_harness, long_wav):
+    h, stt, w = await rig(make_harness, probs={"tr": 0.97, "en": 0.03})
+    await _use_remote(h, w)
+    r = await _v1(h, long_wav, model="cohere")
+    assert r.status_code >= 400 and "doesn't read tr" in r.text and co_calls(stt) == []
+
+
+async def test_v1_cohere_worker_without_it_is_422_and_makes_no_job(make_harness, wav):
+    h = await make_harness(worker_transport=httpx.MockTransport(PkSTT()))
+    await _use_remote(h, await add_remote(h))
+    r = await _v1(h, wav, model="cohere", language="en")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "model_unsupported"
+    assert r.json()["error"]["param"] == "model"
+    assert h.svc.db.all("SELECT id FROM jobs") == []
+
+
+async def test_v1_cohere_not_downloaded_is_409(make_harness, wav):
+    h, stt, w = await rig(make_harness, co_present=False)
+    await _use_remote(h, w)
+    r = await _v1(h, wav, model="cohere", language="en")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "model_not_installed"
+    assert r.json()["error"]["param"] == "model" and stt.seq == []
+
+
+async def test_v1_cohere_translations_is_400_and_makes_no_job(make_harness, wav):
+    h, stt, w = await rig(make_harness)
+    await _use_remote(h, w)
+    r = await _v1(h, wav, "translations", model="cohere")
+    assert r.status_code == 400 and r.json()["error"]["code"] == "task_unsupported"
+    assert h.svc.db.all("SELECT id FROM jobs") == [] and stt.seq == []
+
+
+async def test_a_dictation_take_naming_cohere_stays_on_turbo(make_harness, wav):
+    from test_dictations import tag
+    h, stt, w = await rig(make_harness)
+    await _use_remote(h, w)
+    with open(wav, "rb") as f:
+        r = await h.client.post("/v1/audio/transcriptions", headers=tag(), files={"file": ("a.wav", f, "audio/wav")},
+                                data={"model": "cohere", "language": "en"})
+    assert r.status_code == 200 and co_calls(stt) == [] and stt.seq
+
+
+def test_cohere_languages_are_the_workers_fourteen():
+    from whisper_app.models import LANGUAGES
+    assert len(LANGUAGES[COHERE]) == 14 and {"ar", "en"} <= set(LANGUAGES[COHERE])
+
+
+async def test_a_cohere_fallback_chunk_in_a_language_it_cannot_read_goes_to_large_v3(make_harness):
+    from whisper_app.runner import Route
+    h, stt, w = await rig(make_harness)
+    wrow = h.svc.workers.row(w["id"])
+    route = Route(None, COHERE, CO, False, "turbo", TURBO_ID)
+    sr, n = 16000, 10 * 16000
+    tr = await h.svc.runner._route_chunk(route, None, "p", 0, n, wrow, 10.0, "tr", "tr", "en", False)
+    assert (tr.key, tr.model, tr.language) == ("large-v3", LARGE_ID, "tr")
+    de = await h.svc.runner._route_chunk(route, None, "p", 0, n, wrow, 10.0, "de", "de", "en", False)
+    assert (de.key, de.model) == (COHERE, CO)

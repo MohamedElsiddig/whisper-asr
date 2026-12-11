@@ -105,6 +105,11 @@ def test_fallback_choices():
     for bad in ("parakeet-v2", "base"):
         with pytest.raises(ModelInvalid):
             check_fallback(bad)
+    assert check_fallback("cohere", allow_cohere=True) == "cohere"
+    assert check_fallback("Cohere Transcribe 2", allow_cohere=True) == "cohere"
+    assert check_fallback("turbo", allow_cohere=True) == "turbo"
+    with pytest.raises(ModelInvalid):
+        check_fallback("cohere")                                # a listener's own fallback never takes it
     assert "English only" in fallback_note("not_english", "large-v3") and "large-v3" in fallback_note("x", "large-v3")
 
 
@@ -421,7 +426,7 @@ async def _use_remote(h, w):
 
 async def test_v1_models_lists_parakeet(h):
     ids = [m["id"] for m in (await h.client.get("/v1/models")).json()["data"]]
-    assert ids == [TURBO_ID, "large-v3", PK]
+    assert ids == [TURBO_ID, "large-v3", PK, "cohere-transcribe-2", "large-v3-turbo-ar"]
 
 
 async def test_v1_english_goes_to_parakeet(make_harness, wav):

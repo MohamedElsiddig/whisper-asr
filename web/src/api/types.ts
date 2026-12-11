@@ -769,7 +769,7 @@ export interface Settings {
   final_model?: ModelKey;
   live_model?: ModelKey;
   /** P11 (#57d): what runs when a recording asked for Parakeet is not English. Default "large-v3". */
-  parakeet_fallback_model?: "large-v3" | "turbo";
+  parakeet_fallback_model?: "large-v3" | "turbo" | "cohere";
   /** P11: read-only English bar (0.8) the routing uses; returned for the copy. */
   parakeet_min_en_prob?: number;
   /** P3.8 · S2 (change 34): quiet/whispered speech boost. "auto" = only when the background is clean. */

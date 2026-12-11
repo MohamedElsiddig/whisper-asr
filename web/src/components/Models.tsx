@@ -482,9 +482,10 @@ function FallbackPick({ value, models, disabled, onChange }: { value: FallbackKe
     <span className="p57-fb">
       <label htmlFor={`${uid}-fb`}>Other languages use</label>
       <select id={`${uid}-fb`} className="sel" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value as FallbackKey)}>
-        {FALLBACK_KEYS.map((k) => (
+        {/* Cohere only where the worker offers it (never on a Mac), or when already saved so the select never lies. */}
+        {FALLBACK_KEYS.filter((k) => k !== COHERE || k === value || isOffered(models, k)).map((k) => (
           <option key={k} value={k} disabled={!isInstalled(models, k) && k !== value}>
-            {MODELS[k].label}{isInstalled(models, k) ? "" : " · not downloaded"}
+            {k === COHERE ? "Cohere Transcribe 2 (best for Arabic)" : MODELS[k].label}{isInstalled(models, k) ? "" : " · not downloaded"}
           </option>
         ))}
       </select>

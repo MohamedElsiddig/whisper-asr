@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from .auth import request_authorized, request_key_id
 from .exports import to_flat_text, to_srt, to_vtt
 from .jobs import TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, remove_file
-from .models import DISPLAY, PARAKEET, job_default, lenient
+from .models import COHERE, DISPLAY, PARAKEET, TURBO_AR, WORKER_IDS, job_default, lenient, turbo_ar_translate_message
 from . import dictations_api
 from .dictations import SOURCE as DICTATION_SOURCE, parse_take
 from .services import IngestError, Services
@@ -34,7 +34,7 @@ from .audio_translate import TranslateFailed, _drop as drop_take, translate_audi
 log = logging.getLogger(__name__)
 MODEL_ID = "large-v3-turbo"
 # the models' own names; lenient() also takes the keys turbo / large-v3 / parakeet-v2 and Parakeet's aliases
-MODEL_NAMES = (MODEL_ID, "large-v3", DISPLAY[PARAKEET])
+MODEL_NAMES = (MODEL_ID, "large-v3", DISPLAY[PARAKEET], WORKER_IDS[COHERE], WORKER_IDS[TURBO_AR])
 FORMATS = ("json", "text", "srt", "vtt", "verbose_json")
 SYNC_TIMEOUT_SEC = 12 * 3600
 PREFIXES = ("/v1", "/openai/v1")
@@ -135,7 +135,14 @@ async def _audio_take(request: Request, svc: Services, task: str, take, cap):
         return oai_error(400, f"response_format must be one of {', '.join(FORMATS)}", "response_format")
     # model: a local model name (large-v3-turbo, large-v3) picks it; anything else ("whisper-1", ...) uses the
     # final_model setting. temperature / timestamp_granularities[] are accepted and ignored.
-    model = lenient(f.get("model"), job_default(svc.runtime_settings()["final_model"]))
+    # Cohere / turbo-ar only by their explicit name (a dictation take stays on Turbo / Large-v3)
+    model = lenient(f.get("model"), job_default(svc.runtime_settings()["final_model"]),
+                    allow_ar=not take, allow_cohere=not take)
+    if task == TASK_TRANSLATE and model in (COHERE, TURBO_AR):
+        remove_file(up.path)
+        msg = turbo_ar_translate_message() if model == TURBO_AR else (
+            f"{DISPLAY[COHERE]} can't translate: use /v1/audio/transcriptions, or another model to translate")
+        return oai_error(400, msg, "model", "task_unsupported")
     language = _language(f.get("language"))
     if task == TASK_TRANSLATE and language == "en":
         language = "auto"          # "translate from English" is a client default, not a fact: detect the take
@@ -146,7 +153,9 @@ async def _audio_take(request: Request, svc: Services, task: str, take, cap):
                                       source=DICTATION_SOURCE if take else "api", model=model, vocabulary=False,
                                       task=TASK_TRANSCRIBE, display_name=take.display_name if take else None)
     except IngestError as e:
-        return oai_error(e.status, str(e), "file", e.code)
+        param = {"model_unsupported": "model", "model_not_installed": "model",
+                 "language_unsupported": "language"}.get(e.code, "file")
+        return oai_error(e.status, str(e), param, e.code)
     if cap is not None:
         cap.attach(job["id"])
     if task != TASK_TRANSLATE:

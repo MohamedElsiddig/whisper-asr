@@ -30,7 +30,9 @@ from .chunking import SPEECH_RMS_MIN, plan_chunks, speech_window, speech_windows
 from .echo import echo_idx
 from .fillers import apply_filters
 from .ar_timing import split_blocks
-from .models import (COHERE, TRANSLATE_MODEL, COHERE_MIN_SEC, COHERE_VOCAB_SKIPPED, DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, JOB_NAMES, PARAKEET, PARAKEET_MIN_EN_PROB, TURBO_AR,
+from .models import (COHERE, LANGUAGES, cohere_languages_message, TRANSLATE_MODEL, COHERE_MIN_SEC, COHERE_VOCAB_SKIPPED,
+                     DEFAULT_FALLBACK, DEFAULT_MODEL, DISPLAY, JOB_NAMES, PARAKEET, PARAKEET_MIN_EN_PROB, PROMPTABLE,
+                     job_default, TURBO_AR,
                      TURBO_AR_TIMING_NOTE, TURBO_AR_VOCAB_SKIPPED, arabic_only_message, supports,
                      VOCAB_SKIPPED_NO_PROMPT, check_fallback, fallback_note, unchecked_note, for_task, translate_missing, used_name,
                      worker_id_for)
@@ -81,6 +83,9 @@ class Route:
     fallback_key: str
     fallback: str | None
     unchecked: bool = False   # the fallback Whisper isn't downloaded: Auto cannot be checked, Parakeet runs unchecked
+    detect_key: str = ""      # the Whisper that checks languages: the fallback, or Turbo when the fallback is Cohere
+    detect: str | None = None  # its worker id (Cohere outputs no language, so it never detects)
+    note: str | None = None   # the job's model_note when the Cohere fallback was swapped for Large-v3 (worker lacks it)
 
 
 @dataclass
@@ -589,16 +594,20 @@ class JobRunner:
             name, note = DEFAULT_MODEL, f"Too short for {DISPLAY[COHERE]} — transcribed with {DISPLAY[DEFAULT_MODEL]}"
         ar_model = name == TURBO_AR
         cohere = name == COHERE
-        route = None if cloud else self._route_for(wrow, name)   # P11: a job that asked for Parakeet, else None
+        # P11: a job that asked for Parakeet, else None. `compare` counts as console on purpose: a Parakeet Compare
+        # uses the Cohere fallback like the console does.
+        route = None if cloud else self._route_for(wrow, name, row["source"] in AUTO_RESTRICTED_SOURCES)
+        if route is not None and route.note:
+            note = route.note
         if route is not None:
             # Detection (and every non-English chunk) runs on the fallback Whisper; Parakeet only ever gets a chunk
             # that was checked as English. A worker that cannot run it makes the whole job a fallback one.
-            model = route.fallback
+            model = route.detect
             name = PARAKEET if route.parakeet else route.fallback_key
         else:
             model = worker_id_for(wrow, name)     # MLX repo id / CUDA model id; None = the worker's own model
         # the model key the worker is being asked for (error messages): detection runs on the fallback when Auto
-        cur_key = route.fallback_key if (route is not None and row["language_req"] == "auto") else name
+        cur_key = route.detect_key if (route is not None and row["language_req"] == "auto") else name
         shown = {} if route is not None else {      # a Parakeet job names its model once a chunk has really run
             "model": used_name(wrow, name), "transcribed_by": machine_label(wrow, probe, DISPLAY[name] if model else None)}
         self.store.update(job_id, status="running", started_at=row["started_at"] or now_iso(), error=None,
@@ -678,9 +687,9 @@ class JobRunner:
             if route is not None and route.parakeet and lang_req == "auto":
                 # Review W2: Auto needs the fallback Whisper to check the language. Without it on the worker, skip the
                 # detection and run Parakeet, saying so (English-capable job, never a failure).
-                if await self.pool.model_installed(wrow, route.fallback) is False:
+                if await self.pool.model_installed(wrow, route.detect) is False:
                     route = replace(route, unchecked=True)
-                    self.store.update(job_id, model_note=unchecked_note(route.fallback_key, wrow["name"]))
+                    self.store.update(job_id, model_note=unchecked_note(route.detect_key, wrow["name"]))
             if lang_req != "auto":
                 language = lang_req
                 self.store.update(job_id, language_detected=lang_req,
@@ -710,6 +719,8 @@ class JobRunner:
                 language, lean = await self._detect(job_id, client, self._detect_sources(lanes, rms), detect_model, wrow,
                                                     row["audio_sec"])
                 self._forget_vram(job_id)                # W1: a finished detection is progress too
+            if cohere and language and language not in LANGUAGES[COHERE]:   # detected outside its 14: say so, no swap
+                return self._fail(job_id, cohere_languages_message(language), "language_unsupported")
             # P3.8 S1: the owner's vocabulary + the Arabic lead-in (a /v1 job keeps its own prompt).
             # The terms sent are recorded on the job, so the UI can show what Whisper was told.
             prompt, vocab_used = self.prompt_fn(language or lang_req, r["prompt"], r)
@@ -761,8 +772,10 @@ class JobRunner:
                             route, client, pcm, int(spans[0][0] * SAMPLE_RATE), int(c1 * SAMPLE_RATE), wrow,
                             row["audio_sec"], lang_req, language, lean, restricted)
                         chunk_lang, chunk_model, cur_key = chunk.language, chunk.model, chunk.key
-                        if chunk.key == PARAKEET:
-                            chunk_prompt = ""                   # a transducer takes no word list
+                        if not PROMPTABLE[chunk.key]:
+                            chunk_prompt = ""                   # a transducer / Cohere takes no word list
+                        if chunk.key == COHERE:
+                            spans = [(c0, c1)]                  # whole chunk, no call islands (as a Cohere job)
                     elif language is None and restricted and spans and not cloud:
                         # W5: once per chunk window (from its first voiced span), reused by every island of it
                         chunk_lang = await self._chunk_language(
@@ -791,7 +804,10 @@ class JobRunner:
                                             wrow["name"], i + 1, route.fallback_key)
                                 self.pool.store.forget_models_list(wrow["id"])
                                 chunk = ChunkRoute(route.fallback_key, route.fallback, chunk_lang, "unavailable")
-                                chunk_model, cur_key, chunk_prompt = chunk.model, chunk.key, prompt
+                                # shortcut: a stale Parakeet chunk sent to a Cohere fallback keeps its voiced islands and
+                                # skips the <4 s check, upgrade if it shows
+                                chunk_model, cur_key = chunk.model, chunk.key
+                                chunk_prompt = prompt if PROMPTABLE[chunk.key] else ""
                         if part.get("cloud"):
                             unnoted.append(part["cloud"])
                         result["language"] = result["language"] or part.get("language")
@@ -904,7 +920,7 @@ class JobRunner:
                 self._not_before[job_id] = time.monotonic() + self._vram_backoff(job_id)
             return
         except WorkerModelNotInstalled:
-            if note:                              # a translation that needed Large-v3: never fall back to Turbo
+            if note and route is None:            # a translation that needed Large-v3: never fall back to Turbo
                 return self._fail(job_id, translate_missing(wrow["name"]) + ", then retry")
             return self._fail(job_id, f"{DISPLAY.get(cur_key, cur_key)} isn't downloaded on {wrow['name']}; download it in "
                                       "System → Models, then retry")
@@ -985,18 +1001,28 @@ class JobRunner:
     # --- P11: Parakeet routing (English audio -> Parakeet, everything else -> the fallback Whisper) ---
     def _fallback_key(self) -> str:
         try:
-            return check_fallback(self.parakeet_fallback())
+            return check_fallback(self.parakeet_fallback(), allow_cohere=True)
         except Exception:                                    # noqa: BLE001 - a broken setting read is the default
             log.warning("could not read the Parakeet fallback model", exc_info=True)
             return DEFAULT_FALLBACK
 
-    def _route_for(self, wrow, name: str) -> Route | None:
-        """A job that asked for Parakeet: the worker ids of Parakeet and of the fallback Whisper; None for any other
-        model (those jobs run exactly as before)."""
+    def _route_for(self, wrow, name: str, console: bool) -> Route | None:
+        """A job that asked for Parakeet: the worker ids of Parakeet and of the fallback model; None for any other
+        model (those jobs run exactly as before). A Cohere fallback is for console jobs on a worker that has it;
+        language checks then run on Turbo."""
         if name != PARAKEET:
             return None
         fb = self._fallback_key()
-        return Route(worker_id_for(wrow, PARAKEET), fb, worker_id_for(wrow, fb))
+        if fb == COHERE and not console:
+            fb = job_default(fb)
+        note = None
+        if fb == COHERE and not supports(wrow, COHERE):
+            fb = TRANSLATE_MODEL
+            note = (f"{DISPLAY[COHERE]} isn't available on {wrow['name']} — "
+                    f"non-English audio is transcribed with {DISPLAY[TRANSLATE_MODEL]}")
+        det = DEFAULT_MODEL if fb == COHERE else fb
+        return Route(worker_id_for(wrow, PARAKEET), fb, worker_id_for(wrow, fb), False, det, worker_id_for(wrow, det),
+                     note)
 
     @staticmethod
     def _chunk_windows(pcm: str, sa: int, sb: int) -> list[tuple[int, int]]:
@@ -1048,8 +1074,8 @@ class JobRunner:
         failed = 0
         for start, n in windows:
             try:
-                det = await self._guarded(wrow, route.fallback, audio_s,
-                                          lambda: client.detect(pcm, start * 4, n * 4, model=route.fallback))
+                det = await self._guarded(wrow, route.detect, audio_s,
+                                          lambda: client.detect(pcm, start * 4, n * 4, model=route.detect))
             except (WorkerOffline, WorkerAuthError, WorkerBusy, WorkerModelMissing, WorkerVramInsufficient):
                 raise
             except WorkerError as e:
@@ -1075,13 +1101,23 @@ class JobRunner:
         averaged P(en) is at least PARAKEET_MIN_EN_PROB and English is also the language the job settled on (or, with
         none settled, the chunk's own best). A worker that cannot run Parakeet: the fallback (`unavailable`)."""
         fb_key = route.fallback_key
+        probs: dict = {}                                     # filled by the chunk's check below
 
         def fallback(lang, reason):
+            if fb_key == COHERE and reason == "not_english" and lang in (None, "en"):
+                # shortcut: one language per chunk, so a mostly-Arabic chunk that opens in English runs as Arabic and
+                # the English part is garbled; upgrade to sub-chunk routing if mixed chunks matter
+                lang = ("ar" if restricted or not probs       # the console is ar/en only: not English means Arabic
+                        else max((lg for lg in probs if lg != "en"), key=probs.get, default="ar"))
+            if fb_key == COHERE and lang and lang not in LANGUAGES[COHERE]:      # Cohere can't read it: Large-v3
+                return ChunkRoute(TRANSLATE_MODEL, worker_id_for(wrow, TRANSLATE_MODEL), lang, reason)
+            if fb_key == COHERE and (sb - sa) / SAMPLE_RATE < COHERE_MIN_SEC:    # weak on short clips: Turbo
+                return ChunkRoute(DEFAULT_MODEL, route.detect, lang, reason)
             return ChunkRoute(fb_key, route.fallback, lang, reason)
 
         if route.parakeet is None:
             if language is None and restricted:              # exactly what a Whisper job does for an unsure chunk
-                language = await self._chunk_language(client, pcm, sa, sb, route.fallback, wrow, audio_s, lean)
+                language = await self._chunk_language(client, pcm, sa, sb, route.detect, wrow, audio_s, lean)
             return fallback(language, "unavailable")
         if lang_req != "auto":
             return (ChunkRoute(PARAKEET, route.parakeet, "en") if language == "en"
@@ -1130,7 +1166,9 @@ class JobRunner:
         if chunk.reason and not r["fallback_reason"]:
             fields["fallback_reason"] = chunk.reason
             if not r["model_note"]:
-                fields["model_note"] = fallback_note(chunk.reason, route.fallback_key)
+                fields["model_note"] = (f"{DISPLAY[COHERE]} can't read {chunk.language} — transcribed with "
+                                        f"{DISPLAY[TRANSLATE_MODEL]}" if route.fallback_key == COHERE
+                                        and chunk.key == TRANSLATE_MODEL else fallback_note(chunk.reason, chunk.key))
         self.store.update(job_id, **fields)
         self._sync_parts(job_id, wrow, probe, route, terms, has_prompt)
 
@@ -1150,10 +1188,12 @@ class JobRunner:
             fields.update(model=used_name(wrow, top), transcribed_by=machine_label(wrow, probe, DISPLAY[top]))
         keys = {p["model"] for p in parts}
         if parts or final:
-            fields["vocab_used"] = json.dumps([] if keys == {PARAKEET} else terms, ensure_ascii=False)
-        fields["vocab_skipped"] = VOCAB_SKIPPED_NO_PROMPT if PARAKEET in keys and has_prompt else None
+            fields["vocab_used"] = json.dumps([] if not any(PROMPTABLE[k] for k in keys) else terms, ensure_ascii=False)
+        fields["vocab_skipped"] = (VOCAB_SKIPPED_NO_PROMPT if PARAKEET in keys and has_prompt else
+                                   COHERE_VOCAB_SKIPPED if COHERE in keys and has_prompt else None)
         if r is not None and r["fallback_reason"] and not r["model_note"]:
-            fields["model_note"] = fallback_note(r["fallback_reason"], route.fallback_key)
+            ran = next((p["model"] for p in parts if p["model"] != PARAKEET), route.fallback_key)   # what really ran
+            fields["model_note"] = fallback_note(r["fallback_reason"], ran)
         self.store.update(job_id, **fields)
 
     def _settle_language(self, job_id: str, chunk_langs: list[tuple[str, float]]) -> None:

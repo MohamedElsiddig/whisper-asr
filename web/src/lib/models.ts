@@ -52,7 +52,7 @@ export const MODEL_KEYS: ModelKey[] = ["turbo", "large-v3"];
 /** P11: every speech model the console knows, in row order (Parakeet only shows when the worker offers it). */
 export const ALL_MODEL_KEYS: ModelKey[] = ["turbo", "large-v3", "parakeet-v2"];
 /** P11: the fallback Whisper model for a recording that asked for Parakeet and isn't English. */
-export const FALLBACK_KEYS = ["large-v3", "turbo"] as const;
+export const FALLBACK_KEYS = ["large-v3", "turbo", "cohere"] as const;
 export type FallbackKey = (typeof FALLBACK_KEYS)[number];
 export const otherModel = (k: ModelKey): ModelKey => (k === "turbo" || k === TURBO_AR ? "large-v3" : "turbo");
 
@@ -73,7 +73,10 @@ export function modelKeyOf(s: string | null | undefined): ModelKey | null {
 }
 
 /** P11 (#57b/#57d): the model a non-English recording that asked for Parakeet runs on. */
-export const fallbackOf = (settings: Settings | null | undefined): FallbackKey => (settings?.parakeet_fallback_model === "turbo" ? "turbo" : "large-v3");
+export const fallbackOf = (settings: Settings | null | undefined): FallbackKey => {
+  const v = settings?.parakeet_fallback_model;
+  return v === "turbo" || v === "cohere" ? v : "large-v3";
+};
 
 /** P11 (#57f): Parakeet runs live only when the language is English; anything else puts Live on Turbo. */
 export const liveModelFor = (model: ModelKey, language: Lang | string | null | undefined): ModelKey =>

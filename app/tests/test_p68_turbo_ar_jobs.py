@@ -226,7 +226,7 @@ async def test_compare_with_a_translation_is_refused(make_harness, wav):
 
 
 # ---------------------------------------------------------------- everything else still refuses it
-async def test_final_model_live_and_v1_still_refuse_it(make_harness, wav):
+async def test_final_model_and_live_still_refuse_it(make_harness, wav):
     h, stt, w = await rig(make_harness)
     r = await h.client.put("/api/settings", json={"final_model": "turbo-ar"})
     assert r.status_code == 422
@@ -237,10 +237,10 @@ async def test_final_model_live_and_v1_still_refuse_it(make_harness, wav):
     with open(wav, "rb") as f:
         r = await h.client.post("/v1/audio/transcriptions", files={"file": ("a.wav", f, "audio/wav")},
                                 data={"model": "turbo-ar", "language": "ar"})
-    assert r.status_code == 200 and all(m != AR for m, _ in stt.seq)          # lenient: the default model answered
+    assert r.status_code == 200 and any(m == AR for m, _ in stt.seq)          # /v1 takes it by explicit name
     assert h.svc.check_model("turbo") == "turbo"
     with pytest.raises(Exception):
-        h.svc.check_model("turbo-ar", "mcp")                                 # MCP / API sources never name it
+        h.svc.check_model("turbo-ar", "mcp")                                 # MCP and dictation never name it
     assert h.svc.check_model("turbo-ar", "upload") == TURBO_AR
 
 
@@ -290,3 +290,56 @@ async def test_a_queued_turbo_ar_job_whose_worker_is_cloud_fails_instead_of_swap
     h.runner.notify() if hasattr(h, "runner") else h.svc.runner.notify()
     done = await h.wait_status(jid)
     assert done["status"] == "failed" and done["error_code"] == "cloud_not_allowed" and done["model"] != "turbo"
+
+
+# ---------------------------------------------------------------- /v1 (explicit name only)
+async def _v1(h, wav, route="transcriptions", **data):
+    with open(wav, "rb") as f:
+        return await h.client.post(f"/v1/audio/{route}", files={"file": ("a.wav", f, "audio/wav")}, data=data)
+
+
+@pytest.mark.parametrize("prefix,name", [("/v1", "turbo-ar"), ("/openai/v1", "large-v3-turbo-ar")])
+async def test_v1_turbo_ar_runs_on_it_and_auto_means_arabic(make_harness, wav, prefix, name):
+    h, stt, w = await rig(make_harness)
+    await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    with open(wav, "rb") as f:
+        r = await h.client.post(f"{prefix}/audio/transcriptions", files={"file": ("a.wav", f, "audio/wav")},
+                                data={"model": name, "response_format": "verbose_json"})
+    assert r.status_code == 200, r.text
+    assert r.json()["language"] == "ar"
+    assert stt.requests and all(q.get("model") == AR and q.get("language") == "ar" for q in stt.requests)
+
+
+async def test_v1_turbo_ar_english_is_422_language_unsupported(make_harness, wav):
+    h, stt, w = await rig(make_harness)
+    await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    r = await _v1(h, wav, model="turbo-ar", language="en")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "language_unsupported"
+    assert r.json()["error"]["param"] == "language" and h.svc.db.all("SELECT id FROM jobs") == []
+
+
+async def test_v1_turbo_ar_worker_without_it_is_422_model_unsupported(make_harness, wav):
+    h, stt, w = await rig(make_harness, ar_present=True)
+    stt.models[:] = [m for m in stt.models if m["id"] != AR]
+    await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    r = await _v1(h, wav, model="turbo-ar")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "model_unsupported"
+    assert r.json()["error"]["param"] == "model" and not stt.requests
+
+
+async def test_v1_turbo_ar_translations_is_400_task_unsupported(make_harness, wav):
+    h, stt, w = await rig(make_harness)
+    await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    r = await _v1(h, wav, "translations", model="turbo-ar")
+    assert r.status_code == 400 and r.json()["error"]["code"] == "task_unsupported"
+    assert h.svc.db.all("SELECT id FROM jobs") == [] and not stt.requests
+
+
+async def test_a_dictation_take_naming_turbo_ar_stays_on_the_default(make_harness, wav):
+    from test_dictations import tag
+    h, stt, w = await rig(make_harness)
+    await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    with open(wav, "rb") as f:
+        r = await h.client.post("/v1/audio/transcriptions", headers=tag(), files={"file": ("a.wav", f, "audio/wav")},
+                                data={"model": "turbo-ar", "language": "en"})
+    assert r.status_code == 200 and stt.requests and all(q.get("model") != AR for q in stt.requests)

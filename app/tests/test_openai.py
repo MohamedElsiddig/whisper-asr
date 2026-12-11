@@ -8,7 +8,9 @@ async def test_models(h):
     assert (await h.client.get("/v1/models")).json() == {
         "object": "list", "data": [{"id": "large-v3-turbo", "object": "model", "owned_by": "local"},
                                    {"id": "large-v3", "object": "model", "owned_by": "local"},
-                                   {"id": "parakeet-tdt-0.6b-v2", "object": "model", "owned_by": "local"}]}   # P11
+                                   {"id": "parakeet-tdt-0.6b-v2", "object": "model", "owned_by": "local"},   # P11
+                                   {"id": "cohere-transcribe-2", "object": "model", "owned_by": "local"},
+                                   {"id": "large-v3-turbo-ar", "object": "model", "owned_by": "local"}]}
 
 
 async def test_formats(h, wav):

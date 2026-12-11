@@ -17,14 +17,14 @@ PARAKEET_ALIASES = ("parakeet", "parakeet-tdt-0.6b-v2", PARAKEET_REPO)
 # CUDA worker only (it converts the checkpoint itself; worker/worker.py, the Mac's, never lists it). Like Parakeet it is
 # outside MODELS. It is a Whisper engine that reads Arabic only, takes no vocabulary prompt and does not translate.
 # A Home Assistant listener, a console job (upload / record / link) and an A/B Compare can pick it
-# (`check_model(..., allow_ar=True)`, #68 S1 jobs); `final_model`, the Parakeet fallback, Live and /v1 stay on
-# Turbo / Large-v3 (they call `check_model` without `allow_ar`). Large-v3 remains the default.
+# (`check_model(..., allow_ar=True)`, #68 S1 jobs) and /v1 by explicit name only (never a default); `final_model`, the
+# Parakeet fallback, Live and dictation stay on Turbo / Large-v3. Large-v3 remains the default.
 TURBO_AR = "turbo-ar"
 TURBO_AR_REPO = "oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2"
 TURBO_AR_ALIASES = ("large-v3-turbo-ar", TURBO_AR_REPO)
 TURBO_AR_FALLBACK = "large-v3"       # answers while the dialect Turbo is not downloaded on the serving worker (68b4)
 # Cohere Transcribe 2: a non-Whisper engine on the CUDA worker, a per-job pick for file / meeting jobs only
-# (`check_model(..., allow_cohere=True)`; Live, dictation, /v1, listeners and final_model never get it). It takes no
+# (`check_model(..., allow_cohere=True)`; /v1 takes it by explicit name only; Live, dictation and final_model never get it). It takes no
 # prompt, does not translate, outputs no detected language (Turbo detects it) and is weak on clips under ~4 s.
 COHERE = "cohere"
 COHERE_ALIASES = ("cohere-transcribe-2", "cstr/cohere-transcribe-2.0-GGUF")
@@ -55,8 +55,7 @@ NAMES = (*MODELS, PARAKEET)          # what Live / the API / final_model may nam
 JOB_NAMES = (*NAMES, TURBO_AR)       # what a console job, a Compare or a listener may name (`allow_ar=True`)
 ENGINE = {"turbo": "whisper", "large-v3": "whisper", PARAKEET: "parakeet", TURBO_AR: "whisper", COHERE: "cohere"}
 LANGUAGES = {"turbo": None, "large-v3": None, PARAKEET: ("en",), TURBO_AR: ("ar",),
-             # shortcut: the app only offers ar/en/auto, both in Cohere's 14; list them if the app adds languages
-             COHERE: None}     # None = every language
+             COHERE: ("ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh")}   # worker/cuda/models.py
 PROMPTABLE = {"turbo": True, "large-v3": True, PARAKEET: False, TURBO_AR: False, COHERE: False}      # takes a word list / prompt
 # A chunk goes to Parakeet only when Whisper's own P(en), averaged over the chunk's check windows, is at least this.
 PARAKEET_MIN_EN_PROB = 0.8
@@ -79,6 +78,11 @@ TURBO_AR_TIMING_NOTE = (f"{DISPLAY[TURBO_AR]} returns blocks of about 30 seconds
 
 def arabic_only_message() -> str:
     return f"{DISPLAY[TURBO_AR]} only reads Arabic: set the language to Arabic or Auto, or pick another model"
+
+
+def cohere_languages_message(lang: str | None = None) -> str:
+    return (f"{DISPLAY[COHERE]} doesn't read {lang or 'this language'}; it reads {', '.join(LANGUAGES[COHERE])}: "
+            "pick another model")
 
 
 def turbo_ar_translate_message() -> str:
@@ -121,14 +125,18 @@ def for_task(key: str, task: str) -> tuple[str, str | None]:
     return key, None
 
 
-def check_fallback(value, default: str = DEFAULT_FALLBACK) -> str:
-    """The model a Parakeet job falls back to: `large-v3` or `turbo` (a key or the model's name)."""
+def check_fallback(value, default: str = DEFAULT_FALLBACK, *, allow_cohere: bool = False) -> str:
+    """The model a Parakeet job falls back to: `large-v3` or `turbo` (a key or the model's name). Only the Settings
+    value (`allow_cohere=True`) may also name `cohere`; a Home Assistant listener's own fallback never does."""
     v = (value or "").strip().lower() if isinstance(value, str) else value
     if not v:
         return default
+    names = (*FALLBACK_MODELS, COHERE) if allow_cohere else FALLBACK_MODELS
     key = next((k for k in FALLBACK_MODELS if v in (k, DISPLAY[k])), None)
+    if key is None and allow_cohere and v in (COHERE, *(a.lower() for a in COHERE_ALIASES), DISPLAY[COHERE].lower()):
+        key = COHERE
     if key is None:
-        raise ModelInvalid(f"parakeet_fallback_model must be one of {', '.join(FALLBACK_MODELS)}")
+        raise ModelInvalid(f"parakeet_fallback_model must be one of {', '.join(names)}")
     return key
 
 
@@ -199,10 +207,10 @@ def key_for_repo(repo: str | None) -> str | None:
     return next((k for k, r in MODELS.items() if r == repo), None)
 
 
-def lenient(value, default: str) -> str:
+def lenient(value, default: str, *, allow_ar: bool = False, allow_cohere: bool = False) -> str:
     """/v1: OpenAI clients send "whisper-1" etc.; a known name picks that model, anything else the default."""
     try:
-        return check_model(value, default)
+        return check_model(value, default, allow_ar=allow_ar, allow_cohere=allow_cohere)
     except ModelInvalid:
         return default
 

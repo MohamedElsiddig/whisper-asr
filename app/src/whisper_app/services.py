@@ -35,13 +35,13 @@ from .jobs import (SOURCE_HOMEASSISTANT, JobStore, MarksInvalid, TASK_TRANSCRIBE
                    remove_file)
 from .dictation_preview import PreviewManager
 from .live import LiveManager
-from .models import (COHERE, DEFAULT_FALLBACK, job_default, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES, PARAKEET, english_only_message,
+from .models import (COHERE, cohere_languages_message, DEFAULT_FALLBACK, job_default, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES, PARAKEET, english_only_message,
                      english_only_unknown_message, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, TURBO_AR,
                      ModelInvalid, arabic_only_message, check_fallback, check_model, for_task, models_capable, supports,
                      translate_missing, turbo_ar_translate_message, worker_id_for)
 from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
-from .runner import JobRunner
+from .runner import AUTO_RESTRICTED_SOURCES, JobRunner
 from .meetings import Meetings
 from .notes import BUILTIN_TEMPLATES, NoteError, Notes
 from .notes_mac import NotesMac
@@ -825,7 +825,7 @@ class Services:
 
     def _parakeet_fallback(self) -> str:
         try:
-            return check_fallback(self.db.get_setting("parakeet_fallback_model", DEFAULT_FALLBACK))
+            return check_fallback(self.db.get_setting("parakeet_fallback_model", DEFAULT_FALLBACK), allow_cohere=True)
         except ModelInvalid:
             return DEFAULT_FALLBACK
 
@@ -834,8 +834,9 @@ class Services:
         may also name the Arabic-dialect Turbo (#68); /v1, MCP and the other sources may not."""
         try:
             final = self.runtime_settings()["final_model"]       # Cohere as Final applies to console jobs only
+            ok = source in CLOUD_SOURCES or source == "api"      # /v1 ("api") names Cohere / turbo-ar explicitly only
             return check_model(model, final if source in CLOUD_SOURCES else job_default(final),
-                               allow_ar=source in CLOUD_SOURCES, allow_cohere=source in CLOUD_SOURCES)
+                               allow_ar=ok, allow_cohere=ok)
         except ModelInvalid as e:
             raise IngestError(422, str(e)) from e
 
@@ -855,7 +856,8 @@ class Services:
         return language, None
 
     async def check_installed(self, model: str, worker_id: str | None, task: str = TASK_TRANSCRIBE,
-                              language: str | None = None, explicit: bool = True) -> None:
+                              language: str | None = None, explicit: bool = True,
+                              source: str = "upload") -> None:
         """409 when the target worker says this model isn't downloaded (unknown = let it queue). Covers native
         workers and model-managing openai_compatible workers (our CUDA worker). A translation checks the model it
         will really run on (Large-v3 for Turbo, owner 29 Oct) and says why when that one is missing.
@@ -879,7 +881,13 @@ class Services:
         if run_model == PARAKEET and language not in (None, "auto", "en"):
             # Review W2: a chosen non-English language runs on the fallback Whisper, so that one must be there too
             # (Auto / English do not need it: Auto then runs Parakeet unchecked, with a note on the job)
+            # shortcut: short chunks (-> Turbo) and out-of-14 languages (-> Large-v3) are not pre-checked, a missing one
+            # fails the chunk at run time; pre-check them if that surprises users
             fb = self._parakeet_fallback()
+            if fb == COHERE and source not in AUTO_RESTRICTED_SOURCES:
+                fb = job_default(fb)                  # mirrors the runner: only console jobs use the Cohere fallback
+            if fb == COHERE and not supports(row, COHERE):
+                fb = TRANSLATE_MODEL                  # mirrors the runner: no Cohere on this worker -> Large-v3
             if await self.pool.model_installed(row, worker_id_for(row, fb)) is False:
                 raise IngestError(409, f"{DISPLAY[fb]} isn't downloaded on {row['name']} (it reads this language; "
                                        f"{DISPLAY[PARAKEET]} is English only); download it in System → Models",
@@ -1036,7 +1044,7 @@ class Services:
             if failed is None:
                 worker_id = self.check_worker(worker_id, source=source, model=model, task=task, model_explicit=asked)
                 model = self._cloud_model(worker_id, asked) or model
-                await self.check_installed(model, worker_id, task, language, asked)
+                await self.check_installed(model, worker_id, task, language, asked, source)
             filename = up.filename or "recording"
             ext = pick_extension(filename, up.content_type)
             if ext is None:
@@ -1064,7 +1072,7 @@ class Services:
         model = self.check_model(model)
         worker_id = self.check_worker(worker_id, source=source, model=model, model_explicit=asked)
         model = self._cloud_model(worker_id, asked) or model
-        await self.check_installed(model, worker_id, language=language)
+        await self.check_installed(model, worker_id, language=language, source=source)
         filename = os.path.basename(real_path)
         ext = pick_extension(filename, None)
         if ext is None:
@@ -1102,7 +1110,7 @@ class Services:
         worker_id = self.check_worker(worker_id, source="link", model=model, apply_default=apply_default,
                                       model_explicit=asked)
         model = self._cloud_model(worker_id, asked) or model
-        await self.check_installed(model, worker_id, language=language, explicit=asked)      # don't fetch 1 GB for a model that isn't there
+        await self.check_installed(model, worker_id, language=language, explicit=asked, source="link")      # don't fetch 1 GB for a model that isn't there
         url = await self.fetch.check_url(url)             # SSRF guard (scheme, addresses, redirects)
         return self.fetch.start(url=url, language=language, prompt=prompt, model=model, worker_id=worker_id,
                                 language_source=lang_source, note_id=note_id, model_explicit=asked)
@@ -1167,11 +1175,13 @@ class Services:
             raise IngestError(409, turbo_ar_translate_message(), "task_unsupported")
         langs = LANGUAGES.get(model)
         known = language if language in ("ar", "en") else r["language_detected"]
-        if langs and known not in langs:
+        if langs and (known or model != COHERE) and known not in langs:     # Cohere: unknown language may run
+            if model == COHERE:
+                raise IngestError(409, cohere_languages_message(known), "language_unsupported")
             if model == TURBO_AR:
                 raise IngestError(409, arabic_only_message(), "language_unsupported")
             raise IngestError(409, english_only_message() if known else english_only_unknown_message(), "english_only")
-        await self.check_installed(model, worker_id, task, language)
+        await self.check_installed(model, worker_id, task, language, source=r["source"])
         return model
 
     async def retry(self, job_id: str, language: str | None = None, worker_id: str | None = None,

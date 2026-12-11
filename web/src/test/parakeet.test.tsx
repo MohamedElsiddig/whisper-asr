@@ -16,6 +16,7 @@ import {
   defaultCompare,
   fallbackFrom,
   fallbackNote,
+  fallbackOf,
   jobModelLabel,
   liveModelFor,
   modelKeyOf,
@@ -235,6 +236,23 @@ describe("System → Models (57a, 57d, 57h)", () => {
     fireEvent.change(fb, { target: { value: "turbo" } });
     await waitFor(() => expect(save).toHaveBeenCalledWith({ parakeet_fallback_model: "turbo" }));
     expect(screen.getByText(/Parakeet v2 is English only: Arabic, and anything Auto doesn't hear as English/)).toBeInTheDocument();
+  });
+  it("the fallback picker offers Cohere on a worker that has it, and saves parakeet_fallback_model: cohere", async () => {
+    const coRow: WorkerModelRow = { id: "cohere-transcribe-2", name: "cohere-transcribe-2", present: true, loaded: false, size_bytes: 2.3e9, default: false, downloadable: true };
+    linux({ workers: [cuda({}, [...whisperRows(), pkRow(), coRow])], settings: { final_model: "parakeet-v2" } });
+    const save = vi.spyOn(api, "saveSettings").mockResolvedValue(settings({ final_model: "parakeet-v2", parakeet_fallback_model: "cohere" }));
+    render(<ModelsSection />);
+    const fb = screen.getByRole("combobox", { name: "Other languages use" });
+    expect(within(fb).getByRole("option", { name: "Cohere Transcribe 2 (best for Arabic)" })).toBeEnabled();
+    fireEvent.change(fb, { target: { value: "cohere" } });
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ parakeet_fallback_model: "cohere" }));
+  });
+  it("no Cohere in the fallback picker when the worker doesn't offer it; fallbackOf keeps cohere", () => {
+    linux({ settings: { final_model: "parakeet-v2" } });
+    render(<ModelsSection />);
+    const fb = screen.getByRole("combobox", { name: "Other languages use" });
+    expect(within(fb).queryByRole("option", { name: /Cohere/ })).not.toBeInTheDocument();
+    expect(fallbackOf(settings({ parakeet_fallback_model: "cohere" }))).toBe("cohere");
   });
 });
 
