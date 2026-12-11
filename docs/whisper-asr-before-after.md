@@ -347,7 +347,6 @@ Score: 81 done · 3 partly · 7 not yet (91 requests)
 0. Cohere (9 Dec): confirm the 8 choices made for you (auto language from a Turbo vote, translate → Large-v3, under 4 s → Turbo, dictionary ignored, call apps still use the Final model, …) and look at design #93.
 1. P6: done — you added Groq, tested it and ran a real job (9 Nov, confirmed again 13 Nov). Optional only: Run on This Mac (shows only on a failed/waiting cloud job), one OpenAI call, an English job on Mac Parakeet.
 2. Were any of the remaining "Done (live)" features already tested by you? (P1.5, P1.6 and P3.4–P3.8 confirmed tested 6 Nov.)
-5. Arabic dialect model + fixed language per listener: answer the plan's questions when the laptop sends them.
 
 **Waiting on others:**
-1. LAPTOP-B: plan for the Arabic dialect model and per-listener language.
+- Nothing (the Arabic dialect model, #68, was done and tested 8 Nov; its stale items were removed 11 Dec).
