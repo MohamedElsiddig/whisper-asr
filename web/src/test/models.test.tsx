@@ -649,18 +649,23 @@ describe("#69 live updates: Models", () => {
   });
 });
 
-describe("#93: Cohere Transcribe 2 (recordings only)", () => {
+describe("#93: Cohere Transcribe 2", () => {
   const coRow = (present: boolean) => ({ id: "cohere-transcribe-2", name: "cohere-transcribe-2", present, loaded: false, size_bytes: 2.3e9, default: false, downloadable: true });
   const linux = (rows: WorkerInfo["models"]) =>
     act(() => setStateForTests({ host: hostInfo(), workers: [cuda({ models: rows })], health: cudaHealth(), settings: settings() }));
 
-  it("a row only when the worker lists it, after the others, never in the Live radios", () => {
+  it("a row only when the worker lists it, after the others; no Final/Live radio when not listed", () => {
     expect(workerModels(cudaHealth(), [cuda()]).some((m) => m.key === "cohere")).toBe(false);
     linux([coRow(false)]);
     render(<ModelsSection />);
     expect(screen.getByText("cohere-transcribe-2")).toBeInTheDocument();
     expect(screen.getByText("Cohere · Apache-2.0")).toBeInTheDocument();
     expect(workerModels(cudaHealth(), [cuda({ models: [coRow(false)] })]).at(-1)!.key).toBe("cohere");
+  });
+  it("not listed: no Cohere radio for Final or Live", () => {
+    linux([]);
+    render(<ModelsSection />);
+    expect(within(screen.getByRole("group", { name: "Final transcripts:" })).queryByRole("radio", { name: /Cohere/ })).toBeNull();
     expect(within(screen.getByRole("group", { name: "Live:" })).queryByRole("radio", { name: /Cohere/ })).toBeNull();
   });
   it("Final offers Cohere when listed (greyed until downloaded); the routing warning shows only for Final = Cohere", () => {
@@ -674,7 +679,37 @@ describe("#93: Cohere Transcribe 2 (recordings only)", () => {
     const fin = within(screen.getByRole("group", { name: "Final transcripts:" }));
     expect(fin.getByRole("radio", { name: "Cohere Transcribe 2" })).toBeChecked();
     expect(fin.getByRole("note")).toHaveTextContent("Dictation and the API use Turbo; clips under 4 s use Turbo, translations Large-v3; Auto language needs Turbo downloaded, or jobs are refused.");
-    expect(within(screen.getByRole("group", { name: "Live:" })).queryByRole("radio", { name: /Cohere/ })).toBeNull();
+    expect(within(screen.getByRole("group", { name: "Live:" })).queryByRole("note")).toBeNull();
+  });
+  it("Live offers Cohere when listed (greyed until downloaded); its note shows only for Live = Cohere", () => {
+    linux([coRow(false)]);
+    const { unmount } = render(<ModelsSection />);
+    expect(within(screen.getByRole("group", { name: "Live:" })).getByRole("radio", { name: "Cohere Transcribe 2" })).toBeDisabled();
+    expect(screen.queryByText(/Live on Cohere/)).toBeNull();
+    unmount();
+    act(() => setStateForTests({ host: hostInfo(), workers: [cuda({ models: [coRow(true)] })], health: cudaHealth(), settings: settings({ live_model: "cohere" }) }));
+    render(<ModelsSection />);
+    const live = within(screen.getByRole("group", { name: "Live:" }));
+    expect(live.getByRole("radio", { name: "Cohere Transcribe 2" })).toBeChecked();
+    expect(live.getByRole("note")).toHaveTextContent("Live on Cohere: the language check and windows under 4 s use Turbo (needs Turbo downloaded); names & terms aren't used.");
+    expect(within(screen.getByRole("group", { name: "Final transcripts:" })).queryByRole("note")).toBeNull();
+  });
+  it("the recorder's Live switch offers Cohere only when listed, greyed until downloaded, and a pick survives a reload", () => {
+    localStorage.setItem("liveOn", "on");
+    linux([]);
+    const { rerender, unmount } = render(<RecorderProvider confirmFn={() => true}><LiveModelSeg /></RecorderProvider>);
+    expect(screen.queryByRole("button", { name: /Cohere/ })).toBeNull();
+    linux([coRow(false)]);
+    rerender(<RecorderProvider confirmFn={() => true}><LiveModelSeg /></RecorderProvider>);
+    expect(screen.getByRole("button", { name: "Cohere Transcribe 2" })).toHaveAttribute("title", "Download Cohere Transcribe 2 first (System → Models)");
+    expect(screen.getByRole("button", { name: "Cohere Transcribe 2" })).toBeDisabled();
+    linux([coRow(true)]);
+    rerender(<RecorderProvider confirmFn={() => true}><LiveModelSeg /></RecorderProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Cohere Transcribe 2" }));
+    expect(localStorage.getItem("liveModel")).toBe("cohere");
+    unmount();
+    render(<RecorderProvider confirmFn={() => true}><LiveModelSeg /></RecorderProvider>);
+    expect(screen.getByRole("button", { name: "Cohere Transcribe 2" })).toHaveAttribute("aria-pressed", "true");
   });
   it("Final = Cohere: the Model picker's default says so", () => {
     act(() => setStateForTests({ host: hostInfo(), workers: [cuda({ models: [coRow(true)] })], health: cudaHealth(), settings: settings({ final_model: "cohere" }) }));

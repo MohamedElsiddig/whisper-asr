@@ -101,6 +101,9 @@ def test_trim_repeated_prefix():
     # a match in the middle of the old text is not an overlap
     assert trim_repeated_prefix("the release was late and then we", "the release on Friday")[1] is False
     assert trim_repeated_prefix("سوف نطلق النسخة يوم", "النسخة يوم الجمعة") == ("الجمعة", True)
+    # Turbo -> Cohere between windows: Cohere capitalises and punctuates, the overlap is still found
+    assert trim_repeated_prefix("the quick brown fox jumps over the lazy dog",
+                                "Fox jumps over the lazy dog. Next sentence here.") == ("Next sentence here.", True)
 
 
 # ---------------------------------------------------------------- the API
@@ -399,3 +402,102 @@ async def test_unsure_early_detection_is_not_fixed_or_forced(lh):
     r = (await send(lh, sid, 12, pcm(12, 6))).json()
     assert r["language"] == "ar"
     assert w.calls[-1]["language"] == "ar" and w.calls[-1]["prompt"].startswith(ARABIC_LEAD_IN)
+
+
+# ---------------------------------------------------------------- Cohere as the Live model (owner, 11 Dec)
+from test_cohere_jobs import CO, CoSTT, co_calls, rig  # noqa: E402
+from test_parakeet_routing import TURBO_ID  # noqa: E402
+from test_workers import add_remote  # noqa: E402
+import httpx  # noqa: E402
+
+
+async def co_session(make_harness, **kw):
+    h, stt, w = await rig(make_harness, **{k: kw.pop(k) for k in ("probs", "co_present") if k in kw})
+    sid = await new_session(h, model="cohere", worker_id=w["id"], **kw)
+    return h, stt, w, sid
+
+
+def non_co(stt):
+    return [(m, f) for m, f in stt.seq if m != CO]
+
+
+async def test_live_model_setting_accepts_cohere(make_harness):
+    h, _, _ = await rig(make_harness)
+    assert (await h.client.put("/api/settings", json={"live_model": "cohere"})).status_code == 200
+    assert (await h.client.get("/api/settings")).json()["live_model"] == "cohere"
+
+
+async def test_cohere_live_long_window_uses_cohere_with_language_and_no_prompt(make_harness):
+    h, stt, _, sid = await co_session(make_harness, prompt="GoDaddy")
+    assert (await send(h, sid, 0, pcm(0, 6))).status_code == 200
+    [(m, f)] = stt.seq
+    assert m == CO and f["language"] == "en" and not f.get("prompt")
+
+
+async def test_cohere_live_short_window_runs_on_turbo(make_harness):
+    h, stt, _, sid = await co_session(make_harness)
+    assert (await send(h, sid, 0, pcm(0, 3))).status_code == 200
+    [(m, f)] = stt.seq
+    assert m == TURBO_ID and f["language"] == "en"
+
+
+async def test_cohere_live_auto_detects_on_turbo_then_cohere_once_sure(make_harness):
+    h, stt, _, sid = await co_session(make_harness, language="auto", probs={"ar": 0.98, "en": 0.02})
+    await send(h, sid, 0, pcm(0, 1.5))                          # too little speech: no language yet -> Turbo
+    assert co_calls(stt) == []
+    await send(h, sid, 0, pcm(0, 6))                            # provisional sure ar -> Cohere
+    assert all(m == TURBO_ID for m, _ in non_co(stt)) and len(non_co(stt)) >= 2    # call + detection, both Turbo
+    assert [f["language"] for f in co_calls(stt)] == ["ar"] and not co_calls(stt)[0].get("prompt")
+
+
+async def test_cohere_live_auto_without_ar_en_evidence_stays_on_turbo(make_harness):
+    h, stt, _, sid = await co_session(make_harness, language="auto", probs={"fr": 0.9, "de": 0.1})
+    for t0, length in windows(12):
+        assert (await send(h, sid, t0, pcm(t0, length))).status_code == 200
+    assert co_calls(stt) == [] and stt.seq
+
+
+async def test_cohere_live_call_short_left_islands_on_turbo_long_right_on_cohere(make_harness):
+    h, stt, _, sid = await co_session(make_harness, channels=2)
+    quiet = np.full(8 * SR, 0.0002, dtype="<f4")
+    voiced = quiet.copy()
+    voiced[3 * SR:4 * SR] = 0.05                                # a 2 s island on L
+    await send(h, sid, 0, voiced.tobytes(), "L")
+    assert co_calls(stt) == [] and [m for m, _ in stt.seq] == [TURBO_ID]
+    await send(h, sid, 0, pcm(0, 6, 0.05), "R")
+    assert [f["language"] for f in co_calls(stt)] == ["en"]
+
+
+async def test_cohere_live_refusals_are_409(make_harness):
+    body = {"channels": 1, "language": "en", "model": "cohere"}
+    h = await make_harness()                                    # the built-in native worker has no Cohere
+    assert (await h.client.post("/api/live/sessions", json=body)).status_code == 409
+    h, stt, w = await rig(make_harness, co_present=False)       # listed but not downloaded
+    r = await h.client.post("/api/live/sessions", json={**body, "worker_id": w["id"]})
+    assert r.status_code == 409 and "Cohere" in r.text
+    stt = CoSTT()
+    next(m for m in stt.models if m["id"] == TURBO_ID)["present"] = False     # Turbo must be there too
+    h = await make_harness(worker_transport=httpx.MockTransport(stt))
+    w = await add_remote(h)
+    r = await h.client.post("/api/live/sessions", json={**body, "worker_id": w["id"]})
+    assert r.status_code == 409 and "download" in r.text
+
+
+async def test_dictation_preview_never_runs_on_cohere(make_harness):
+    h, stt, w = await rig(make_harness)
+    await h.client.put("/api/settings", json={"live_model": "cohere", "final_model": "cohere"})
+    # "cohere" is not a preview model: the name falls back to the Turbo default (job_default), so it opens on Turbo
+    r = await h.client.post("/v1/dictations/take0001/preview", json={"model": "cohere", "language": "en"})
+    assert r.status_code == 201 and r.json()["model"] != "cohere-transcribe-2", r.text
+    r = await h.client.post("/v1/dictations/take0001/preview/audio?offset=0", content=b"\x10\x00" * 6400,
+                            headers={"content-type": "audio/L16; rate=16000"})
+    assert r.status_code == 200, r.text
+    assert co_calls(stt) == []
+
+
+async def test_cohere_live_long_left_island_in_a_call_goes_to_cohere(make_harness):
+    h, stt, _, sid = await co_session(make_harness, channels=2)
+    voiced = np.full(8 * SR, 0.0002, dtype="<f4")
+    voiced[1 * SR:6 * SR] = 0.05                                # a 5 s island on L
+    assert (await send(h, sid, 0, voiced.tobytes(), "L")).status_code == 200
+    assert [f["language"] for f in co_calls(stt)] == ["en"]

@@ -23,14 +23,14 @@ from conftest import Lifespan
 from test_live import ClientView, windows
 from whisper_app.fillers import normalise
 from whisper_app.main import create_app
-from whisper_app.models import MODELS
+from whisper_app.models import WORKER_IDS
 from whisper_app.worker_client import WorkerClient
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_WORKER_BENCH") != "1", reason="opt-in: RUN_WORKER_BENCH=1")
 SR = 16000
 BENCH_SEC = float(os.environ.get("BENCH_SEC", "90"))
 REPEATS = int(os.environ.get("BENCH_REPEATS", "10"))
-MODEL = os.environ.get("BENCH_MODEL", "turbo")            # P3.7: turbo | large-v3
+MODEL = os.environ.get("BENCH_MODEL", "turbo")            # turbo | large-v3 | cohere
 
 
 def decode(path: str, seconds: float) -> np.ndarray:
@@ -116,7 +116,7 @@ async def test_bench_latency_and_nr1_dedup(bench):
     audio[:int(span_end * SR)].tofile(path)
     wc = WorkerClient(url, token)
     try:
-        single = await wc.transcribe(path, lang or None, "", span_end, model=MODELS[MODEL])
+        single = await wc.transcribe(path, lang or None, "", span_end, model=WORKER_IDS[MODEL])
     finally:
         await wc.aclose()
         os.remove(path)

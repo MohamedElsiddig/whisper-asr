@@ -25,6 +25,8 @@ ends. A worker with per-kind idle timers (MI) gets that as its transient `whispe
 
 The model is the session's choice, else `live_model` (default Turbo), mapped per worker (`worker_id_for`) — the same
 rule on the Mac and on a model-managing GPU worker, where the one resident model is swapped when they differ.
+Cohere (CUDA worker only) is a Live model too: Turbo still does the language check and every window under
+COHERE_MIN_SEC (or before the language is a fixed or provisional (sure) ar/en); Cohere gets the rest with an explicit language and no prompt.
 
 Vocabulary (P3.8 S1): the owner's terms are snapshotted when the session is created (terms + budget), so a
 change made during a recording reaches the **next** session. The Arabic lead-in is still decided per window on
@@ -45,8 +47,8 @@ from .channels import GATE_RMS, mic_threshold, span_silent, voiced_islands
 from .config import LANGS
 from .fillers import apply_filters, normalise
 from .ids import ulid
-from .models import (DISPLAY, LANGUAGES, ModelInvalid, check_model, english_only_live_message, models_capable, supports,
-                     used_name, worker_id_for)
+from .models import (COHERE, COHERE_MIN_SEC, DEFAULT_MODEL, DISPLAY, LANGUAGES, ModelInvalid, check_model,
+                     english_only_live_message, models_capable, supports, used_name, worker_id_for)
 from .jobs import remove_file
 from .rules import clean_segments
 from .vocabulary import BUDGET_CHARS, build_prompt
@@ -118,6 +120,8 @@ def trim_repeated_prefix(prev_text: str, text: str, min_size: int = 2) -> tuple[
     prev_w, new_w = _words(prev_text), _words(text)
     if not prev_w or not new_w:
         return text, False
+    # shortcut: words are compared normalised (case, punctuation) but exactly, so an engine switch (Turbo -> Cohere)
+    # that words the overlap differently ("a" vs "the") keeps it duplicated; upgrade to fuzzy word match if seen.
     a, b = _norm_words(prev_w[-40:]), _norm_words(new_w)
     sm = SequenceMatcher(None, a, b, autojunk=False)
     best = None
@@ -283,10 +287,10 @@ class LiveManager:
         if language not in LANGS:
             raise LiveError(422, "invalid", "language must be one of ar, en, auto")
         try:
-            model = check_model(model, self.settings_fn()["live_model"])
+            model = check_model(model, self.settings_fn()["live_model"], allow_cohere=True)
         except ModelInvalid as e:
             raise LiveError(422, "invalid", str(e)) from e
-        if LANGUAGES.get(model) and language not in LANGUAGES[model]:
+        if model != COHERE and LANGUAGES.get(model) and language not in LANGUAGES[model]:
             # P11: Parakeet reads English only and Live never falls back to another model (Auto is a guess too)
             raise LiveError(422, "english_only", english_only_live_message())
         prompt = (prompt or "").strip()
@@ -315,6 +319,10 @@ class LiveManager:
             raise LiveError(409, "model_missing", f"{DISPLAY[model]} isn't available on {row['name']}")
         if await self.pool.model_installed(row, worker_id_for(row, model)) is False:
             raise LiveError(409, "model_missing", f"{DISPLAY[model]} isn't downloaded on {row['name']}")
+        if model == COHERE and await self.pool.model_installed(row, worker_id_for(row, DEFAULT_MODEL)) is False:
+            # Turbo does the language check and the short windows (same wording as a Cohere job in services.py)
+            raise LiveError(409, "model_missing", f"Cohere uses {DISPLAY[DEFAULT_MODEL]} to pick the language; "
+                                                  f"download {DISPLAY[DEFAULT_MODEL]}")
         sid = ulid()
         s = LiveSession(id=sid, channels=int(channels), language_req=language, prompt=prompt, worker_id=row["id"],
                         model=model, language=None if language == "auto" else language, last_used=self.clock())
@@ -323,6 +331,9 @@ class LiveManager:
         s.boost = boost.options(self.settings_fn())     # P3.8 S2: the policy for this session, fixed at start
         s.lanes = {ch: ChannelState(SPEAKER[ch] if s.channels == 2 else None)
                    for ch in (("L", "R") if s.channels == 2 else ("L",))}
+        if model == COHERE:
+            log.info("live %s: Cohere session; windows under %.0f s and the language check run on %s", sid,
+                     COHERE_MIN_SEC, DISPLAY[DEFAULT_MODEL])
         first_here = not self.active_on(row["id"])
         self.sessions[sid] = s
         if first_here:
@@ -635,7 +646,8 @@ class LiveManager:
         if row is None or not row["enabled"]:
             raise LiveError(503, "offline", "the session's worker was removed or disabled")
         client, gate = self.pool.client(row), self.pool.gate(row["id"])
-        model = worker_id_for(row, s.model)
+        cohere = s.model == COHERE                         # Cohere reads sure ar/en spans >= 4 s; Turbo the rest
+        model = worker_id_for(row, DEFAULT_MODEL if cohere else s.model)
         path = self._pcm(s, channel)
         await asyncio.to_thread(self._write, path, pcm)
         if try_gate:
@@ -647,6 +659,7 @@ class LiveManager:
             except LiveBusy as e:
                 raise LiveError(409, "busy", str(e)) from e
         t_start = time.monotonic()
+        ran = DEFAULT_MODEL if cohere else s.model          # the model key of the call in flight (for the 409 text)
         try:
             language = await self._language(s, client, model)
             # Before any detection the prompt is held back: Auto + a Latin-only prompt makes Whisper translate
@@ -659,9 +672,12 @@ class LiveManager:
             raw = []
             for a, b in spans:
                 sa, sb = int(a * SAMPLE_RATE), int(b * SAMPLE_RATE)
-                part = await self._with_room(s, row, model, (sb - sa) / SAMPLE_RATE, lambda: client.transcribe(
-                    path, language or None, prompt, (sb - sa) / SAMPLE_RATE,
-                    start_byte=sa * 4, length=(sb - sa) * 4, model=model))
+                use_co = cohere and language in ("ar", "en") and b - a >= COHERE_MIN_SEC
+                m, pr = (worker_id_for(row, COHERE), "") if use_co else (model, prompt)
+                ran = COHERE if use_co else DEFAULT_MODEL if cohere else s.model
+                part = await self._with_room(s, row, m, (sb - sa) / SAMPLE_RATE, lambda m=m, pr=pr: client.transcribe(
+                    path, language or None, pr, (sb - sa) / SAMPLE_RATE,
+                    start_byte=sa * 4, length=(sb - sa) * 4, model=m))
                 span = b - a
                 raw += [{**sg, "start": min(float(sg["start"]), span) + a, "end": min(float(sg["end"]), span) + a}
                         for sg in part.get("segments") or []]
@@ -672,7 +688,7 @@ class LiveManager:
         except WorkerBusy as e:
             raise LiveError(409, "busy", str(e)) from e
         except WorkerModelNotInstalled as e:
-            raise LiveError(409, "model_missing", f"{DISPLAY[s.model]} isn't downloaded on {row['name']}") from e
+            raise LiveError(409, "model_missing", f"{DISPLAY[ran]} isn't downloaded on {row['name']}") from e
         except WorkerError as e:
             raise LiveError(502, "error", str(e)) from e
         finally:

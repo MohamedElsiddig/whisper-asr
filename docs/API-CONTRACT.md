@@ -120,7 +120,7 @@ interface Settings {
   model_idle_unload_min: number; default_language: Lang;   // default "auto" (owner, 2026-10-21; was "ar")
   filler_filter: boolean;      // default true: drop known Whisper credit/subtitle hallucinations (see "Filler filter")
   final_model: "turbo" | "large-v3" | "parakeet-v2";   // default "turbo"; Parakeet = P11 (English only)
-  live_model: "turbo" | "large-v3" | "parakeet-v2";
+  live_model: "turbo" | "large-v3" | "parakeet-v2" | "cohere";   // cohere: CUDA worker only (see Live model semantics)
   parakeet_fallback_model: "large-v3" | "turbo" | "cohere"; // P11, default "large-v3": what runs when audio is not English
   parakeet_min_en_prob: number;                        // P11, read-only: 0.8, the English bar for a Parakeet chunk
   filler_call_rule: boolean;   // default true: two-channel jobs drop any <= 6-word segment spanning >= 20 s (decision 21)
@@ -674,6 +674,13 @@ names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_r
   `live_delay_sec` in `worker.models[]` stays per key and per platform: it is the current Live step plus the smoothed
   measured window round trip for that model since app start (`null` until a Live window ran with it) — never an estimate.
   Live is still refused while a batch chunk runs on that worker (`409 reason: "busy"`).
+- **Live on Cohere (owner, 11 Dec):** `live_model` or a session `model` of `cohere` (worker id `cohere-transcribe-2`, CUDA
+  worker only). Turbo still runs the language check (Auto) and every window under 4 s (`COHERE_MIN_SEC`), and everything
+  before the language is a fixed or provisional (sure) `ar`/`en` (including "no ar/en evidence" and short stereo L voiced islands).
+  Cohere gets the spans of 4 s or more once the language is `ar`/`en`, with that language set explicitly and no prompt
+  (it takes none). The session opens only when the worker lists Cohere and has it downloaded, and Turbo is downloaded
+  too; otherwise `409 {"reason": "model_missing"}` naming the model to download. Auto is allowed (unlike Parakeet).
+  The dictation preview never runs on Cohere (it refuses the name).
 - **Worker routes (origin, not `/v1`):**
   - `GET /health` and `GET /api/system` carry `models` (rows above), `loaded_models`, `max_loaded`, `idle_unload_min`, `models_root`,
     `download: {status, model_id, bytes, total, error}` and, on `/api/system`, the GPU block (`gpu`, `vram_used_mb`, `vram_total_mb`,
@@ -1260,7 +1267,7 @@ the console screens are S4 / S5.
 ### Settings (`GET/PUT /api/settings`)
 ```ts
 final_model: "turbo" | "large-v3" | "parakeet-v2";           // default stays "turbo"
-live_model:  "turbo" | "large-v3" | "parakeet-v2";
+live_model:  "turbo" | "large-v3" | "parakeet-v2" | "cohere";
 parakeet_fallback_model: "large-v3" | "turbo" | "cohere";     // default "large-v3": what runs when a recording is not English
 parakeet_min_en_prob: number;                                // 0.8 (read-only constant today, returned for the UI's copy)
 ```

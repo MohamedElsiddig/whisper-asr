@@ -190,11 +190,10 @@ async def test_a_stereo_call_is_not_split_into_islands(make_harness, gapped_call
 # ---------------------------------------------------------------- refusals
 async def test_final_model_live_v1_and_other_sources_refuse_it(make_harness, long_wav):
     h, stt, w = await rig(make_harness)
-    assert (await h.client.put("/api/settings", json={"live_model": "cohere"})).status_code == 422
     assert (await h.client.put("/api/settings", json={"final_model": "cohere"})).status_code == 200
-    assert (await h.client.put("/api/settings", json={"live_model": "cohere"})).status_code == 422
+    assert (await h.client.put("/api/settings", json={"live_model": "cohere"})).status_code == 200   # Live takes it now
     r = await h.client.post("/api/live/sessions", json={"language": "en", "model": "cohere", "worker_id": w["id"]})
-    assert r.status_code == 422
+    assert r.status_code == 201
     await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
     with open(long_wav, "rb") as f:
         r = await h.client.post("/v1/audio/transcriptions", files={"file": ("a.wav", f, "audio/wav")},

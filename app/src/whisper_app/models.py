@@ -23,8 +23,9 @@ TURBO_AR = "turbo-ar"
 TURBO_AR_REPO = "oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2"
 TURBO_AR_ALIASES = ("large-v3-turbo-ar", TURBO_AR_REPO)
 TURBO_AR_FALLBACK = "large-v3"       # answers while the dialect Turbo is not downloaded on the serving worker (68b4)
-# Cohere Transcribe 2: a non-Whisper engine on the CUDA worker, a per-job pick for file / meeting jobs only
-# (`check_model(..., allow_cohere=True)`; /v1 takes it by explicit name only; Live, dictation and final_model never get it). It takes no
+# Cohere Transcribe 2: a non-Whisper engine on the CUDA worker, a per-job pick for file / meeting jobs and Live
+# (`check_model(..., allow_cohere=True)`; /v1 takes it by explicit name only; Live can pick it (Turbo still detects and
+# reads short windows); dictation and the preview never get it). It takes no
 # prompt, does not translate, outputs no detected language (Turbo detects it) and is weak on clips under ~4 s.
 COHERE = "cohere"
 COHERE_ALIASES = ("cohere-transcribe-2", "cstr/cohere-transcribe-2.0-GGUF")

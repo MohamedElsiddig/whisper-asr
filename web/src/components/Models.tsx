@@ -414,7 +414,10 @@ export function ModelsSection({ inCard = false }: { inCard?: boolean } = {}) {
           <FallbackPick value={fallbackOf(settings)} models={models} disabled={saving || noSetup} onChange={(v) => save({ parakeet_fallback_model: v })} />
         )}
       </DefaultRadios>
-      <DefaultRadios legend="Live:" name={`${uid}-live`} value={liveM} models={models} disabled={saving || noSetup} onChange={(v) => save({ live_model: v })} />
+      <DefaultRadios legend="Live:" name={`${uid}-live`} value={liveM} models={models} extra={[COHERE]} disabled={saving || noSetup} onChange={(v) => save({ live_model: v })}>
+        {/* #93-6: Live on Cohere still hands some windows to Turbo (backend routing). */}
+        {liveM === COHERE && <span className="p57-fb" role="note">Live on Cohere: the language check and windows under 4 s use Turbo (needs Turbo downloaded); names &amp; terms aren't used.</span>}
+      </DefaultRadios>
       {err && <p className="merr" role="alert">{err}</p>}
       {/* #71-5: one footnote line + "How this works ▾" (the notes stay in the DOM, hidden, until opened). */}
       <div className="sysfoot mfoot">
@@ -583,7 +586,7 @@ export function ModelSelect({
 }
 
 /**
- * Recorder options panel (change 25 layout): "Live model  [Turbo | Large-v3 | Parakeet v2]" with the measured
+ * Recorder options panel (change 25 layout): "Live model  [Turbo | Large-v3 | Parakeet v2 | Cohere]" with the measured
  * delay as hint. #57f: Parakeet is offered only when the worker has it, and only enabled with English — any
  * other language puts Live on Turbo (`liveModelFor`), so the pressed button is what will really run.
  */
@@ -592,7 +595,7 @@ export function LiveModelSeg({ labelledBy, language = "auto", hintId }: { labell
   const models = useWorkerModels();
   if (!liveOn) return null;
   const runs = liveModelFor(liveModel, language);
-  const keys = ALL_MODEL_KEYS.filter((k) => isOffered(models, k));
+  const keys = [...ALL_MODEL_KEYS, COHERE].filter((k) => isOffered(models, k));
   return (
     <div className="seg sm" role="group" aria-labelledby={labelledBy} aria-label={labelledBy ? undefined : "Live model"}>
       {keys.map((k) => {

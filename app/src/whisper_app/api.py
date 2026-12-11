@@ -133,7 +133,7 @@ class SettingsPatch(BaseModel):
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
     # P11 MR: `parakeet-v2` (English only) is accepted here; its aliases are not (the UI sends the key)
     final_model: Literal["turbo", "large-v3", "parakeet-v2", "cohere"] | None = None
-    live_model: Literal["turbo", "large-v3", "parakeet-v2"] | None = None
+    live_model: Literal["turbo", "large-v3", "parakeet-v2", "cohere"] | None = None
     parakeet_fallback_model: Literal["large-v3", "turbo", "cohere"] | None = None   # what runs when audio is not English
     # P3.8 S1: send the owner's vocabulary with final jobs and Live sessions; the prompt character budget
     vocabulary_on: bool | None = None

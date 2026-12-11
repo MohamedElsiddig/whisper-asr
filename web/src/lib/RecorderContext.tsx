@@ -160,7 +160,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
   const [latStored, setLatStored] = useState<LiveLatency | null>(() => readPref(LAT_KEY, ["faster", "balanced", "accurate"] as const));
   const liveOn = liveStored ? liveStored === "on" : !!settings?.live_default; // default OFF
   const latency: LiveLatency = latStored ?? settings?.live_latency ?? "balanced";
-  const [liveModelStored, setLiveModelStored] = useState<ModelKey | null>(() => readPref(LMODEL_KEY, ["turbo", "large-v3", "parakeet-v2"] as const));
+  const [liveModelStored, setLiveModelStored] = useState<ModelKey | null>(() => readPref(LMODEL_KEY, ["turbo", "large-v3", "parakeet-v2", "cohere"] as const));
   const liveModel: ModelKey = liveModelStored ?? settings?.live_model ?? "turbo";
   const liveModelRef = useRef(liveModel);
   liveModelRef.current = liveModel;

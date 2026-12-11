@@ -31,7 +31,7 @@ export interface ModelMeta {
 export const PARAKEET: ModelKey = "parakeet-v2";
 /** The CUDA worker's own id for Parakeet (downloads, unload, remove, `/api/workers` → `models[].id`). */
 export const PARAKEET_ID = "parakeet-tdt-0.6b-v2";
-/** #93: Cohere Transcribe 2, recordings only (per job); the CUDA worker's id. */
+/** #93: Cohere Transcribe 2 (per job, Final and Live when the worker lists it); the CUDA worker's id. */
 export const COHERE: ModelKey = "cohere";
 export const COHERE_ID = "cohere-transcribe-2";
 
@@ -42,7 +42,7 @@ export const MODELS: Record<ModelKey, ModelMeta> = {
   // #68 (owner, 8 Nov): per job and in Compare only — never in ALL_MODEL_KEYS, so the Final / Live radios, the Live
   // switch and the Models rows (TurboArRow draws its own) never list it. Arabic only, no word list, no translate.
   "turbo-ar": { key: "turbo-ar", label: TURBO_AR_NAME, name: TURBO_AR_ROW_NAME, repo: TURBO_AR_REPO, size: TURBO_AR_SIZE, speed: TURBO_AR_SPEED, short: TURBO_AR_SHORT, languages: ["ar"], promptable: false, translates: false, licence: "oddadmix · Apache-2.0" },
-  // #93: per job only (recordings), never in ALL_MODEL_KEYS, so the Final / Live radios never list it.
+  // #93: not in ALL_MODEL_KEYS (it shows only when the worker lists it); the Final / Live radios and the Live switch add it.
   cohere: { key: "cohere", label: "Cohere Transcribe 2", name: COHERE_ID, repo: COHERE_ID, size: 2_300_000_000, speed: "recordings · ~60× realtime", short: "cohere", languages: null, promptable: false, translates: false, licence: "Cohere · Apache-2.0" },
 };
 /** #68: the console key of Whisper Turbo · Arabic dialects. */
