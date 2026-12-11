@@ -7,7 +7,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 ## Now
 
-- **Built 9 Dec (laptop), later:** Cohere can be your default model and a Home Assistant listener model (your request). Live (c90ece0); your default is still Large-v3 until you change it.
+- **Built 9 Dec (laptop), later:** Cohere can be your default model and a Home Assistant listener model (your request). Live (c90ece0). You made Cohere your default on 11 Dec and tested it: a 48-min recording in 53 s (fix 000e40e: a .webm upload was wrongly sent to Turbo as "too short").
 - **Built 9 Dec (laptop):** Cohere Transcribe 2 on the laptop GPU worker, for recordings only (upload, record, link, meeting): your 80-min Arabic/English file in 79 s, English terms kept in English, word times. Pick it per job; Live, dictation, Home Assistant and translate stay on Whisper. Live (42d0b8c); 8 choices made on your behalf to confirm.
 - **Built 8 Dec (laptop):** Linux call recording (P5 S10): the Linux dictation app spots a call app using the mic, asks "Record this call?", records You and Others separately and uploads the call as a meeting. Same design as the Mac (#80). You tested it 11 Dec: a Google Meet in Brave was offered, recorded and transcribed.
 - **Just finished:** P4 Speakers, live on the Mac (13 Nov, e7a7d96) with the fixes: "✓ Remembered" after Remember voice, clearer reasons when a voice can't be remembered, names from introductions read the whole transcript. #81 Cloud AI wording is live too.
@@ -23,8 +23,8 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 85 |
-| Done (live) | Live and checked by QA, no owner test recorded | 26 |
+| Done & tested | Live, and your test is recorded | 86 |
+| Done (live) | Live and checked by QA, no owner test recorded | 25 |
 | Built – awaiting owner test | Built and deployed, your test still owed | 1 |
 | In progress | Being built, designed or investigated now | 1 |
 | Designed – not built | Mockup approved, no code yet | 0 |
@@ -73,7 +73,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Fake filler lines | "Thank you." and subtitle credits appeared in transcripts | Filler filter, English fillers on calls, 20-second rule; `Hidden lines: N (show)` on every transcript brings them back | #20, #21, change 27b | Done (live) |
 | Live transcription | Text only after Stop | Optional live text a few seconds behind; Faster / Balanced / Accurate; ⚑ Mark moments | P3.5, #23, #23a | Done & tested |
 | Model choice | Turbo only | Large-v3 is the default for final transcripts; Turbo for Live; choose per job | P3.7, #24, #26 | Done & tested |
-| Cohere Transcribe 2 (laptop) | Whisper only (Turbo-AR wrote English terms in Arabic script; Turbo dropped about 20% of a long file) | Cohere can be the default (Final) model and a Home Assistant listener model (en/ar; about 0.76 s per command vs Turbo 0.27 s, Parakeet 0.09 s). Pick it per job for recordings: 80 min in 79 s, no dropped passages, word times; auto language voted on Turbo; translate → Large-v3; clips under 4 s → Turbo; dictionary not used | #93, owner 9 Dec | Done (live) |
+| Cohere Transcribe 2 (laptop) | Whisper only (Turbo-AR wrote English terms in Arabic script; Turbo dropped about 20% of a long file) | Cohere can be the default (Final) model and a Home Assistant listener model (en/ar; about 0.76 s per command vs Turbo 0.27 s, Parakeet 0.09 s). Pick it per job for recordings: 80 min in 79 s, no dropped passages, word times; auto language voted on Turbo; translate → Large-v3; clips under 4 s → Turbo; dictionary not used ; you tested it 11 Dec on a 48-min Arabic recording (53 s, "super great") | #93, owner 9 Dec | Done & tested |
 | Compare models | — | Compare a job on Turbo vs Large-v3 and keep the transcript you want | #26, P7 | Done & tested |
 | Mic picker and quiet-mic warning | Quiet-mic problem on the 22 Oct call | Mic picker, quiet-mic warning, "No speech detected on your mic" | #30 | Done & tested |
 | Transcribe from a link | — | Paste a YouTube or audio link, preview, then queue (with safety checks) | P3.8 S4 | Done & tested |
