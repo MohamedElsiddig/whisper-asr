@@ -136,6 +136,20 @@ async def test_final_cohere_default_under_four_seconds_runs_on_turbo_with_a_note
     assert co_calls(stt) == [] and all(m == TURBO_ID for m, _ in stt.seq)
 
 
+async def test_final_cohere_with_an_unknown_length_runs_on_cohere(make_harness, long_wav, monkeypatch):
+    # a webm/opus upload has no duration until decoded: unknown is not "under 4 s" (owner's 48-min webm, 11 Dec)
+    from whisper_app import services
+
+    async def no_duration(_path):
+        return 0.0
+    monkeypatch.setattr(services, "probe_duration", no_duration)
+    h, stt, w = await rig(make_harness)
+    await final_cohere(h)
+    r = await post(h, long_wav, worker_id=w["id"], language="en")
+    done = await h.wait_status(r.json()["id"])
+    assert done["status"] == "done" and done["model"] == COHERE and not done["model_note"] and co_calls(stt)
+
+
 async def test_final_cohere_translate_runs_on_large_v3(make_harness, long_wav):
     h, stt, w = await rig(make_harness)
     await final_cohere(h)

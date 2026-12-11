@@ -583,7 +583,9 @@ class JobRunner:
             # #68: never silently run another model: a worker that doesn't list the row can't serve this job
             return self._fail(job_id, f"{DISPLAY[name]} isn't available on {wrow['name']}; pick another model "
                                       "or worker, then retry", "model_unsupported")
-        if name == COHERE and (row["audio_sec"] or 0) < COHERE_MIN_SEC and not row["model_explicit"]:  # weak on short clips
+        # weak on short clips; an unknown length (webm/opus records none until decoded) is not "short"
+        # shortcut: a webm under 4 s stays on Cohere, move this check after decode (total_sec) if that matters
+        if name == COHERE and row["audio_sec"] is not None and row["audio_sec"] < COHERE_MIN_SEC and not row["model_explicit"]:
             name, note = DEFAULT_MODEL, f"Too short for {DISPLAY[COHERE]} — transcribed with {DISPLAY[DEFAULT_MODEL]}"
         ar_model = name == TURBO_AR
         cohere = name == COHERE
