@@ -367,7 +367,7 @@ export function ModelsSection({ inCard = false }: { inCard?: boolean } = {}) {
       setSaving(false);
     }
   };
-  // #68: Turbo · Arabic dialects, only when the model worker lists it (never on a Mac); it shares "one download at a time".
+  // #68: Turbo · Arabic dialects, only when the model worker lists it (CUDA, or a Mac worker with #68); it shares "one download at a time".
   const ar = useTurboAr(owner);
   const [how, setHow] = useState(false);
   const anyDownloading = models.some((m) => m.downloading) || ar.running;

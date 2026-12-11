@@ -54,6 +54,14 @@ textarea,input.pin-in{font:14px var(--f-body);color:var(--fg);background:var(--b
 .send{font:600 15px var(--f-body);background:var(--accent);color:var(--panel);border:0;border-radius:8px;padding:11px 22px;cursor:pointer;min-height:44px}
 .send:disabled{opacity:.55;cursor:default}
 #sync{font-size:13px;color:var(--muted)}
+.shot img{cursor:zoom-in}
+.zoom{position:fixed;inset:0;z-index:50;background:rgba(2,6,23,.94);overflow:auto;display:block}
+.zoom[hidden]{display:none}
+.zoom img{display:block;max-width:none;margin:0 auto;cursor:zoom-out}
+.zoom.fit{display:flex;align-items:center;justify-content:center}
+.zoom.fit img{max-width:100%;max-height:100vh;cursor:zoom-in}
+.zoom .x{position:fixed;top:12px;right:12px;width:40px;height:40px;border-radius:20px;border:0;background:#fff;color:#0f172a;font:600 22px system-ui;cursor:pointer}
+.zoom .hint{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);color:#cbd5e1;font:13px system-ui;background:rgba(15,23,42,.8);padding:4px 10px;border-radius:12px}
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@600&display=swap">
 <main>
@@ -89,6 +97,15 @@ function save(col,id,body){ if(!db) return; sync("Saving…");
 function paintAll(){ document.querySelectorAll("section[data-set]").forEach(s=>s._paint&&s._paint());
   const n=IDS.filter(i=>dec[i]?.status).length; document.getElementById("count").textContent=`${n} of ${IDS.length} decided`+(sent?" · sent":"");
   const b=document.getElementById("send"); b.disabled=!db||n===0; b.textContent=sent?"Send again":"Send to Claude"; }
+// Zoom: click a mockup to see it full screen; click again to zoom into that spot; Esc or × closes.
+const zb=document.createElement("div");zb.className="zoom fit";zb.hidden=true;zb.setAttribute("role","dialog");zb.setAttribute("aria-modal","true");
+zb.innerHTML='<img alt=""><button class="x" type="button" aria-label="Close zoom">×</button><span class="hint">Click to zoom in or out · Esc to close</span>';document.body.append(zb);
+const zi=zb.querySelector("img"), zClose=()=>{zb.hidden=true};
+function zoom(src,alt){zi.src=src;zi.alt=alt;zb.classList.add("fit");zb.hidden=false;zb.querySelector(".x").focus()}
+zi.onclick=e=>{const r=zi.getBoundingClientRect(),fx=(e.clientX-r.left)/r.width,fy=(e.clientY-r.top)/r.height;
+  zb.classList.toggle("fit"); if(!zb.classList.contains("fit")){zb.scrollLeft=fx*zi.offsetWidth-innerWidth/2;zb.scrollTop=fy*zi.offsetHeight-innerHeight/2}};
+zb.querySelector(".x").onclick=zClose; zb.onclick=e=>{if(e.target===zb)zClose()};
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!zb.hidden)zClose()});
 document.querySelectorAll("section[data-set]").forEach(s=>{
   const id=s.dataset.id, set=s.dataset.set, extra=s.dataset.extra, ctl=s.querySelector(".ctl"), shot=s.querySelector(".shot"), box=s.querySelector(".dec");
   const st={view:"main",dev:"desktop",theme:"light"}; let pinning=false;
@@ -116,7 +133,7 @@ document.querySelectorAll("section[data-set]").forEach(s=>{
     const src=`img/${key()}.jpg`; shot.classList.toggle("pinning",pinning);
     shot.innerHTML=`<img src="${src}" alt="${esc(s.querySelector("h2").textContent)}: current vs new, ${st.dev}, ${st.theme}">`;
     const img=shot.querySelector("img");
-    img.onclick=e=>{ if(!pinning){window.open(src,"_blank","noopener");return}
+    img.onclick=e=>{ if(!pinning){zoom(src,img.alt);return}
       const r=img.getBoundingClientRect(), pid=id+"-"+Date.now().toString(36);
       pins[pid]={change:id,image:key(),x:+((e.clientX-r.left)/r.width*100).toFixed(1),y:+((e.clientY-r.top)/r.height*100).toFixed(1),text:"",createdAt:Date.now(),fresh:true};
       pinning=false; s._paint(); };

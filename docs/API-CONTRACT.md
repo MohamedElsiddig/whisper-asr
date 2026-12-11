@@ -95,7 +95,7 @@ interface Health {
             restarts_today: number; last_restart_at: string | null;      // watchdog (native default worker)
             restart_note: string | null;        // "worker restarted HH:MM" (today only) for the runtime line
             last_restart_reason: string | null };
-  app: { uptime_sec: number; version: string };
+  app: { uptime_sec: number; version: string; api: number /* P12: integer API level, see "P12 > Native clients" */ };
   queue: { waiting: number; running: number };
   limits: { max_upload_mb: number };
   ytdlp_version: string | null;   // P3.8 S4: "2026.10.21" (the dialog footer); null when yt-dlp is missing
@@ -317,7 +317,7 @@ serves the *same* app over TLS; the plain HTTP service is untouched.
   phone; it talks to the app only.
 - **LAN only:** a self-signed certificate on a home network, not a production TLS setup. Each device accepts
   the warning once; `FORCE=1 make tls` re-issues the certificate with the same private key (e.g. after the LAN address changed; `ROTATE_KEY=1` makes a new key) and
-  `TLS_HOSTS="10.0.0.5 nas.local"` adds names/addresses to it.
+  `TLS_HOSTS="10.0.0.5 nas.lan"` adds names/addresses to it.
 
 
 ## Endpoints (`/api`)
@@ -1359,6 +1359,22 @@ with `need_mb_long` too. A worker that sends none of the three keys is planned e
 
 ## Arabic-dialect Whisper Turbo and fixed listener languages (#68 S2/S3, built 2026-11-07, not deployed)
 
+**Mac native worker (#68 Mac, S1 worker + S2 app, not deployed).** Owner, 19 Nov: Download on a Mac fetches the public
+checkpoint anonymously and converts it to MLX on that Mac. `worker/worker.py` lists the same row (`id large-v3-turbo-ar`,
+`repo_id`, `engine whisper`, `languages ["ar"]`, `licence apache-2.0`, `promptable false`, `converted true`, `convertible`,
+`downloadable`, `size_bytes` 3.24 GB before / the folder once present) and the same `download` keys (`phase`, `code`,
+`elapsed_s`; every row now carries `promptable`/`converted`/`convertible`). Phases `downloading` -> `verifying` (sha256) ->
+`converting` (a child process, float16, strict-load self-check); only `config.json` and
+`model.safetensors` are fetched, at the pinned revision, with no token. It is written to `<models root>/oddadmix/
+whisper-large-v3-turbo-arabic-dialectal-v2-mlx` through `.src` / `.tmp` folders and renamed once the check passed, then
+`.src` goes. A cancel after the download finished, or of a Retry, and any failure while converting keep `.src` (`convertible: true`); `POST /download/convert {model_id}` is
+the same route as on CUDA (`409 no_source`; `409 disk_full` when under ~5 GB (2 GB for a retry) is free, before anything starts; a leftover `.tmp` is removed at worker start). `/transcribe` for it: language other than `ar` -> `400 language_unsupported`,
+`auto`/empty -> `ar`, `task=translate` -> `400 task_unsupported`, the prompt is dropped. App side: `supports()` is true for a
+native worker whose list has the row, so jobs, Compare, listeners (with the Large-v3 fallback until downloaded), presets, the
+convert proxy and the one-time Assist AR switch work as for CUDA; a Mac that does not list it behaves as before (422
+`model_unsupported`, "this worker doesn't offer it"; `engine_state` reason `addon_missing`). Line timings are estimated on every
+worker (the app asks for no word times).
+
 `oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2` (Apache-2.0, a Turbo fine-tune on 13 Arabic dialects, clips up to
 30 s, no timestamps) on the **CUDA worker only**. Owner decisions: Home Assistant first (console jobs, Live and dictation
 only after the owner compares it with Large-v3), the Dictionary prompt is **off** for it, the original 3.2 GB checkpoint is
@@ -1401,7 +1417,7 @@ Key **`turbo-ar`**, worker id `large-v3-turbo-ar`, display "Whisper Turbo · Ara
 (`JOB_NAMES` = `NAMES` + it). A Home Assistant listener, a **console job** (upload / record / link) and **Compare** may name it
 (`check_model(..., allow_ar=True)`, see "Arabic-dialect Turbo for jobs and Compare" below); `final_model`, `live_model`, Live,
 `/v1`, MCP and the Parakeet fallback never do (422 for settings / Live; `/v1` serves the default as ever). `supports(row, "turbo-ar")` is true only for a model-managing worker
-whose model list has the row (listed, downloaded or not); native Mac workers never list it, so it is false there.
+whose model list has the row (listed, downloaded or not); a native Mac worker lists it once it runs the version that converts it (older ones never do, so it is false there).
 
 ### Arabic-dialect Turbo for jobs and Compare (#68 S1, app side)
 Large-v3 stays the default; nothing changes for `turbo` / `large-v3` jobs. `POST /api/jobs`, `POST /api/jobs/from-url` and
@@ -1417,7 +1433,7 @@ upload / record / link) and the settings keep refusing it.
 | `language: "en"` (any non-Arabic) | 422, "only reads Arabic" | `language_unsupported` |
 | `task: "translate"` | 422, says translating needs Large-v3; **never a silent swap** | `task_unsupported` |
 | a cloud `worker_id` | 422 (a cloud `job_default_worker` stays local, as Parakeet) | `cloud_not_allowed` |
-| a native Mac worker, or a CUDA worker whose list lacks the row | 422, "runs on the GPU (CUDA) worker only" | `model_unsupported` |
+| any worker whose list lacks the row (an older Mac or CUDA worker) | 422, "this worker doesn't offer it" | `model_unsupported` |
 | listed but not downloaded | **409** (existing) | `model_not_installed` |
 `retry` keeps the model (an `en` override is 422 `language_unsupported`; Auto stays Arabic by the model). There is no
 listener-style fallback to Large-v3 for jobs.
@@ -1447,7 +1463,7 @@ shorter than 0.5 s into a neighbour and keeps `end > start`. Implemented in `ar_
   fields through.
 - **`POST /api/workers/{id}/download/convert {model_id}`** (new, 202): the worker's "Retry conversion". `422` without
   `model_id`; `409` with the worker's text when there is nothing kept to convert, another download runs, or the worker is not
-  a model-managing GPU worker (a native Mac or a plain server); `404` unknown worker; cloud workers `409/not applicable` as for download.
+  a model-managing worker (our GPU worker or a Mac native worker; a plain server is `409`); `404` unknown worker; cloud workers `409/not applicable` as for download.
 - Card states from `download` + the row: not downloaded (`present: false`, `convertible: false`, no running download) ·
   downloading (`status running`, `phase downloading`, step 1 of 2) · converting (`phase converting`, `elapsed_s`, step 2 of 2,
   Cancel) · verifying (`phase verifying`) · ready (`present`) · **conversion failed** (`status failed`, `code
@@ -1464,19 +1480,19 @@ shorter than 0.5 s into a neighbour and keeps `end > start`. Implemented in `ar_
 - **Fallback while not downloaded (68b4 A).** A `turbo-ar` listener whose worker lists the row but has not downloaded it is
   answered by Large-v3 with `language ar`, and **the Dictionary applies again while Large-v3 answers**. The reply is
   tagged: Recent `model: "large-v3"`, `model_requested: "turbo-ar"`, **`fallback_reason: "not_downloaded"`**, and the log line gains
-  `fallback=not_downloaded`. A worker that never lists the row (a native Mac, a plain server, a worker from before #68) keeps
+  `fallback=not_downloaded`. A worker that never lists the row (a plain server, a Mac or CUDA worker from before #68) keeps
   answering `engine_unavailable`: no silent other model. Once the model is present the listener uses it by itself.
 - **`engine_state`** of a `turbo-ar` listener: `{ready, reason, fallback_ready}`; `reason` is `not_downloaded` (listed, not on disk:
-  the listener keeps listening and Large-v3 answers: the 68b4 strip / 68b5 card text), `addon_missing` (a model-managing worker that lists
-  no such row), `not_supported` (a native Mac, plain or cloud worker), `offline`, or null when ready. `fallback_ready` is false
+  the listener keeps listening and Large-v3 answers: the 68b4 strip / 68b5 card text), `addon_missing` (a model-managing worker, Mac included, that lists
+  no such row), `not_supported` (a plain or cloud worker), `offline`, or null when ready. `fallback_ready` is false
   only when Large-v3 is known not to be installed (then the listener errors `model_missing`). Other Whisper listeners: null.
 - **Presets.** `assist_ar` is `{engine: "whisper", model: "turbo-ar", language: "ar"}`; **`GET /api/wyoming` `presets[].model` is
-  `large-v3` when the default worker can never run it** (a native Mac or a cloud worker), so a Mac keeps Large-v3. Picking Arabic
+  `large-v3` when the default worker does not list it** (a cloud worker, or a Mac or CUDA worker from before #68). Picking Arabic
   on a new listener defaults to `turbo-ar` in the form (the backend default model for an omitted `model` is still `turbo`).
 - **One-time switch of the existing Assist AR.** When any probe lists `large-v3-turbo-ar` on a worker (**present or not**), every
   `stt` listener with `engine whisper`, `language ar`, `model large-v3` that this worker serves (its `worker_id`, else the default
-  worker) is set to `turbo-ar` and restarted. A worker that never lists the row never triggers it, so Mac listeners keep
-  Large-v3. It runs **once**: the first time it finishes it stores `wyoming_ar_switch` and never repeats, so a listener the owner puts
+  worker) is set to `turbo-ar` and restarted. A worker that never lists the row never triggers it; a Mac that lists it switches like the CUDA
+  worker (owner, 19 Nov). It runs **once**: the first time it finishes it stores `wyoming_ar_switch` and never repeats, so a listener the owner puts
   back on Large-v3 stays there. With listeners on other workers still waiting nothing is stored yet; with no such listener it
   stores an empty switch.
 - `GET /api/wyoming` gains **`ar_switch`**: `{at, listener_ids: [...], worker_id, seen}` once the switch ran, else `null`
@@ -5904,7 +5920,7 @@ interface NameRow { speaker_key: string; label: string;      // label = the name
 
 ### Planned, not built
 
-`POST /api/calendars/microsoft/start`, `GET /api/calendars/flows/{flow_id}`, `POST /api/calendars/google/start`, `GET …/google/callback`, `POST …/google/paste` (S8, S9); `GET /api/meetings/remote`, `POST /api/jobs/{id}/meeting/import`, `POST /api/meetings/import-recording` (S8, S9). Shapes: docs/P5-MEETINGS-PLAN.md §7.3, §7.5, §7.6.
+**Superseded by P12 (18 Nov), never built:** `POST /api/calendars/microsoft/start` (device code), `GET /api/calendars/flows/{flow_id}`, `POST /api/calendars/google/start`, `GET …/google/callback`, `POST …/google/paste` — replaced by the desktop sign-in in "P12 — native desktop console + Microsoft/Google sign-in" below. Still planned (server mode only since P12): `GET /api/meetings/remote`, `POST /api/jobs/{id}/meeting/import`, `POST /api/meetings/import-recording` (S8, S9). Shapes: docs/P5-MEETINGS-PLAN.md §7.3, §7.5, §7.6.
 
 ## P9.2 — Connectors and templates (B1 + B2, 16 Nov; plan = docs/P9.2-CONNECTORS-PLAN.md; owner direction 16 Nov: Slack webhook first, GitHub issues with a repo allowlist, Linear; templates never auto-inserted)
 
@@ -5940,3 +5956,99 @@ interface Connector { id: string; kind: ConnectorKind; label: string;          /
 
 - `GET /api/settings` returns, and `PUT /api/settings` replaces as a whole, `note_templates: {id, name, body}[]`. Seeded with four built-ins (ids `one-on-one` "1:1", `standup` "Standup", `interview` "Interview", `meeting` "Meeting"; English headings, the client may localise built-ins by id). Limits: at most 20, `id` `[A-Za-z0-9_-]{1,60}` and unique, `name` 1 to 60 and not blank, `body` at most 5 000; `null` and any other shape are 422. An empty list is allowed (the owner deleted them all; built-ins are not re-seeded).
 - **Never inserted by the server.** A new note's body stays `''`; choosing a template is an ordinary client `PATCH /notes/{id}` of `body` (versioned, Undo as #84), so #84's empty-body rules and the untouched-note delete trigger are unchanged.
+
+## P12 — native desktop console + Microsoft/Google sign-in (contract S0 18 Nov; server side built in S3, 18 Nov; plan = docs/P12-DESKTOP-PLAN.md §5, owner answers Q1–Q15 in `design/whisper-ui/decisions.md`)
+
+The Mac (SwiftUI, inside Whisper Dictate) and Linux (GTK 4) consoles use the **same `/api` routes as the web console**; P12 adds only the calendar sign-in routes below. Microsoft and Google sign-in happen **only in the desktop app** (system browser, loopback redirect, authorization code + PKCE S256, public client); no device code, no paste. Each account is held **on this device** (default: tokens in the Mac Keychain / Linux Secret Service, the desktop app syncs and pushes) or **on the server** (tokens in `calendar_accounts`, `Calendars.run_forever` syncs). Switching = Disconnect, then sign in again in the other mode. All routes are behind the access password (a `wak_` key never opens `/api`); writes pass `check_origin` (403). New errors carry a machine `code`, returned like `LinkError.payload()` (a custom `JSONResponse` `{error, detail, message, code, retryable}`; the global `HTTPException` handler only gives `{error, detail}`), never echoing a token, code or URL query. Existing 404s stay as they are (`DELETE` / `sync` on an unknown id: `{error: "calendar not found", detail: …}`, no `code`). Placeholders only: `owner@example.com`, `<client-id>`.
+
+### Native clients
+
+- **Auth:** HTTP Basic with the console password, asked once and kept in the Keychain (`Credentials.swift`) / Secret Service (`keyring_store.py`); a remote server uses the existing pairing and pinned certificate. 401 → the password sheet; 429 → wait `Retry-After`. The `wak_` key from pairing stays for `/v1` only.
+- **No `Origin` header:** native requests send none, so `check_origin` lets writes through (as curl). Do not add one.
+- **Change feed:** `GET /api/events` exactly as the web console (`hello` → refetch on new `boot`/higher `v`; `change` topics; `job`, `segments`, `job_deleted`, `health`). Send `X-Client-Id` on writes so the own change can be skipped. Reconnect after 3 s; a close after `change` `auth` → password sheet.
+- **Version check (P12-G1, decided S3):** read `GET /api/health` → `app.api` at connect. A client built for API level N: `app.api` greater than N → *Server is newer — update the app*; missing or lower than N → the server is older (*update the server*). `app.api` is an integer constant next to `__version__` (`API_LEVEL`, now `1`), bumped only when an `/api` change breaks native clients; `app.version` is for display only.
+
+### Types (additive)
+
+```ts
+interface CalendarAccount {            // P5 shape, additive
+  kind: "ics" | "google" | "microsoft";
+  held: "server" | "device";           // new column, default "server" (all existing ICS rows)
+  device: string | null;               // device rows: the desktop's name, shown in "Waiting for <device>"; else null
+  status: "ok" | "syncing" | "reauth" | "error" | "waiting";   // device rows, computed on read: "waiting" when no push for 45 min
+                                       // (last_sync, or created_at while last_sync is null: a fresh row is "syncing" for 45 min)
+  scopes: string[];                    // server rows: from the token response; device rows: []
+  /* id, network, label, account_hint, last_sync, last_error unchanged */ }
+interface DeviceEvent {                // one pushed event = one `calendar_events` row (the server's own mapper output)
+  uid: string; starts_at: string; ends_at: string;          // ISO 8601 with offset; all-day = UTC midnight of the date (as the ICS mapper `_when`)
+  title: string; all_day: boolean; status: "confirmed" | "tentative" | "cancelled" | "declined";
+  organizer: { name: string; email: string | null } | null;
+  attendees: { name: string; email: string | null; response: "accepted"|"tentative"|"declined"|"none";
+               is_organizer: boolean; is_self?: boolean }[];
+  conference_url: string | null; platform: Platform | null; online_meeting_id: string | null; }
+```
+
+`network` is `internet` for Microsoft/Google rows. Graph/Google → `DeviceEvent` mapping is the same in Swift, Python and the server, held equal by `dictate/testdata/calendar_graph.json` and `calendar_google.json`.
+
+### Routes
+
+| Method | Path | Body | Returns / errors |
+|---|---|---|---|
+| GET | `/api/calendars/oauth/config` | | `{microsoft: {client_id, tenant} \| null, google: {client_id, client_secret} \| null}` from `.env` (`MS_CLIENT_ID`, `MS_TENANT` default `common`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`; `null` when unset). `Cache-Control: no-store`. Behind the access password like the rest of `/api`, so in open mode (no password) or from a trusted loopback caller anyone who can reach `/api` reads it. Acceptable: Google's Desktop secret is not confidential by Google's rule and Microsoft has none; the owner should set a password. Never `wak_`; never logged |
+| POST | `/api/calendars` (extended) | `{kind: "microsoft"\|"google", held: "device", label, account_hint, device}` (`account_hint` = the signed-in email, `device` ≤ 64 chars) | 201 `CalendarAccount`, no secret stored. The same `kind` + `account_hint` + `held: "device"` again → 200 with that row, `device` updated to the new name (a reinstall or renamed machine signs in again). 422 `invalid` (`held: "server"` with these kinds: use `oauth/start`). `{kind: "ics", …}` unchanged (`held: "server"`) |
+| PUT | `/api/calendars/{id}/events` | `{events: DeviceEvent[]}` | 204. Device rows only: replaces the account's cached events in one transaction (as `_store`), keeping only events inside the server's own window (`WINDOW_BACK` / `WINDOW_FWD`, now − 1 d … now + 2 d), sets `last_sync`, `status: "ok"`, bumps topic `calendars`. Caps: ≤ 2000 events (`MAX_EVENTS`), ≤ 300 attendees per event, body ≤ 5 MB, strings trimmed and control characters stripped (title 200, names 120, email 254). 404 `account_not_found`; 409 `not_device` (ICS / server row); 413 `too_large`; 422 `invalid`, `too_many` |
+| POST | `/api/calendars/oauth/start` | `{provider: "microsoft"\|"google", redirect_uri}` | 201 `{flow_id, auth_url, expires_in: 600}`. **Server mode only.** `redirect_uri` must be `http`, host `localhost`, `127.0.0.1` or `[::1]`, an explicit port, path `/` (Microsoft `http://localhost:<port>/`, Google `http://127.0.0.1:<port>/`; that Entra matches the registered `http://localhost` with the trailing `/` is confirmed in S8). Microsoft `auth_url` asks only `User.Read Calendars.Read offline_access` (works with personal accounts under `common`); the Teams scopes are asked by incremental consent on the first Teams import (work accounts only). Google asks `calendar.events.readonly` (Meet scopes likewise on first import); `account_hint` = the `summary` of `events.list calendars/primary` (the account email; fallback `userinfo.email`, S1). The server holds state + PKCE verifier in memory (like `PairingStore`), single use, 10 min. 422 `bad_redirect`, `invalid`; 409 `not_configured` |
+| POST | `/api/calendars/oauth/finish` | `{flow_id, url}` (`url` = the full address the loopback listener received) | 201 `CalendarAccount` (`held: "server"`, first sync started). The same provider account again = *Sign in again*: updates that row's tokens, keeps its events, 200. `url` is parsed and its scheme, host, port and path must equal the flow's `redirect_uri` exactly (no prefix match); the flow is spent on the first call, right or wrong. 400 `state_mismatch` (wrong state or a `url` that fails the redirect compare), `denied` (the user said no); 410 `flow_expired` (unknown, used or older than 10 min); 502 `provider_error` (named, no token text) |
+| POST | `/api/calendars/{id}/sync` | | 202 as before; a device row → 409 `held_on_device` (the desktop app's own *Sync now* pushes) |
+| DELETE | `/api/calendars/{id}` | | 204 as before (server row: tokens and cache gone; device row: cache gone, the app removes its Keychain / Secret Service item) |
+
+### Sync rules
+
+- `Calendars.sync` **skips `held = "device"`** rows. Server rows dispatch on `kind`: `ics` as today, `microsoft` Graph `GET /me/calendarView` (primary), `google` `events.list calendars/primary singleEvents=true`; same window (now − 1 d … now + 2 d), same 15 min, refresh the access token before expiry. Test-only `OAUTH_MS_BASE`, `OAUTH_GOOGLE_BASE`, `GRAPH_BASE`, `GOOGLE_API_BASE`, `MEET_BASE` point at the fakes.
+- **Refresh failure:** `invalid_grant` → `status: "reauth"`, *Sign in again*; no more refresh attempts for that row until `oauth/finish` (server) or the desktop signs in again (device). Other failures (network, 5xx, 429) → `status: "error"`, the next try waits 15 → 30 → 60 min (doubling, capped), back to 15 after a success. The desktop app follows the same rules for its own pushes.
+- **Device rows:** the desktop app syncs every 15 min, on wake and on *Sync now*, then `PUT …/events`. No push for 45 min → `status: "waiting"`, shown *Waiting for <device> — the app is closed or asleep*; cached events stay until they leave the window, matching still uses them. A device-side `reauth` is shown in the desktop app only (the server sees `waiting`).
+- **Teams / Meet import:** server rows use P5 §7.6 (`GET /api/meetings/remote`, `POST /api/jobs/{id}/meeting/import`, `POST /api/meetings/import-recording`, still planned). Device rows use the existing routes: transcript → `POST /api/jobs/{id}/meeting/transcript-file` (Teams `.vtt` as received; Meet transcript entries written by the app as the Meet `.txt` format the parser reads), recording → `POST /api/jobs` (`source=meeting`), attendance → see gap P12-G3. Personal Microsoft and Google accounts: calendar only.
+
+### As built in S3 (server side)
+
+- Columns on `calendar_accounts` (additive, added on boot): `held`, `device`, `scopes`, plus the server-row back-off state `fails`, `retry_at`. Stored `status` for a device row is `syncing` until the first push, then `ok`; `waiting` is computed on read.
+- The poll skips a backed-off row until `retry_at`; *Sync now* (`POST …/sync`) does not wait, but does not clear `reauth` either (only `oauth/finish` does).
+- `POST /api/calendars` with `kind: "ics"` and no `url`, or `held: "device"` without `account_hint` / `device`, answers 422 `invalid`.
+- Google `account_hint` comes from `events.list` `summary` only; the `userinfo.email` fallback is not built (see S8 check). `MEET_BASE` arrives with the Meet import, not in S3.
+- Test-only base URLs are the settings `OAUTH_MS_BASE`, `OAUTH_GOOGLE_BASE` (token endpoints), `GRAPH_BASE`, `GOOGLE_API_BASE`.
+
+### What each native screen reads (native; stages in `docs/P12-DESKTOP-PLAN.md` §8)
+
+Existing routes only; field lists are what the Swift `Codable` mirrors. Behaviour vectors: `dictate/testdata/console/*.json`. Anything a group lists as *later* opens the web console (↗) until its stage.
+
+| Group | Routes | Fields read |
+|---|---|---|
+| **G0 Window, sidebar, feed** (N1) | `GET /api/health`, `GET /api/settings`, `GET /api/events` | `Health`: `status`, `error`, `app.version`, `app.api` (integer API level), `worker.online`, `worker.device`, `worker.model` / `loaded_model`. `Settings`: `access_password_set`, `default_language`. SSE events: `hello{boot, versions}` (a second `hello` → refetch), `change{topic, v, boot, keys, origin}` (skip `origin` = own `X-Client-Id`), `job` (a `Job` without `meeting`), `segments{job_id, segments}`, `job_deleted{id}`, `health`; `history`, `host`, `variants` are ignored. There is no `jobs` topic: jobs arrive only as `job` / `job_deleted` |
+| **G1 History** (N1) | `GET /api/jobs` (`q` ≤ 200 chars, `status`, `language`, `since`, `source`, `exclude_source` (one value each), `limit` 1–200 default 50, `cursor`) → `{items, next_cursor}`; `POST /api/jobs/{id}/retry` (201, the new job; no body); `DELETE /api/jobs/{id}` (204); `GET /api/jobs/{id}/export.txt` (Download .txt / Copy). *Later:* `POST /api/search` (meaning mode), `GET /api/search/status`, `GET /api/people`, `POST /api/jobs/{id}/cancel`, `GET` + `POST /api/history/clear` | All fields of `Job` (§Types, plus the additive fields of later sections: `meeting`, `mic_note`, `documents`, …). Model filter and CSV are client-side, as on the web |
+| **G2a Transcript** (N2) | `GET /api/jobs/{id}`, `GET /api/jobs/{id}/audio` (Range → 206; 410 when retention deleted it), `GET /api/jobs/{id}/export.{txt\|srt\|vtt\|json}` (`timestamps=1` for the timestamped .txt; the file name is the `Content-Disposition`) | `JobDetail` (§Types + later additive sections: `segments`, `marks`, `meeting`, `audio_available`). Exports go to `~/Downloads` (unique name, revealed) |
+| **G2 rest** (N12) | `GET /api/jobs/{id}?include_filtered=1` (hidden lines), `PATCH /api/jobs/{id}/segments/{idx}`, `GET /api/jobs/{id}/edits`, `PATCH /api/jobs/{id}` (`marks`), `POST /api/jobs/{id}/documents`, `GET /api/jobs/{id}/documents/{name}?download=1`, P9 "Email and export" + `POST /api/notes {job_id}` | `filtered` / `filter_reason` per segment, `hidden_count`, `echo_count`, `SegmentEdit` |
+| **G3 Meetings + Calendars** | P5: `GET/PUT/DELETE /api/jobs/{id}/meeting`, attendees `POST/PATCH/DELETE`, action items (`GET/POST /api/jobs/{id}/action-items`, `PATCH/DELETE /api/action-items/{id}`, `…/extract`, `GET /api/action-items`), `POST …/meeting/transcript-file`, `GET …/meeting/names`, `POST …/meeting/names/apply`, `GET /api/calendars`, `POST /api/calendars`, `DELETE`, `POST …/sync`, `GET /api/calendar/events`, `GET /api/calendar/now`; P12 routes above | `Meeting` (all), `Attendee` (all), `ActionItem` (all), `NamesProposal` + `NameRow` (all), `CalendarAccount` (all, incl. `held`, `device`, `status: "waiting"`), `CalendarEvent` (all). Topics `meetings`, `calendars` |
+| **G4 Transcribe** | `POST /api/jobs` (multipart: `file`, `file_others`, `channels`, `language`, `prompt`, `model`, `worker_id`, `source` upload\|record\|meeting, `recorded_at`, `meeting`, `marks`, `note_id`), `POST /api/link/resolve`, `POST /api/jobs/from-url`, `GET /api/workers`, `POST /api/live/sessions`, `POST /api/live/sessions/{id}/audio`, `DELETE /api/live/sessions/{id}`, `GET/POST /api/consent` (recording notice, `client: "mac"\|"linux"`), `PUT /api/settings` (Live preview switch) | `Settings`: `default_language`, `final_model`, `live_model`, `import_enabled`, `import_max_minutes`, `import_max_mb`. `Health`: `worker.models[]{key, name, installed, loaded, download}`, `ytdlp_version`, `limits`. `WorkerInfo`: `id`, `name`, `kind`, `status`, `is_default`, `enabled`. `Consent`. Link resolve body and `{code, message, retryable}` errors. Live: `session_id`, `language`, `model`, `segments{start, end, text, speaker, final}`, `gain_db`, `quiet`; 409 `model_missing`, 422 `english_only`, 429, 503 |
+
+**Saved copies (native, N3, plan §5.3):** client-only, no API change. The app keeps the raw JSON of the first `GET /api/jobs` page and of the 50 most recently opened `GET /api/jobs/{id}` answers on the Mac, shows them read-only only after `ConsoleError.unreachable` (never on 401, a pin stop or an HTTP status), drops an entry on `job_deleted` or a 404, and the whole folder on a server change.
+
+### The desktop window (S7, 19 Nov; web app side = frontend-dev) — retired at N3
+
+**Retired at N3 (cutover):** the native console becomes the window; the `WKWebView`, `window.whisperDesktop`, the `whisper` bridge (never filled in past `not_ready`) and the window-only web code are deleted then. Until N3 it stays as below.
+
+Whisper Dictate (Mac) shows the web console in a `WKWebView` (default persistent data store) loading `<APP_URL>/#/`. No server change. The page learns it is in the window, and calls the app, like this:
+
+- **Detection.** A user script at document start, main frame only, sets `window.whisperDesktop = Object.freeze({platform: "mac", device: "<computer name>", bridge: 1})`. It does not exist in a browser, so `if (window.whisperDesktop)` is the whole test (offline cache S9, "Calls are recorded by Whisper Dictate", the Calendars sign-in buttons). `bridge` is the bridge version. The user agent is not changed.
+- **Calls.** `await window.webkit.messageHandlers.whisper.postMessage(msg)` (a `WKScriptMessageHandlerWithReply`) resolves to `{ok: true}` or `{ok: false, code, message}`. Messages: `{op: "signin", provider: "microsoft"|"google", held: "device"|"server"}`, `{op: "sync", account_id}`, `{op: "import", job_id, account_id, what: "transcript"|"attendance"|"recording"}`; ids match `[A-Za-z0-9._-]{1,64}`. Anything else, or a message from an iframe or another origin, answers `{ok: false, code: "invalid"}`. Never returns a token.
+- **Status in S7.** All three ops are stubbed and answer `{ok: false, code: "not_ready"}` (S10 fills in `signin`/`sync`, S12 `import`); the page must treat `not_ready` as "not available yet", not as a failure to retry.
+- **Window behaviour the page can rely on.** Links to another origin and `target=_blank` open in the default browser; responses with `Content-Disposition: attachment` are saved to `~/Downloads` (unique name, revealed in Finder); the microphone is granted to the main frame of the app origin only (camera and screen are denied, so `getDisplayMedia` is not available); HTTP Basic is answered once per session for the app origin from the Keychain, and a refused password returns to the app's own password sheet (the page never sees a login prompt).
+- **Offline.** If the server is down and the owner picks *Show Saved Copies*, the page is loaded with `returnCacheDataDontLoad`: `index.html` (`no-cache`) and `/assets/*` (`immutable`) must stay cacheable. Every fetch then fails with a network `TypeError`, which is what S9 turns into saved copies.
+
+### Open gaps (not designed here; decide in the named stage)
+
+| # | Gap | Stage |
+|---|---|---|
+| P12-G1 | **Decided (S3):** `Health.app.api`, an integer, with the client rule under *Version check*. Not `app.version` (a constant) and not `features.*` flags | done |
+| P12-G2 | `GET /api/jobs/{id}/audio` needs Basic auth and, on a remote server, the pinned certificate; `AVPlayer` uses neither by default. Client-side, no API change: decided by the N2 spike (plan §5.2); the result is recorded here | decided N2: (a) `ConsoleAPI.audio` downloads the file over the pinned Basic transport in 2 MB `Range` requests (206) into a 0600 temp file, `AVPlayer(url:)` opens it, `closeJob()` deletes it; 410 = audio deleted; no `AVAssetResourceLoaderDelegate` needed |
+| P12-G3 | Device-mode **attendance** import has no route: `POST …/meeting/attendees` takes `{name, email?}` only (no `attended`, `attended_sec`, `source: "platform"`) and nothing sets `Meeting.imported.attendance` / `.recording` from a client. Plan §5.1 assumed existing routes cover it | N6 |
+| P12-G4 | A device-side `reauth` is invisible to the web console (it sees `waiting` after 45 min) | owner, S2 design |

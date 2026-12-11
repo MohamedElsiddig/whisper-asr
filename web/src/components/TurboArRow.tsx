@@ -1,7 +1,7 @@
 /**
  * #68a1 / #68a2 (approved 7 Nov): System → Models, the `whisper-large-v3-turbo-ar` row (Turbo · Arabic dialects) and
- * every state of its two-step download (1 of 2 download, 2 of 2 convert on the processor). Shown only when the model
- * worker lists the row (`turboArRow`), so a Mac or a plain server never sees it.
+ * every state of its two-step download (1 of 2 download, 2 of 2 convert). Shown only when the model
+ * worker lists the row (`turboArRow`): the CUDA worker or (#68 Mac) the native Mac worker; a plain server never sees it.
  */
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
@@ -133,7 +133,7 @@ export function TurboArRow({ owner, offline, otherDownloading }: { owner: Worker
     </button>
   );
   const convBtn = (
-    <button type="button" className="btn sm" disabled={busy === "convert" || blocked} title={blocked ? "One download at a time" : "Converts the kept download again (about a minute)"} onClick={() => void convert()}>
+    <button type="button" className="btn sm" disabled={busy === "convert" || blocked} title={blocked ? "One download at a time" : "Converts the kept download again (a minute or so)"} onClick={() => void convert()}>
       {busy === "convert" ? <span className="spin" aria-hidden="true" /> : null}
       Retry conversion
     </button>
@@ -143,9 +143,11 @@ export function TurboArRow({ owner, offline, otherDownloading }: { owner: Worker
   );
   const dot = (tone: "ok" | "off" | "bad", text: string) => <span className={`wsdot ${tone}`}><span className="dot" />{text}</span>;
 
+  // #68 Mac: the native worker converts on the Mac itself and has no per-model Unload / Remove (same as its other rows).
+  const mac = owner.kind === "native";
   let st: React.ReactNode;
   let line: React.ReactNode = null;
-  const stepLine = <span className="p68-line">Step 2 converts it on this machine's processor (about a minute). Transcription keeps working meanwhile.</span>;
+  const stepLine = <span className="p68-line">Step 2 converts it on {mac ? "this Mac" : "this machine's processor"} (a minute or so). Transcription keeps working meanwhile.</span>;
   if (offline) st = dot("off", "not available");
   else
     switch (state.kind) {
@@ -177,14 +179,14 @@ export function TurboArRow({ owner, offline, otherDownloading }: { owner: Worker
       case "converting":
         st = (
           <span className="mdl">
-            <span className="mdt">2 of 2 · converting · about a minute{elapsed != null ? ` · ${fmtClock(elapsed)}` : ""}</span>
-            <span className="pbar p68-ind" role="progressbar" aria-label={`${TURBO_AR_SHORT} conversion`} aria-valuetext="converting, about a minute"><i /></span>
+            <span className="mdt">2 of 2 · converting · a minute or so{elapsed != null ? ` · ${fmtClock(elapsed)}` : ""}</span>
+            <span className="pbar p68-ind" role="progressbar" aria-label={`${TURBO_AR_SHORT} conversion`} aria-valuetext="converting, a minute or so"><i /></span>
             {cancelBtn}
           </span>
         );
         line = (
           <span className="p68-line">
-            Converting on the processor, no graphics memory. The 3.2 GB original is deleted once the 1.6 GB copy is ready. Cancel keeps the download, so converting again takes only the minute.
+            {mac ? "Converting on this Mac." : "Converting on the processor, no graphics memory."} The 3.2 GB original is deleted once the 1.6 GB copy is ready. Cancel keeps the download, so converting again takes a minute or so.
           </span>
         );
         break;
@@ -193,8 +195,8 @@ export function TurboArRow({ owner, offline, otherDownloading }: { owner: Worker
           <>
             {dot("ok", "installed")}
             {uses.map((u) => <span className="tag" key={u}>{u}</span>)}
-            {state.loaded && <span className="mem"><span className="dot" />in VRAM</span>}
-            {state.loaded ? (
+            {!mac && state.loaded && <span className="mem"><span className="dot" />in VRAM</span>}
+            {mac ? null : state.loaded ? (
               <button type="button" className="btn sm" disabled={busy === "unload"} aria-label={`Unload ${TURBO_AR_SHORT}`} title={`Unload ${TURBO_AR_SHORT} — the files stay on disk`} onClick={() => void unload()}>
                 {busy === "unload" ? "Unloading…" : "Unload"}
               </button>
@@ -213,18 +215,18 @@ export function TurboArRow({ owner, offline, otherDownloading }: { owner: Worker
             )}
           </>
         );
-        if (row.can_remove === false && !state.loaded && row.remove_reason) line = <span className="mreason">{row.remove_reason}</span>;
+        if (!mac && row.can_remove === false && !state.loaded && row.remove_reason) line = <span className="mreason">{row.remove_reason}</span>;
         break;
       case "convertible":
         st = <>{dot("off", "not converted")}{convBtn}</>;
-        line = <span className="p68-line">The 3.2 GB download is kept, so converting it takes only about a minute.</span>;
+        line = <span className="p68-line">The 3.2 GB download is kept, so converting it takes a minute or so.</span>;
         break;
       case "download_failed":
         st = <>{dot("bad", "not downloaded")}{dlBtn("Retry download")}</>;
         line = state.lost ? (
           <div className="p68-bad" role="alert">
             {WARN}
-            <span><b>Conversion failed,</b> and the download wasn't kept{convertReason(state.error) ? ` (${convertReason(state.error).replace(/\.$/, "")})` : ""}. Retry downloads it again (3.2 GB, then about a minute to convert).</span>
+            <span><b>Conversion failed,</b> and the download wasn't kept{convertReason(state.error) ? ` (${convertReason(state.error).replace(/\.$/, "")})` : ""}. Retry downloads it again (3.2 GB, then a minute or so to convert).</span>
           </div>
         ) : (
           <span className="merr" role="alert">{`Download failed: ${state.error}`}</span>
@@ -236,7 +238,7 @@ export function TurboArRow({ owner, offline, otherDownloading }: { owner: Worker
         line = (
           <div className="p68-bad" role="alert">
             {WARN}
-            <span><b>Conversion failed.</b> {why ? `The converter stopped: ${why.replace(/\.$/, "")}. ` : ""}The 3.2 GB download is kept, so Retry only converts (about a minute).</span>
+            <span><b>Conversion failed.</b> {why ? `The converter stopped: ${why.replace(/\.$/, "")}. ` : ""}The 3.2 GB download is kept, so Retry only converts (a minute or so).</span>
           </div>
         );
         break;
@@ -259,7 +261,7 @@ export function TurboArRow({ owner, offline, otherDownloading }: { owner: Worker
   // S3: screen readers hear the step changes, not every percentage tick.
   const phase =
     offline ? "" : state.kind === "downloading" ? "Step 1 of 2: downloading" : state.kind === "verifying" ? "Step 1 of 2: checking the download"
-    : state.kind === "converting" ? "Step 2 of 2: converting, about a minute" : state.kind === "ready" ? "Installed" : "";
+    : state.kind === "converting" ? "Step 2 of 2: converting, a minute or so" : state.kind === "ready" ? "Installed" : "";
   return (
     <li className="mrow p68-row" data-model={TURBO_AR_ID}>
       <span className="sr" role="status" aria-live="polite">{phase}</span>

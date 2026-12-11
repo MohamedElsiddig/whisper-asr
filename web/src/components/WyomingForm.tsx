@@ -328,12 +328,12 @@ export function ListenerForm({
   // P6: a listener never runs on a cloud worker (the server answers 422 cloud_not_allowed), so none is offered.
   const enabledWorkers = workers.filter((w) => w.enabled && w.available !== false && w.kind !== "cloud");
   const rowFor = (id: string) => (id ? workers.find((x) => x.id === id) : workers.find((x) => x.is_default)) ?? null;
-  /** #68: the chosen worker lists Turbo · Arabic dialects (never a Mac): only then is the fourth card shown. */
+  /** #68: the chosen worker lists Turbo · Arabic dialects (CUDA, or a Mac with #68): only then is the fourth card shown. */
   const arOn = (id: string) => !!turboArRow(rowFor(id)) || (!!editing && isTurboAr(editing.model) && (editing.worker_id ?? "") === id);
   const arOffered = !tts && arOn(worker);
   /** #93: Cohere Transcribe 2 card only when the chosen worker lists it (or the listener being edited already uses it). */
   const coOn = (id: string) => !!rowFor(id)?.models?.some((r) => r.id === COHERE_ID) || (!!editing && editing.model === "cohere" && (editing.worker_id ?? "") === id);
-  // The `assist_ar` preset says large-v3 when the default worker can never run it (a Mac, a cloud worker).
+  // The `assist_ar` preset says large-v3 when the default worker can't run it (an older Mac worker, a cloud worker).
   const arPresetOff = ov.presets.some((p) => p.type === "stt" && p.language === "ar" && normModel(p.model) === "large-v3");
 
   const setLanguage = (l: string) => {
@@ -676,7 +676,7 @@ export function ListenerForm({
             </div>
             {arPicked && arMissing && (
               <div className="p68-hint" role="note">
-                <span>{`Nothing downloads by itself. You can save now; Large-v3 answers until ${TURBO_AR_SHORT} is downloaded (3.2 GB, then about a minute to convert).`}</span>
+                <span>{`Nothing downloads by itself. You can save now; Large-v3 answers until ${TURBO_AR_SHORT} is downloaded (3.2 GB, then a minute or so to convert).`}</span>
                 <button type="button" className="btn sm ghost" onClick={openModels}>Download in Models</button>
               </div>
             )}

@@ -70,6 +70,9 @@ The owner judges a change by how it differs from what they use today, not by a m
   3. one line on why;
   4. **Approve / Change / Skip** buttons and a note box;
   5. **Pin a comment**: the owner taps a spot on the image and types a comment there.
+  6. **Zoom**: clicking an image opens it full screen in the page; a second click zooms into that
+     spot at full size (scroll to pan), Esc or × closes. Owner asked for this (18 Nov) instead of
+     zooming the whole page.
 
   A sticky bar shows "N of M decided" and a **Send to Claude** button.
 - **MUST** show each change **on top of the ones already approved**, so only that change differs.

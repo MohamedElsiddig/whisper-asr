@@ -35,6 +35,8 @@ const mac = (): WorkerInfo => ({
   is_default: true, enabled: true, builtin: true, status: "ready", device: "Apple M5 Max", model_line: "", latency_ms: 12, last_seen_at: null, models_capable: true,
   models: [{ id: "mlx-community/whisper-large-v3-turbo", name: "whisper-large-v3-turbo", present: true, loaded: false, size_bytes: 1.6e9, default: true }],
 });
+/** #68 Mac: a native Mac worker that lists the row (the version that downloads + converts it). */
+const macAr = (o: Partial<WorkerModelRow> = {}, w: Partial<WorkerInfo> = {}): WorkerInfo => ({ ...mac(), models: [...mac().models!, arRow(o)], download: null, ...w });
 const cudaModels = (): WorkerModel[] => [
   { key: "turbo", model_id: "large-v3-turbo", name: "whisper-large-v3-turbo", size_bytes: 1.621e9, installed: true, loaded: false, download: null, live_delay_sec: null },
   { key: "large-v3", model_id: "large-v3", name: "whisper-large-v3", size_bytes: 3.09e9, installed: true, loaded: false, download: null, live_delay_sec: null },
@@ -98,8 +100,9 @@ afterEach(() => {
 
 // ---------------------------------------------------------------- lib
 describe("#68 lib", () => {
-  it("only a model-managing, non-native worker that lists the row offers it", () => {
+  it("only a model-managing worker that lists the row offers it (#68 Mac: a native one too)", () => {
     expect(turboArRow(cuda())?.id).toBe(AR_ID);
+    expect(turboArRow(macAr())?.id).toBe(AR_ID);
     expect(turboArRow(cuda({}, whisperRows()))).toBeNull();
     expect(turboArRow(mac())).toBeNull();
     expect(turboArRow(cuda({ models_capable: false }))).toBeNull();
@@ -195,19 +198,19 @@ describe("68a1/68a2 · the Models row", () => {
   it("the health tick's download wins for the default worker (fresher than the worker row)", () => {
     linux({ health: { download: dl({ phase: "converting", elapsed_s: 24 }) } });
     render(<ModelsSection />);
-    expect(within(arRowEl()).getByText("2 of 2 · converting · about a minute · 0:24")).toBeInTheDocument();
+    expect(within(arRowEl()).getByText("2 of 2 · converting · a minute or so · 0:24")).toBeInTheDocument();
   });
 
   it("converting (2 of 2): elapsed, a striped bar with no percentage, Cancel keeps the download", () => {
     linux({ workers: [cuda({ download: dl({ phase: "converting", elapsed_s: 67 }) })] });
     render(<ModelsSection />);
     const row = arRowEl();
-    expect(within(row).getByText("2 of 2 · converting · about a minute · 1:07")).toBeInTheDocument();
+    expect(within(row).getByText("2 of 2 · converting · a minute or so · 1:07")).toBeInTheDocument();
     const bar = within(row).getByRole("progressbar", { name: "Turbo · Arabic dialects conversion" });
-    expect(bar).toHaveAttribute("aria-valuetext", "converting, about a minute");
+    expect(bar).toHaveAttribute("aria-valuetext", "converting, a minute or so");
     expect(bar).not.toHaveAttribute("aria-valuenow");
     expect(bar).toHaveClass("p68-ind");
-    expect(within(row).getByText(/Cancel keeps the download, so converting again takes only the minute\./)).toBeInTheDocument();
+    expect(within(row).getByText(/Cancel keeps the download, so converting again takes a minute or so\./)).toBeInTheDocument();
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeEnabled();
     // one download at a time: the Whisper rows have nothing to start, but Parakeet's Remove stays; no Download is enabled
     screen.queryAllByRole("button", { name: /Download/ }).forEach((b) => expect(b).toBeDisabled());
@@ -303,7 +306,7 @@ describe("68a1/68a2 · the Models row", () => {
     render(<ModelsSection />);
     const row = arRowEl();
     expect(within(row).getByText("not converted")).toBeInTheDocument();
-    expect(within(row).getByRole("alert")).toHaveTextContent("Conversion failed. The converter stopped: out of memory [sample]. The 3.2 GB download is kept, so Retry only converts (about a minute).");
+    expect(within(row).getByRole("alert")).toHaveTextContent("Conversion failed. The converter stopped: out of memory [sample]. The 3.2 GB download is kept, so Retry only converts (a minute or so).");
     fireEvent.click(within(row).getByRole("button", { name: "Retry conversion" }));
     await waitFor(() => expect(conv).toHaveBeenCalledWith("w1", AR_ID));
     expect(start).not.toHaveBeenCalled();
@@ -421,7 +424,7 @@ describe("68b1/68b2/68b5 · the listener form", () => {
     const d = within(eng()).getByText("not downloaded · Large-v3 answers until it is");
     expect(d).toHaveClass("amb");
     const hint = within(form()).getByRole("note");
-    expect(hint).toHaveTextContent("Nothing downloads by itself. You can save now; Large-v3 answers until Turbo · Arabic dialects is downloaded (3.2 GB, then about a minute to convert).");
+    expect(hint).toHaveTextContent("Nothing downloads by itself. You can save now; Large-v3 answers until Turbo · Arabic dialects is downloaded (3.2 GB, then a minute or so to convert).");
     const voc = within(form()).getByRole("checkbox", { name: /Use Dictionary terms/ });
     expect(voc).toBeDisabled();
     expect(voc).toBeChecked();
@@ -597,7 +600,7 @@ describe("68b4 · not downloaded yet: Large-v3 answers", () => {
     linux({ workers: [cuda({ download: dl({ phase: "converting", elapsed_s: 24 }) })] });
     render(<HomeAssistantCard />);
     await screen.findByText("Assist AR", { selector: ".ha-nm b" });
-    expect(within(subOf()!).getByRole("status")).toHaveTextContent("Converting · 2 of 2 · about a minute · 0:24");
+    expect(within(subOf()!).getByRole("status")).toHaveTextContent("Converting · 2 of 2 · a minute or so · 0:24");
   });
 
   it("S4: a stale not_downloaded state on a row that is already ready offers no Download", async () => {
@@ -639,5 +642,61 @@ describe("68c · Home Assistant's language hint", () => {
     expect(lines[0]).toHaveClass("p68-ask");
     expect(lines[0].closest("td")?.textContent).toMatch(/^Answered/);
     expect(within(t).getAllByText("Turbo · Arabic dialects")).toHaveLength(3);
+  });
+});
+
+// ---------------------------------------------------------------- #68 Mac (owner, 19 Nov)
+describe("#68 Mac · the native worker", () => {
+  beforeEach(() => mockApi({ "GET /api/wyoming": () => json(overview({ listeners: [listener()] })) }));
+  const onMac = (w: WorkerInfo) => act(() => setStateForTests({ host: macHost, hostStatus: "ok", workers: [w], health: health({ backend: "mlx" }), settings: settings() }));
+
+  it("with the row: the Models row and Download on this Mac", async () => {
+    onMac(macAr());
+    const start = vi.spyOn(api, "downloadModel").mockResolvedValue(undefined as never);
+    render(<ModelsSection />);
+    fireEvent.click(within(arRowEl()).getByRole("button", { name: /^Download$/ }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith("wk_mac", AR_ID));
+  });
+
+  it("downloading and converting say 'this Mac', not the processor / graphics memory", () => {
+    onMac(macAr({}, { download: dl({ bytes: 1.33e9 }) }));
+    const { unmount } = render(<ModelsSection />);
+    expect(within(arRowEl()).getByText(/Step 2 converts it on this Mac \(a minute or so\)/)).toBeInTheDocument();
+    unmount();
+    onMac(macAr({}, { download: dl({ phase: "converting", elapsed_s: 24 }) }));
+    render(<ModelsSection />);
+    const row = arRowEl();
+    expect(within(row).getByText("2 of 2 · converting · a minute or so · 0:24")).toBeInTheDocument();
+    expect(within(row).getByText(/^Converting on this Mac\. /)).toBeInTheDocument();
+    expect(row.textContent).not.toMatch(/graphics memory|processor/);
+  });
+
+  it("cancelled while converting: Retry conversion calls the convert route on the Mac", async () => {
+    onMac(macAr({ convertible: true }, { download: dl({ status: "cancelled", phase: null }) }));
+    const conv = vi.spyOn(api, "convertDownload").mockResolvedValue(undefined as never);
+    render(<ModelsSection />);
+    fireEvent.click(within(arRowEl()).getByRole("button", { name: "Retry conversion" }));
+    await waitFor(() => expect(conv).toHaveBeenCalledWith("wk_mac", AR_ID));
+  });
+
+  it("ready: installed, no Unload / Remove from disk / in VRAM (same as the Mac's other rows)", () => {
+    for (const loaded of [false, true]) {
+      onMac(macAr({ present: true, loaded, can_remove: true }));
+      const { unmount } = render(<ModelsSection />);
+      const row = arRowEl();
+      expect(within(row).getByText("installed")).toBeInTheDocument();
+      expect(within(row).queryByRole("button", { name: /Unload|Remove from disk/ })).toBeNull();
+      expect(within(row).queryByText("in VRAM")).toBeNull();
+      unmount();
+    }
+  });
+
+  it("without the row (an older Mac worker): addon_missing asks for the worker update, not an add-on", () => {
+    const l = listener({ engine_state: { ready: false, reason: "addon_missing", fallback_ready: true } });
+    expect(listenerStatus(l).strip?.kind).toBe("engine");
+    expect(stripText(l, "engine", { workerName: "This Mac", bind: "127.0.0.1", workerNative: true }).b).toBe(
+      "Whisper Turbo · Arabic dialects isn't on This Mac yet — update this Mac's worker to get it.",
+    );
+    expect(stripText(l, "engine", { workerName: "gpu-laptop", bind: "127.0.0.1" }).b).toBe("Whisper Turbo · Arabic dialects isn't available on gpu-laptop — update the worker.");
   });
 });

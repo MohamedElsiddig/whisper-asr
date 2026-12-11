@@ -85,7 +85,9 @@ def test_supports_only_when_the_worker_lists_the_row():
     assert supports(cuda_row(AR, capable=False), TURBO_AR) is False          # a plain server
     assert supports(None, TURBO_AR) is False
     mac = cuda_row("mlx-community/whisper-large-v3-mlx", kind="native")
-    assert supports(mac, TURBO_AR) is False                                  # native Mac workers never list it
+    assert supports(mac, TURBO_AR) is False                                  # a Mac worker from before the conversion
+    mac_ar = cuda_row("mlx-community/whisper-large-v3-mlx", AR, kind="native")
+    assert supports(mac_ar, TURBO_AR) is True and worker_id_for(mac_ar, TURBO_AR) == AR     # one that lists it does
     assert supports(mac, "turbo") and supports(mac, "large-v3")
 
 
@@ -410,7 +412,7 @@ async def test_engine_state_reasons(make_harness):
     assert (await whisper2.turbo_ar_state(w2["id"]))[:2] == (False, "addon_missing")
     h3 = await make_harness()
     whisper3 = WhisperEngine(h3.svc.pool, h3.svc.runtime_settings, h3.svc.vocabulary, h3.svc.tmp)
-    assert (await whisper3.turbo_ar_state(None))[:2] == (False, "not_supported")
+    assert (await whisper3.turbo_ar_state(None))[:2] == (False, "addon_missing")       # a Mac from before the conversion
 
 
 # ---------------------------------------------------------------- the Models card: download, cancel, convert, phase
@@ -433,6 +435,3 @@ async def test_the_app_proxies_phase_convert_and_the_row_flags(make_harness):
     assert r.status_code == 422
     r = await h.client.post(f"/api/workers/{w['id']}/download/cancel")
     assert r.status_code == 200 and stt.cancels == 1
-    mac = (await h.client.get("/api/workers")).json()["workers"][0]
-    r = await h.client.post(f"/api/workers/{mac['id']}/download/convert", json={"model_id": AR})
-    assert r.status_code == 409

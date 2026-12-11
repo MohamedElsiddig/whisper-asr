@@ -56,7 +56,7 @@ login keychain.
 First run on a Mac with no `dictate.conf`: Server URL → Pair code (console → API keys → **Pair Whisper Dictate**) →
 compare the certificate fingerprint → Test. The server address, the API key (login Keychain) and the certificate pin
 are per Mac; the same app works against the local Docker app or a GPU laptop (`http://gpu-laptop.local:8010`).
-Paired clients report `mac/<CFBundleShortVersionString>` (read from the bundle; `build.sh` `VERSION`, now 0.2.0).
+Paired clients report `mac/<CFBundleShortVersionString>` (read from the bundle; `build.sh` `VERSION`, now 0.3.0).
 `Info.plist` carries `NSLocalNetworkUsageDescription`, so macOS asks once for Local Network access.
 
 ## Install on another Mac (zip)

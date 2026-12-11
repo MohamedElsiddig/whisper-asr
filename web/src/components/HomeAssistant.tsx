@@ -523,7 +523,7 @@ export function HomeAssistantCard({ active = true, proxySlot }: { active?: boole
                         const progress =
                           ast.kind === "downloading" ? `Downloading · 1 of 2 · ${ast.pct}%`
                           : ast.kind === "verifying" ? "Checking the download · 1 of 2"
-                          : ast.kind === "converting" ? `Converting · 2 of 2 · about a minute${ast.elapsed != null ? ` · ${fmtClock(ast.elapsed)}` : ""}`
+                          : ast.kind === "converting" ? `Converting · 2 of 2 · a minute or so${ast.elapsed != null ? ` · ${fmtClock(ast.elapsed)}` : ""}`
                           : null;
                         const failed = ast.kind === "download_failed" || ast.kind === "conversion_failed" || ast.kind === "checksum_mismatch" || ast.kind === "convertible";
                         subs.push(

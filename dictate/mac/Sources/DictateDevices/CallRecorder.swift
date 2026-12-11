@@ -249,20 +249,38 @@ final class CallSink: @unchecked Sendable {
             sink = try CallSink(writer: try CallPartsWriter(dir: dir, app: Self.appID(tap)), rate: rate, levels: onLevels, log: log,
                           onFailure: { [weak self] in Task { @MainActor in self?.onFailure?() } })
         } catch { undo(); throw error }
-        st = AudioDeviceCreateIOProcIDWithBlock(&io, agg, ioQueue) { _, inData, _, _, _ in
-            ring.write(UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inData)),
-                       micChannels: micChannels, tapChannels: tapChannels)
-        }
+        st = AudioDeviceCreateIOProcIDWithBlock(&io, agg, ioQueue, Self.ioBlock(ring, micChannels: micChannels, tapChannels: tapChannels))
         guard st == noErr, io != nil else { undo(); throw .recorderFailed(detail: "cannot read the call audio (\(st))") }
         // This start is where macOS asks for System Audio Recording.
         st = AudioDeviceStart(agg, io)
         guard st == noErr else { undo(); throw .recorderFailed(detail: "cannot start the call capture (\(st)); is System Audio Recording allowed?") }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
-        timer.setEventHandler { sink.write(ring.drain()) }
+        timer.setEventHandler(handler: Self.drainHandler(ring, sink))
         timer.resume()
         run = Run(tap: tapID, agg: agg, io: io, timer: timer, ring: ring, sink: sink, dir: dir, started: ProcessInfo.processInfo.systemUptime)
         log("call: capturing \(Int(rate)) Hz, mic \(micChannels) ch + tap \(tapChannels) ch")
+    }
+
+    // These run on the Core Audio IO thread and the writer queue. Built outside the @MainActor class context so
+    // Swift does not mark them main-actor isolated: an isolated closure traps on its first call off the main thread.
+    nonisolated private static func ioBlock(_ ring: CallRing, micChannels: Int, tapChannels: Int) -> AudioDeviceIOBlock {
+        { _, inData, _, _, _ in
+            ring.write(UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inData)),
+                       micChannels: micChannels, tapChannels: tapChannels)
+        }
+    }
+
+    nonisolated private static func finishHandler(_ ring: CallRing, _ sink: CallSink, _ log: @escaping @Sendable (String) -> Void) -> @Sendable () -> Void {
+        {
+            sink.write(ring.drain())
+            sink.finish()
+            if ring.dropped > 0 { log("call: dropped \(ring.dropped) frames (the writer fell behind)") }
+        }
+    }
+
+    nonisolated private static func drainHandler(_ ring: CallRing, _ sink: CallSink) -> @Sendable () -> Void {
+        { sink.write(ring.drain()) }
     }
 
     private static func appID(_ tap: CallTap) -> String? {
@@ -282,11 +300,7 @@ final class CallSink: @unchecked Sendable {
         _ = AudioHardwareDestroyProcessTap(r.tap)
         r.timer?.cancel()
         let log = self.log, ring = r.ring, sink = r.sink
-        queue.sync {
-            sink.write(ring.drain())
-            sink.finish()
-            if ring.dropped > 0 { log("call: dropped \(ring.dropped) frames (the writer fell behind)") }
-        }
+        queue.sync(execute: Self.finishHandler(ring, sink, log))
     }
 
     /// A mark at the call's elapsed time; written to `call.json` on the writer queue.

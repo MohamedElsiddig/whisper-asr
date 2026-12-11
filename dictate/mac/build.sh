@@ -38,10 +38,10 @@ done
 NAME="Whisper Dictate"
 EXE_NAME="WhisperDictate"
 BUNDLE_ID="local.whisper-asr.dictate"        # = the spike's: TCC keys the grants on it (+ the certificate)
-VERSION="0.2.0"                              # paired clients report mac/<this> (read from the bundle at run time)
+VERSION="0.3.0"                              # paired clients report mac/<this> (read from the bundle at run time)
 MIN_OS="27.0"                                # macOS 27 APIs (AVAudioInputNode.withAudioUnit, throwing installTap)
 SWIFTC="${DICTATE_SWIFTC:-swiftc}"
-MODULES=(DictateCore DictateDevices DictateUI DictateTestSupport WhisperDictate)
+MODULES=(DictateCore DictateDevices DictateUI DictateTestSupport DictateConsole WhisperDictate)
 
 list() { find "$HERE/Sources/$1" -name '*.swift' | LC_ALL=C sort; }
 SOURCES=()
@@ -112,7 +112,7 @@ FRAMEWORKS=(-framework AppKit -framework AVFoundation -framework CoreAudio -fram
 
 # Static libraries: one executable, no dylibs in the bundle to sign or to find at run time.
 libs=()
-for m in DictateCore DictateDevices DictateUI DictateTestSupport; do
+for m in DictateCore DictateDevices DictateUI DictateTestSupport DictateConsole; do
   files=(); while IFS= read -r f; do files+=("$f"); done < <(list "$m")
   echo "build: $m (${#files[@]} files, Swift 6)"
   "$SWIFTC" "${COMMON[@]}" -module-name "$m" -emit-library -static -emit-module \

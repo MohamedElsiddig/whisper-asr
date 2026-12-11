@@ -67,6 +67,15 @@ class Settings(BaseSettings):
     # Decision 29: the host helper's output (run/helper via the read-only run/ mount) and its request folder (rw).
     helper_dir: str = "/host-run/helper"
     helper_requests_dir: str = "/host-helper/requests"
+    # P12 S3: Microsoft / Google sign-in (client ids are public-client values; the *_base fields point the tests at fakes).
+    ms_client_id: str = ""
+    ms_tenant: str = "common"
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    oauth_ms_base: str = "https://login.microsoftonline.com"
+    oauth_google_base: str = "https://oauth2.googleapis.com"
+    graph_base: str = "https://graph.microsoft.com/v1.0"
+    google_api_base: str = "https://www.googleapis.com"
     api_key: str = ""  # optional: if set, /v1 and /openai/v1 require "Authorization: Bearer <API_KEY>"
 
     # Optional access password for the whole app (2026-10-23). `app_password` only seeds it on first boot;

@@ -312,6 +312,8 @@ final class LineBox: @unchecked Sendable {
         check("#79-13 A: Add Last Dictation to Notes is always enabled (Q7); #79-14: Open Notes follows Open Whisper ASR",
               menu.addToNotes.isEnabled && menu.addToNotes.target === menu
                 && (titles.firstIndex(of: "Open Notes") ?? -1) == (titles.firstIndex(of: "Open Whisper ASR") ?? -9) + 1, "\(titles)")
+        check("P12 S4: Open Console… sits right before Open Whisper ASR and targets the menu",
+              menu.consoleWindow.target === menu && (titles.firstIndex(of: "Open Console…") ?? -1) == (titles.firstIndex(of: "Open Whisper ASR") ?? -9) - 1, "\(titles)")
         check("#74-4: Edit Selection by Voice follows Translate", (titles.firstIndex(of: MenuContent.editTitle) ?? -1)
                 == (titles.firstIndex(of: "Translate into English") ?? -9) + 1, "\(titles)")
         check("#75-5: Ask Assistant follows Edit Selection by Voice", (titles.firstIndex(of: MenuContent.assistantTitle) ?? -1)

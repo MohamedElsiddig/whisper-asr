@@ -32,6 +32,11 @@
 //                           (facsimile), Settings → Permissions For calls and Settings → Calls (light + dark, 2×)
 //   --render-p61 <dir>      #61a: Settings → Clean up with the Text model pop-up in every state (840 × 620 and
 //                           840 × 480, scrolled to the end) and the menu facsimile, light + dark, 2×
+//   --render-p12d <dir>     P12 N1: the native console window — 01 shell (Notes → web console), 02 a–e connecting states,
+//                           02 f–i Starting the server… and its endings, 03 History (+ loading, empty, not updating),
+//                           04 the transcript page (N2: bubbles + player, full text, audio deleted / loading),
+//                           05 the saved copies (N3: History, a saved transcript, Not saved);
+//                           1280 × 800, light + dark, 2×; [sample] data
 //   --render-app-icon <dir> <dir>/AppIcon.iconset (16…1024 px) for iconutil; prints its path (build.sh)
 // Internal: `--relaunched-from <pid>` (Relauncher) makes the single-instance guard wait for that pid to quit.
 import AppKit
@@ -40,7 +45,7 @@ import DictateDevices
 import Foundation
 
 @main struct WhisperDictateMain {
-    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --record-test <seconds> | --version | --render-icons <dir> | --render-ui <dir> | --render-p58 <dir> | --render-p59 <dir> | --render-p61 <dir> | --render-p75 <dir> | --render-p76 <dir> | --render-p77 <dir> | --render-p79 <dir> | --render-p80 <dir> | --render-app-icon <dir>]"
+    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --record-test <seconds> | --version | --render-icons <dir> | --render-ui <dir> | --render-p58 <dir> | --render-p59 <dir> | --render-p61 <dir> | --render-p75 <dir> | --render-p76 <dir> | --render-p77 <dir> | --render-p79 <dir> | --render-p80 <dir> | --render-p12d <dir> | --render-app-icon <dir>]"
 
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -117,6 +122,10 @@ import Foundation
         } else if args.contains("--render-p80") {
             guard let dir = value(args, "--render-p80") else { fail("--render-p80 needs a directory") }
             do { for p in try RenderUI.runP80(dir: dir) { print(p) } } catch { fail("cannot render the UI: \(error)") }
+            exit(0)
+        } else if args.contains("--render-p12d") {
+            guard let dir = value(args, "--render-p12d") else { fail("--render-p12d needs a directory") }
+            do { for p in try RenderUI.runP12d(dir: dir) { print(p) } } catch { fail("cannot render the UI: \(error)") }
             exit(0)
         } else if args.contains("--render-app-icon") {
             guard let dir = value(args, "--render-app-icon") else { fail("--render-app-icon needs a directory") }

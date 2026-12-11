@@ -10,7 +10,7 @@ Owner decisions override `spec.md`. Build agents read this file first.
 
 ## Owner answers (2026-10-21)
 - Access: **localhost only.**
-- Audio retention: **configurable, default 7 days**, then the audio is deleted (transcripts kept).
+- Audio retention: **configurable, default 7 days**, then the audio is deleted (transcripts kept). **Owner, 18 Nov:** transcripts are also deleted after 7 days on purpose (`transcript_retention_days = 7`; documents 7 too). Keep it; don't restore what retention removed.
 - Resources: **no GPU/memory use when nothing is being transcribed.** The model loads on demand and unloads when idle.
 - Also generate the record-transcripting **SRS + English translation documents**. LLM: **Claude API** (owner choice; the transcript is sent to Anthropic for this step only).
 - Idle mode: **(b) a tiny always-on worker process** with the model unloaded when idle. No launchd plist.
@@ -1364,3 +1364,68 @@ Owner, 9 Dec: add Cohere Transcribe 2 to the Linux CUDA worker for recordings on
 | 93-1b | Phone fix found while drawing 93-1: at 390 px the id truncated (`cohere-transcribe…`) and the name broke after "Transcribe". In the existing `@media (max-width: 760px)` block, `.mrow .mid:has(.ktag)` → `.mrow .mid` (wrap every row) + `.mrow .mnm { white-space: nowrap; }`. Other rows look the same (they fit on one line). | S · low | **approved** | owner 11 Dec |
 | 93-2 | **Transcribe → Options → Model**: new optgroup `Recordings only` (last) with `Cohere Transcribe 2 (recordings)`; disabled `… · not downloaded` when not installed (same pattern as Parakeet). Only when the worker lists it. Images `93-2-*`. | S · medium | **approved** | owner 11 Dec |
 | 93-3 | **Picked**: the existing "Dictionary not used" note: **Dictionary not used** — Cohere Transcribe 2 can't take a word list. Pick a Whisper model if names matter. Job page (copy only, no capture: the live jobs hold real content): `vocab_skipped = cohere_no_prompt` → existing strip **Dictionary not used** — Cohere Transcribe 2 can't take a word list.; the backend's `model_note` shown as one neutral `p57-strip` line, verbatim: `Too short for Cohere Transcribe 2 — transcribed with Turbo` / `Cohere Transcribe 2 can't translate — translated with Large-v3`. | S · medium | **approved** | owner 11 Dec |
+
+## P12 desktop app — owner answers (decision page, 18 Nov)
+| # | Question | Owner decision |
+|---|---|---|
+| Q1 | Shape | **Full native rebuild of the console screens** (not the recommended console-in-a-window) |
+| Q2 | Where sign-ins live / who syncs | **Both, local first**: tokens in the Mac Keychain / Linux Secret Service and the desktop app syncs; the server can hold them too (owner note: "should be both options but local first") |
+| Q3 | Microsoft sign-in | Browser sign-in with automatic return (code + PKCE) |
+| Q4 | Sign-in from a browser tab | Desktop app only |
+| Q5 | Remote server console access | Ask the console password once, keep it in Keychain / Secret Service |
+| Q6 | Linux | Yes, after the Mac |
+| Q7 | Client ids | Each machine's `.env` — owner note: check how OpenWhispr handles secrets in its desktop app |
+| Q8 | Teams/Meet recordings | Import only when asked |
+| Q9 | Google account | Workspace — owner note: personal accounts as well |
+| Q10 | Machines | **The Mac and the laptop** (each signs in separately) |
+
+## P12 follow-ups — owner answers (decision page 2, 18 Nov; all recommended, no notes)
+| # | Question | Owner decision |
+|---|---|---|
+| Q11 | Mac: inside Whisper Dictate or separate | Inside Whisper Dictate (menu-bar app keeps syncing with the window closed) |
+| Q12 | New features after P12 | Web first; Mac and Linux catch up in batches |
+| Q13 | Rare admin screens | Built natively last (S12); open in the web console until then |
+| Q14 | Google personal accounts | One External project, in production without verification; Workspace admin marks it Trusted |
+| Q15 | Microsoft personal accounts | Yes, calendar only (Teams imports stay work-only) |
+
+## P12 MVP 1 design (p12d) — 18 Nov — **all approved (owner, review board (private progress page), no notes or pins)**
+Spec `mockups/p12d-mvp1-spec.md`, mockup `mockups/p12d-mvp1.html`, captures `tools/p12d-shot.cjs` → `review-out/p12d/`
+(`p12d-<nn>-<screen>-<current|new|compare>-<wide|small>-<light|dark>.png`; wide = 2560×1440, small = 1280×800, both 2×).
+CURRENT = the live web console (read-only GETs; transcript text, titles and names blurred). NEW = Mac SwiftUI mockup
+(07 = GTK 4 + libadwaita). All NEW data is [sample]. Each NEW image carries the items before it (same shell).
+
+| # | Change | Effort · impact | Decision | Owner's note |
+|---|---|---|---|---|
+| p12d-01 | Native window + sidebar (Transcribe, History, Notes, Dictation, People, System; Dictate tiles), one status capsule, server in the sidebar footer, non-native sections show "Open in the web console ↗" | M · high | **approved** (owner, 18 Nov) | |
+| p12d-02 | Connecting states: console password sheet (once, Keychain), Certificate changed pin stop, Can't reach banner (list stays), "Server is newer — update the app" | S · high | **approved** (owner, 18 Nov) | |
+| p12d-03 | History as a native Table: search in the toolbar, one filter bar, double-click/context menu instead of per-row buttons | M · high | **approved** (owner, 18 Nov) | |
+| p12d-04 | Transcript page: toolbar Copy/Download/⋯, segmented tabs (non-native ↗), bubbles, player pinned at the bottom; no KPI strip on the job page | M · high | **approved** (owner, 18 Nov) | |
+| p12d-05 | Meeting on the job page: #80-10 B box + "From Teams" (Attendance / Import transcript / Import recording…, on request) + names strip + Action items tab | M · high | **approved** (owner, 18 Nov) | |
+| p12d-06 | System → Calendars (Mac): Microsoft/Google rows, where-held chip "On this Mac" / "On the server", "Keep the sign-in" choice, personal = calendar only | M · high | **approved** (owner, 18 Nov) | |
+| p12d-06s | Calendar states: choose where, waiting for browser, Waiting for <device>, Sign in again, Disconnect (+ how to move), Sync failed | S · high | **approved** (owner, 18 Nov) | |
+| p12d-07 | Calendars on Linux L1 (libadwaita): same rows, "On this computer", Secret Service | S · medium | **approved** (owner, 18 Nov) | |
+| p12d-08 | Transcribe: same card and options line, Record split button, native file/link panels; speed chart dropped, Request log kept | M · medium | **approved** (owner, 18 Nov) | |
+| p12d-08s | Transcribe states: Options popover, recording (levels, Mark, Stop, live words), uploading → transcribing → done | S · medium | **approved** (owner, 18 Nov) | |
+
+**Open points settled by approval (drawn versions kept):** true macOS text sizes; no server stats strip on the job page; "Keep the sign-in" choice in the Sign in group; device name = the Mac's computer name; Linux says "On this computer"; the Linux Calendars page sits in the future Linux console window; Processing speed chart dropped from Transcribe. New wording approved: "Notes opens in the web console", "Asked once. It is kept in this Mac's Keychain.", "Keep the sign-in", "From Teams… only when you ask · meetings you organise", "Accounts kept on this Mac sync only while Whisper Dictate runs."
+
+**Owner, 19 Nov — Arabic dialect model on the Mac (#68):** offer Turbo · Arabic dialects on Mac workers too. Option B: pressing Download on a Mac fetches the public HF checkpoint (no HF account) and converts it to MLX on that Mac automatically; no converted copy is published. Architect planning.
+**Owner, 19 Nov ("do recommend"):** (1) Mac Arabic listeners switch to Turbo · Arabic dialects automatically once it is downloaded (same as the laptop; Large-v3 answers until then). (2) Keep estimated line timings for turbo-ar everywhere; no per-worker word times. (3) P12 Q16 = the web console inside Whisper Dictate + the GTK app now (2b), Tauri later; Q17 the app auto-starts the local server; Q18 offline cache now; Q19 Linux sign-in only.
+**Owner, 19 Nov (P12, "do recommend"):** auto-start starts only the app container (not Kiri, not the native worker); offline cache = History + the last 50 opened transcripts (no audio), desktop window only, cleared when the server changes.
+
+## P12 web-view screens (p12w) — owner approved all 6, 19 Nov (review board)
+
+| # | Change | Decision |
+|---|---|---|
+| 1 | Settings → Calendars: Microsoft/Google rows; sign-in only in the desktop window; plain browser shows a note (Open Console… → System → Calendars) and Disconnect only for Mac-kept accounts | Approved as drawn |
+| 2 | Meeting box: From Teams / From Meet (Attendance · Import transcript · Import recording…); plain browser with a Mac-kept sign-in says open in Whisper Dictate | Approved |
+| 3 | Offline banner + saved copies (History + last 50); write actions **disabled** offline (overrides the plan shortcut) | Approved as drawn |
+| 4 | Call audio in the desktop window: disabled with "Calls are recorded by Whisper Dictate — Record a Call in its menu bar" | Approved |
+| 5 | Mac "Starting the server…" + three endings (not set up · Kiri not running · no answer after 2 min) | Approved |
+| 6 | Linux: Calendars page in the GTK sidebar right after Connection (6a) | Approved 6a |
+
+Spec: mockups/p12w-spec.md · mockups/p12w.html.
+
+**Owner, 20 Nov — P12 direction changed: full native console.** Overrides Q16 = 2b (19 Nov). The Mac console is built fully native (SwiftUI), as the owner's Q16 note said ("native thing first, then the Tauri app"); Tauri comes after. The web view in Whisper Dictate (live since 19 Nov, 0d0a963) stays only until the native console replaces it. The old native History is restorable from 120cf38; the approved p12d designs apply. The p12w Calendars rows and Teams/Meet row stay in the web console; the offline banner and call-audio note only show inside the window and go at the switch. Plan: docs/P12-DESKTOP-PLAN.md (native, ≈127 agent-days). Owner test A retired.
+**Owner, 20 Nov (native plan Q20–Q25, "do recommend"):** switch to native at N3 after the MVP (window, History, transcript page, saved copies, ≈17 days); not-yet-native screens show the p12d-01 placeholder opening the browser; native saved copies in the MVP; delete the window-only web code at the switch; go all the way incl. admin System (≈127 days); Linux = L1 sign-in page only, Tauri gives Linux a console later.
+**Owner, 8 Dec — desktop app postponed.** P12 is on hold: no N4+ native stages, no Tauri work (plan docs/TAURI-PLAN.md and its questions page stay unanswered). What is live stays live (native console MVP, Whisper Dictate 0.3.0). Test A′ optional until P12 resumes. Next: Cohere Transcribe 2 trial.

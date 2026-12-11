@@ -669,8 +669,8 @@ class WyomingManager:
         self.server_cls = server_cls
         self.tts_server_cls = tts_server_cls
         self.enhance_fn = enhance_fn          # #70: -> {enhance, denoise}, read per utterance by the STT servers
-        # #68: can the default worker ever run the dialect Turbo? (False for a native Mac or a cloud worker: the
-        # `assist_ar` preset then falls back to large-v3.) Default: yes.
+        # #68: does the default worker list the dialect Turbo? (False for a cloud worker or one that does not offer it:
+        # the `assist_ar` preset then falls back to large-v3.) Default: yes.
         self.turbo_ar_possible = turbo_ar_possible or (lambda: True)
         self.budget = ConnBudget(limits.max_conn_total)
         self._slots: dict[str, _Slot] = {}
@@ -911,7 +911,7 @@ class WyomingManager:
         return out
 
     def presets(self, rows: list[dict] | None = None) -> list[dict]:
-        """`model` of `assist_ar` is `turbo-ar`, or `large-v3` when the default worker can never run it (#68).
+        """`model` of `assist_ar` is `turbo-ar`, or `large-v3` when the default worker does not list it (#68).
         `reason` is null, `console_update_pending` for a preset the console cannot save yet (DR-1 gate), or
         `no_free_port` when the range has no port left for it. The port follows WYOMING_PORTS (BUG-9)."""
         used = {r["port"] for r in (self.store.rows() if rows is None else rows)}
@@ -922,7 +922,7 @@ class WyomingManager:
             gate = _preset_gate(p["key"]) or (PRESET_NO_PORT if port is None else None)
             model = p["model"]
             if model == TURBO_AR and not self.turbo_ar_possible():
-                model = "large-v3"           # a Mac or cloud default worker can never run it (68b4 A)
+                model = "large-v3"           # a cloud or older default worker does not offer it (68b4 A)
             out.append({**p, "model": model, "port": p["port"] if port is None else port,
                         "available": (p["type"], p["engine"]) in self.engines and gate is None, "reason": gate})
         return out

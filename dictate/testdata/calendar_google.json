@@ -1,0 +1,185 @@
+{
+ "_doc": "Google events.list (singleEvents=true) item -> DeviceEvent. Shared by the server tests (app/tests/test_p12_calendar_oauth.py) and the Swift/Python clients. Invented people, example.com only.",
+ "cases": [
+  {
+   "name": "meet call, attendees with self and no response",
+   "input": {
+    "id": "g1",
+    "iCalUID": "g1@google.com",
+    "summary": "Design review",
+    "status": "confirmed",
+    "start": {
+     "dateTime": "2026-11-18T10:00:00+01:00"
+    },
+    "end": {
+     "dateTime": "2026-11-18T11:00:00+01:00"
+    },
+    "organizer": {
+     "email": "alex@example.com",
+     "displayName": "Alex Example"
+    },
+    "attendees": [
+     {
+      "email": "alex@example.com",
+      "displayName": "Alex Example",
+      "organizer": true,
+      "responseStatus": "accepted"
+     },
+     {
+      "email": "owner@example.com",
+      "self": true,
+      "responseStatus": "accepted"
+     },
+     {
+      "email": "sam@example.com",
+      "responseStatus": "needsAction"
+     }
+    ],
+    "hangoutLink": "https://meet.google.com/abc-defg-hij",
+    "conferenceData": {
+     "conferenceId": "abc-defg-hij",
+     "entryPoints": [
+      {
+       "entryPointType": "video",
+       "uri": "https://meet.google.com/abc-defg-hij"
+      }
+     ]
+    }
+   },
+   "expected": {
+    "uid": "g1@google.com",
+    "starts_at": "2026-11-18T09:00:00Z",
+    "ends_at": "2026-11-18T10:00:00Z",
+    "title": "Design review",
+    "all_day": false,
+    "status": "confirmed",
+    "organizer": {
+     "name": "Alex Example",
+     "email": "alex@example.com"
+    },
+    "attendees": [
+     {
+      "name": "Alex Example",
+      "email": "alex@example.com",
+      "response": "accepted",
+      "is_organizer": true
+     },
+     {
+      "name": "owner",
+      "email": "owner@example.com",
+      "response": "accepted",
+      "is_organizer": false,
+      "is_self": true
+     },
+     {
+      "name": "sam",
+      "email": "sam@example.com",
+      "response": "none",
+      "is_organizer": false
+     }
+    ],
+    "conference_url": "https://meet.google.com/abc-defg-hij",
+    "platform": "meet",
+    "online_meeting_id": "abc-defg-hij"
+   }
+  },
+  {
+   "name": "all-day event without iCalUID",
+   "input": {
+    "id": "g2",
+    "summary": "Offsite",
+    "status": "confirmed",
+    "start": {
+     "date": "2026-11-19"
+    },
+    "end": {
+     "date": "2026-11-20"
+    }
+   },
+   "expected": {
+    "uid": "g2",
+    "starts_at": "2026-11-19T00:00:00Z",
+    "ends_at": "2026-11-20T00:00:00Z",
+    "title": "Offsite",
+    "all_day": true,
+    "status": "confirmed",
+    "organizer": null,
+    "attendees": [],
+    "conference_url": null,
+    "platform": null,
+    "online_meeting_id": null
+   }
+  },
+  {
+   "name": "declined by me, tentative organizer-less",
+   "input": {
+    "id": "g3",
+    "iCalUID": "g3@google.com",
+    "summary": "Lunch",
+    "status": "tentative",
+    "start": {
+     "dateTime": "2026-11-18T12:00:00Z"
+    },
+    "end": {
+     "dateTime": "2026-11-18T13:00:00Z"
+    },
+    "attendees": [
+     {
+      "email": "owner@example.com",
+      "self": true,
+      "responseStatus": "declined"
+     }
+    ]
+   },
+   "expected": {
+    "uid": "g3@google.com",
+    "starts_at": "2026-11-18T12:00:00Z",
+    "ends_at": "2026-11-18T13:00:00Z",
+    "title": "Lunch",
+    "all_day": false,
+    "status": "declined",
+    "organizer": null,
+    "attendees": [
+     {
+      "name": "owner",
+      "email": "owner@example.com",
+      "response": "declined",
+      "is_organizer": false,
+      "is_self": true
+     }
+    ],
+    "conference_url": null,
+    "platform": null,
+    "online_meeting_id": null
+   }
+  },
+  {
+   "name": "cancelled, zoom link in the description, no title",
+   "input": {
+    "id": "g4",
+    "iCalUID": "g4@google.com",
+    "status": "cancelled",
+    "start": {
+     "dateTime": "2026-11-18T15:00:00Z"
+    },
+    "end": {
+     "dateTime": "2026-11-18T15:30:00Z"
+    },
+    "description": "Join: https://zoom.us/j/999"
+   },
+   "expected": {
+    "uid": "g4@google.com",
+    "starts_at": "2026-11-18T15:00:00Z",
+    "ends_at": "2026-11-18T15:30:00Z",
+    "title": "",
+    "all_day": false,
+    "status": "cancelled",
+    "organizer": null,
+    "attendees": [],
+    "conference_url": "https://zoom.us/j/999",
+    "platform": "zoom",
+    "online_meeting_id": null
+   }
+  }
+ ]
+}

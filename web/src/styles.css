@@ -5445,3 +5445,8 @@ button.spk:focus-visible, .segs .bname:focus-visible, .segs .lv:focus-visible { 
   .p80-it .p80-who, .p80-due, .p80-chip.add { min-height: 44px; }
   .p80-ai .iconbtn { width: 44px; height: 44px; }
 }
+
+/* ---- P12 p12w-1 (approved 19 Nov): Microsoft/Google calendar rows ---- */
+.p80-logo.microsoft { background: #2f6fd6; font-weight: 700; }
+.p80-logo.google { background: #1a73e8; font-weight: 700; }
+.p80-signnote { margin-top: 12px; }

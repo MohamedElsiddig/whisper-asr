@@ -6,16 +6,20 @@ Since 21 Oct the console has grown from a Mac-only transcription page into one a
 References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 … = stages inside a phase · #NN = design decisions in `design/whisper-ui/decisions.md` · BUG-NN = bug entries in `docs/HANDOFF.md` · R1–R4 / A1–A87 = your requests (original / added during the build) · "tested" = you tested it and the result is recorded.
 
 ## Now
-
 - **Built 11 Dec (laptop):** Cohere for the Arabic pipeline: Settings → "Other languages use" can be Cohere (English on Parakeet, Arabic and others on Cohere; language checks on Turbo). Cohere and Turbo-AR are now on `/v1` by name (no silent swap). Live (7047c89).
 - **Built 9 Dec (laptop), later:** Cohere can be your default model and a Home Assistant listener model (your request). Live (c90ece0). You made Cohere your default on 11 Dec and tested it: a 48-min recording in 53 s (fix 000e40e: a .webm upload was wrongly sent to Turbo as "too short").
 - **Built 9 Dec (laptop):** Cohere Transcribe 2 on the laptop GPU worker, for recordings only (upload, record, link, meeting): your 80-min Arabic/English file in 79 s, English terms kept in English, word times. Pick it per job; Live, dictation, Home Assistant and translate stay on Whisper. Live (42d0b8c); 8 choices made on your behalf to confirm.
 - **Built 8 Dec (laptop):** Linux call recording (P5 S10): the Linux dictation app spots a call app using the mic, asks "Record this call?", records You and Others separately and uploads the call as a meeting. Same design as the Mac (#80). You tested it 11 Dec: a Google Meet in Brave was offered, recorded and transcribed.
+- **8 Dec:** desktop app (P12) postponed (you). The native console that's live stays as it is.
+- **20 Nov (later):** the native console's first slice is live (dc532ae): Whisper Dictate 0.3.0 → Open Console… is now a native Mac window with History, the transcript page with a player, and saved copies offline. Test A′: (private progress page). Tauri app being planned by the architect.
+- **20 Nov:** you chose a fully native Mac console (Tauri after). New plan ≈127 agent-days; first native slice (window, History, transcript page, saved copies) ≈17, then the window switches to native. Your answers: all recommended. Test A retired. Starting: restore the native History.
+- **19 Nov:** desktop app step 1 is live (0d0a963): Whisper Dictate → Open Console… shows your web console in a Mac window, starts the server when it's down, and keeps saved copies for offline. Your test A is next.
+- **19 Nov:** Turbo · Arabic dialects now runs on the Mac too (3307b4e, live): downloaded + converted on this Mac, QA on your Arabic recordings passed. Fixed: Whisper Dictate crashed when recording a call (4b4b622) — you confirmed Slack calls record normally (19 Nov).
 - **Just finished:** P4 Speakers, live on the Mac (13 Nov, e7a7d96) with the fixes: "✓ Remembered" after Remember voice, clearer reasons when a voice can't be remembered, names from introductions read the whole transcript. #81 Cloud AI wording is live too.
 - **Done:** P4 Speakers is complete (owner, 13 Nov): you tested it (8/9; a later recording named its speakers from your saved voices). Follow-ups, not blocking: two people talking in one line, a real call without headphones (echo). The laptop CPU run is done (14 Nov): 80 min in 5 min 12 s, 1.6 GB, app stayed responsive.
 - **Decided 16 Nov:** #83 "Maybe <name>?" for voices scoring 50–65% dropped (you: too low a match); speakers under 65% stay unnamed. P4 + P9 pushed to GitHub.
-- **Live 18 Nov (6a8aa79):** #92 Connectors (Slack, GitHub, Linear), Send from a note and note templates. Test page: (private test page).
-- **Live 17 Nov (c9f72fe):** P5 Integrations (all but Microsoft/Google sign-in and Linux) + old recordings get auto-drafted notes (Past recordings row). You tested #84 on 17 Nov: 13/13 pass.
+- **Live 18 Nov (6a8aa79):** #92 Connectors (Slack, GitHub, Linear), Send from a note and note templates. Test page: (private progress page).
+- **Live 17 Nov (c9f72fe):** P5 Integrations (all but Linux; Microsoft/Google sign-in moved to the desktop app, owner 18 Nov) + old recordings get auto-drafted notes (Past recordings row). You tested #84 on 17 Nov: 13/13 pass.
 - **Live 16 Nov (335d557):** #84 auto-drafted My notes + notes polish (restore conflict check, clearer email/summary failures). Your history was cleared by mistake at 16:33 and restored from the 12:48 backup (134 recordings; audio files could not come back).
 - **Earlier:** P9 Notes, live on the Mac (16 Nov, a62f073). You tested it 16 Nov: 13/13 pass. Fixed after your test: the English hint in an empty Arabic note now sits on the left.
 - **Now (16 Nov):** finishing everything except P5 first (your order: P5 is last before the desktop app). Overlapping-speech split and P9.2 connectors being planned; auto-drafted My notes from your own voice (you chose all three: a "Draft from what I said" button, an automatic draft after each recording, and your to-dos), being planned. Then P5 Meet and Teams (setup guide written, 4 questions for you).
@@ -25,13 +29,13 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Status | Meaning | Rows |
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 86 |
-| Done (live) | Live and checked by QA, no owner test recorded | 25 |
+| Done (live) | Live and checked by QA, no owner test recorded | 26 |
 | Built – awaiting owner test | Built and deployed, your test still owed | 1 |
-| In progress | Being built, designed or investigated now | 1 |
+| In progress | Being built, designed or investigated now | 2 |
 | Designed – not built | Mockup approved, no code yet | 0 |
-| Planned | In the plan, nothing built | 1 |
+| Planned | In the plan, nothing built | 0 |
 | Dropped | Dropped or parked by your decision | 10 |
-| **Total** |  | **124** |
+| **Total** |  | **125** |
 
 ## Phase plan
 
@@ -48,7 +52,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | P3.7 More accurate model | Large-v3 + Turbo per worker and per job, Compare, This machine card, mic picker | QA passed 22 Oct (Compare tested in P7, 23 Oct); you tested (confirmed 6 Nov) | ✅ |
 | P3.8 Vocabulary, search, clean-up | Vocabulary, quiet speech, search by words and meaning, link import, Clean up, line editing | Built 23–24 Oct; you tested (confirmed 6 Nov) | ✅ |
 | P4 Speakers | Speaker labels, voice fingerprints, echo removal, names from introductions (A87) | Live on the Mac 13 Nov (e7a7d96); you tested 13 Nov (8/9 pass) and declared P4 complete. Follow-ups: overlapping speech in one line, echo call. Laptop CPU run done: 80 min → 5 min 12 s (~15× realtime), 1.6 GB, app responsive | ✅ |
-| P5 Integrations (Meet, Teams, calendars) | Meeting import with real names, calendars, "Record this call?", action items; started from the dictation mini app (Whisper Dictate, Mac and Linux), which detects a meeting and offers to record it (owner, 9 Nov) | Built and live on the Mac 17 Nov (c9f72fe): calendar link (ICS), meetings + attendees + action items, Meeting notes with attendees/owners, History filter, transcript-file import + names, web recorder event link, Mac "Record this call?" + Apple Calendar (Whisper Dictate reinstalled). Owner test skipped (owner, 17 Nov). Linux call detection + recording built 8 Dec, you tested it 11 Dec (Meet in Brave). Still to build: Microsoft 365/Teams (S8) and Google/Meet (S9) after your Entra/Google setup | 🟡 |
+| P5 Integrations (Meet, Teams, calendars) | Meeting import with real names, calendars, "Record this call?", action items; started from the dictation mini app (Whisper Dictate, Mac and Linux), which detects a meeting and offers to record it (owner, 9 Nov) | Built and live on the Mac 17 Nov (c9f72fe): calendar link (ICS), meetings + attendees + action items, Meeting notes with attendees/owners, History filter, transcript-file import + names, web recorder event link, Mac "Record this call?" + Apple Calendar (Whisper Dictate reinstalled). Owner test skipped (owner, 17 Nov). Linux call detection + recording built 8 Dec, you tested it 11 Dec (Meet in Brave). Microsoft 365/Teams (S8) and Google/Meet (S9) moved to P12, the desktop app (owner, 18 Nov; P12 on hold since 8 Dec) | 🟡 |
 | P6 Cloud transcription | Groq + OpenAI as workers, chosen per job or as default for new transcriptions | Plan approved 6 Nov (#67); built, QA-passed and live on the Mac 6 Nov | ✅ |
 | P7 Laptop and merge | Laptop app + CUDA worker from this repo, Turbo/Large-v3, VRAM, password, stats-only dashboard | 23 Oct; you tested 23 Oct | ✅ |
 | P8 Dictation anywhere | Whisper Dictate on the Mac and Linux: hotkey, hold-to-talk, translate, clean-up | Mac you tested 1 Nov; Linux you tested 2 Nov | ✅ |
@@ -58,7 +62,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | P11 Parakeet (laptop) | Parakeet v2 for English on the laptop, in jobs and Home Assistant | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
 | P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker | Built and live on the Mac 6 Nov; you tested 9 Nov | ✅ |
 | P8.2 Linux mini app in GTK 4 | Whisper Dictate on Linux rebuilt in GTK 4 + libadwaita, KDE Plasma only: Settings, History, Welcome/pairing, tray, layer-shell pill, KDE shortcuts with hold to talk, text model picker | You tested on KDE 11 Nov (dictate, edit, assistant, text model picker, quick tap, Settings + History) — "everything is working fine"; the laptop runs it as Whisper Dictate. The console's Enable dictation installs it (laptop, 11 Nov; Mac review: committable, 3 small installer fixes for the laptop) | ✅ |
-| P12 Desktop app | The console in its own window on the Mac and Linux (instead of a browser tab) | Parked 30 Oct. If built, Linux uses GTK 4 + libadwaita like the mini app (owner liked the look, 11 Nov) | ⬜ |
+| P12 Desktop app | The console as an app inside Whisper Dictate, plus Microsoft 365/Teams and Google/Meet sign-in (owner, 18 Nov) | Fully native Mac console (owner, 20 Nov), Tauri after (being planned). First native slice live 20 Nov (dc532ae, Whisper Dictate 0.3.0): native window, History, transcript page with player, saved copies when the server is down, server auto-start; the web view is gone. On hold since 8 Dec (you): what's live stays; test A′ optional. When resumed: meetings, Calendars + Microsoft/Google sign-in, Teams/Meet import, Transcribe (≈127 agent-days in all) | 🟡 |
 
 ## 1. Transcription & jobs
 
@@ -171,6 +175,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Hearing you from across the room | Quiet far-away commands were thrown away as silence (about 30% in testing) | Every Home Assistant command is cleaned and boosted before transcription; noise, knocks and TV are not turned into words; each request shows its level ("quiet input · +N dB", "level ok"…) | #70 (owner 8 Nov); you tested 9 Nov ("better", still monitoring) | Done & tested |
 | Home Assistant voice test | Tested by hand | `make ha-test`: one command checks English and Arabic commands (clear, quiet, far away), noise, both voices, refusals, speed and the proxy on a throwaway copy (42 checks, ~30 s); `--live` for a read-only check from an allowed device | L11 (built 9 Nov) | Done (live) |
 | Arabic dialect model for recordings | Dialect model only for Home Assistant | Pick "Turbo · Arabic dialects" per transcription and in Compare (Arabic only, about 3× faster than Large-v3); line timings estimated from punctuation, with a note; Large-v3 stays the default | #68, owner 8 Nov; you tested 9 Nov | Done & tested |
+| Arabic dialect model on the Mac | Turbo · Arabic dialects only on the laptop GPU worker; hidden on the Mac | The Mac worker offers it too: Download on the Models card fetches the public model and converts it on that Mac (~1 min incl. download, 1.6 GB); jobs, Compare and Arabic listeners use it (listeners switch once downloaded); ~55× realtime on the Mac, about 3× faster than Large-v3; line timings estimated as on the laptop | #68 Mac, owner 19 Nov (option B); live 19 Nov (3307b4e) | Done (live) |
 
 ## 8. Console UI & settings
 
@@ -267,8 +272,8 @@ Score: 81 done · 3 partly · 7 not yet (91 requests)
 | A45 | Detect this machine and set it up as a worker | 4 › This machine card | ✅ |
 | A46 | Use Whisper large-v3 (Live stays on Turbo) | 1 › Model choice | ✅ |
 | A47 | Detect how many people spoke (diarization) | 2 › Speakers in a transcript (you tested 13 Nov) | ✅ |
-| A48 | Connect Google Meet: import with names and attendance | not yet: P5 | ⬜ |
-| A49 | Connect Microsoft Teams: import with names and attendance | not yet: P5 | ⬜ |
+| A48 | Connect Google Meet: import with names and attendance | Transcript-file import with names is live (P5). Google sign-in moves to the desktop app (P12, owner 18 Nov) | ⬜ |
+| A49 | Connect Microsoft Teams: import with names and attendance | Transcript-file import with names is live (P5). Microsoft sign-in moves to the desktop app (P12, owner 18 Nov) | ⬜ |
 | A50 | Name the real speakers from the meeting's own transcript | not yet: P5 | ⬜ |
 | A51 | Documents list attendees, title, date, action-item owners | not yet: P5 | ⬜ |
 | A52 | A handoff note so another session can continue | 10 › Handoff note | ✅ |
@@ -321,11 +326,11 @@ Score: 81 done · 3 partly · 7 not yet (91 requests)
 | Speakers, what's left | — | Lines where two people talk at once: a line is now split where the voice changes, using word times (live on the Mac 16 Nov, fe03414; 9/10 cuts right on a real check). The laptop worker update is pending. Echo tuning waits for one real call of yours without headphones | P4 follow-ups | In progress |
 | Notes & Collaboration | No notes; the AI only wrote the two documents | Notes workspace (folders, pin, Trash, versions, search), AI Summary with time links, ask a note or all notes, follow-up email draft (never sent by the app), PDF/Markdown export, consent notice, Record more into the same note, Mac "Add Last Dictation to Notes"; you tested 16 Nov (13/13) | P9, #79, #82 | Done & tested |
 | Auto-drafted My notes | My notes were typed by hand only | Draft My notes from what you said (your saved voice): a button, an automatic draft after each recording (local model), and your to-dos as checkboxes. Designs approved 16 Nov (#84); built, QA'd (all checks pass after 3 fixes), reviewed, live on the Mac 16 Nov (335d557); old recordings too (17 Nov, c9f72fe). You tested it 17 Nov: 13/13 pass. | Owner, 16 Nov, #84 | Done & tested |
-| Connectors | — | Slack, Linear/GitHub issues, after your approval; note templates. Backend built (16 Nov); you approved all 3 screens on the review board 17 Nov (connectors setup, Send from a note, templates); built, QA'd (230/230 browser checks), reviewed twice, live on the Mac 18 Nov (6a8aa79). Your test: (private test page) | P9.2 | Built – awaiting owner test |
-| Integrations (P5) | Meetings were plain recordings; no calendar, attendees or action items | Calendar link (ICS, internet or home network), Meeting box with title/time/attendees, Action items tab (assign, due, done, from Meeting notes), Meeting notes list attendees and action-item owners, History "Meeting" filter, Teams/Meet transcript-file import with names on speakers, web recorder links a take to the event happening now, Mac "Record this call?" (mic + call audio, consent, Apple Calendar). Live 17 Nov (c9f72fe), QA + review passed; owner test skipped (owner, 17 Nov). Microsoft/Google sign-in and Linux detection still to come | P5, #80 | Done (live) |
+| Connectors | — | Slack, Linear/GitHub issues, after your approval; note templates. Backend built (16 Nov); you approved all 3 screens on the review board 17 Nov (connectors setup, Send from a note, templates); built, QA'd (230/230 browser checks), reviewed twice, live on the Mac 18 Nov (6a8aa79). Your test: (private progress page) | P9.2 | Built – awaiting owner test |
+| Integrations (P5) | Meetings were plain recordings; no calendar, attendees or action items | Calendar link (ICS, internet or home network), Meeting box with title/time/attendees, Action items tab (assign, due, done, from Meeting notes), Meeting notes list attendees and action-item owners, History "Meeting" filter, Teams/Meet transcript-file import with names on speakers, web recorder links a take to the event happening now, Mac "Record this call?" (mic + call audio, consent, Apple Calendar). Live 17 Nov (c9f72fe), QA + review passed; owner test skipped (owner, 17 Nov). Linux detection still to come; Microsoft/Google sign-in moves to the desktop app (P12) | P5, #80 | Done (live) |
 | Small items | — | "thinking" level per task (refusals remembered only after a retry works), keys checked as you type (format at once, then a free live check; link-local/metadata blocked), a visible far-field boost switch, laptop Restart/Stop (QA + 2 reviews; merged 318eb8a; you tested on the Mac 11 Nov; laptop Stop/Restart tested 11 Nov) | OpenWhispr sweep, #70, A64/A65/A76 | Done & tested |
 | Linux mini app in GTK 4 | Linux mini app in GTK 3 (Breeze-GTK look, hand-built pickers, last take only) | GTK 4 + libadwaita: settings pages that save at once, History, Welcome/pairing with the certificate check, own tray; dark pill on layer-shell and KDE shortcuts with hold to talk (part 2); KDE Plasma only, GNOME dropped for now (owner, 11 Nov) | P8.2 — you tested on KDE 11 Nov | Done & tested |
-| Desktop app | Console in a browser tab | Console in its own window on the Mac and Linux | P12 (parked) | Planned |
+| Desktop app | Console in a browser tab | Console in its own window on the Mac and Linux, plus Microsoft 365/Teams and Google/Meet sign-in (owner, 18 Nov) | P12 | In progress |
 
 ## Dropped by decision
 
@@ -347,6 +352,7 @@ Score: 81 done · 3 partly · 7 not yet (91 requests)
 **For you (the owner):**
 1. P6: done — you added Groq, tested it and ran a real job (9 Nov, confirmed again 13 Nov). Optional only: Run on This Mac (shows only on a failed/waiting cloud job), one OpenAI call, an English job on Mac Parakeet.
 2. Were any of the remaining "Done (live)" features already tested by you? (P1.5, P1.6 and P3.4–P3.8 confirmed tested 6 Nov.)
+
 
 **Waiting on others:**
 - Nothing (the Arabic dialect model, #68, was done and tested 8 Nov; its stale items were removed 11 Dec).

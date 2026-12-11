@@ -35,7 +35,7 @@ from .jobs import (SOURCE_HOMEASSISTANT, JobStore, MarksInvalid, TASK_TRANSCRIBE
                    remove_file)
 from .dictation_preview import PreviewManager
 from .live import LiveManager
-from .models import (COHERE, cohere_languages_message, DEFAULT_FALLBACK, job_default, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES, PARAKEET, english_only_message,
+from .models import (_field, COHERE, cohere_languages_message, DEFAULT_FALLBACK, job_default, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES, PARAKEET, english_only_message,
                      english_only_unknown_message, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, TURBO_AR,
                      ModelInvalid, arabic_only_message, check_fallback, check_model, for_task, models_capable, supports,
                      translate_missing, turbo_ar_translate_message, worker_id_for)
@@ -274,7 +274,7 @@ class Services:
         self.notes_chat = NotesChat(self.db, self.notes, self.notes_ai, self.store, self.text_models)   # P9 B3: chat
         self.meetings = Meetings(self)          # P5 S2: meetings, attendees, action items (a side table of the jobs)
         self.docs.meeting_context = self.meetings.doc_context
-        self.calendars = Calendars(self.db)     # P5 S3: ICS calendars (polled in start())
+        self.calendars = Calendars(self.db, settings=settings)     # P5 S3: ICS calendars (polled in start())
         self.meetings.event_lookup = lambda account_id, uid, starts_at: get_event(self.db, account_id, uid, starts_at)
         self.dictations = Dictations(self)      # P8.1 item 1: the dictation history (a side table of the jobs)
         self.assistant = Assistant(self)        # P8.1 item 4: the assistant key (tasks live in memory)
@@ -345,10 +345,15 @@ class Services:
         self.changes.close_all()
 
     def _turbo_ar_possible(self) -> bool:
-        """#68: the default worker is a model-managing GPU worker (not a native Mac, not a cloud worker): the dialect
-        Turbo can be downloaded there, so a new Arabic listener starts on it (Large-v3 answers until it is)."""
+        """#68: the default worker lists the dialect Turbo (our CUDA worker or a Mac's native worker, both once on this
+        version; never a cloud worker): it can be downloaded there, so a new Arabic listener starts on it (Large-v3
+        answers until it is)."""
         default = self.workers.default()
-        return bool(default is not None and default["kind"] != "native" and not is_cloud(default))
+        if default is None or is_cloud(default):
+            return False
+        if not isinstance(_field(default, "models"), (list, tuple)):    # not probed yet: the pre-Mac rule (CUDA only)
+            return default["kind"] != "native"
+        return supports(default, TURBO_AR)
 
     # --- lifecycle ---
     async def start(self) -> None:
@@ -871,9 +876,9 @@ class Services:
         if run_model == COHERE and not explicit and not supports(row, COHERE):
             run_model = model = TRANSLATE_MODEL       # shortcut: Large-v3 missing too -> its 409, no Turbo fallback
         if run_model in (TURBO_AR, COHERE) and not supports(row, run_model):
-            # #68: only the CUDA worker (once it lists the row) has it; a native Mac worker never does
-            raise IngestError(422, f"{DISPLAY[run_model]} isn't available on {row['name']}: it runs on the GPU (CUDA) "
-                                   "worker only; pick that worker or another model", "model_unsupported")
+            # #68/#93: only a worker that lists the row (the CUDA worker; a Mac's native worker for turbo-ar) has it
+            raise IngestError(422, f"{DISPLAY[run_model]} isn't available on {row['name']}: this worker doesn't offer "
+                                   "it; pick another worker or model", "model_unsupported")
         if run_model == COHERE and language in (None, "auto") and await self.pool.model_installed(
                 row, worker_id_for(row, DEFAULT_MODEL)) is False:     # Cohere outputs no language: Turbo detects it
             raise IngestError(409, f"Cohere uses {DISPLAY[DEFAULT_MODEL]} to pick the language; download "
@@ -1427,8 +1432,6 @@ class Services:
                                        "manage models (our GPU worker)")
         try:
             client = self.pool.client(r)
-            if convert and r["kind"] == "native":
-                raise IngestError(409, "converting a download is only available on our GPU worker")
             if convert and not model_id:
                 raise IngestError(422, "model_id is required to convert a download")
             res = await (client.cancel_download() if cancel else

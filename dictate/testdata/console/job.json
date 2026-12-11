@@ -1,0 +1,19 @@
+{
+  "_doc": "Console job page vector (dictate/mac ConsoleAPI.swift JobDetail; the web equivalent is web/src/api/types.ts JobDetail). detail is a sanitized GET /api/jobs/{id}: two speakers, one owner mark, a meeting title with a placeholder name. want is what the Swift Codable must read from it.",
+  "detail": {
+    "id": "job-1", "filename": "weekly-sync.m4a", "source": "meeting", "audio_sec": 42.5, "language_req": "auto", "language": "en",
+    "status": "done", "created_at": "2026-11-09T14:05:00Z", "segment_count": 3, "audio_available": true, "model": "large-v3",
+    "meeting": {"id": "m1", "title": "Weekly sync", "platform": "zoom", "attendees": 2, "open_action_items": 1},
+    "marks": [{"t": 12.5, "note": "Decision: ship Friday"}],
+    "segments": [
+      {"idx": 0, "start": 0.0, "end": 4.2, "text": "Hello everyone, let's start.", "speaker": "you", "speaker_key": "you", "speaker_name": "You", "speaker_manual": false},
+      {"idx": 1, "start": 4.2, "end": 9.8, "text": "Thanks, Sam. The build is green.", "speaker": "others", "speaker_key": "s1", "speaker_name": "Alex", "speaker_manual": false},
+      {"idx": 2, "start": 10.0, "end": 12.0, "text": "A line from before speakers were found."}
+    ]
+  },
+  "want": {
+    "id": "job-1", "title": "Weekly sync", "audioAvailable": true, "segments": 3,
+    "speakers": ["you", "others", null], "speakerNames": ["You", "Alex", null],
+    "marks": [[12.5, "Decision: ship Friday"]]
+  }
+}

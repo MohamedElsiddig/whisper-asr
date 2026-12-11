@@ -168,7 +168,7 @@ import SwiftUI
 }
 
 /// Drawn as the key window (switches and the default button in their active colours, as on screen).
-private final class KeyRenderWindow: NSWindow {
+final class KeyRenderWindow: NSWindow {
     override var isKeyWindow: Bool { true }
     override var isMainWindow: Bool { true }
     override var canBecomeKey: Bool { true }

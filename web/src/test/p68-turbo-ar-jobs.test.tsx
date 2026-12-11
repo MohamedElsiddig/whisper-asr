@@ -42,11 +42,11 @@ const cuda = (o: Partial<WorkerInfo> = {}, rows: WorkerModelRow[] = [...whisperR
   model: null, is_default: true, enabled: true, builtin: false, status: "ready", device: "cuda", model_line: "cuda · large-v3-turbo",
   latency_ms: 8, last_seen_at: null, models_capable: true, available: true, models: rows, download: null, ...o,
 });
-/** A native Mac worker that (wrongly) listed the row: still hidden — the backend refuses it there. */
-const mac = (): WorkerInfo => ({
+/** A native Mac worker; without the row (an older Mac worker) it is hidden, with it (#68 Mac) usable once downloaded. */
+const mac = (rows: WorkerModelRow[] = whisperRows()): WorkerInfo => ({
   id: "wk_mac", name: "This Mac", kind: "native", url: "http://127.0.0.1:9001", has_token: true, token_hint: null, model: null,
   is_default: true, enabled: true, builtin: true, status: "ready", device: "Apple M5 Max", model_line: "", latency_ms: 12, last_seen_at: null,
-  models_capable: true, available: true, models: [arRow()],
+  models_capable: true, available: true, models: rows,
 });
 const groq = (): WorkerInfo => ({
   ...cuda({}, [arRow()]), id: "wk_groq", name: "Groq", kind: "cloud", provider: "groq", url: "https://api.groq.com/openai/v1", is_default: false,
@@ -95,11 +95,13 @@ describe("#68 jobs · lib", () => {
     expect(jobModelLabel({ model: "turbo-ar", model_parts: null })).toBe("Whisper Turbo · Arabic dialects");
   });
 
-  it("usable only when the worker lists the row and it is downloaded; never on Mac or cloud", () => {
+  it("usable only when the worker lists the row and it is downloaded (a Mac too); never on cloud", () => {
     expect(turboArJobUsable(cuda())).toBe(true);
     expect(turboArJobUsable(cuda({}, [...whisperRows(), arRow({ present: false })]))).toBe(false);
     expect(turboArJobUsable(cuda({}, whisperRows()))).toBe(false);
     expect(turboArJobUsable(mac())).toBe(false);
+    expect(turboArJobUsable(mac([...whisperRows(), arRow()]))).toBe(true);
+    expect(turboArJobUsable(mac([...whisperRows(), arRow({ present: false })]))).toBe(false);
     expect(turboArJobUsable(groq())).toBe(false);
     expect(turboArJobUsable(null)).toBe(false);
   });
@@ -115,12 +117,12 @@ describe("#68 jobs · lib", () => {
   it("every refusal code reads as a plain sentence (only for this model)", () => {
     expect(turboArRefusalText("language_unsupported")).toBe("Whisper Turbo · Arabic dialects only reads Arabic. Set the language to Arabic or Auto, or pick another model.");
     expect(turboArRefusalText("task_unsupported")).toBe("Whisper Turbo · Arabic dialects can't translate. Pick Large-v3 to translate.");
-    expect(turboArRefusalText("cloud_not_allowed")).toBe("Whisper Turbo · Arabic dialects runs on your own GPU worker, not on a cloud worker. Pick a local worker.");
-    expect(turboArRefusalText("model_unsupported")).toBe("This worker can't run Whisper Turbo · Arabic dialects — it runs on the GPU (CUDA) worker only. Pick that worker or another model.");
+    expect(turboArRefusalText("cloud_not_allowed")).toBe("Whisper Turbo · Arabic dialects runs on your own worker, not on a cloud worker. Pick a local worker.");
+    expect(turboArRefusalText("model_unsupported")).toBe("This worker doesn't offer Whisper Turbo · Arabic dialects. Pick another worker or model.");
     expect(turboArRefusalText("model_not_installed")).toBe("Whisper Turbo · Arabic dialects isn't downloaded on this worker yet. Download it in System → Models, or pick another model.");
     expect(turboArRefusalText("language_unsupported", "compare")).toBe("Whisper Turbo · Arabic dialects only reads Arabic, and this recording isn't Arabic.");
     expect(turboArRefusalText("task_unsupported", "compare")).toBe("Whisper Turbo · Arabic dialects can't translate, so it can't be compared on a translation.");
-    expect(turboArErrorText(refusal(422, "cloud_not_allowed"), "turbo-ar")).toMatch(/^Whisper Turbo · Arabic dialects runs on your own GPU worker/);
+    expect(turboArErrorText(refusal(422, "cloud_not_allowed"), "turbo-ar")).toMatch(/^Whisper Turbo · Arabic dialects runs on your own worker/);
     // another model's refusal keeps the server's own sentence; an unknown code too
     expect(turboArErrorText(refusal(422, "cloud_not_allowed"), "parakeet-v2")).toBe("[sample] server sentence cloud_not_allowed");
     expect(turboArErrorText(refusal(500, "boom"), "turbo-ar")).toBe("[sample] server sentence boom");
@@ -163,7 +165,7 @@ describe("#68 jobs · the Model picker", () => {
   it.each([
     ["not listed", cuda({}, whisperRows())],
     ["not downloaded", cuda({}, [...whisperRows(), arRow({ present: false })])],
-    ["a Mac worker", mac()],
+    ["a Mac worker without the row", mac()],
     ["a cloud worker", groq()],
   ])("hidden on %s", (_, w) => {
     linux([w]);
@@ -185,7 +187,7 @@ describe("#68 jobs · the Model picker", () => {
 });
 
 describe("#68 jobs · Transcribe → Options", () => {
-  it("hidden on the Mac and when the default is a cloud worker", () => {
+  it("hidden on a Mac without the row and when the default is a cloud worker", () => {
     linux([mac()]);
     openOptions();
     expect(arOption()).toBeNull();
@@ -273,7 +275,7 @@ describe("#68 jobs · Compare", () => {
     ["an English job", job({ language: "en" }), [cuda()]],
     ["a translation", job({ task: "translate" }), [cuda()]],
     ["not downloaded", job(), [cuda({}, [...whisperRows(), arRow({ present: false })])]],
-    ["a Mac worker", job(), [mac()]],
+    ["a Mac worker without the row", job(), [mac()]],
   ] as const)("not offered for %s", async (_, j, workers) => {
     linux([...workers]);
     act(() => setStateForTests({ details: { j1: j } }));

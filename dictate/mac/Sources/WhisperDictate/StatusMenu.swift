@@ -1,7 +1,7 @@
 // Whisper Dictate (macOS) — #55a (approved 29 Oct): the status item (seven Voice-bars template icons) and its
 // menu — `Whisper Dictate · <state>`, Start Dictation ⌃⌥D, Translate into <target> ⌃⌥T, Copy Last Transcript +
 // Add Last Dictation to Notes (#79-13 A) + Recent Dictations › (#72-4, 9 Nov: replaces the "Last transcript" quote), Shortcut Mode ›,
-// Open Whisper ASR, Open Notes (#79-14), Settings… ⌘,, Quit Whisper Dictate ⌘Q; Stop and
+// Open Console… (P12 S4), Open Whisper ASR, Open Notes (#79-14), Settings… ⌘,, Quit Whisper Dictate ⌘Q; Stop and
 // Transcribe + Cancel esc while recording; Can't reach the app + Try Again while the app does not answer. The
 // words come from DictateUI.MenuContent; the items are kept and updated in place, so an open menu ticks.
 import AppKit
@@ -29,6 +29,8 @@ import DictateUI
         var setMode: (ShortcutMode) -> Void = { _ in }
         var restart: () -> Void = {}
         var openConsole: () -> Void = {}
+        /// P12 S4: the native console window (Dock icon while it is open).
+        var openConsoleWindow: () -> Void = {}
         var openSettings: () -> Void = {}
         /// #77-12: the remote block's button (Pair Again… / Review Certificate… / Open Settings…).
         var alert: (MenuAlert.Action) -> Void = { _ in }
@@ -88,6 +90,7 @@ import DictateUI
     let modeKey = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let restartSep = NSMenuItem.separator()
     let restart = NSMenuItem(title: MenuContent.restartTitle, action: #selector(onRestart), keyEquivalent: "")
+    let consoleWindow = NSMenuItem(title: "Open Console…", action: #selector(onConsoleWindow), keyEquivalent: "")
     let console = NSMenuItem(title: "Open Whisper ASR", action: #selector(onConsole), keyEquivalent: "")
     let openNotes = NSMenuItem(title: "Open Notes", action: #selector(onOpenNotes), keyEquivalent: "")
     let settings = NSMenuItem(title: "Settings…", action: #selector(onSettings), keyEquivalent: ",")
@@ -113,7 +116,7 @@ import DictateUI
         cancel.attributedTitle = title
         cancel.setAccessibilityLabel("Cancel, esc")
         for i in [tryAgain, dictate, cancel, pasteAsSpoken, translate, edit, assistant, copyEditOriginal, copyLast, addToNotes, lastAnswer, retryLast,
-                  modeToggle, modeHold, restart, console, openNotes, settings, addMark, stopCall, recordCall, askToRecord] { i.target = self }
+                  modeToggle, modeHold, restart, consoleWindow, console, openNotes, settings, addMark, stopCall, recordCall, askToRecord] { i.target = self }
         pendingMenu.autoenablesItems = false
         pending.submenu = pendingMenu
         for i in [header, serverLine, offlineTitle, offlineDetail] { i.isEnabled = false }
@@ -133,7 +136,7 @@ import DictateUI
         mode.submenu = sub
         for i in [header, serverLine, offlineTitle, offlineDetail, tryAgain, addMark, stopCall, NSMenuItem.separator(), dictate, cancel, pasteAsSpoken,
                   translate, edit, assistant, callSep, recordCall, askToRecord, pending, lastSep, retryLast, copyLast, addToNotes, lastAnswer, copyEditOriginal, recent, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
-                  console, openNotes, settings, NSMenuItem.separator(), quit] {
+                  consoleWindow, console, openNotes, settings, NSMenuItem.separator(), quit] {
             menu.addItem(i)
         }
     }
@@ -427,6 +430,7 @@ import DictateUI
     @objc private func onModeHold() { handlers.setMode(.hold) }
     @objc private func onRestart() { handlers.restart() }
     @objc private func onConsole() { handlers.openConsole() }
+    @objc private func onConsoleWindow() { handlers.openConsoleWindow() }
     @objc private func onSettings() { handlers.openSettings() }
 
     var onOpen: () -> Void = {}

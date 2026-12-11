@@ -60,8 +60,8 @@ describe("#68 jobs · POST /api/jobs", () => {
   it.each([
     [422, "language_unsupported", "Whisper Turbo · Arabic dialects only reads Arabic. Set the language to Arabic or Auto, or pick another model."],
     [422, "task_unsupported", "Whisper Turbo · Arabic dialects can't translate. Pick Large-v3 to translate."],
-    [422, "cloud_not_allowed", "Whisper Turbo · Arabic dialects runs on your own GPU worker, not on a cloud worker. Pick a local worker."],
-    [422, "model_unsupported", "This worker can't run Whisper Turbo · Arabic dialects — it runs on the GPU (CUDA) worker only. Pick that worker or another model."],
+    [422, "cloud_not_allowed", "Whisper Turbo · Arabic dialects runs on your own worker, not on a cloud worker. Pick a local worker."],
+    [422, "model_unsupported", "This worker doesn't offer Whisper Turbo · Arabic dialects. Pick another worker or model."],
     [409, "model_not_installed", "Whisper Turbo · Arabic dialects isn't downloaded on this worker yet. Download it in System → Models, or pick another model."],
   ])("a %i %s reads as a sentence on the upload card", async (status, code, text) => {
     vi.stubGlobal("XMLHttpRequest", FakeXhr);

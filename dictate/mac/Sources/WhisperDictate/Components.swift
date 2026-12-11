@@ -381,12 +381,18 @@ struct SegmentedChoice<Value: Hashable>: View {
     var options: [(value: Value, title: String)]
     var selection: Value?
     var enabled = true
+    /// Segments shown dimmed that can't be chosen, with `unavailableHelp` as their tooltip.
+    var unavailable: Set<Value> = []
+    var unavailableHelp = ""
     var choose: (Value) -> Void
+    /// A parent's `.disabled` dims the control too (it already stops the clicks).
+    @Environment(\.isEnabled) private var parentEnabled
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, o in
                 let on = o.value == selection
+                let off = unavailable.contains(o.value)
                 Text(o.title)
                     .font(.system(size: 12, weight: on ? .semibold : .regular))
                     .lineLimit(1)
@@ -399,7 +405,9 @@ struct SegmentedChoice<Value: Hashable>: View {
                     .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .strokeBorder(on ? Theme.chipBorder.color : Color.clear, lineWidth: 1))
                     .contentShape(Rectangle())
-                    .onTapGesture { if enabled, !on { choose(o.value) } }
+                    .opacity(off ? 0.4 : 1)
+                    .help(off ? unavailableHelp : "")
+                    .onTapGesture { if enabled, !on, !off { choose(o.value) } }
             }
         }
         .padding(2)
@@ -410,17 +418,18 @@ struct SegmentedChoice<Value: Hashable>: View {
         .onMoveCommand { dir in
             guard enabled, dir == .left || dir == .right else { return }
             let at = options.firstIndex(where: { $0.value == selection })
-            if let next = SegmentedKeys.next(from: at, count: options.count, forward: dir == .right) {
+            if let next = SegmentedKeys.next(from: at, count: options.count, forward: dir == .right), !unavailable.contains(options[next].value) {
                 choose(options[next].value)
             }
         }
         .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.5)
+        .opacity(enabled && parentEnabled ? 1 : 0.5)
         .accessibilityRepresentation {
             Picker(label, selection: Binding<Int>(
                 get: { options.firstIndex(where: { $0.value == selection }) ?? -1 },
-                set: { i in if options.indices.contains(i) { choose(options[i].value) } })) {
-                ForEach(options.indices, id: \.self) { Text(options[$0].title).tag($0) }
+                set: { i in if options.indices.contains(i), !unavailable.contains(options[i].value) { choose(options[i].value) } })) {
+                ForEach(options.indices, id: \.self) { Text(options[$0].title).tag($0).disabled(unavailable.contains(options[$0].value))
+                    .accessibilityHint(unavailable.contains(options[$0].value) ? unavailableHelp : "") }
             }
             .disabled(!enabled)
         }

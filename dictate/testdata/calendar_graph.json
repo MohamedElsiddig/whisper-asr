@@ -1,0 +1,247 @@
+{
+ "_doc": "Graph /me/calendarView item (Prefer: outlook.timezone=\"UTC\") -> DeviceEvent. Shared by the server tests (app/tests/test_p12_calendar_oauth.py) and the Swift/Python clients. Invented people, example.com only.",
+ "cases": [
+  {
+   "name": "teams meeting with organizer and four attendees",
+   "input": {
+    "id": "AAMk1",
+    "iCalUId": "graph-1",
+    "subject": "Weekly sync",
+    "start": {
+     "dateTime": "2026-11-18T09:00:00.0000000",
+     "timeZone": "UTC"
+    },
+    "end": {
+     "dateTime": "2026-11-18T09:30:00.0000000",
+     "timeZone": "UTC"
+    },
+    "isAllDay": false,
+    "isCancelled": false,
+    "showAs": "busy",
+    "responseStatus": {
+     "response": "accepted"
+    },
+    "organizer": {
+     "emailAddress": {
+      "name": "Alex Example",
+      "address": "Alex@Example.com"
+     }
+    },
+    "attendees": [
+     {
+      "type": "required",
+      "status": {
+       "response": "organizer"
+      },
+      "emailAddress": {
+       "name": "Alex Example",
+       "address": "alex@example.com"
+      }
+     },
+     {
+      "type": "required",
+      "status": {
+       "response": "accepted"
+      },
+      "emailAddress": {
+       "name": "owner@example.com",
+       "address": "owner@example.com"
+      }
+     },
+     {
+      "type": "optional",
+      "status": {
+       "response": "tentativelyAccepted"
+      },
+      "emailAddress": {
+       "name": "Sam Sample",
+       "address": "sam@example.com"
+      }
+     },
+     {
+      "type": "optional",
+      "status": {
+       "response": "none"
+      },
+      "emailAddress": {
+       "name": "Robin Test",
+       "address": "robin@example.com"
+      }
+     }
+    ],
+    "onlineMeeting": {
+     "joinUrl": "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0"
+    },
+    "location": {
+     "displayName": "Microsoft Teams Meeting"
+    },
+    "bodyPreview": ""
+   },
+   "expected": {
+    "uid": "graph-1",
+    "starts_at": "2026-11-18T09:00:00Z",
+    "ends_at": "2026-11-18T09:30:00Z",
+    "title": "Weekly sync",
+    "all_day": false,
+    "status": "confirmed",
+    "organizer": {
+     "name": "Alex Example",
+     "email": "alex@example.com"
+    },
+    "attendees": [
+     {
+      "name": "Alex Example",
+      "email": "alex@example.com",
+      "response": "accepted",
+      "is_organizer": true
+     },
+     {
+      "name": "owner",
+      "email": "owner@example.com",
+      "response": "accepted",
+      "is_organizer": false
+     },
+     {
+      "name": "Sam Sample",
+      "email": "sam@example.com",
+      "response": "tentative",
+      "is_organizer": false
+     },
+     {
+      "name": "Robin Test",
+      "email": "robin@example.com",
+      "response": "none",
+      "is_organizer": false
+     }
+    ],
+    "conference_url": "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0",
+    "platform": "teams",
+    "online_meeting_id": null
+   }
+  },
+  {
+   "name": "all-day tentative event without people",
+   "input": {
+    "id": "AAMk2",
+    "subject": "Offsite",
+    "start": {
+     "dateTime": "2026-11-19T00:00:00.0000000",
+     "timeZone": "UTC"
+    },
+    "end": {
+     "dateTime": "2026-11-20T00:00:00.0000000",
+     "timeZone": "UTC"
+    },
+    "isAllDay": true,
+    "isCancelled": false,
+    "showAs": "tentative",
+    "responseStatus": {
+     "response": "none"
+    },
+    "attendees": [],
+    "location": {
+     "displayName": "Room 4"
+    },
+    "bodyPreview": ""
+   },
+   "expected": {
+    "uid": "AAMk2",
+    "starts_at": "2026-11-19T00:00:00Z",
+    "ends_at": "2026-11-20T00:00:00Z",
+    "title": "Offsite",
+    "all_day": true,
+    "status": "tentative",
+    "organizer": null,
+    "attendees": [],
+    "conference_url": null,
+    "platform": null,
+    "online_meeting_id": null
+   }
+  },
+  {
+   "name": "declined by me, zoom link in the preview",
+   "input": {
+    "id": "AAMk3",
+    "iCalUId": "graph-3",
+    "subject": "Budget",
+    "start": {
+     "dateTime": "2026-11-18T14:00:00.0000000",
+     "timeZone": "UTC"
+    },
+    "end": {
+     "dateTime": "2026-11-18T15:00:00.0000000",
+     "timeZone": "UTC"
+    },
+    "isAllDay": false,
+    "isCancelled": false,
+    "showAs": "free",
+    "responseStatus": {
+     "response": "declined"
+    },
+    "organizer": {
+     "emailAddress": {
+      "name": "Sam Sample",
+      "address": "sam@example.com"
+     }
+    },
+    "attendees": [],
+    "location": {
+     "displayName": ""
+    },
+    "bodyPreview": "Join https://acme.zoom.us/j/123456789?pwd=abc."
+   },
+   "expected": {
+    "uid": "graph-3",
+    "starts_at": "2026-11-18T14:00:00Z",
+    "ends_at": "2026-11-18T15:00:00Z",
+    "title": "Budget",
+    "all_day": false,
+    "status": "declined",
+    "organizer": {
+     "name": "Sam Sample",
+     "email": "sam@example.com"
+    },
+    "attendees": [],
+    "conference_url": "https://acme.zoom.us/j/123456789?pwd=abc",
+    "platform": "zoom",
+    "online_meeting_id": null
+   }
+  },
+  {
+   "name": "cancelled, Arabic title",
+   "input": {
+    "id": "AAMk4",
+    "subject": "اجتماع الفريق",
+    "start": {
+     "dateTime": "2026-11-18T07:00:00.0000000",
+     "timeZone": "UTC"
+    },
+    "end": {
+     "dateTime": "2026-11-18T08:00:00.0000000",
+     "timeZone": "UTC"
+    },
+    "isAllDay": false,
+    "isCancelled": true,
+    "showAs": "busy",
+    "responseStatus": {
+     "response": "accepted"
+    },
+    "attendees": [],
+    "bodyPreview": ""
+   },
+   "expected": {
+    "uid": "AAMk4",
+    "starts_at": "2026-11-18T07:00:00Z",
+    "ends_at": "2026-11-18T08:00:00Z",
+    "title": "اجتماع الفريق",
+    "all_day": false,
+    "status": "cancelled",
+    "organizer": null,
+    "attendees": [],
+    "conference_url": null,
+    "platform": null,
+    "online_meeting_id": null
+   }
+  }
+ ]
+}

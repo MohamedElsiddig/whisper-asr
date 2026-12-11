@@ -306,7 +306,9 @@ export interface ActionItem {
 }
 export interface CalendarAccount {
   id: string; kind: "ics" | "google" | "microsoft"; network: "internet" | "home"; label: string; account_hint: string;
-  status: "ok" | "syncing" | "reauth" | "error"; last_sync: string | null; last_error: string | null;
+  status: "ok" | "syncing" | "reauth" | "error" | "waiting"; last_sync: string | null; last_error: string | null;
+  /** P12: who holds the sign-in; `device` names the desktop for device rows. Optional: older servers omit them. */
+  held?: "server" | "device"; device?: string | null; scopes?: string[];
 }
 
 /** P4: the speakers post-step of a job. `skipped` errors: "off" | "no_engine" | "audio_gone"; `failed`: a class name. */

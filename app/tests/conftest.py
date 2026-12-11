@@ -97,6 +97,8 @@ class FakeWorker:
         }
         # P3.7: repo ids of the models downloaded on this fake worker
         self.installed = {"mlx-community/whisper-large-v3-turbo", "mlx-community/whisper-large-v3-mlx"}
+        self.ar_listed = False   # #68: this Mac lists the dialect Turbo row (present once "large-v3-turbo-ar" is installed)
+        self.converts: list[str] = []
         self.legacy = False      # a worker from before P3.7: /health has no `models` (ignores X-Options model)
         self.segments = [{"start": 0.0, "end": 1.5, "text": " مرحبا مرحبا مرحبا مرحبا "},
                          {"start": 1.5, "end": 2.9, "text": "access to GoDaddy"},
@@ -129,7 +131,11 @@ class FakeWorker:
                 "pid": self.pid, "started_at": f"2026-10-22T08:00:{self.pid % 60:02d}Z",
                 "models": [{"id": m, "name": m.rsplit("/", 1)[-1], "present": m in self.installed, "loaded": False,
                             "size_bytes": 1000} for m in ("mlx-community/whisper-large-v3-turbo",
-                                                          "mlx-community/whisper-large-v3-mlx")],
+                                                          "mlx-community/whisper-large-v3-mlx")]
+                + ([{"id": "large-v3-turbo-ar", "name": "Whisper Turbo · Arabic dialects", "engine": "whisper",
+                     "present": "large-v3-turbo-ar" in self.installed, "loaded": False, "size_bytes": 1000,
+                     "languages": ["ar"], "promptable": False, "converted": True, "convertible": False,
+                     "downloadable": True}] if self.ar_listed else []),
                 "models_root": "/Users/test/.lmstudio/models", "models_root_kind": "lmstudio",
                 # P3.8 S5: the built-in clean-up model (Mac only)
                 "text_models": {"available": True, "installed": self.text_installed, "model": self.text_model,
@@ -294,6 +300,10 @@ class FakeWorker:
             top = max(self.detect_probs, key=self.detect_probs.get)
             return {"language": top, "probability": self.detect_probs[top], "probs": dict(self.detect_probs)}
         return {"language": self.detected, "probability": self.detect_prob}
+
+    async def convert(self, model_id):
+        self.converts.append(model_id)
+        return {"download": {"status": "running", "model_id": model_id, "phase": "verifying", "code": None}}
 
     async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None, model=None,
                          task="transcribe", words=False):

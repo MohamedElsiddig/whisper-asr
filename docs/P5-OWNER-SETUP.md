@@ -1,160 +1,126 @@
-# P5 owner setup — Microsoft Entra app + Google Cloud project
+# Owner setup — Microsoft Entra app + Google Cloud project (P12 sign-in)
 
-For the owner. About 15 minutes per provider. You need this before stages **S8** (Microsoft 365 + Teams) and
-**S9** (Google Calendar + Meet) of `docs/P5-MEETINGS-PLAN.md` can be tested. Stages C1 (calendar link) and C2 (Apple
-Calendar) need none of it.
+For the owner. About 15 minutes per provider. Needed before **P12 S8** (first real sign-in from the Mac app) and
+**L1** (the laptop's Linux app); see `docs/P12-DESKTOP-PLAN.md` §5. Calendar links (ICS) and Apple Calendar need none
+of it.
 
-What the app will do with this: read your **primary calendar** (title, times, attendees, meeting link) and, for
-meetings you organised, read the platform's attendance, transcript and recording. **Read-only.** It never writes,
-posts, joins or invites anything. One registration on each side serves both machines (the Mac app on
-`http://localhost:9000` and the laptop app on `http://app.local:9000` / `http://192.168.1.50:9000`); each machine
-signs in separately.
+**How sign-in works now (owner answers 18 Nov):** you sign in **from the desktop app only** (Whisper Dictate on the
+Mac, the GTK app on the laptop). It opens your normal browser; after you approve, the browser returns to the app by
+itself (a one-time `localhost` address, authorization code + PKCE). No codes to type, no address to paste, no client
+secret for Microsoft. Each account is kept **on this device** (default: the Mac Keychain / Linux Secret Service, the
+app syncs) or **on the server** (you choose per account).
 
-> Never paste client ids, tenant ids or secrets into chat, a commit, an issue or a screenshot. See step 3.
+What the app does with it: read your **primary calendar** (title, times, attendees, meeting link) and, **only when you
+ask**, a Teams/Meet meeting's attendance, transcript and recording. **Read-only.** It never writes, posts, joins or
+invites. One registration on each side serves both machines; each machine signs in separately.
+
+> Never paste client ids, tenant ids or secrets into chat, a commit, an issue or a screenshot. See section 3.
 
 ---
 
-## 1. Microsoft 365 — Entra app registration
+## 1. Microsoft — one Entra app registration
 
-**App type:** single-tenant **public client** using the **device-code** sign-in (the app shows a short code; you
-enter it at microsoft.com/devicelogin from any browser). That is why there is **no redirect URI and no client
-secret**.
-
-1. Open <https://entra.microsoft.com> as a Global Administrator (or Application Developer + someone who can grant
-   consent). If you have several tenants, switch to the work tenant with the **Settings** (gear) icon.
+1. Open <https://entra.microsoft.com> with your work account (Global Administrator, or Application Developer plus
+   someone who can grant admin consent). Several tenants: pick the work tenant with the **Settings** (gear) icon.
 2. **Entra ID → App registrations → New registration.**
-   - **Name:** `Whisper ASR (read-only calendar)` — users see this on the sign-in page.
-   - **Supported account types:** **Single tenant only – <your tenant>**.
-   - **Redirect URI:** leave empty.
-   - **Register.**
-3. On **Overview**, note **Application (client) ID** and **Directory (tenant) ID** (both GUIDs).
-4. **Authentication** → **Settings** tab (older layout: *Advanced settings*) → **Allow public client flows** =
-   **Enabled / Yes** → **Save**. (Device code only works for public clients.)
-5. **Certificates & secrets:** do **not** create a secret. A public client cannot hold one.
-6. **API permissions → Add a permission → Microsoft Graph → Delegated permissions**, add exactly these (a fresh
-   registration already has `User.Read`; keep it):
+   - **Name:** `Whisper ASR (read-only calendar)` (shown on the sign-in page).
+   - **Supported account types:** **Accounts in any organizational directory and personal Microsoft accounts**
+     (sign-in authority `common`: your work account and outlook.com / hotmail accounts).
+   - **Redirect URI:** platform **Public client/native (mobile & desktop)**, value `http://localhost` (Entra ignores
+     the port for `localhost`, so the app's random port works).
+   - **Register.** Leave **Authentication → Allow public client flows** = **No** (that switch is only for device code; S8 confirms — if sign-in fails with `AADSTS7000218`, switch it on).
+3. **Certificates & secrets:** create **nothing**. The desktop app is a public client with PKCE.
+4. On **Overview**, note the **Application (client) ID**.
+5. **API permissions → Add a permission → Microsoft Graph → Delegated permissions**, add exactly these (`User.Read` is
+   already there):
 
-   | Permission | Why the app needs it | Admin consent required (Microsoft) | Stage |
+   | Permission | Why | Admin consent | Accounts |
    |---|---|---|---|
-   | `User.Read` | Your name/email, to mark you as "Me" among the attendees and label the account | No | S8 calendar |
-   | `Calendars.Read` | Read events of `/me/calendar` (title, times, attendees, Teams link) | No | S8 calendar |
-   | `offline_access` | A refresh token so the 15-minute sync keeps working without signing in again (under *OpenId permissions*) | No | S8 calendar |
-   | `OnlineMeetings.Read` | Find the Teams meeting behind a calendar event by its join link | No | S8 Teams |
-   | `OnlineMeetingArtifact.Read.All` | Attendance reports (who joined, when, how long) | No | S8 Teams |
-   | `OnlineMeetingTranscript.Read.All` | The Teams transcript (`.vtt` with speaker names) for real speaker names | **Yes** | S8 Teams |
-   | `OnlineMeetingRecording.Read.All` | Import the Teams recording as a job when there is no local recording | **Yes** | S8 Teams |
+   | `User.Read` | Your name/email: mark you as "Me" and label the account | No | work + personal |
+   | `Calendars.Read` | Events of your primary calendar | No | work + personal |
+   | `offline_access` (under *OpenId permissions*) | Refresh token, so the 15-minute sync keeps working | No | work + personal |
+   | `OnlineMeetings.Read` | Find the Teams meeting behind an event | No | work only |
+   | `OnlineMeetingArtifact.Read.All` | Attendance (who joined, how long) | **Yes** (to be confirmed; granting is harmless) | work only |
+   | `OnlineMeetingTranscript.Read.All` | The Teams transcript, for real speaker names | **Yes** | work only |
+   | `OnlineMeetingRecording.Read.All` | Import the recording, only when you ask | **Yes** | work only |
 
-   Nothing else: no `Calendars.ReadWrite`, no `*.ReadWrite`, no **Application** permissions (those would read every
-   user's data without a sign-in). If you never want Teams recordings imported, skip
-   `OnlineMeetingRecording.Read.All`; the app will show the recording option as unavailable.
-7. **Grant admin consent for <tenant>** → **Yes**. Two of the permissions require it, and granting once for all
-   seven means no consent prompt at sign-in and no surprise if user consent is restricted in your tenant. Check that
-   **Status** shows *Granted for <tenant>* on every row.
+   Nothing else: no `*.ReadWrite`, no **Application** permissions. Don't want recordings ever? Skip
+   `OnlineMeetingRecording.Read.All`; the app then shows the recording option as unavailable.
+6. **Grant admin consent for <tenant>** → **Yes**, and check every row says *Granted*. Up to three Teams permissions need it;
+   granting all at once means no consent prompt for your work account.
 
-Limits to know (Microsoft, not the app): Teams attendance/transcript/recording are readable only for meetings **you
-organised**, only if transcription/recording was turned on in that meeting, and they appear some minutes after the
-meeting ends.
+What the app asks for: sign-in requests only `User.Read Calendars.Read offline_access` (works for work and personal
+accounts). The four Teams permissions are asked the **first time you import** from a Teams meeting (incremental
+consent, work account only); after step 6 that is silent.
 
-**Bring back:** Application (client) ID, Directory (tenant) ID. **No secret.**
+Limits (Microsoft): **personal accounts are calendar only**, Teams imports work with the work account. Teams
+attendance/transcript/recording exist only for meetings **you organised** with transcription/recording on, a few
+minutes after the meeting ends.
 
-## 2. Google — Cloud project for Calendar + Meet
+**Bring back (to `.env`, not chat):** Application (client) ID. Tenant = `common`. **No secret.**
 
-**App type:** OAuth client **Desktop app** with PKCE and a loopback redirect. Google's device-code sign-in does not
-allow Calendar scopes, so it cannot be used.
+## 2. Google — one External project, in production without verification
 
-1. Open <https://console.cloud.google.com> signed in with your **Workspace admin** account. **Create a project**
-   (e.g. `whisper-asr`) under your Workspace organisation, not "No organisation" — that is what makes *Internal*
-   available in step 3.
-2. **APIs & Services → Library**, enable: **Google Calendar API**, **Google Meet REST API**, **Google Drive API**.
-3. **Google Auth Platform → Branding:** app name `Whisper ASR (read-only calendar)`, your support email, developer
-   contact email. **Audience → User type: Internal.**
-   - *Internal* = only accounts in your Workspace; no Google verification, no test-user list, and refresh tokens are
-     **not** limited to 7 days.
-   - Only if the calendar you want is a **personal @gmail.com** account: *Internal* is not available. Use
-     **External**, keep **Publishing status: Testing**, and under **Audience → Test users → Add users** add that one
-     address. Cost: in Testing, Google expires refresh tokens after **7 days**, so the app will ask you to sign in again
-     weekly ("Sign in again" on the Calendars card). Tell us if this is your case (open question 1).
-4. **Data Access → Add or Remove Scopes**, add exactly these (paste the URLs under *Manually add scopes* if they are
-   not in the list):
+1. Open <https://console.cloud.google.com> (with your Workspace account, so the project sits in your organisation).
+   **Create a project**, e.g. `whisper-asr`.
+2. **APIs & Services → Library**, enable **Google Calendar API**, **Google Meet REST API**, **Google Drive API**.
+3. **Google Auth Platform → Branding:** app name `Whisper ASR (read-only calendar)`, your support and developer
+   contact email (`owner@example.com` style; no homepage or privacy policy needed).
+4. **Audience → User type: External** (works for Workspace **and** personal Gmail accounts) → **Publish app** → status
+   **In production**. Do **not** submit for verification: personal use with fewer than 100 users is exempt.
+   (In *Testing* Google expires the sign-in every 7 days; production avoids that.)
+5. **Data Access → Add or Remove Scopes** (paste under *Manually add scopes* if not listed):
 
-   | Scope | Why | Google class | Stage |
+   | Scope | Why | Class | Accounts |
    |---|---|---|---|
-   | `https://www.googleapis.com/auth/calendar.events.readonly` | Read events (title, times, attendees, Meet link) on `calendars/primary`. Narrower than `calendar.readonly`, which also exposes calendar settings and sharing | Sensitive | S9 calendar |
-   | `https://www.googleapis.com/auth/meetings.space.readonly` | Meet conference records: participants (attendance) and transcript entries with speaker names | Sensitive | S9 Meet |
-   | `https://www.googleapis.com/auth/drive.meet.readonly` | Download the Meet **recording** file from Drive. Narrower than `drive.readonly` (only files Meet created) | Restricted | S9 Meet |
+   | `https://www.googleapis.com/auth/calendar.events.readonly` | Events of `calendars/primary` (title, times, attendees, Meet link) | Sensitive | Workspace + personal |
+   | `https://www.googleapis.com/auth/meetings.space.readonly` | Meet participants (attendance) and transcript entries | Sensitive | Workspace only |
+   | `https://www.googleapis.com/auth/drive.meet.readonly` | Download the Meet recording, only when you ask | Restricted | Workspace only |
 
-   Nothing else: no `openid`/`email` (each event already marks you with `self: true`), no write scopes, no
-   `drive.readonly`. Skip `drive.meet.readonly` if you never want Meet recordings imported. With *Internal* the
-   sensitive/restricted classes need no Google review.
-5. **Google Auth Platform → Clients → Create client → Application type: Desktop app**, name `Whisper ASR`,
-   **Create**. Leave *AI-powered agent* unticked.
-   - **Copy the Client ID and Client secret now** (or download the JSON). Google shows the secret only at creation;
-     if lost, use the client's secret rotation to make a new one.
-   - There is **no redirect URI to enter**: Desktop clients accept a loopback address
-     (`http://127.0.0.1:9000/api/calendars/google/callback` or `http://localhost:9000/…`).
-6. Sign-in per machine, for reference:
-   - **Mac** (console on `http://localhost:9000`): Google sends you back to the app automatically.
-   - **Laptop app opened from another computer** (`http://app.local:9000` or `http://192.168.1.50:9000`): Google
-     cannot redirect to a LAN address for a Desktop client, so the return page will fail to load — copy that page's
-     address and paste it into the console's *Paste the address* box (approved design 80-9). Opening the console on
-     the laptop itself at `http://localhost:9000` avoids the paste.
-7. If your Workspace restricts third-party apps (Admin console → Security → API controls), make sure internal apps
-   are trusted, otherwise sign-in is blocked.
+   Nothing else (no `openid`/`email`, no write scopes, no `drive.readonly`). The account's email (shown on the
+   Calendars card) comes from the `summary` of the primary calendar's event list, which Google sets to the account
+   email; S1 confirms it with a calendar-only sign-in, and only if it doesn't hold, the app adds the non-sensitive
+   `https://www.googleapis.com/auth/userinfo.email`. Skip `drive.meet.readonly` if you never want recordings: it is
+   the only restricted scope.
+6. **Clients → Create client → Application type: Desktop app**, name `Whisper ASR` → **Create**. Copy the **Client
+   ID** and **Client secret** now (the secret is shown once; rotate it if lost). There is **no redirect URI to
+   enter**: Desktop clients accept `http://127.0.0.1:<port>/`.
+7. **Workspace accounts:** in the Admin console → **Security → Access and data control → API controls → Manage
+   third-party app access → Add app** (by the Client ID) → **Trusted**. Without it Workspace may block an unverified
+   app.
 
-Limits to know (Google): Meet transcripts/recordings exist only if they were turned on, need a Workspace edition that
-has them, and are readable when you were the organiser or co-host. Refresh tokens also lapse after 6 months unused.
+At sign-in Google shows **"Google hasn't verified this app"**: click **Advanced → Go to Whisper ASR (unsafe)**, then
+approve. This appears at each sign-in; it is expected for an unverified personal-use app.
 
-**Bring back:** Client ID, Client secret, and whether you chose Internal or External.
+Limits (Google): **personal Gmail is calendar only** (Meet transcripts/recordings need a Workspace edition that has
+them, and you as organiser or co-host). A refresh token **lapses after 6 months unused** (sign in again). **Not yet
+confirmed:** whether Google lets an unverified app use the restricted `drive.meet.readonly`; S1 tests it and S8
+confirms with your account. If it is refused, recordings import is off and everything else works.
 
-## 3. Where the values go
+**Bring back (to `.env`, not chat):** Client ID, Client secret.
 
-Not in chat, not in git. On **each machine** that should see the calendar (Mac, and the laptop if wanted), add them
-to that machine's `.env` in the repo folder (already git-ignored), then redeploy the app (`make redeploy-app`):
+## 3. Where the values go — on both machines
+
+Not in chat, not in git. On **the Mac and the laptop**, add the same four lines to that machine's server `.env` in the
+repo folder (git-ignored), then redeploy the app there (`make redeploy-app`):
 
 ```
-MS_CLIENT_ID=<Application (client) ID>
-MS_TENANT=<Directory (tenant) ID>
-GOOGLE_CLIENT_ID=<…apps.googleusercontent.com>
-GOOGLE_CLIENT_SECRET=<client secret>
+MS_CLIENT_ID=<client-id>
+MS_TENANT=common
+GOOGLE_CLIENT_ID=<client-id>.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=<client-secret>
 ```
 
-Then **System → Connections → Calendars → Sign in** (Microsoft: enter the code; Google: approve) on that machine.
-The app stores the resulting tokens in its own database and never shows them again (only "signed in" + a hint).
-Removing access later: **Disconnect** in the app, and on the provider side revoke at
+The desktop app reads them from its own server (password-protected) and keeps nothing in the app bundle. Then sign in
+from the desktop app's **Calendars** page on each machine (Mac: Whisper Dictate; laptop: the GTK app) and pick **On
+this device** (default) or **On the server**. Tokens are never shown again (only "signed in" and the email).
+
+Removing access: **Disconnect** in the app (deletes the Keychain / Secret Service item or the server row), and revoke at
 myapps.microsoft.com / myaccount.google.com → Security → Third-party connections, or delete the registration.
 
-## Sources (checked 13 Nov 2026)
+## Sources
 
-- Register an app (Entra admin centre steps, account types, client/tenant ids):
-  <https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app>
-- Device code flow (tenant id in the endpoint, `offline_access` → refresh token):
-  <https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code>
-- Public clients, when to enable "Allow public client flows", no secrets:
-  <https://learn.microsoft.com/en-us/entra/identity-platform/msal-client-applications>
-- Graph permission names and "Admin consent required" values:
-  <https://learn.microsoft.com/en-us/graph/permissions-reference>
-- Google Desktop apps (Desktop app type, loopback, PKCE, secret not confidential, OOB removed):
-  <https://developers.google.com/identity/protocols/oauth2/native-app>
-- Refresh-token expiry (7 days in Testing, 6 months unused, 100 per client):
-  <https://developers.google.com/identity/protocols/oauth2>
-- Calendar scopes: <https://developers.google.com/workspace/calendar/api/auth>
-- Meet scopes and classes: <https://developers.google.com/workspace/meet/api/guides/authenticate-authorize>
-- Meet transcript entries scope:
-  <https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords.transcripts.entries/list>
-- Consent screen (Branding, Audience, Data Access, test users):
-  <https://developers.google.com/workspace/guides/configure-oauth-consent>
-- Desktop client creation (Clients → Create client): <https://developers.google.com/workspace/guides/create-credentials>
-- Secret shown only at creation: <https://support.google.com/cloud/answer/15549257>
-
-## Open questions
-
-1. Is the Google calendar a **Workspace** account (Internal, no 7-day limit) or personal **@gmail.com** (External +
-   Testing, sign in again weekly)?
-2. Should both machines connect calendars, or only the Mac? (Each signed-in machine keeps its own tokens.)
-3. Teams/Meet **recordings** import: keep `OnlineMeetingRecording.Read.All` and `drive.meet.readonly`, or drop them
-   (attendance + transcript only)? Dropping them removes the only restricted Google scope.
-4. The plan (§7.5) puts the ids in `.env`; the brief said "the app's settings". `.env` is the simplest and matches the
-   plan; a console form would need new UI (design-review) and secret storage. Keep `.env`?
-5. For backend (not the owner): the Google callback is behind the access password; if the console is on `localhost`
-   but the redirect is `127.0.0.1`, the session cookie will not match. Use the console's own loopback origin as the
-   redirect base.
+- Graph permissions and admin consent: <https://learn.microsoft.com/en-us/graph/permissions-reference>
+- Entra redirect URIs (`http://localhost`, port ignored): <https://learn.microsoft.com/en-us/entra/identity-platform/reply-url>
+- Google Desktop apps (loopback, PKCE, secret not confidential): <https://developers.google.com/identity/protocols/oauth2/native-app>
+- Google unverified apps and the personal-use exemption: <https://support.google.com/cloud/answer/7454865>

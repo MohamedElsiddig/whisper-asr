@@ -378,7 +378,8 @@ class WorkerClient:
         return await self._request("POST", "/download/cancel", content=b"")
 
     async def convert(self, model_id: str) -> dict:
-        raise WorkerError("converting a download is only available on our GPU worker")
+        """#68 "Retry conversion" on the Mac: `POST /download/convert` (409 `no_source` when nothing is kept)."""
+        return await self._request("POST", "/download/convert", json={"model_id": model_id})
 
     async def shutdown(self) -> dict:
         """Watchdog: the worker exits at once; worker/supervisor.sh starts a fresh one."""

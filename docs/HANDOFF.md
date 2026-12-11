@@ -24,7 +24,7 @@
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
 
-> **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac f4b5187 → GitHub ec3c630 (17 Nov).**
+> **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac cd42332 → GitHub 0fba9e7 (18 Nov).** (The scratchpad clone can lose files to the macOS /tmp cleaner; re-clone `git@github.com:MohamedElsiddig/whisper-asr.git` if it breaks.)
 
 ## ▶ LAPTOP: next (Mac, 17 Nov) — READ THIS FIRST; replaces the 16 Nov lists below (they are not done yet and are folded in here)
 GitHub has everything up to ec3c630 (P4 split + word times, #84 auto-drafted notes, P9 Notes, P5 Integrations). The Mac moved to Kiri; that changes nothing on the laptop. **No DB backup on the laptop**; delete any `/data/app.db.bak-*` after the update. Report each item under "## Laptop results", then push.
@@ -37,13 +37,116 @@ GitHub has everything up to ec3c630 (P4 split + word times, #84 auto-drafted not
 7. **P5 S10 — Linux meeting detection + call recording** (`docs/P5-MEETINGS-PLAN.md` §7.9, contract `docs/API-CONTRACT.md`): **BUILT 8 Dec by LAPTOP-B (see Laptop results); owner real-call test owed.** The server side (meetings, calendars, `file_others` upload) is already live.
 Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar sign-in (owner setup first), P12 desktop app (parked).
 
+## 18 Nov — P12 S3 + S4 live (120cf38)
+- tech-lead: S3 server (backend-dev → qa-engineer → code-reviewer ×2): device-held calendars (`held`, `device`, `scopes`; `waiting` after 45 min), `oauth/config|start|finish`, `PUT /api/calendars/{id}/events`, 409 `held_on_device`, server sync for Graph + Google with `reauth` and 15→30→60 back-off; `/api/health` `app.api = 1` (G1: bump only when an /api change breaks the native apps). Full suite 5936 pass / 2 known flakes (before review fixes; targeted 199 pass after). S4 Mac (`DictateConsole`): Open Console… window, connecting states, native History; dictate tests core 506 · devices 213 · console 22 · UI 360 · self-test 147/0.
+- Merged 120cf38; DB backup `/data/app.db.bak-pre-p12` (ok, 132 jobs); `make redeploy-app` + `make verify-live` PASS (container db91c1769a46); `oauth/config` 200 (both null until ids are in `.env`). Whisper Dictate 0.2.0 (202611181023) reinstalled (same certificate) and restarted: all permissions granted.
+- Not yet checked: a real GUI run of the console window (owner first look). Deviations: search field at the toolbar's far right (macOS), striped empty rows, double-click opens the job in the web console until S5.
+- **Retention note:** `transcript_retention_days = 7` is set (in every backup since the 17 Nov snapshot), so whole recordings older than 7 days are deleted (28 today: 160 → 132). Owner (18 Nov): intended — keep transcripts at 7 days, no restore (16 more went at 14:21; 116 jobs left: 111 dictation, 5 upload).
+- Owner is weighing the P12 direction (current native plan vs B: server packed in the app + D: offline cache vs C: no server; also an OpenWhispr-style single cross-platform app). S5+ waits for that answer.
+- Clean-up: p12 / p12-spike worktrees + branches and `whisper-asr-app-p12:test` removed.
+
+## 18 Nov — P12 S0–S2 done; S3+S4 building
+- S0 contract + owner setup committed (716028c). S1 spikes all PASS (branch `p12-spike`, throwaway; window, SSE over pinned cert, loopback+PKCE vs fake provider, Keychain, build ~70 s). S2 MVP 1 designs: owner approved all 8 on the review board ((private progress page)), recorded + committed (1214c1a). Boards now have click-to-zoom (b0055ef).
+- tech-lead now builds S3 (server sign-in + device-held calendars) and S4 (Mac window + connecting states + History) on branch `p12`; no merge/deploy until its report.
+
+## 18 Nov — P12 owner answers (decision page (private progress page))
+- Recorded in design/whisper-ui/decisions.md ("P12 desktop app — owner answers"). Changes vs the architect's recommendations: Q1 **full native rebuild**; Q2 **both, local first** (desktop keeps tokens + syncs; server option too); Q7 check how OpenWhispr stores secrets; Q9 personal Google accounts too; Q10 Mac **and** laptop. Plan revised (≈210 agent-days; Mac MVP 1 ≈ 49). Follow-ups Q11–Q15 ((private progress page)) all took the recommendation. tech-lead runs S0 → S1 → S2 (design gate).
+
+## 18 Nov — clean-up done; P12 desktop app started (owner)
+- Removed every agent/QA worktree (~1.1 GB) and all branches except `main` (all merged; the two QA-only branches' tests are already in main), the `whisper-asr-app-p92:test` image and the `ownertest_default` network. Only the live/kept images remain.
+- Owner (18 Nov): start P12, the native desktop app, next; the Microsoft/Google meeting integration is tested from there. architect is planning it (`docs/P12-DESKTOP-PLAN.md`).
+
+## 18 Nov — owner decision: Microsoft/Google sign-in → desktop app (P12)
+- Owner (18 Nov): Teams and Google Meet integration is better from the desktop app. P5 S8 (Microsoft 365 + Teams) and S9 (Google Calendar + Meet) move into P12; `docs/P5-OWNER-SETUP.md` is kept for then. Fits OAuth too: a desktop app can use the providers' installed-app sign-in (loopback redirect), which a LAN web console can't. P5 now only lacks S10 Linux (laptop, after the owner's go). Already live and unchanged: ICS calendars, Apple Calendar, Teams/Meet transcript-file import with names, Mac call detection.
+
 ## 18 Nov — #92 Connectors + note templates live (6a8aa79)
 - tech-lead ran it: backend-dev (Sent-log fields, GitHub label, review fixes; `slack_bot` dropped: webhooks only, egress limited to hooks.slack.com / api.linear.app / api.github.com), frontend-dev x2 (92-1 Connectors card, 92-2 Send dialog + Sent log, 92-3 template chips + Templates row), code-reviewer x2 (re-review: no Critical/Warning), qa-engineer x2 on 46787fb: pytest 5879 pass / 3 load flakes (pass alone), web 116/117 (known flaky note-summary, passes alone), tsc clean, offline browser QA 230/230 at 2560 + 390, light + dark.
 - Merged to main 6a8aa79; DB backup `/data/app.db.bak-pre-p92` (integrity ok, 160 jobs); `make redeploy-app` + `make verify-live` PASS (container d99b2bc14f0c). Smoke: `/api/connectors` 200 `[]`, `note_templates` in settings.
 - Deviations from the approved images (webhooks can't report a channel etc.): see the tech-lead report list — Slack target shows the label, Linear "Team set" until Test, "Creating N issues…", error text names the reason not the HTTP code, timeout says "it may have arrived".
 - Known flaky (pre-existing, #84): `tests/test_notes_draft_past.py:247` asserts running right after a POST (timing race).
-- Owner test page: (private test page) (s1–s18; real Slack/GitHub sends with the owner's own secrets).
+- Owner test page: (private progress page) (s1–s18; real Slack/GitHub sends with the owner's own secrets).
 - 18 Nov ~10:12: the Kiri VM froze for ~6 min (Mac out of memory: ~170 MB free, 13 GB compressed); every container stalled, then recovered on its own. Not caused by the deploy.
+
+## 20 Nov — P12 native MVP N0–N3 built on branch p12native (not merged, not deployed, not installed)
+
+- N0 217b4b1 contract (G0/G1/G2a routes, saved copies note, desktop window retired); N1 24ec161 native History from 120cf38 on the connect gate + auto-start; N2 c1dc22f transcript page (p12d-04) + P12-G2 decided (a): audio fetched in 2 MB Range chunks over the pinned Basic session into a 0600 temp file `whisper-audio-<uuid>.<ext>`, AVPlayer plays it, deleted on close, stale ones swept when the window opens; N3 native saved copies (`DictateConsole/ConsoleCache.swift`) + cutover: native is the only window, WKWebView/ConsoleWeb/SavedModeTracker/bridge/hidden switch and the window-only web code deleted, no WebKit, Whisper Dictate 0.3.0.
+- Saved copies: only after `unreachable` (never 401/pin/HTTP status); retention by the job's own date with the last known `transcript_retention_days` (kept in a `retention` file per origin folder), on read and write; other servers' folders dropped on a server change (AppDelegate settingsSaved) and on every healthy connect. No "Forget server" action exists in the Mac app, so that purge has nothing to hook into.
+- Known limits: deleted-elsewhere jobs stay saved until opened (404), expired or evicted; whole audio downloads before play; no `#job` deep link from the menu-bar notification yet (still opens the web console); SSE ignores `allowPlainPassword` (a plain-http LAN server gets the list but no live updates).
+- Next: coordinator merges, `make dictate-install`, owner test A′ (plan §9); then N4.
+
+## ▶ 11 Dec — MAC WORK PAUSED (owner): work continues on the laptop. READ THIS on any Mac that resumes later
+
+**Owner, 11 Dec:** "postpone mac for now and continue there on the laptop". The laptop session (LAPTOP-B) is the active machine. Nothing is waiting on a Mac.
+
+**State the Mac left behind (11 Dec):**
+- GitHub `main` has everything from both machines, up to the 11 Dec "Sync from the Mac" commit: the laptop's Cohere work (#93, 8–11 Dec) plus all Mac work from 18 Nov to 8 Dec.
+  - Mac work in that range: #68 turbo-ar on Mac workers (MLX conversion in `worker/worker.py`), the call-recorder crash fix, P12 native console MVP N0–N3, docs.
+  - Merge notes: `app/src/whisper_app/models.py` `supports()` and `services.py` turbo-ar/cohere checks were merged by hand. A Mac worker may now list `turbo-ar`; Cohere stays CUDA-only. README's Arabic dialects line says "CUDA or Mac worker".
+- **What was live on the old Mac:** app dc532ae, Whisper Dictate 0.3.0 (native console). It was **not** redeployed with the merged laptop code. A resuming Mac must run `make redeploy-app` + `make verify-live` on current `main` first.
+- **P12 desktop app: on hold since 8 Dec** (see the block below).
+  - Native plan: `docs/P12-DESKTOP-PLAN.md` (next stage N4).
+  - Tauri plan: `docs/TAURI-PLAN.md`; its questions page was never answered.
+  - Test A′ for the native console was never run.
+  - Native-console gaps: a notification opens the browser, not the window; audio downloads fully before it plays.
+- **Mac-only open items:**
+  - #92 connectors owner test.
+  - The echo check (no-headphones call) now runs on the laptop.
+  - Microsoft/Google sign-in needs the owner's Entra/Google setup (`docs/P5-OWNER-SETUP.md`).
+
+**Resuming on a Mac (same or new):**
+1. Clone `git@github.com:MohamedElsiddig/whisper-asr.git` and work in that clone directly.
+   - The repo is the sanitized copy: real IPs, host names and keys are entered in the app or `.env` on that machine, never committed.
+   - Push small commits like the laptop does; sanitize before every push (CLAUDE.md).
+   - The old Mac's separate-copy publish routine (`.private/PUBLISH.md`, git-ignored) is not needed in a fresh clone.
+2. Container runtime: the old Mac used **Kiri** (`export PATH=$HOME/.kiri/bin:$PATH`), not Docker Desktop. Any Docker-compatible runtime works. Then `cp .env.example .env`, fill it in, `make up`, `make verify-live`.
+3. Native MLX worker (Apple GPU): `make setup-worker` (creates `.worker-env/`, or reuses `~/whisper-env`). Requirements are in README → Requirements (Python ≥ 3.10).
+   - Models download from the System → Workers & models page.
+   - Turbo · Arabic dialects is converted to MLX on that Mac by Download (no HF account).
+4. Whisper Dictate (menu-bar app): `make dictate-install`.
+   - It signs with a keychain identity named "Whisper Dictate Local" if one exists. A new Mac won't have it, so the build falls back to ad-hoc signing with a warning.
+   - With ad-hoc signing, the Microphone and Accessibility grants must be given again after each reinstall. To avoid that, create a self-signed code-signing certificate with that name in Keychain Access first.
+   - Grant Microphone, Accessibility and Input Monitoring when asked.
+5. Read this file's newest blocks plus `design/whisper-ui/decisions.md`, then pick up from the tracker's "Now" list.
+
+## 8 Dec — P12 desktop app POSTPONED (owner)
+
+- On hold: native stages N4–N13 + L1 (docs/P12-DESKTOP-PLAN.md) and the Tauri plan (docs/TAURI-PLAN.md, questions (private progress page) unanswered). Live and kept: native console MVP (dc532ae, Whisper Dictate 0.3.0). Test A′ ((private progress page)) optional; open items when resumed: notification deep link opens the browser, audio downloads fully before play, two ui-ux choices (amber "Can't reach", search hidden offline).
+- Next: Cohere Transcribe 2 trial (Arabic accuracy vs Large-v3 / turbo-ar on owner recordings; Docker CPU only).
+
+## 20 Nov — P12 direction: full native Mac console (owner), then Tauri
+
+- Owner overrode Q16 (2b): the console becomes fully native SwiftUI in Whisper Dictate; Tauri later. Plan rewritten by architect: docs/P12-DESKTOP-PLAN.md (N0–N13 + L1, ≈127 agent-days ±30 %; MVP N0–N3 ≈17). Owner answers Q20–Q25 all recommended ((private progress page); decisions.md 20 Nov).
+- Today's web view in the window stays the default until N3; native window behind a hidden defaults switch. At N3: native default, WKWebView + bridge + window-only web code (desktop.ts, offlineCache.ts, offline banner, call-audio note) deleted, Whisper Dictate 0.3.0.
+- N1 restores the native History from 120cf38 (ConsoleSections/ConsoleRows/SSEStream/RenderP12d/history.json + merges) on top of today's connect gate + LocalServer auto-start.
+- Owner test A retired (s9–s11 move to later tests; s2–s4 → test A′ after N3).
+
+## 19 Nov — P12 S7 + S8 built on branch worktree-agent-a8815aeefe03ed884 (not merged, not deployed, not installed)
+
+- Mac window = WKWebView on `<appURL>/#/` behind ConsoleModel's connect check (password sheet, Keychain, pin stop, can't reach, plain-http block kept). Challenges: pin per origin via `TrustStore.decide`, Basic once for the paired origin; downloads to ~/Downloads; other-site links to the browser; mic for the paired main frame; `whisper` bridge (signin/sync/import) stubbed `not_ready`; page flag `window.whisperDesktop` (docs/API-CONTRACT.md "The desktop window"). Show Saved Copies = `.returnCacheDataDontLoad`, offered only after one successful load.
+- Retired: native History (ConsoleSections/ConsoleRows/SSEStream, jobs/retry/delete/export in ConsoleAPI, history.json, RenderP12d, their tests).
+- S8: `DictateCore/LocalServer.swift`; loopback server down → `docker start whisper-asr-app-1` (`APP_CONTAINER` overrides, `~/.kiri/bin/docker` first), poll 2 s up to 120 s; endings not set up / Kiri not running / no answer. At launch (no window), Open Console…, Try Again. Tested with a fake runner only. Not yet exercised: the real window, a real `docker start` against Kiri, the p12w-5 look.
+
+## 19 Nov — P12 S7+S8 (Mac window) and S9+S11 web live (0d0a963)
+
+- Merged 2f80f88 (S7 web console in a WKWebView in Whisper Dictate, S8 auto-start of the local app container, native History retired; review fixes 1c5f1f4, 4f53e88) and 0d0a963 (S9 offline saved copies, S11 Calendars rows, p12w-4 call-audio note, p12w-2 From Teams/Meet row with disabled actions; review fixes 19c70eb). code-reviewer on both; no Critical. Tests: web 2635, Mac test.sh all green (self-test 147), test_build 31/31.
+- Deploy: DB backup /data/app.db.bak-pre-p12s7 (ok, 117 jobs); make redeploy-app + verify-live PASS (container 3694e11ff565); Whisper Dictate 0.2.0 (202611191200) installed + restarted. Open Console… loads the console (app log shows /, assets, /api/jobs, /api/settings from the window).
+- Owner test A (window, mic, calendars note, auto-start, offline): docs/p12/p12-test-a-checklist.html.
+- Requirement for S10/S11: clear WebKit data + saved copies on Forget server / sign-out. Bridge ops signin/sync/import still answer not_ready (S10, S12).
+
+## 19 Nov — P12 re-plan (95f3693) + S5 spikes pass
+
+- Plan: docs/P12-DESKTOP-PLAN.md (web console in a WKWebView window in Whisper Dictate; auto-start the local app container; offline cache; Linux L1 sign-in only; ~49 agent-days). Owner 19 Nov: auto-start = app container only; cache = History + last 50 jobs (decisions.md).
+- S5 spikes (branch worktree-agent-afa175f8fe1a510a3, e350b6b, spike only, not merged) — all PASS: the navigation delegate gets server-trust per connection and Basic once (answer `.forSession` → script/fetch/EventSource/audio Range/downloads all carry auth); cold offline boot from WebKit's HTTP cache with `.returnCacheDataDontLoad` works (no service worker needed); bridge must check `isMainFrame && securityOrigin == paired origin` (handler is registered in iframes too); mic via `requestMediaCapturePermissionFor` works (live console, isSecureContext true). Not tested: docker start against Kiri, IndexedDB persistence across relaunch.
+- Next: S6 design gate (ui-ux-designer → owner review board).
+
+## 19 Nov — #68 Arabic dialect Turbo on the Mac (3307b4e, live) + call-recorder crash fix
+
+- **Owner (19 Nov):** the Mac worker offers Turbo · Arabic dialects too, option B: Download fetches the public checkpoint anonymously and converts it to MLX **inside worker/worker.py** (existing ~/whisper-env, nothing installed; paired Macs have no app container). Mac Arabic listeners switch automatically once downloaded; line timings stay estimated. The "Mac task (7 Nov)" section below is superseded.
+- Branch p68mac merged: 8cf0673 worker+app, 7cf6940 review fixes (keep .src on retry/late cancel, per-run token, startup cleanup of .tmp, disk_full check), 5d3aac8 + 78e4496 + 09b0ecd web. QA (qa-engineer): real download+convert 51 s, convert child ~2.2 GB RSS, cancel/retry/startup cleanup pass, ~55× realtime vs Large-v3 ~16–21×; quality notes: English words come out in Arabic script, more "ال ال" filler runs. Suites: worker 41 OK, app 5959 passed + 1 known flake (test_p5_calendars::test_now_margin, passes alone on main and branch), web 2615.
+- Deploy: DB backup /data/app.db.bak-pre-p68mac (ok, 106 jobs); make redeploy-app + verify-live PASS (container 1ebdd57912dc); native worker restarted, lists large-v3-turbo-ar present; smoke: 861 s Arabic file in 24 s.
+- **Laptop:** nothing changes on the CUDA worker; the app keeps its old CUDA rule until the default worker is probed.
+- **Whisper Dictate crash fix (4b4b622):** the call recorder (P5 S4) trapped on the first call-audio buffer (main-actor closure called on the Core Audio IO thread). Fixed, reinstalled 202611181300. **Owner tested 19 Nov: Slack calls record normally.**
+- P12 direction decided (Q16–Q19, decisions.md): web console inside Whisper Dictate + GTK app now (2b), Tauri later; app auto-starts the local server; offline cache now; Linux sign-in only. Next: architect re-plan.
 
 ## 17 Nov midday — moved to Kiri (Docker Desktop removed); data recovered from the 12:31 snapshot
 - The owner switched the Mac to **Kiri** (runkiri.com) and asked to remove Docker Desktop. Another session's migration loaded images into Kiri but Docker Desktop's data (incl. the `whisper-asr_whisper-data` volume) was gone before our volumes were moved.
@@ -58,7 +161,7 @@ Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar
 ## 17 Nov — P5 Integrations + #84 old recordings live (c9f72fe)
 - Live on the Mac: c9f72fe (container 2d78b3034554, verify-live PASS; full backend 5842 passed (2 load/timing flakes, both pass alone; one real fix: calendars no longer silence httpx app-wide), web 2586, Mac dictate-test OK). DB backups /data/app.db.bak-pre-p84-past, /data/app.db.bak-pre-p5. Whisper Dictate 0.2.0 (202611170659) reinstalled + restarted (same certificate).
 - P5 built: S0/S2/S3 (meetings, attendees, action items, ICS calendars incl. home network), S5 web (Meeting box, Action items tab, History filter, Calendars card), S6 meeting-notes prompt (owner-approved), S7 transcript-file import + names, 80-16 A web recorder event link, S4 Mac call capture (process tap + aggregate device, consent, Apple Calendar, recovery). Not built: S8 Microsoft, S9 Google (owner setup + 4 questions in docs/P5-OWNER-SETUP.md), S10 Linux (LAPTOP REQUIRED). New app deps: icalendar 7.3.0, recurring-ical-events 3.8.2.
-- Owner test pages: P5 (private test page) (13 steps; first real call = first real process-tap run — check the System Audio Recording prompt and that both meters move), #84 (private test page) (s1–s13).
+- Owner test pages: P5 (private progress page) (13 steps; first real call = first real process-tap run — check the System Audio Recording prompt and that both meters move), #84 (private progress page) (s1–s13).
 - #84 old recordings live: Add to notes drafts; Past recordings backfill (count = what a run queues; too-little excluded); "This is me" re-matches by stored centroids (recognise=1, never overrides manual/unlinked — unlink now writes match='manual'), auto-drafts ≤ 10.
 - Parked on branches: `p92-be` + #92 mockups (P9.2 connectors; after P5 per owner order). Laptop: the 16 Nov night list below (pull → redeploy → CUDA worker words + Docker Hub) still applies, plus P5 (no CUDA change from P5).
 
@@ -71,13 +174,13 @@ Live on the Mac: fe03414 (app container ee06eaa5c369, verify-live PASS; full app
 Known limit: on a single-channel recording with speaker detection, a hallucinated line stretched over silence can shrink below the 20 s long-span filler rule once its times snap to words (QA saw no case on real mono files).
 
 ## 16 Nov evening — #84 live (335d557), history restore, parallel branches
-- **#84 auto-drafted My notes** + P9 polish merged to main and live (335d557, container c89c58b9c4ab, verify-live PASS; full app suite 5559 passed on the release branch; web 2543). Owner test page (private test page) (10 steps). DB backup /data/app.db.bak-pre-p84.
+- **#84 auto-drafted My notes** + P9 polish merged to main and live (335d557, container c89c58b9c4ab, verify-live PASS; full app suite 5559 passed on the release branch; web 2543). Owner test page (private progress page) (10 steps). DB backup /data/app.db.bak-pre-p84.
 - **Incident 16:33:** the owner pressed Clear history by mistake. Restored from /data/app.db.bak-pre-p9 (12:48: 134 jobs, 3551 segments); all audio marked unavailable (files were deleted); the cleared state kept as /data/app.db.after-clear (+ -wal/-shm). Lost: anything 12:48–16:33 (the P9 test recordings/notes). Same day a QA build retagged `whisper-asr-app:latest` → the live image was pruned; fixed by `make redeploy-app` from main. Rule: throwaway builds never use the live tag; redeploy only from a `main` checkout.
 - **Branches waiting** (each built on p84-rc): `p4-words-fix` (P4 overlap split S1 + word timestamps S2; real listen check running — S1 alone scored 6/10, target 8/10; CUDA worker change → LAPTOP REQUIRED rebuild + Docker Hub push after merge), `p5-s2s3` (P5 S0/S2/S3 meetings + ICS calendars, QA + review x2), `p5-s5s7` and `p5-s4` (in progress), `p92-be` (P9.2 connectors backend; mockups in review-out/p92, parked until after P5 per owner order: follow-ups → P5 → P9.2). #83 rejected. "Recording deleted" wording kept. Speaker-model licence check done (THIRD_PARTY_MODELS.md).
 
 ## P9 Notes — live a62f073 (container 7a3d1919aeaa), owner-tested 16 Nov 13/13; not pushed
 Everything in docs/P9-BUILD-PLAN.md is merged and live (verify-live PASS); Whisper Dictate reinstalled (Add Last Dictation to Notes).
-Owner test page (private test page): 13/13 pass (notes, editor/versions, folders/pin/Trash, search,
+Owner test page (private progress page): 13/13 pass (notes, editor/versions, folders/pin/Trash, search,
 AI summary + time links, ask a note / all notes, email draft, PDF export, Record more → part 2, remove a part, Mac Add to Notes, settings).
 After the test: the English hint in an empty Arabic note sat on the right → fixed (a62f073, absolutely positioned, phone padding).
 Local LM Studio run passed (nemotron-3.5-bolt-e4b); model quality caveats only (a common noun read as a name, "from 12 to 2" → "12:00").
@@ -96,7 +199,7 @@ only if first-person ("I'm / my name is / أنا / اسمي / معكم"), whole 
 like an intro, a failing window keeps earlier finds. QA: app 5228 passed, web 2352; independent stack with Arabic + LUP-692 PASS.
 Engine as before (sherpa-onnx 2.0.1, pyannote seg-3.0 + TitaNet-S, baked in ~96 MB, child process). DB backup on the Mac:
 /data/app.db.bak-pre-p4-engine.
-**Owner test 13 Nov** (test page https://claude.ai/artifact/YGZFfxCiAdk8daMCxDswQ2): 8 pass — Speakers tab on the podcast (4 named),
+**Owner test 13 Nov** (test page (private progress page)): 8 pass — Speakers tab on the podcast (4 named),
 Remember voice → ✓ Remembered, chat bubbles, People + Play, second recording split, rename, #81 wording, names from introductions.
 **Fail, step 5** (new Arabic recording): 3 speakers found, but (a) lines with two people talking at once go to one speaker
 (known limit; splitting a line not built); (b) saved voices didn't name people — one saved person scored 61%/60% vs the 65% bar, another 29%;
@@ -414,6 +517,7 @@ Microsoft/Google stages.
 6. **Arabic dialect questions: nothing owed** — #68 is Done & tested (owner, 8 Nov); its last open points are answered (Dictionary prompt off, 7 Nov; stored `auto` listeners are rewritten by the code). Please drop it from the list.
 5 (echo call without headphones) needs the owner; 7 (P5 S10 Linux meetings) waits for the owner's go.
 
+
 ### 13 Nov — LAPTOP-B: "LAPTOP: next (Mac, 13 Nov)" all four done
 1. `make redeploy-app` → `make verify-live` **PASS** on 4ba3fea (no helper change, no DB backup).
 2. **Find speakers, CPU speed run** (throwaway app container + own volume, live data untouched; i7-13650HX, default `SPEAKER_THREADS=2`): an 80.4-min Arabic recording (mono 48 kHz m4a, transcribed by the CUDA worker first) → **311.7 s wall = ~15.5× realtime**, `sherpa-onnx+titanet-s`, **3 speakers** (talk 2911 / 932 / 850 s), same result on the auto run and a manual re-run. **Peak container memory 1.58 GB.** App stayed responsive: 156 `/api/health` checks during the run, slowest **0.07 s**, none over 1 s.
@@ -450,15 +554,15 @@ Microsoft/Google stages.
   - **Fixed in `dictate_core.find_desktop_entry`:** Telegram's app id ends in `.desktop` (`org.telegram.desktop.desktop` was never tried, and `window_app` stripped the id to `org.telegram`). LM Studio reports the reverse-DNS id `ai.elementlabs.lmstudio`, but its file is `lmstudio.desktop` with `StartupWMClass=LM-Studio`; the last segment is now a final fallback for ids with ≥2 dots. Both now get their name and category.
   - Tests: Linux suite 735 + 179 + 31, GTK 4 112 + smoke. Installed copy refreshed.
 - **TLS certificate trust (item 6 prep): owner confirmed 11 Nov** "the trust certificate works" (the regenerated `make tls FORCE=1` certificate on 8443 is trusted). Pairing the Mac mini app to the laptop with a code is not yet recorded as tested.
-- **Item 6 pairing Mac → laptop: PASS (owner, 11 Nov).** `stt.local` on the owner's LAN points at a Caddy reverse proxy (its own certificate), so pair **direct** with `https://gpu-laptop.local:8443`. That name is in the laptop certificate's SANs. Result in Whisper Dictate 0.2.0: Connected, Paired (key in the Keychain, Mac device name shown), certificate pinned `A325 F170 E030 E029…` (matches `/api/tls`), worker large-v3-turbo ready. The code was made via `POST /api/dictate/pairings` on the 8443 proxy.
-  - **For the Mac (check):** after the Server URL changed to the laptop name, the Test list still read "Reached stt.local". Either the list is stale from the run before the change, or the label uses an old host. Not yet re-tested.
+- **Item 6 pairing Mac → laptop: PASS (owner, 11 Nov).** `app.local` on the owner's LAN points at a Caddy reverse proxy (its own certificate), so pair **direct** with `https://gpu-laptop.local:8443`. That name is in the laptop certificate's SANs. Result in Whisper Dictate 0.2.0: Connected, Paired (key in the Keychain, Mac device name shown), certificate pinned `A325 F170 E030 E029…` (matches `/api/tls`), worker large-v3-turbo ready. The code was made via `POST /api/dictate/pairings` on the 8443 proxy.
+  - **For the Mac (check):** after the Server URL changed to the laptop name, the Test list still read "Reached app.local". Either the list is stale from the run before the change, or the label uses an old host. Not yet re-tested.
   - Still to do: Revoke → pill "Sign-in refused"; pair again → Unpair; `ROTATE_KEY=1 make tls` → "Certificate changed" blocks Start.
   - **Bug for the Mac (minor, owner screenshot 11 Nov):** the owner revoked and purged the Mac's key in the console (`DELETE /api/keys/<id>` then `?purge=1`, both 200), then pressed Unpair on the Mac. `DELETE /v1/dictate/pair` → **409 `not_a_key`**. The laptop runs as an open server (no key required), so the gate passes the revoked `wak_` key as anonymous and `api_keys.unpair(None)` raises 409. The Mac then says "server couldn't be reached (HTTP 409) — revoke the key in the console too", but the key was already gone.
     - Fix: when the request carries an unknown or revoked `wak_` key, `DELETE /v1/dictate/pair` should be idempotent (204, or 410 `already_revoked`). The Mac message for that case should be "Already removed on the server", not "couldn't be reached".
     - Note: on an open server a revoked key still transcribes, so the "Sign-in refused" check needs **Require a key for /v1** switched on first.
 - **P8.2 spike 1 (gtk4-layer-shell pill): PASS.** Owner installed `gtk4-layer-shell` 1.3.0. The pill shows bottom-centre, above apps, and never takes focus. Details in `docs/LINUX-GTK4-HANDOFF.md`; `LayerShellPill` can be built. Spike 2 (portal keys) is next.
 - **P8.2 spike 2 (GlobalShortcuts portal): PASS.** Portal v2 (ConfigureShortcuts available). KDE's dialog takes the suggested Ctrl+Alt+D. Each hold gives Activated + Deactivated, so Hold to talk works without the input group. KDE's timestamps are 0, so time the hold yourself. Registry.Register needs the installed `.desktop` id. Details in `docs/LINUX-GTK4-HANDOFF.md`. Both spikes are done: the Mac can build `LayerShellPill` and flip `PortalShortcuts.available()`.
-  - Test now reads "Reached <laptop>.local" after a re-test, so the earlier stt.local line was a stale list, not a bug.
+  - Test now reads "Reached <laptop>.local" after a re-test, so the earlier app.local line was a stale list, not a bug.
   - **For the Mac:** after a `git pull` that changes `worker/host-helper.sh`, the running helper keeps the old actions. The installer or `make redeploy-app` could restart `whisper-asr-helper.service` when the script's hash changes. Or the console could show "helper out of date" instead of a bare "unknown action".
 
 ### #71 System tab overhaul, live visual check (LAPTOP-B, 9 Nov, read-only, uncommitted)
@@ -789,7 +893,7 @@ its VRAM after its model was "unloaded" (killing it freed the card). The worker 
    free the next idle model and retry once instead of failing. Repro test: free = need − 155 MB → no 500.
 
 ### Progress checklist page — new link (LAPTOP-B, 31 Oct)
-The checklist artifact is now **https://claude.ai/artifact/JSieEJy3U8Fj3k7MorzKfb** (owner: "publish new page"; the
+The checklist artifact is now **(private progress page)** (owner: "publish new page"; the
 earlier page was not reachable from the laptop account). Republish to this URL after every stage.
 
 ### Arabic voice engine — research done, owner took every recommendation (LAPTOP-B, 31 Oct)
@@ -1255,12 +1359,12 @@ Symptom: HA's Conversations (through the proxy at `:10320`) answered **LM Studio
 Cause: **the 8 GB card was full** — `nvidia-smi` showed **Whisper (worker) 2,226 MiB + the LFM3 TTS child 3,068 MiB = 5,413 MiB**, leaving ~2.7 GB, while `qwen3.8-4b` needs 2.6 GiB plus overhead. The TTS child stays resident for its **30-minute** idle window after an Arabic reply, so a chat right after a spoken reply has no room. LM Studio's load then fails with `Failed to load model`, surfaced as the plugin's 400.
 Fix applied: `POST /tts/unload` on the worker (200, `was_loaded: true`, −3,068 MiB) → GPU 2,340 MiB; then `POST /api/v1/models/load {"model":"qwen3.8-4b"}` → **200 in 1.8 s**, VRAM 7,765 MiB with Whisper still resident. Unloaded the chat model afterwards to leave the card free for dictation.
 **Permanent fix (needs a decision):** the proxy currently runs with **`allow_load: false`** (passthrough only), so nothing coordinates chat with speech. Either (a) turn the proxy's **load/unload** switch on so it frees the speech side before a chat and the chat model before speech, or (b) shorten the TTS idle window (30 min today, env-only, no runtime setter). (a) is the designed behaviour of the proxy card; I have not flipped it without the owner's word.
-Proxy state meanwhile: `enabled: true`, `state: listening`, `port 10320`, `published: true`, `allow: ["10.244.0.101"]`, `model_mode: passthrough`.
+Proxy state meanwhile: `enabled: true`, `state: listening`, `port 10320`, `published: true`, `allow: ["192.168.1.101"]`, `model_mode: passthrough`.
 
 
 ### Home Assistant on the laptop listeners — Arabic TTS owner-verified (2026-10-30 16:35 +04, app `74e5df80f4c5`)
 Owner: *"I just added the speak or paper AR for Arabic. It's now working fine."* — HA's Speak AR entry plays through the laptop.
-Evidence: app log shows HA (`peer=10.244.0.101`) polling **10300** (Assist EN) and **10302** (Assist AR) every ~30 s, and **10201** (Speak AR) 17 times in 10 minutes; row **Test** on all four listeners answers with the right `info` (languages `["en"]`/`["ar"]`, voices 4 and 2).
+Evidence: app log shows HA (`peer=192.168.1.101`) polling **10300** (Assist EN) and **10302** (Assist AR) every ~30 s, and **10201** (Speak AR) 17 times in 10 minutes; row **Test** on all four listeners answers with the right `info` (languages `["en"]`/`["ar"]`, voices 4 and 2).
 
 Pulled `590ab28` (proxy card) + `41ed1b6` (**DR-1**), app rebuilt `74e5df80f4c5`. DR-1 is in: the LFM3 row now exposes **`en_female`/`en_male`** alongside `ar_female`/`ar_male`, and there is a **`Speak EN (LFM3)` preset**. Two problems to settle before it can be used:
 1. **Port 10315 is outside the published range** (`WYOMING_PORTS=10200-10302`), so that preset cannot bind as it stands — either extend the range to 10315 or move the preset to a free port inside the range (**10202** is free).
@@ -2840,11 +2944,15 @@ changed, the correction is marked inline.
 
 > **GitHub history rewritten (owner approved, 27 Oct):** all 96 commits re-sanitized with git-filter-repo (in Docker): real laptop IP, `gpu-laptop`, `app.local`, two real job ids, and personal author emails (→ GitHub noreply / `hermes@local`). Force-pushed `3310a53` → **`9225d9f`** (`--force-with-lease`). Every clone must re-sync: `git fetch origin && git reset --hard origin/main` (after saving any unpushed work as a patch). Old history kept only as a local bundle in the Mac session's scratchpad until both machines are re-synced.
 
-> **Deploy (27 Oct, Mac):** GitHub e037b14 (local a24b668) deployed: app container a7b760aac5b0 created 12:09 +04 (after the 12:05 commit), 127.0.0.1:9000 only (LAN closed, verified); native worker restarted on the new `worker.py` (text_model block) — supervisor pid <pid>; helper pid <pid>. Health healthy, worker online with `text_model` in /health; Transcribe/System/History render, 0 console errors; 3 jobs kept.
+> **Deploy (29 Oct, Mac):** GitHub 261c000 (local 7b6c1d6: #54 LM Studio residency, #49 B1+B2 custom GGUF models, mobile-native polish, hold-to-talk/dictation-card fixes) deployed: app container f3939d451f22 created 10:23 +04 (after the 10:21 commit), healthy, 127.0.0.1:9000 only (LAN closed, verified). Native worker and host helper not restarted (worker.py unchanged; the helper change is Linux dictation only). 6 jobs kept; /api/textmodel, /api/history/summary, /api/vocabulary 200. Tests: backend 1194 passed / 1 skipped; web 998 / 51 files, tsc clean.
 
-> **Deploy (25 Oct, Mac):** everything through GitHub da979ec (P3.8 S1–S7, P8 Linux half, clear history, helper service) deployed with `make up`; app on 127.0.0.1:9000 only (LAN closed, verified); worker <pid> not restarted; helper online. On macOS the helper-service script has no systemd, so it wrote an XDG autostart file (unused by macOS) and started the helper directly. Smoke: Transcribe/System/History/API render with 0 console errors; /api/vocabulary, /api/dictate, /api/history/summary 200; POST /api/search 200.
+> **Deploy (28 Oct, Mac):** GitHub 480aa6d (local b60fbf4: #52 structure pass, #53, #50 S1–S5, #47, per-run clean-up model, tablet layout) deployed: app container 0340527f5038 created 18:44 +04 (after the 18:34 commit), healthy, 127.0.0.1:9000 only (LAN closed, verified). Native worker not restarted (worker.py unchanged; supervisor pid 45470, up since 27 Oct 15:07), online through the app (its /health now asks for the worker token). 4 jobs kept. Tests: web 864/48 files + tsc clean; backend 1099 passed, 1 timeout in `test_detect_then_fixed_language_and_lead_in` under parallel load, then `tests/test_workers.py` 80/80 three times alone.
 
-> **Incident + deploy (23 Oct, Mac, ~12:20 local):** the app container had been recreated at 12:01 bound to **0.0.0.0:9000** (reachable on the LAN, no password); cause found in shell history: a manual `docker compose down -v` + `docker compose up -d` at ~12:01 with a locally edited docker-compose.yml (later `git restore`d). **`down -v` deleted the `whisper-asr_whisper-data` volume: all jobs, transcripts, call audio, settings, provider keys, prompts and workers on the Mac are gone** (volume recreated 08:01Z, empty). Survivors: generated documents (HTML/PDF) in `~/Downloads/whisper-asr/<job>/`, original recordings in `~/Downloads` (AUDIO-…m4a, recording*.m4a). Never run `docker compose down -v` / `make clean` on the Mac unless the owner wants a full wipe. Redeployed with `make up` (also ships System tabs #32) → back on **127.0.0.1:9000**, LAN closed (verified). Worker supervisor now pid <pid> (restarted earlier by the owner's Set-up test). Rule: on the Mac never set APP_BIND; LAN exposure only with an access password.
+> **Deploy (27 Oct, Mac):** GitHub e037b14 (local a24b668) deployed: app container a7b760aac5b0 created 12:09 +04 (after the 12:05 commit), 127.0.0.1:9000 only (LAN closed, verified); native worker restarted on the new `worker.py` (text_model block) — supervisor pid 8061; helper pid 7661. Health healthy, worker online with `text_model` in /health; Transcribe/System/History render, 0 console errors; 3 jobs kept.
+
+> **Deploy (25 Oct, Mac):** everything through GitHub da979ec (P3.8 S1–S7, P8 Linux half, clear history, helper service) deployed with `make up`; app on 127.0.0.1:9000 only (LAN closed, verified); worker 70432 not restarted; helper online. On macOS the helper-service script has no systemd, so it wrote an XDG autostart file (unused by macOS) and started the helper directly. Smoke: Transcribe/System/History/API render with 0 console errors; /api/vocabulary, /api/dictate, /api/history/summary 200; POST /api/search 200.
+
+> **Incident + deploy (23 Oct, Mac, ~12:20 local):** the app container had been recreated at 12:01 bound to **0.0.0.0:9000** (reachable on the LAN, no password); cause found in shell history: a manual `docker compose down -v` + `docker compose up -d` at ~12:01 with a locally edited docker-compose.yml (later `git restore`d). **`down -v` deleted the `whisper-asr_whisper-data` volume: all jobs, transcripts, call audio, settings, provider keys, prompts and workers on the Mac are gone** (volume recreated 08:01Z, empty). Survivors: generated documents (HTML/PDF) in `~/Downloads/whisper-asr/<job>/`, original recordings in `~/Downloads` (AUDIO-…m4a, recording*.m4a). Never run `docker compose down -v` / `make clean` on the Mac unless the owner wants a full wipe. Redeployed with `make up` (also ships System tabs #32) → back on **127.0.0.1:9000**, LAN closed (verified). Worker supervisor now pid 70432 (restarted earlier by the owner's Set-up test). Rule: on the Mac never set APP_BIND; LAN exposure only with an access password.
 
 > **Status (24 Oct, P8 Linux half shipped; Mac half still to come).** Four stages built and verified in
 > this tree — design changes **#42 (Whisper Dictate app), #42i (dictation setup card), #43 (clear all
@@ -3066,9 +3174,9 @@ changed, the correction is marked inline.
 
 > **Deploy (23 Oct, Mac):** laptop work pulled from GitHub (fa6bde4..06d3644, local d8b8299) and deployed on the Mac with `make up` (app only rebuilt; worker <pid>/<pid> not restarted). Access password is **not set** (open, localhost-only as before). Jobs 7, final_model large-v3. Stopped; next on the Mac is P3.8 when the owner says continue.
 
-> **Deploy (23 Oct, Mac):** laptop work pulled from GitHub (fa6bde4..06d3644, local d8b8299) and deployed on the Mac with `make up` (app only rebuilt; worker <pid>/<pid> not restarted). Access password is **not set** (open, localhost-only as before). Jobs 7, final_model large-v3. Stopped; next on the Mac is P3.8 when the owner says continue.
+> **Deploy (23 Oct, Mac):** laptop work pulled from GitHub (fa6bde4..06d3644, local d8b8299) and deployed on the Mac with `make up` (app only rebuilt; worker 66619/66626 not restarted). Access password is **not set** (open, localhost-only as before). Jobs 7, final_model large-v3. Stopped; next on the Mac is P3.8 when the owner says continue.
 
-> **Status (22 Oct, 15:32Z):** P3.7 is **done and deployed** (QA DEPLOY OK: host helper, This machine card, mic picker, quiet-mic, no speech on mic; Large-v3 default final model). Host helper pid in `run/`. Owner worker unchanged (<pid>/<pid>). Open minor issues: /api/host shows `error`/unreachable for ~5 s right after start/setup (cached worker probe; fix: drop the cache when a start/setup finishes); a cancel that lands after the last step succeeded ends `done`. Published to GitHub as a661ad7 (sanitized, base for the next publish = local 1d271e9+). **Stopped until the owner says continue** (next: P3.8).
+> **Status (22 Oct, 15:32Z):** P3.7 is **done and deployed** (QA DEPLOY OK: host helper, This machine card, mic picker, quiet-mic, no speech on mic; Large-v3 default final model). Host helper pid in `run/`. Owner worker unchanged (66619/66626). Open minor issues: /api/host shows `error`/unreachable for ~5 s right after start/setup (cached worker probe; fix: drop the cache when a start/setup finishes); a cancel that lands after the last step succeeded ends `done`. Published to GitHub as a661ad7 (sanitized, base for the next publish = local 1d271e9+). **Stopped until the owner says continue** (next: P3.8).
 
 > **P7 audit (22 Oct, architect, nothing built):** the `homelab` worker is **merged at file level and verified** — `worker/cuda/{server.py,transcribe.py,Dockerfile.api,docker-compose.yaml}` are byte-identical to the origin's working tree, everything else differs only by sanitisation. **Merging is not P7:** the app has never run on the laptop, and six real blockers remain (base image unreproducible, no buildx, port 9000, silent `make init`, `start_gpu` stub, un-runnable vendored compose). Full findings, task list, decisions and S0–S4: see **"P7 merge audit"** below. `homelab`'s copy is still the only copy of 458 uncommitted lines + untracked `static/` — **freeze it before touching it; never re-copy it here** (it is unsanitised).
 
@@ -3307,7 +3415,7 @@ via MCP clients (Claude Desktop) on their own subscription.
   rendered 2× (HD) → one change per message → yes/no → record in `decisions.md` → build. Open review images with `open` so the owner sees them.
 - **QA before asking the owner to test.** Use the real recordings in `~/Downloads` (`recording.m4a` 14:21, `recording-2.m4a` 26:15).
   The skill's baseline transcripts are `~/Downloads/recording_transcript.txt` and `recording-2_transcript.txt`.
-- **Paid LLM calls** only after the owner approves. **Never use the owner's provider keys in tests** (OpenCode Go key ••••abcd): no Generate, Test or `/models` call with the key. Use fake providers or mocks.
+- **Paid LLM calls** only after the owner approves. **Never use the owner's provider keys in tests** (OpenCode Go key ••••J1WZ): no Generate, Test or `/models` call with the key. Use fake providers or mocks.
 - **Localhost only.** Never delete or modify the owner's files without asking.
 - **Clear test data from the live app** after every QA or verification run: jobs, workers, providers, prompt versions, settings, containers and temp files. Prove it with a before/after diff. Never touch the owner's own jobs.
 
@@ -3341,7 +3449,7 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
   - **API:** `GET /api/host`, `POST /api/host/actions`, `GET /api/host/actions/{id}`, `POST …/cancel` (`app/src/whisper_app/host.py`, `host_api.py`), SSE `host`. A done setup enables This Mac (default if the default isn't ready); a done uninstall disables it (default moves first) and sets `SETUP_MODE=app-only`.
   - **Mic note:** `Job.mic_note` / `Job.hidden_count` (columns `mic_note`, `hidden_you`, `hidden_others`, computed in `db.JOB_COUNTS_SQL` with every chunk, refilter and variant swap; the migration backfills 2-channel jobs once). MCP `get_transcript` text/timestamps/vtt get the note line. Thresholds in `db.py`.
   - **Rules:** no kept You segments; or < 2 s kept with some hidden; or ≥ 80% of You segments hidden and ≤ 12 kept You words (`MIC_HIDDEN_SHARE_PCT`, `MIC_MAX_KEPT_WORDS`, coordinator 22 Oct).
-  - **Owner's 2-channel jobs (read-only, on a DB copy, deleted):** <job-id> (24 of 27 You hidden) → `no_speech`; <job-id> (12 of 22), <job-id> (0 of 135), <job-id> (0 of 8) → none.
+  - **Owner's 2-channel jobs (read-only, on a DB copy, deleted):** <job-id> (24 of 27 You hidden) → `no_speech`; 01M5H884 (12 of 22), 01M5FCG5 (0 of 135), 01M5F964 (0 of 8) → none.
   - **Suites:** backend 305 passed / 1 skipped (`make test`); helper sh tests 44 (`sh worker/test_host_helper.sh`, on macOS sh and in the app image); worker 27 (`~/whisper-env/bin/python -I -B -m unittest discover -s worker`, scratch HOME/run/.env, nothing installed).
   - **Deploy:** `make up` (rebuilds the app with the new mounts and starts the helper; the running worker keeps its pids since `make up` doesn't restart it). The first boot adds the 3 job columns and backfills 2-channel jobs. `make down` from now on also stops the helper. Linux (P7): the requests dir must be writable by container uid 1000.
 - **P3.7 backend built (2026-10-22, uncommitted, not deployed):** model choice (`final_model`, `live_model`, per job, live, `/v1`, MCP), variants (A/B compare, use, delete), worker LRU of 2 models with idle unload per model, download allowlist with both repos, and `make setup-worker` / `uninstall-worker` / setup-missing status. Contract: `docs/API-CONTRACT.md` "Local model choice…" (includes the differences from the frontend shapes and the measured numbers).
@@ -3349,7 +3457,7 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
   - **Decision 27 (setup mode):** `make up` asks [1] App + local GPU worker / [2] App only when no env is found, and remembers `SETUP_MODE` in `.env` (`make up MODE=app-only`; `make setup-worker` sets full). App-only starts no supervisor. This Mac shows `not_set_up` + `status_note: "app-only mode"` with no error, and health is healthy when another worker is ready. The logic is in `worker/setup.sh up`. The web UI doesn't read `status_note` or `setup: "app-only"` yet. On the first deploy, `make up` writes `SETUP_MODE=full` into the owner's `.env` (the env is usable).
   - **Large-v3** (`~/.lmstudio/models/mlx-community/whisper-large-v3-mlx`, `weights.npz`) loads on a test worker (:9012) in 1.4 s; `mlx_whisper.load_models` reads safetensors, else npz. The download endpoint answers `done` without re-downloading.
   - **A/B** on QA copies (isolated app :9002, deleted afterwards): Large-v3 runs at about half Turbo's speed (12–24× vs 20–49×). Words differ by 56% on NR1/NR2 (mostly Arabic vs Latin spelling of terms) and 14% on the call. The live round trip is 0.2 s with Turbo and 0.5–0.6 s with Large-v3.
-  - **Deploy:** after `make up`, also restart the worker (`make restart`). Done 22 Oct 14:02Z: the owner's worker now runs as supervisor pid <pid> / worker pid <pid> (replaces <pid>/<pid>; never signal them). Large-v3 is the default `final_model`.
+  - **Deploy:** after `make up`, also restart the worker (`make restart`). Done 22 Oct 14:02Z: the owner's worker now runs as supervisor pid 66619 / worker pid 66626 (replaces 71963/71970; never signal them). Large-v3 is the default `final_model`.
   - **Open:** on NR2 (Auto, no prompt), Turbo's first ~30 s came out as English even though `ar` was detected; Large-v3 stayed Arabic. Also, the Compare page's "Keep A" gives 409 when B is the original transcript (by design: the original is never deleted).
 - **QA round 6 (2026-10-22): P3.5 live transcription + marks + change 25: PASSED with 3 fixes (uncommitted, for review).**
   - **Suites:** backend 248 passed / 1 skipped and web 104 + tsc 0. These ran on a clean `git archive HEAD` copy plus the QA fixes only, because the shared working tree has WIP (`web/src/App.tsx` imports a missing `./pages/Compare`). All live, recording and prompt tests ran on an isolated app (:9002) and test worker (:9012). All browser work ran in `whisper-asr-tools`.
@@ -3374,7 +3482,7 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
   - **Owner data and safety:**
     - The 6 baseline jobs, provider, workers, settings and prompts hash-match the baseline.
     - The only additions are the owner's own new job `<job-id>`.
-    - Owner pids <pid>/<pid> were never signalled. QA made 0 OpenCode calls; the 2 calls in the log are the owner's own Generate at 13:20Z.
+    - Owner pids 71963/71970 were never signalled. QA made 0 OpenCode calls; the 2 calls in the log are the owner's own Generate at 13:20Z.
     - `~/Downloads/recording*_transcript.txt` were already missing at the start of the round (not removed by QA).
 - **QA round 5 (2026-10-22): P3.4 safe recording + decisions 21/22/22a: PASSED with 1 fix.**
   - **Suites:** backend 212, worker 6, web 88 (`node:22.23.4-slim`). All browser work ran in `whisper-asr-tools`. Recording tests ran on an isolated app (:9002) and test worker (:9012).
@@ -3392,11 +3500,11 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
     - Call rule: 4 long spans (≥ 20 s, ≤ 6 words) removed. Refilter restores them when the rule is off and removes them again when it's on.
     - English "Thank you." at a chunk end is removed; real "Thanks everyone…" is kept.
     - `include_filtered`: 473 vs 466 by default; exports use kept segments only.
-    - The owner's job <job-id> reads correctly: 207 rows (You 10, Others 197).
+    - The owner's job 01M5H884 reads correctly: 207 rows (You 10, Others 197).
   - **Recording bar:** meters 8 px, no header overlap, sticky, both themes and both viewports.
   - **Fixed:** mic-island segments are now clamped to the island (`app/src/whisper_app/runner.py`). Whisper pads short islands to 30 s, so a short real phrase could look ≥ 20 s and be dropped by the call rule. Test: `test_mic_island_segments_are_clamped_to_the_island`.
   - **Open:** the UI has no way to show filtered segments or `filtered_count` (decision 21 says "can be shown").
-  - **Owner data and safety:** hash-verified untouched; owner pids <pid>/<pid> never signalled; 0 OpenCode calls. Screenshots: `review-out/qa/r5-*`.
+  - **Owner data and safety:** hash-verified untouched; owner pids 71963/71970 never signalled; 0 OpenCode calls. Screenshots: `review-out/qa/r5-*`.
 - **QA round 4 (2026-10-22): changes 19/19a/19b/19c, watchdog, filler filter (+ rule 20), Node 22.23.4 pin: PASSED with 1 fix.**
   - **Suites:** backend 189, worker OK, web 81 (on `node:22.23.4-slim`).
   - **Watchdog:** tested on an isolated worker (:9012) and an isolated app (:9002).
@@ -3415,7 +3523,7 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
   - **19b:** a muted meter is flat and grey, labelled "Muted".
   - **19c:** no `/models` request on System load or reload; one request when a picker opens or a key changes (tested with a fake provider).
   - **No OpenCode usage:** no requests mention the owner's provider id; the browser guard recorded 0 attempts.
-  - **Incident:** a QA script briefly SIGSTOPped the owner's worker *supervisor* (pid <pid>) for about 45 s (10:15:05–10:15:49) because of a pid-selection bug. It was resumed; the owner's worker (<pid>) was never stopped and didn't restart.
+  - **Incident:** a QA script briefly SIGSTOPped the owner's worker *supervisor* (pid 71963) for about 45 s (10:15:05–10:15:49) because of a pid-selection bug. It was resumed; the owner's worker (71970) was never stopped and didn't restart.
   - Owner data is hash-verified untouched. Screenshots: `review-out/qa/r4-*`.
 - **Phase 1 (Mac) is built.** Backend: 100 tests passing; speed ~35× realtime on the M5 Max; the model unloads after 5 idle minutes (GPU memory 1.5 GB → 0).
   Frontend: every page is built; 35 web tests passing. It was smoke-tested against the real backend.
@@ -3475,7 +3583,7 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
 - Prod, no keys: the Claude and OpenAI provider rows showed plain text inputs instead of the model picker. Fix: always use ModelPicker. Claude gets a built-in model list without a key (`source: "builtin"`). OpenAI shows the disabled "add a key to load models". **Lesson:** always verify UI against the real backend with no keys, not only the mock.
 
 ## Live app state (2026-10-21, owner asked for a clean slate)
-- All jobs deleted at the owner's request. Storage is empty and the stats are reset. Kept: the owner's **OpenCode Go** provider (key ••••abcd, model deepseek-v4.1-flash, Test ✓ after the x-opencode-session/User-Agent fix), the builtin worker "This Mac", default settings, and the default prompts.
+- All jobs deleted at the owner's request. Storage is empty and the stats are reset. Kept: the owner's **OpenCode Go** provider (key ••••J1WZ, model deepseek-v4.1-flash, Test ✓ after the x-opencode-session/User-Agent fix), the builtin worker "This Mac", default settings, and the default prompts.
 - The owner is now testing P1.5.
 
 ## Progress checklist
@@ -3487,7 +3595,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     (1.5× chunk + 2 min) or 3 failed /health during a job, requeues from the last chunk, and logs the restart.
   - Health: `restarts_today`, `last_restart_at`, `restart_note`.
   - Live test on a separate stall-once worker (port 9011, now removed): stalled 10:05:51; timeout 10:08:19 (148 s, expected 150); `/shutdown` 202; supervisor
-    restart (pid <pid> → 72676); the job was requeued, fell back to This Mac and finished.
+    restart (pid 72062 → 72676); the job was requeued, fell back to This Mac and finished.
 - **Filler filter:**
   - `fillers.py`, setting `filler_filter` (default on), `Job.filtered_count`.
   - NR2 (two runs, same result): 1 removed, "ترجمة نانسي قنقر" at the file end (1552–1575 s); the diff is clean (no real speech touched).
@@ -3508,10 +3616,10 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 **#69 live screen updates — COMMITTED (LAPTOP-B, 8 Nov):** `/api/events` carries `hello` + `change` (topic/version only, no values, origin = the tab's `X-Client-Id`, null for runtime sources); central DB hook after COMMIT + runtime sources (probe fingerprint, voices, listeners + Recent rings, proxy ring/counters, text model, index, GPU sharing, dictation); 2 s probes only for GPU workers while a console is open (native Mac/other stay 10 s; metrics stored ≤ every 10 s). Web: every card refetches its topic (`useChange`, DEFER while busy, own-origin skipped only by the writing card), forms keep drafts with "Changed elsewhere · Reload" (69a), the top-bar Live/Reconnecting/Offline/Signed out chip (69b), a 35 s silent-stream watchdog. QA: app 3580, web 1647; two-tab e2e on a throwaway app all PASS (settings, vocabulary, voices, listeners, Wyoming Recent 1.0 s, proxy Recent 0.9 s, removed-elsewhere, chip 3 s/30 s/3.9 s, Signed out 106 ms, probe cadence 9→19 per 30 s). Note: `docker stop` takes ~10 s (uvicorn waits for open streams), unchanged from before.
 **Docker Hub (LAPTOP-B, 8 Nov):** `mohamedelsiddig/whisper-asr-cuda-worker:latest` re-pushed with #68 (ct2convert.py, Arabic dialect model) and BUG-11 (40fe67d): digest sha256:32348a899bdd…ebbedaac, 5.49 GB, worker suite passes in the image (the one compose-file test is expected to fail inside an image). Base `whisper-asr:cuda` rebuilt from `Dockerfile.base`. Rule (owner, 8 Nov): push `:latest` whenever worker code lands.
 **BUG-11 live (LAPTOP-B, 8 Nov):** worker `771f8d5761cb` + app `1bbd262fc5b1` on 40fe67d; `/health` text_model.orphans [], vram_foreign_mb 49, vram_reserved_mb 298; `make verify-live` PASS.
-**Tracker link from the laptop (LAPTOP-B, 7 Nov):** the laptop account can't open the Mac's link QQHoo5ASMQdKKPC17HzDy3, so at the owner's request the same `docs/whisper-asr-before-after.html` is also published from the laptop at https://claude.ai/artifact/KjCBbZDK5Njyo5wEFK9B7w. LAPTOP-B republishes this one after every tracker change; the Mac keeps republishing its own. Both are built from the same .md, so they match after each pull.
+**Tracker link from the laptop (LAPTOP-B, 7 Nov):** the laptop account can't open the Mac's link QQHoo5ASMQdKKPC17HzDy3, so at the owner's request the same `docs/whisper-asr-before-after.html` is also published from the laptop at (private progress page). LAPTOP-B republishes this one after every tracker change; the Mac keeps republishing its own. Both are built from the same .md, so they match after each pull.
 **For LAPTOP-B — ONE tracker page replaces the checklist (owner, 6 Nov, later; supersedes the earlier split):**
 - **There is now a single tracker for the owner:** `docs/whisper-asr-before-after.md` → `.html`, published at the ONE fixed
-  link https://claude.ai/artifact/QQHoo5ASMQdKKPC17HzDy3. Use the `before-after-table` skill, which is installed globally on
+  link (private progress page). Use the `before-after-table` skill, which is installed globally on
   the laptop.
 - **The checklist is retired.** `docs/whisper-asr-checklist.md` stays as an archive only; never edit it again. Its old link
   (JSieEJy3…) is republished as a short "this has moved" note.
@@ -3550,7 +3658,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   - **Update your `before-after-table` skill** (owner, 6 Nov: the skill now describes this tracker method). The repo
     has the new copy in `.claude/skills/before-after-table/`. Run
     `cp -R .claude/skills/before-after-table ~/.claude/skills/`, then restart Claude Code.
-  - Republish YOUR checklist link https://claude.ai/artifact/JSieEJy3U8Fj3k7MorzKfb as a short "This checklist has moved" note
+  - Republish YOUR checklist link (private progress page) as a short "This checklist has moved" note
     linking to the tracker. The Mac can't open that link (it belongs to the laptop's account). The Mac has already
     done this for the old Mac link EeNzitbrWB83ky9Sjmzf78.
   - If your account can't open the tracker link either, just push the .md/.html and the Mac republishes it.
@@ -3669,7 +3777,7 @@ LAPTOP-A as the Mac does.
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: RV-MT · L5 · L7 PASSED · L10 installed · L12 single key owner-verified · listeners migrated to 10200/10201/10300/10302 (0.0.0.0) → next the #62 visual follow-ups, then L13 when the Mac pushes it`.
+    `Laptop: RV-MT · L5 · L7 PASSED · L10 installed · **L12 single key OWNER-VERIFIED (Right Ctrl, pasted live)** → next the 5 #62 visual fixes, then L13 when the Mac pushes it`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the

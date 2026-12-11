@@ -1,0 +1,270 @@
+<title>Desktop window test</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* Layout: one reading column; sticky progress bar; steps grouped by screen, each a row with Pass / Fail / Skip and a note. */
+:root{
+  --bg:#f5f6f9; --surface:#ffffff; --fg:#141a26; --muted:#5b6477; --line:#dde1ea;
+  --accent:#1f5fd6; --accent-soft:#e7eefc;
+  --pass:#13804b; --pass-soft:#e3f4ea; --fail:#c22f2f; --fail-soft:#fbe7e7; --skip:#8a6a12; --skip-soft:#f8f0d9;
+  --f-display:"Space Grotesk",system-ui,sans-serif; --f-body:"Inter",system-ui,sans-serif; --f-mono:"JetBrains Mono",ui-monospace,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0f131b; --surface:#171d28; --fg:#e7ebf3; --muted:#9aa3b5; --line:#2a3242;
+  --accent:#7aa5ff; --accent-soft:#1d2a45;
+  --pass:#5fd39a; --pass-soft:#163326; --fail:#ff8a8a; --fail-soft:#3a1c1f; --skip:#e6c35c; --skip-soft:#352d14; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0f131b; --surface:#171d28; --fg:#e7ebf3; --muted:#9aa3b5; --line:#2a3242;
+  --accent:#7aa5ff; --accent-soft:#1d2a45;
+  --pass:#5fd39a; --pass-soft:#163326; --fail:#ff8a8a; --fail-soft:#3a1c1f; --skip:#e6c35c; --skip-soft:#352d14; color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--f-body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--bg)}
+.wrap{max-width:860px;margin:0 auto;padding-block:28px 64px;display:flex;flex-direction:column;gap:22px}
+h1{font:600 28px/1.15 var(--f-display);margin:0;text-wrap:balance}
+h2{font:600 17px/1.3 var(--f-display);margin:0;text-wrap:balance}
+.lede{color:var(--muted);margin:6px 0 0;max-width:65ch}
+.links{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:13px;color:var(--muted)}
+.links code,.acct{font:500 12.5px var(--f-mono)}
+a{color:var(--accent)}
+.bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);padding-block:10px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px}
+.track{flex:1 1 200px;height:8px;border-radius:99px;background:var(--line);overflow:hidden;display:flex}
+.track span{height:100%}
+.counts{display:flex;gap:12px;font-size:13px;font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.counts b{font-weight:600}
+.c-pass{color:var(--pass)}.c-fail{color:var(--fail)}.c-skip{color:var(--skip)}
+.sync{font-size:12px;color:var(--muted)}
+details.accounts{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+details.accounts summary{cursor:pointer;font-weight:600}
+.acct-table{width:100%;border-collapse:collapse;margin-top:8px;font-size:13.5px}
+.acct-table td{padding:5px 8px 5px 0;border-top:1px solid var(--line);vertical-align:top}
+.group{display:flex;flex-direction:column;gap:10px}
+.group-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.group-head .who{font-size:13px;color:var(--muted)}
+.step{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:grid;grid-template-columns:34px 1fr;gap:4px 12px}
+.step[data-s="pass"]{border-color:color-mix(in srgb,var(--pass) 45%,var(--line))}
+.step[data-s="fail"]{border-color:color-mix(in srgb,var(--fail) 55%,var(--line))}
+.step[data-s="skip"]{border-color:color-mix(in srgb,var(--skip) 45%,var(--line))}
+.num{font:600 15px/1.5 var(--f-mono);color:var(--muted)}
+.body{min-width:0;display:flex;flex-direction:column;gap:10px}
+.text{margin:0}
+.text .signin{display:block;margin-bottom:4px;font-weight:600}
+.text .acct{background:var(--accent-soft);color:var(--accent);padding:1px 6px;border-radius:5px;white-space:nowrap}
+.expect{color:var(--muted);font-size:14px;margin:0}
+.ctrl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{font:500 13.5px var(--f-body);background:var(--surface);color:var(--fg);border:0;padding:7px 14px;cursor:pointer;min-height:36px}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"][data-v="pass"]{background:var(--pass-soft);color:var(--pass);font-weight:600}
+.seg button[aria-pressed="true"][data-v="fail"]{background:var(--fail-soft);color:var(--fail);font-weight:600}
+.seg button[aria-pressed="true"][data-v="skip"]{background:var(--skip-soft);color:var(--skip);font-weight:600}
+button:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.when{font-size:12px;color:var(--muted)}
+textarea{width:100%;min-height:42px;resize:vertical;font:14px/1.5 var(--f-body);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.finish{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.primary{font:600 14px var(--f-body);background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 18px;cursor:pointer;min-height:40px}
+.primary[disabled]{opacity:.5;cursor:default}
+.note{font-size:13px;color:var(--muted);margin:0}
+.warn{background:var(--skip-soft);color:var(--fg);border-radius:8px;padding:10px 12px;font-size:13.5px}
+@media (prefers-reduced-motion:no-preference){.track span{transition:width .25s ease}}
+.files{display:flex;flex-wrap:wrap;gap:8px}
+.files .f{position:relative}
+.files .rm{position:absolute;top:-8px;right:-8px;width:28px;height:28px;border-radius:50%;border:1px solid var(--line);background:var(--surface);color:var(--fg);font:600 15px/1 var(--f-body);cursor:pointer}
+.files .rm:hover{color:var(--fail);border-color:var(--fail)}
+.files a{display:block;border:1px solid var(--line);border-radius:8px;overflow:hidden;width:120px;height:80px;background:var(--bg)}
+.files img{width:100%;height:100%;object-fit:cover;display:block}
+.files .pdf{display:flex;align-items:center;justify-content:center;height:100%;font-size:12px;color:var(--muted)}
+.attach{display:inline-flex;align-items:center;gap:6px;font:500 13px var(--f-body);border:1px dashed var(--line);border-radius:8px;padding:7px 12px;cursor:pointer;min-height:36px;color:var(--fg)}
+.attach:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>P12 test A: the console window in Whisper Dictate, auto-start and offline</h1>
+    <p class="lede">Mark each step Pass, Fail or Skip and add a note when something looks wrong. Your answers save as you go, so Claude sees them live and you can stop and come back.</p>
+  </header>
+  <div class="links">
+    <span>Whisper Dictate menu bar → <code>Open Console…</code></span><span>Web console <a href="http://localhost:9000" target="_blank" rel="noopener"><code>http://localhost:9000</code></a></span>
+  </div>
+
+  <div class="bar" role="status" aria-live="polite">
+    <div class="track" aria-hidden="true"><span id="t-pass" style="background:var(--pass)"></span><span id="t-fail" style="background:var(--fail)"></span><span id="t-skip" style="background:var(--skip)"></span></div>
+    <div class="counts"><span><b id="n-done">0</b> of <b id="n-all">0</b> done</span><span class="c-pass"><b id="n-pass">0</b> pass</span><span class="c-fail"><b id="n-fail">0</b> fail</span><span class="c-skip"><b id="n-skip">0</b> skip</span></div>
+    <span class="sync" id="sync">Connecting…</span>
+  </div>
+  <div class="warn" id="offline" hidden>Answers can't be saved in this view. Open the page on claude.ai, signed in, so Claude receives them.</div>
+
+  
+
+  <main id="groups"></main>
+
+  <section class="finish">
+    <div>
+      <h2>Finished?</h2>
+      <p class="note" id="finish-note">Press when you're done; Claude then reads every result and fixes the failures.</p>
+    </div>
+    <button class="primary" id="finish" type="button">Mark test run finished</button>
+  </section>
+</div>
+
+<script>
+// {{GROUPS}}: steps grouped by screen or flow. Each step: [unique id, what to do (HTML allowed, escape user text), what should happen (plain text)].
+// Keep ids stable once published: answers are stored by id.
+const GROUPS = [
+  { title: "The window", who: "you, on the Mac", steps: [
+    ["s1", "In the menu bar, Whisper Dictate → <b>Open Console…</b>. (It may already be open on your second screen.)", "A Mac window titled Whisper ASR shows your normal web console (History, sidebar), not a blank or grey page."],
+    ["s2", "Open a recording, play a few seconds and drag the player to the middle.", "Audio plays and seeking works."],
+    ["s3", "Leave the window open on History, then transcribe a short file from the browser at localhost:9000.", "The new recording appears in the window's History by itself (live updates work)."],
+    ["s4", "On a finished recording, Download ▾ → .txt.", "The file lands in Downloads and Finder shows it."],
+    ["s5", "Open any link that leads outside the app (e.g. a help or GitHub link, if you find one).", "It opens in your normal browser, not inside the window."],
+  ]},
+  { title: "Mic and calls", who: "you, on the Mac", steps: [
+    ["s6", "In the window, go to Transcribe → Live (or Record) and start with the mic.", "Recording works and levels move. At most one mic prompt from macOS the first time."],
+    ["s7", "Look at the Source choice / Record menu for Mic + call audio.", "It is disabled with: Calls are recorded by Whisper Dictate — Record a Call in its menu bar."],
+  ]},
+  { title: "Calendars", who: "you, on the Mac", steps: [
+    ["s8", "In the window: System (Settings) → Calendars.", "Microsoft and Google rows plus Sign in with Microsoft / Google buttons. Pressing one says it isn't available in this version yet (sign-in comes in the next step)."],
+    ["s9", "Same page in your browser at localhost:9000.", "No sign-in buttons; a note says to sign in from Whisper Dictate."],
+  ]},
+  { title: "Auto-start and offline", who: "you, on the Mac (stops the app for a minute)", steps: [
+    ["s10", "In the window, open 2–3 finished recordings (so they get saved), then close the window. In Terminal run <code>~/.kiri/bin/docker stop whisper-asr-app-1</code>.", "The app stops (the browser tab can't reach it)."],
+    ["s11", "Whisper Dictate → Open Console…", "The window shows Starting the server…, then your console after a few seconds. The app is running again."],
+    ["s12", "Stop it again with the same command, but this time quit Kiri too (or stop it so docker can't start). Open Console…", "After trying, the window offers Show Saved Copies (and Try Again)."],
+    ["s13", "Press Show Saved Copies.", "Banner: Offline — showing saved copies. History lists recordings; the ones you opened open read-only (transcript only, no audio); others show Not saved; editing and other pages are dimmed."],
+    ["s14", "Start Kiri / the app again (<code>make up</code>), then press Try again in the banner.", "The window goes back online with no banner, and everything works again."],
+  ]},
+];
+
+const ALL = GROUPS.flatMap(g => g.steps.map(s => s[0]));
+const state = {};          // id -> {status, note, updatedAt}
+let db = null, finished = false, assets = null;
+
+function esc(s){ const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+function render(){
+  const main = document.getElementById("groups");
+  main.innerHTML = "";
+  for (const g of GROUPS){
+    const sec = document.createElement("section");
+    sec.className = "group";
+    sec.innerHTML = `<div class="group-head"><h2>${esc(g.title)}</h2><span class="who">${esc(g.who)}</span></div>`;
+    for (const [id, text, expect] of g.steps){
+      const n = ALL.indexOf(id) + 1;
+      const el = document.createElement("article");
+      el.className = "step"; el.id = "step-" + id;
+      el.innerHTML = `<div class="num">${n}</div><div class="body">
+        <p class="text">${text}</p>
+        <p class="expect"><strong>Expected:</strong> ${esc(expect)}</p>
+        <div class="ctrl">
+          <div class="seg" role="group" aria-label="Result for step ${n}">
+            <button type="button" data-v="pass" aria-pressed="false">Pass</button>
+            <button type="button" data-v="fail" aria-pressed="false">Fail</button>
+            <button type="button" data-v="skip" aria-pressed="false">Skip</button>
+          </div>
+          <span class="when"></span>
+        </div>
+        <label class="note" for="note-${id}">Note (what you saw, if anything is off)</label>
+        <textarea id="note-${id}" rows="2" placeholder="Optional. You can paste a screenshot here too."></textarea>
+        <div class="files"></div>
+        <div class="ctrl" data-att hidden><label class="attach">Attach screenshot<input type="file" accept="image/png,image/jpeg,image/gif,image/webp,application/pdf" multiple hidden></label><span class="when att-status"></span></div>
+      </div>`;
+      el.querySelectorAll(".seg button").forEach(b => b.addEventListener("click", () => setStatus(id, b.dataset.v)));
+      const ta = el.querySelector("textarea");
+      let t;
+      ta.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => saveNote(id, ta.value), 700); });
+      ta.addEventListener("blur", () => { clearTimeout(t); saveNote(id, ta.value); });
+      el.querySelector('input[type="file"]').addEventListener("change", (e) => { attach(id, [...e.target.files]); e.target.value = ""; });
+      ta.addEventListener("paste", (e) => { const imgs = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith("image/")); if (imgs.length) { e.preventDefault(); attach(id, imgs); } });
+      sec.appendChild(el);
+    }
+    main.appendChild(sec);
+  }
+  paint();
+}
+
+function paint(){
+  let p=0,f=0,s=0;
+  for (const id of ALL){
+    const r = state[id] || {};
+    const el = document.getElementById("step-" + id);
+    if (!el) continue;
+    el.dataset.s = r.status || "";
+    el.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === r.status)));
+    el.querySelector("[data-att]").hidden = !assets;
+    const fl = el.querySelector(".files"), files = r.files || [];
+    if (fl.dataset.k !== files.map(f => f.id).join()) { fl.dataset.k = files.map(f => f.id).join(); fl.innerHTML = files.map(f => `<span class="f"><a href="/_blob/${f.id}" target="_blank" rel="noopener" title="${esc(f.name || "file")}">${/pdf$/.test(f.type || "") ? '<span class="pdf">PDF</span>' : `<img src="/_blob/${f.id}" alt="Screenshot for step ${ALL.indexOf(id) + 1}">`}</a>${assets ? `<button type="button" class="rm" data-rm="${f.id}" aria-label="Remove ${esc(f.name || "file")}" title="Remove">×</button>` : ""}</span>`).join(""); fl.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => removeFile(id, b.dataset.rm)); }
+    const ta = el.querySelector("textarea");
+    if (document.activeElement !== ta && typeof r.note === "string" && ta.value !== r.note) ta.value = r.note;
+    el.querySelector(".when").textContent = r.updatedAt ? "Saved " + new Date(r.updatedAt).toLocaleString([], {hour:"2-digit", minute:"2-digit", day:"numeric", month:"short"}) : "";
+    if (r.status === "pass") p++; else if (r.status === "fail") f++; else if (r.status === "skip") s++;
+  }
+  const all = ALL.length, done = p+f+s;
+  for (const [k,v] of [["n-all",all],["n-done",done],["n-pass",p],["n-fail",f],["n-skip",s]]) document.getElementById(k).textContent = v;
+  document.getElementById("t-pass").style.width = (p/all*100)+"%";
+  document.getElementById("t-fail").style.width = (f/all*100)+"%";
+  document.getElementById("t-skip").style.width = (s/all*100)+"%";
+  const btn = document.getElementById("finish");
+  btn.textContent = finished ? "Test run marked finished" : "Mark test run finished";
+  btn.disabled = finished || !db;
+  document.getElementById("finish-note").textContent = finished
+    ? "Claude has been told the run is finished. You can still change answers; Claude reads the latest."
+    : `Press when you're done (${done} of ${all} answered). Claude then reads every result and fixes the failures.`;
+}
+
+let pending = Promise.resolve();
+function write(id, patch){
+  const prev = state[id] || {};
+  state[id] = { ...prev, ...patch, updatedAt: Date.now() };
+  paint();
+  if (!db) return;
+  const body = { files: state[id].files || [], status: state[id].status || "", note: state[id].note || "", updatedAt: state[id].updatedAt, step: ALL.indexOf(id) + 1 };
+  setSync("Saving…");
+  pending = pending.then(() => db.collection("results").doc(id).set(body))
+    .then(() => setSync("All answers saved"))
+    .catch(e => setSync("Not saved: " + (e && e.code ? e.code : "error") + ". Try again."));
+}
+function setStatus(id, v){ write(id, { status: (state[id] && state[id].status === v) ? "" : v }); }
+function saveNote(id, v){ if ((state[id]?.note || "") !== v) write(id, { note: v }); }
+async function attach(id, list){
+  const st = document.querySelector(`#step-${id} .att-status`);
+  for (const f of list){
+    st.textContent = "Uploading…";
+    try { const r = await assets.upload(f); write(id, { files: [...(state[id]?.files || []), { id: r.id, name: f.name || "screenshot", type: r.contentType }] }); st.textContent = "Attached"; }
+    catch(e){ st.textContent = e && e.code === "too_large" ? "Too large (max 20 MB)." : e && e.code === "unsupported_type" ? "Use an image or PDF." : "Couldn't attach: " + (e && e.code || "error"); }
+  }
+}
+async function removeFile(id, fid){
+  write(id, { files: (state[id]?.files || []).filter(f => f.id !== fid) });
+  try { await assets.delete(fid); } catch(e){ /* the step no longer points at it; a leftover file is harmless */ }
+}
+function setSync(t){ document.getElementById("sync").textContent = t; }
+
+document.getElementById("finish").addEventListener("click", async () => {
+  if (!db) return;
+  finished = true; paint();
+  try { await db.collection("run").doc("status").set({ finished: true, finishedAt: Date.now() }); setSync("Run marked finished"); }
+  catch(e){ finished = false; paint(); setSync("Couldn't mark finished. Try again."); }
+});
+
+render();
+
+(async () => {
+  const timer = setTimeout(() => { if (!db) { setSync("Not connected"); document.getElementById("offline").hidden = false; } }, 10000);
+  const c = window.claude && await window.claude.use("db");
+  if (!c) { clearTimeout(timer); setSync("Not connected"); document.getElementById("offline").hidden = false; paint(); return; }
+  db = c;
+  assets = await window.claude.use("assets").catch(() => null);
+  db.collection("results").onSnapshot(snap => {
+    clearTimeout(timer);
+    for (const d of snap.docs){
+      const v = d.data(); if (!v) continue;
+      const mine = state[d.id];
+      if (!mine || (v.updatedAt || 0) >= (mine.updatedAt || 0)) state[d.id] = { status: v.status || "", note: v.note || "", files: v.files || [], updatedAt: v.updatedAt };
+    }
+    setSync("All answers saved"); paint();
+  }, () => setSync("Lost connection. Reload the page."));
+  db.collection("run").doc("status").onSnapshot(s => { finished = !!(s.exists && s.data()?.finished); paint(); }, () => {});
+  paint();
+})();
+</script>

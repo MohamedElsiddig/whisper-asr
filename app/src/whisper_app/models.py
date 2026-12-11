@@ -182,8 +182,9 @@ def _lists(row, worker_id: str) -> bool:
 def supports(row, key: str) -> bool:
     """Can this worker run the model at all? Every Whisper model: yes. Parakeet: a model-managing worker (the CUDA
     worker, or the Mac's native one once it lists the Parakeet row; a native worker whose list lacks it: no).
-    `turbo-ar` (#68): only a model-managing worker whose model list has the row (the CUDA worker once redeployed); a
-    native Mac worker never lists it, and a row with no list says nothing, so both are False (fail closed)."""
+    `turbo-ar` (#68) and `cohere` (#93): only a model-managing worker whose model list has the row (the CUDA worker,
+    or a Mac's native worker for turbo-ar once it runs the version that converts it); a worker without the row, or a
+    row with no list, is False (fail closed)."""
     if key in (TURBO_AR, COHERE):
         return row is not None and models_capable(row) and _lists(row, WORKER_IDS[key])
     if ENGINE.get(key) != "parakeet":

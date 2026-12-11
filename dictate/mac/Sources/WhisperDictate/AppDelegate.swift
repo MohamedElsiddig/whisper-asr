@@ -5,6 +5,7 @@
 // `onChange`. Launch it through LaunchServices (`open -b local.whisper-asr.dictate`) or launchd, never from a
 // shell: TCC would attribute the prompts to the terminal.
 import AppKit
+import DictateConsole
 import DictateCore
 import DictateDevices
 import DictateUI
@@ -46,6 +47,8 @@ import Foundation
     private var server: ServerSettings? = nil
     private var serverTest: ServerTestRunner? = nil
     private var certificateWindow: CertificateWindowController? = nil
+    /// P12 S4: the native console window (Open Console… in the menu).
+    private var consoleWindow: ConsoleWindowController? = nil
     private var connectWindow: ConnectWindowController? = nil
     private var loginItem: LoginItemController? = nil
     /// Review C2: the ONE store of remote secrets (login Keychain) — Settings, Test, the monitor, every take and every
@@ -202,8 +205,13 @@ import Foundation
         certificateWindow.onAnswered = { [weak self] _ in
             guard let self else { return }
             if self.connectWindow?.isVisible == true { Task { await self.connectWindow?.connect.certificateAnswered() } }
+            self.consoleWindow?.reconnect()
         }
         self.certificateWindow = certificateWindow
+        consoleWindow = ConsoleWindowController(config: { [weak session] in session?.take.config ?? DictateConfig() },
+                                                reviewCertificate: { [weak server] in server?.certificateSeen($0) },
+                                                log: { [logger] in logger($0) })
+        consoleWindow?.startServerAtLaunch()
         refreshCredential()
         model.loginItemNeedsApproval = loginItem?.needsApproval ?? false
 
@@ -411,6 +419,7 @@ import Foundation
             setMode: { [weak self] m in self?.shortcuts?.setMode(m) },
             restart: { [weak self] in self?.restart() },
             openConsole: { [weak self] in self?.openConsole() },
+            openConsoleWindow: { [weak self] in self?.consoleWindow?.show() },
             openSettings: { [weak self] in self?.settingsWindow?.show() },
             alert: { [weak self] a in
                 switch a {
@@ -605,6 +614,8 @@ import Foundation
         }
         // The reload reaches configReloaded, which re-checks the connection when APP_URL / PASSWORD changed.
         session.reload(session.paths.config)
+        // Plan §5.3: a server change drops the old server's saved copies now (not only at the next Open Console…).
+        if connectionChanged { ConsoleCache(origin: ServerURL.origin(of: saved.appURL) ?? saved.appURL).removeOthers() }
         // Owner B2 (A): the fix for a failed take was probably this — offer to retry it with the new settings.
         if PillContent.offersRetry(connectionChanged: connectionChanged, canRetry: session.take.canRetry) {
             logger("settings: the address or password changed — offering Retry for the last take")

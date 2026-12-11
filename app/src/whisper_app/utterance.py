@@ -309,7 +309,7 @@ class WhisperEngine:
 
     async def turbo_ar_state(self, worker_id: str | None = None) -> tuple[bool, str | None, bool]:
         """(ready, reason, fallback_ready) for the listener card: is the dialect Turbo usable on this listener's
-        worker? Reason `offline`, `not_supported` (a native Mac worker, a plain server, a cloud worker), `addon_missing`
+        worker? Reason `offline`, `not_supported` (a plain server, a cloud worker), `addon_missing`
         (a model-managing worker that does not list the row: a worker from before #68), `not_downloaded` (listed,
         not on disk: Large-v3 answers meanwhile). `fallback_ready` is false only when Large-v3 is known not installed."""
         row = self.pool.target(worker_id)
@@ -321,7 +321,7 @@ class WhisperEngine:
         if probe.get("status") in ("offline", "auth_failed"):
             return False, "offline", False
         fb_ready = await self.pool.model_installed(row, worker_id_for(row, TURBO_AR_FALLBACK)) is not False
-        if not (probe.get("models_capable") or models_capable(row)) or row["kind"] == "native":
+        if not (probe.get("models_capable") or models_capable(row)):
             return False, "not_supported", fb_ready
         listed = probe.get("models") or (probe.get("health") or {}).get("models") or []
         entry = next((m for m in listed if m.get("id") == WORKER_IDS[TURBO_AR]), None)

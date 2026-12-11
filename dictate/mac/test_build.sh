@@ -41,14 +41,14 @@ build() {
 calls() { wc -l < "$CALLS" | tr -d ' '; }
 
 echo "build.sh"
-ok "first build makes a signed bundle" 'build && codesign --verify --strict "$APP" && [[ $(calls) -eq 5 ]]'
+ok "first build makes a signed bundle" 'build && codesign --verify --strict "$APP" && [[ $(calls) -eq 6 ]]'
 ok "the bundle carries the source hash" '[[ "$(cat "$APP/Contents/Resources/source-hash")" == "$(build --print-hash && cat "$T/out")" ]]'
 ok "unchanged → skipped, swiftc not run" 'build && grep -q "up to date" "$T/out" && [[ $(calls) -eq 0 ]]'
 
 h1="$(build --print-hash && cat "$T/out")"
 echo "// changed" >> "$T/mac/Sources/DictateCore/Log.swift"
 ok "--print-hash follows the sources" '[[ "$(build --print-hash && cat "$T/out")" != "$h1" ]]'
-ok "a changed source → rebuilt" 'build && ! grep -q "up to date" "$T/out" && [[ $(calls) -eq 5 ]]'
+ok "a changed source → rebuilt" 'build && ! grep -q "up to date" "$T/out" && [[ $(calls) -eq 6 ]]'
 
 echo tampered >> "$APP/Contents/Resources/source-hash"
 ok "a tampered bundle → rebuilt" 'build && ! grep -q "up to date" "$T/out" && codesign --verify --strict "$APP"'
@@ -114,8 +114,8 @@ build --force
 ok "Info.plist has NSLocalNetworkUsageDescription" '[[ "$(plutil -extract NSLocalNetworkUsageDescription raw "$APP/Contents/Info.plist")" == *"local network"* ]]'
 ok "Info.plist has the call-capture and calendar usage descriptions" \
   '[[ "$(plutil -extract NSAudioCaptureUsageDescription raw "$APP/Contents/Info.plist")" == *"other side of a call"* && "$(plutil -extract NSCalendarsFullAccessUsageDescription raw "$APP/Contents/Info.plist")" == *"event happening now"* ]]'
-ok "Info.plist version is 0.2.0 (not the old 0.1.0), build = a timestamp" \
-  '[[ "$VER" == 0.2.0 && "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" == 0.2.0 && "$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")" =~ ^[0-9]{12}$ ]]'
+ok "Info.plist version is 0.3.0 (not the old 0.2.0), build = a timestamp" \
+  '[[ "$VER" == 0.3.0 && "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" == 0.3.0 && "$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")" =~ ^[0-9]{12}$ ]]'
 zip_run() {
   : > "$CALLS"
   STUB_CALLS="$CALLS" DICTATE_SWIFTC="$T/bin/swiftc" DICTATE_ICONUTIL="$T/bin/iconutil" DICTATE_SIGN_ID="${SIGN:--}" \
@@ -127,7 +127,7 @@ ok "…also when no identity exists and nothing is forced (the default pick)" \
   '! SIGN= STUB_IDS=/dev/null DICTATE_SECURITY="$T/bin/security" zip_run && grep -q "refusing an ad-hoc signature" "$T/out"'
 ok "DICTATE_ALLOW_ADHOC=1 builds an ad-hoc zip with a warning" 'DICTATE_ALLOW_ADHOC=1 zip_run && grep -q "WARNING ad-hoc signed zip" "$T/out" && ls "$T"/dist/Whisper-Dictate-$VER-*.zip >/dev/null'
 Z="$(ls "$T"/dist/Whisper-Dictate-*.zip | head -n 1)"
-ok "the zip name carries version and build; .sha256 matches" '[[ "$Z" =~ Whisper-Dictate-0\.2\.0-[0-9]{12}\.zip$ ]] && (cd "$T/dist" && shasum -a 256 -c "$(basename "$Z").sha256" >/dev/null)'
+ok "the zip name carries version and build; .sha256 matches" '[[ "$Z" =~ Whisper-Dictate-0\.3\.0-[0-9]{12}\.zip$ ]] && (cd "$T/dist" && shasum -a 256 -c "$(basename "$Z").sha256" >/dev/null)'
 mkdir -p "$T/unz"; ditto -x -k "$Z" "$T/unz"
 UA="$(ls -d "$T"/unz/*/"Whisper Dictate.app")"
 ok "the unzipped app keeps its signature (codesign --verify --strict)" 'codesign --verify --strict "$UA"'

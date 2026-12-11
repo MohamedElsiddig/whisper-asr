@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import { useChange } from "../api/changes";
-import type { Attendee, CalendarEvent, JobDetail, Meeting } from "../api/types";
+import type { Attendee, CalendarAccount, CalendarEvent, JobDetail, Meeting } from "../api/types";
 import { attendeeName, attendeeNote, codeOf, coverage, dayLabel, hmRange, hueOf, initials, platformLabel, whenLine } from "../lib/meetings";
 import { hrefFor } from "../lib/router";
 import { PortalMenu, useProviderMenu } from "./ExportBar";
@@ -42,7 +42,7 @@ export function MeetingBox({ job }: { job: JobDetail }) {
   const [gone, setGone] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [calName, setCalName] = useState<string | null>(null);
+  const [cal, setCal] = useState<CalendarAccount | null>(null);
   const [pick, setPick] = useState<string | null>(null);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
 
@@ -66,12 +66,12 @@ export function MeetingBox({ job }: { job: JobDetail }) {
   }, [load]);
   useChange("meetings", load);
 
-  // "Work calendar": the linked event's account label (one read, only when there is an event).
+  // "Work calendar": the linked event's account (one read, only when there is an event).
   const acc = m?.event?.account_id;
   useEffect(() => {
-    if (!acc) return setCalName(null);
+    if (!acc) return setCal(null);
     let live = true;
-    api.calendars.list().then((r) => live && setCalName(r.accounts.find((a) => a.id === acc)?.label ?? null), () => {});
+    api.calendars.list().then((r) => live && setCal(r.accounts.find((a) => a.id === acc) ?? null), () => {});
     return () => {
       live = false;
     };
@@ -150,7 +150,7 @@ export function MeetingBox({ job }: { job: JobDetail }) {
 
   const when = whenLine(m, job);
   const plat = platformLabel(m.platform, true);
-  const event = [m.title, m.event ? (calName ? `${calName} calendar` : null) : "not linked to a calendar event", m.event && m.match ? MATCH[m.match] : null].filter(Boolean).join(" · ");
+  const event = [m.title, m.event ? (cal ? `${cal.label} calendar` : null) : "not linked to a calendar event", m.event && m.match ? MATCH[m.match] : null].filter(Boolean).join(" · ");
   return (
     <div className="p80-box" role="group" aria-labelledby={`${uid}-h`}>
       <div className="p80-row p80-mh">
@@ -179,9 +179,42 @@ export function MeetingBox({ job }: { job: JobDetail }) {
             <li><AddAttendee jobId={job.id} declined={m.attendees.filter((a) => attendeeNote(a).cls === "off").map((a) => a.name)} onAdded={(a) => setM((x) => (x ? { ...x, attendees: [...x.attendees, a] } : x))} /></li>
           </ul>
         </dd>
+        <FromRow cal={cal} organiser={m.attendees.some((a) => a.is_self && a.is_organizer)} />
       </dl>
       {errLine}
     </div>
+  );
+}
+
+const IMPORT_LATER = "Importing from Teams and Meet arrives in a later update";
+
+/**
+ * P12 p12w-2: "From Teams / From Meet" on a meeting you organised, from a Microsoft/Google calendar. The actions run in
+ * Whisper Dictate holding a device sign-in or on the server (P5 §7.6); a browser can't reach a
+ * device-held sign-in, so it says where to go. Both import paths are S12: until then the buttons are disabled.
+ * shortcut: personal Microsoft/Google accounts (calendar only) are not told apart yet; upgrade when S12 reads scopes.
+ */
+function FromRow({ cal, organiser }: { cal: CalendarAccount | null; organiser: boolean }) {
+  const why = useId();
+  if (!cal || cal.kind === "ics" || !organiser) return null;
+  const elsewhere = cal.held === "device";
+  return (
+    <>
+      <dt>{cal.kind === "microsoft" ? "From Teams" : "From Meet"}</dt>
+      <dd>
+        {elsewhere ? (
+          <span>Open this recording in Whisper Dictate to import attendance or the transcript — the {cal.label} sign-in is kept on {cal.device}.</span>
+        ) : (
+          <>
+            {["Attendance", "Import transcript", "Import recording…"].map((n) => (
+              <button key={n} type="button" className="btn sm" disabled title={IMPORT_LATER} aria-describedby={why}>{n}</button>
+            ))}
+            <span className="sub">only when you ask · meetings you organise</span>
+            <span className="sr" id={why}>{IMPORT_LATER}</span>
+          </>
+        )}
+      </dd>
+    </>
   );
 }
 

@@ -36,11 +36,13 @@ Prompt shaping (Arabic lead-in) and the repeat-collapse filter live in the app, 
 worker only runs the model with the skill's decoding settings.
 """
 import gc
+import hashlib
 import hmac
 import importlib.util
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -77,8 +79,24 @@ MODEL_ID = os.environ.get("MODEL_ID", "mlx-community/whisper-large-v3-turbo")   
 MODEL_NAME = KNOWN_MODELS.get(MODEL_ID, (MODEL_ID.rsplit("/", 1)[-1],))[0]
 MODEL_PATH = os.path.expanduser(os.environ.get("MODEL_PATH", os.path.join(MODELS_ROOT, MODEL_ID)))
 # Only these repos may be downloaded via POST /download (exact repo ids).
+# #68: the Arabic-dialect Turbo (Apache-2.0). The checkpoint is a public HF fine-tune, fetched anonymously at a pinned
+# revision and converted to MLX here (no MLX copy exists). Constants are copied from worker/cuda/models.py (a test
+# fails if the two drift); the row's `id` is the short name, as the CUDA worker's and Parakeet's.
+TURBO_AR_ID = "large-v3-turbo-ar"
+TURBO_AR_REPO = "oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2"
+TURBO_AR_NAMES = (TURBO_AR_ID, "turbo-ar", TURBO_AR_REPO)
+TURBO_AR_REVISION = "b12b09bc6601f2116410ccc9716596de0301c24a"
+TURBO_AR_SHA256 = "8275bbcf030713296e2c70e596b6495a3b1e96f8279fa3bd59a38b26cc1f0834"   # of model.safetensors
+TURBO_AR_FILES = ("config.json", "model.safetensors")         # the only files fetched (the conversion reads these)
+TURBO_AR_NEED_BYTES = 5_000_000_000       # fp32 source (3.24 GB) + the float16 result (1.6 GB) on disk at once
+TURBO_AR_CONVERT_NEED_BYTES = 2_000_000_000   # the result only, when the source is already kept
+TURBO_AR_LABEL = "Whisper Turbo · Arabic dialects"
+TURBO_AR_DOWNLOAD_BYTES = 3_235_581_408      # the fp32 checkpoint, shown until the folder is read
+TURBO_AR_SINUSOID_TOLERANCE = 0.05           # encoder.embed_positions must be Whisper's sinusoids (measured 0.0027)
+TURBO_AR_ALIGNMENT_HEADS = [[2, 4], [2, 11], [3, 3], [3, 6], [3, 11], [3, 14]]
+TURBO_AR_PATH = os.path.join(MODELS_ROOT, TURBO_AR_REPO + "-mlx")      # `.src` / `.tmp` siblings while it is made
 DOWNLOAD_ALLOWLIST = tuple(x.strip() for x in os.environ.get(
-    "WORKER_DOWNLOAD_ALLOWLIST", ",".join(KNOWN_MODELS)).split(",") if x.strip())
+    "WORKER_DOWNLOAD_ALLOWLIST", ",".join([*KNOWN_MODELS, TURBO_AR_ID])).split(",") if x.strip())
 SUGGESTED_SIZE = KNOWN_MODELS["mlx-community/whisper-large-v3-turbo"][1]
 # P11 S1b: Parakeet TDT 0.6B v2 (English only, parakeet-mlx). It is a model row like the Whisper ones, but only when the
 # add-on (packages in PARAKEET_ENV, `make setup-parakeet`) and the weights are both on disk: otherwise the worker simply
@@ -250,6 +268,23 @@ def parakeet_available():
     return parakeet_addon_present() and parakeet_weights_present()
 
 
+def is_turbo_ar(model_id):
+    return model_id == TURBO_AR_ID
+
+
+def source_convertible(dest=TURBO_AR_PATH):
+    """A downloaded fp32 checkpoint is kept in `<dest>.src` and only needs converting (`POST /download/convert`)."""
+    return os.path.isfile(os.path.join(dest + ".src", "model.safetensors")) and not model_present(dest)
+
+
+def clean_turbo_ar_leftovers(dest=None):
+    """At start-up: a `.tmp` is a conversion that died with the worker; a `.src` beside a finished model is dead weight."""
+    dest = dest or TURBO_AR_PATH
+    shutil.rmtree(dest + ".tmp", ignore_errors=True)
+    if model_present(dest):
+        shutil.rmtree(dest + ".src", ignore_errors=True)
+
+
 def present_for(model_id, path):
     """The model's files are on disk (Parakeet's weights are `model.safetensors`, Whisper's `weights.*`)."""
     return parakeet_weights_present(path) if is_parakeet(model_id) else model_present(path)
@@ -267,6 +302,8 @@ def model_ids():
 def path_for(model_id):
     if model_id == MODEL_ID:
         return MODEL_PATH
+    if is_turbo_ar(model_id):
+        return TURBO_AR_PATH
     dest = os.path.join(MODELS_ROOT, model_id)
     if not os.path.realpath(dest).startswith(os.path.realpath(MODELS_ROOT) + os.sep):
         raise HttpError(400, "invalid model id")
@@ -284,6 +321,8 @@ def resolve_model(value):
             return mid
         if is_parakeet(mid) and value in (PARAKEET_NAME, *PARAKEET_ALIASES):
             return mid
+        if is_turbo_ar(mid) and value in TURBO_AR_NAMES:
+            return mid
     raise HttpError(400, f"unknown model: {value!r}; known: {', '.join(model_ids())}")
 
 
@@ -298,34 +337,137 @@ def _dir_bytes(path):
     return total
 
 
+_AR_SUBS = [(r"\.layers\.(\d+)\.", r".blocks.\1."), ("self_attn_layer_norm", "attn_ln"),
+            ("encoder_attn_layer_norm", "cross_attn_ln"), (r"\bfc1\b", "mlp1"), (r"\bfc2\b", "mlp2"),
+            ("final_layer_norm", "mlp_ln"),
+            *[(f"{hf}\\.{p}_proj", f"{mlx}.{n}") for hf, mlx in (("self_attn", "attn"), ("encoder_attn", "cross_attn"))
+              for p, n in (("q", "query"), ("k", "key"), ("v", "value"), ("out", "out"))]]
+_AR_RENAMES = {"decoder.embed_positions.weight": "decoder.positional_embedding",
+               "decoder.embed_tokens.weight": "decoder.token_embedding.weight",
+               "encoder.layer_norm.weight": "encoder.ln_post.weight", "encoder.layer_norm.bias": "encoder.ln_post.bias",
+               "decoder.layer_norm.weight": "decoder.ln.weight", "decoder.layer_norm.bias": "decoder.ln.bias"}
+
+
+def _ar_key(key):
+    """A Hugging Face Whisper tensor name (without `model.`) -> mlx_whisper's."""
+    if key in _AR_RENAMES:
+        return _AR_RENAMES[key]
+    for pattern, repl in _AR_SUBS:
+        key = re.sub(pattern, repl, key)
+    return key
+
+
+def convert_checkpoint(src, out):
+    """Hugging Face Whisper checkpoint in `src` (config.json + model.safetensors) -> an mlx_whisper folder in `out`
+    (config.json + weights.safetensors, float16), one tensor at a time. The encoder's positional table is dropped
+    (mlx_whisper computes the sinusoids) after checking it is Whisper's own; the result must strict-load. Raises on
+    anything unexpected: the caller keeps `src` and discards `out`."""
+    from mlx_whisper import whisper
+    with open(os.path.join(src, "config.json"), encoding="utf-8") as f:
+        cfg = json.load(f)
+    dims = {"n_mels": cfg["num_mel_bins"], "n_audio_ctx": cfg["max_source_positions"], "n_audio_state": cfg["d_model"],
+            "n_audio_head": cfg["encoder_attention_heads"], "n_audio_layer": cfg["encoder_layers"],
+            "n_vocab": cfg["vocab_size"], "n_text_ctx": cfg["max_target_positions"], "n_text_state": cfg["d_model"],
+            "n_text_head": cfg["decoder_attention_heads"], "n_text_layer": cfg["decoder_layers"]}
+    weights = mx.load(os.path.join(src, "model.safetensors"))      # lazy: each tensor is read when it is evaluated
+    converted, checked = {}, False
+    for name in list(weights):
+        tensor = weights.pop(name)
+        key = name.removeprefix("model.")
+        if key == "proj_out.weight":            # tied to the token embedding
+            continue
+        if key == "encoder.embed_positions.weight":
+            want = whisper.sinusoids(dims["n_audio_ctx"], dims["n_audio_state"])
+            if tensor.shape != want.shape or float(mx.abs(tensor.astype(mx.float32) - want).max()) > TURBO_AR_SINUSOID_TOLERANCE:
+                raise ValueError("encoder.embed_positions is not Whisper's sinusoids")
+            checked = True
+            continue
+        if key.startswith("encoder.conv") and tensor.ndim == 3:
+            tensor = tensor.transpose(0, 2, 1)
+        converted[_ar_key(key)] = tensor.astype(mx.float16)
+        mx.eval(converted[_ar_key(key)])
+    if not checked:
+        raise ValueError("encoder.embed_positions.weight is missing")
+    converted["alignment_heads"] = mx.array(TURBO_AR_ALIGNMENT_HEADS, dtype=mx.int64)
+    os.makedirs(out, exist_ok=True)
+    mx.save_safetensors(os.path.join(out, "weights.safetensors"), converted)
+    with open(os.path.join(out, "config.json"), "w", encoding="utf-8") as f:
+        json.dump({**dims, "model_type": "whisper"}, f, indent=2)
+    del converted, weights
+    gc.collect()
+    model = whisper.Whisper(whisper.ModelDimensions(**dims), mx.float16)      # strict load: no missing, no extra
+    saved = mx.load(os.path.join(out, "weights.safetensors"))
+    model.alignment_heads = saved["alignment_heads"]     # its length is the checkpoint's own, not the default's
+    model.load_weights(list(saved.items()), strict=True)
+    mx.eval(model.parameters())
+
+
+def _sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 24), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class Downloader:
     """POST /download: huggingface_hub.snapshot_download (already in ~/whisper-env) into MODELS_ROOT/<repo_id>,
     run in a child process of the same interpreter so POST /download/cancel can stop it.
-    Progress = bytes on disk under the target folder / total size from the Hub's file metadata."""
+    Progress = bytes on disk under the target folder / total size from the Hub's file metadata.
+
+    The Arabic-dialect Turbo (#68) goes downloading -> verifying -> converting: its three files are fetched anonymously at
+    the pinned revision into `<dest>.src`, hashed, converted in a second child into `<dest>.tmp`, and `.tmp` is renamed to
+    `<dest>` only once the child's strict-load self-check passed; then `.src` goes. A cancel or failure while converting
+    keeps `.src` (`source_convertible`), so `POST /download/convert` only converts."""
 
     CHILD = ("import sys\nfrom huggingface_hub import snapshot_download\n"
              "snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2])\n")
+    AR_CHILD = ("import sys\nfrom huggingface_hub import hf_hub_download\n"
+                "for name in sys.argv[4:]:\n"
+                "    hf_hub_download(sys.argv[1], name, revision=sys.argv[2], local_dir=sys.argv[3], token=False)\n")
+    CONVERT_CHILD = ("import os, sys, threading, time\nsys.path.insert(0, sys.argv[1])\nimport worker\n"
+                     "def _orphan(p=os.getppid()):\n"
+                     "    while os.getppid() == p:\n        time.sleep(2)\n    os._exit(1)\n"   # the worker died
+                     "threading.Thread(target=_orphan, daemon=True).start()\n"
+                     "try:\n    worker.convert_checkpoint(sys.argv[2], sys.argv[3])\n"
+                     "except Exception as e:\n    sys.exit(f'{type(e).__name__}: {e}')\n")
 
     def __init__(self):
         self.lock = threading.Lock()
         self.proc = None
+        self.converting_since = None
+        self.run = 0                  # the current run's token: a stale thread must not touch a newer run
+        self.convert_only = False
         self.state = {"status": "idle", "model_id": None, "bytes": 0, "total": None, "error": None,
-                      "path": None, "started_at": None, "finished_at": None}
+                      "path": None, "started_at": None, "finished_at": None,
+                      "phase": None, "code": None, "elapsed_s": None}
 
     def command(self, model_id, dest):
+        if is_turbo_ar(model_id):
+            return [sys.executable, "-c", self.AR_CHILD, TURBO_AR_REPO, TURBO_AR_REVISION, dest, *TURBO_AR_FILES]
         return [sys.executable, "-c", self.CHILD, model_id, dest]
+
+    def convert_command(self, src, out):
+        return [sys.executable, "-c", self.CONVERT_CHILD, os.path.dirname(os.path.abspath(__file__)), src, out]
 
     def snapshot(self):
         with self.lock:
             st = dict(self.state)
+            since = self.converting_since
         if st["status"] == "running" and st["path"]:
-            st["bytes"] = _dir_bytes(st["path"])
+            ar = is_turbo_ar(st["model_id"])
+            if st["phase"] == "downloading":
+                st["bytes"] = _dir_bytes(st["path"] + ".src" if ar else st["path"])
+            elif ar:
+                st["bytes"] = st["total"]
+            if st["phase"] == "converting" and since:
+                st["elapsed_s"] = int(time.time() - since)
         return st
 
-    def start(self, model_id):
+    def start(self, model_id, convert_only=False):
         if model_id not in DOWNLOAD_ALLOWLIST:
             raise HttpError(403, f"model_id not allowed; allowed: {', '.join(DOWNLOAD_ALLOWLIST)}")
-        dest = os.path.realpath(os.path.join(MODELS_ROOT, model_id))
+        dest = os.path.realpath(path_for(model_id) if is_turbo_ar(model_id) else os.path.join(MODELS_ROOT, model_id))
         if not dest.startswith(os.path.realpath(MODELS_ROOT) + os.sep):
             raise HttpError(400, "invalid model_id")
         os.makedirs(MODELS_ROOT, exist_ok=True)       # the app models folder may not exist yet
@@ -335,11 +477,28 @@ class Downloader:
             if model_present(dest):  # never re-download or touch a model that is already there
                 size = _dir_bytes(dest)
                 self.state.update(status="done", model_id=model_id, bytes=size, total=size, error=None,
-                                  path=dest, started_at=_now_iso(), finished_at=_now_iso())
+                                  path=dest, started_at=_now_iso(), finished_at=_now_iso(),
+                                  phase=None, code=None, elapsed_s=None)
                 return dict(self.state)
+            if convert_only and not (is_turbo_ar(model_id) and source_convertible(dest)):
+                raise HttpError(409, "no downloaded checkpoint is kept for this model: download it instead", "no_source")
+            if is_turbo_ar(model_id):
+                need = TURBO_AR_CONVERT_NEED_BYTES if convert_only else TURBO_AR_NEED_BYTES - _dir_bytes(dest + ".src")
+                free = shutil.disk_usage(MODELS_ROOT).free
+                if free < need:
+                    raise HttpError(409, f"not enough free disk space: {need >> 20} MB needed, {free >> 20} MB free",
+                                    "disk_full")
+            self.run += 1
+            token = self.run
+            self.convert_only = convert_only
             self.state.update(status="running", model_id=model_id, bytes=0, total=None, error=None, path=dest,
-                              started_at=_now_iso(), finished_at=None)
-        threading.Thread(target=self._run, args=(model_id, dest), daemon=True, name="download").start()
+                              started_at=_now_iso(), finished_at=None, code=None, elapsed_s=None,
+                              phase="verifying" if convert_only else "downloading")
+        if is_turbo_ar(model_id):
+            target, args = self._run_ar, (model_id, dest, convert_only, token)
+        else:
+            target, args = self._run, (model_id, dest, token)
+        threading.Thread(target=target, args=args, daemon=True, name="download").start()
         return self.snapshot()
 
     def cancel(self):
@@ -347,14 +506,19 @@ class Downloader:
             if self.state["status"] != "running":
                 raise HttpError(409, "no download is running")
             self.state["status"] = "cancelled"
-            proc, dest = self.proc, self.state["path"]
+            proc, dest, phase, model_id = self.proc, self.state["path"], self.state["phase"], self.state["model_id"]
+            convert_only = self.convert_only
+            self.state["phase"] = None
         if proc is not None and proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(10)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        self._remove_partial(dest)
+        if is_turbo_ar(model_id):
+            self._remove_ar(dest, keep_source=convert_only or phase != "downloading")
+        else:
+            self._remove_partial(dest)
         with self.lock:
             self.state.update(bytes=0, finished_at=_now_iso())
         log.info("download cancelled, partial files removed: %s", dest)
@@ -366,14 +530,24 @@ class Downloader:
         if dest and os.path.realpath(dest).startswith(root) and not model_present(dest):
             shutil.rmtree(dest, ignore_errors=True)
 
-    def _run(self, model_id, dest):
+    @staticmethod
+    def _remove_ar(dest, keep_source):
+        shutil.rmtree(dest + ".tmp", ignore_errors=True)
+        if not keep_source:
+            shutil.rmtree(dest + ".src", ignore_errors=True)
+
+    def _live(self, token):
+        """Under `self.lock`: this run is the current one and still running."""
+        return self.run == token and self.state["status"] == "running"
+
+    def _run(self, model_id, dest, token):
         try:
             from huggingface_hub import HfApi
             info = HfApi().model_info(model_id, files_metadata=True)
             total = sum((s.size or 0) for s in (info.siblings or []))
             os.makedirs(dest, exist_ok=True)
             with self.lock:
-                if self.state["status"] != "running":
+                if not self._live(token):
                     return
                 self.state["total"] = total or None
                 self.proc = subprocess.Popen(self.command(model_id, dest), stdout=subprocess.DEVNULL,
@@ -382,23 +556,92 @@ class Downloader:
             log.info("download %s -> %s (%d MB)", model_id, dest, total >> 20)
             _, err = proc.communicate()
             with self.lock:
-                if self.state["status"] == "cancelled":
+                if not self._live(token):
                     return
                 if proc.returncode == 0 and model_present(dest):
-                    self.state.update(status="done", bytes=_dir_bytes(dest), finished_at=_now_iso())
+                    self.state.update(status="done", bytes=_dir_bytes(dest), finished_at=_now_iso(), phase=None)
                 else:
-                    self.state.update(status="failed", finished_at=_now_iso(),
+                    self.state.update(status="failed", finished_at=_now_iso(), code="download_failed",
                                       error=(err or f"exit {proc.returncode}").strip()[-500:])
             log.info("download %s finished: %s", model_id, self.state["status"])
         except Exception as e:  # network, auth, disk: report, never crash the worker
             log.exception("download %s failed", model_id)
             with self.lock:
-                if self.state["status"] == "running":
+                if self._live(token):
                     self.state.update(status="failed", error=f"{type(e).__name__}: {e}"[:500],
-                                      finished_at=_now_iso())
+                                      finished_at=_now_iso(), code="download_failed")
         finally:
             with self.lock:
-                self.proc = None
+                if self.run == token:
+                    self.proc = None
+
+    def _spawn(self, cmd, token):
+        """Run a child to its end: None when the download was cancelled meanwhile, else (returncode, stderr)."""
+        with self.lock:
+            if not self._live(token):
+                return None
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            proc = self.proc
+        _, err = proc.communicate()
+        with self.lock:
+            return (proc.returncode, (err or "").strip()[-500:]) if self._live(token) else None
+
+    def _fail(self, code, error, keep_source, token):
+        with self.lock:
+            if not self._live(token):
+                return
+            self.state.update(status="failed", code=code, error=error, finished_at=_now_iso())
+            dest = self.state["path"]
+        self._remove_ar(dest, keep_source)
+
+    def _run_ar(self, model_id, dest, convert_only, token):
+        src, tmp = dest + ".src", dest + ".tmp"
+        try:
+            with self.lock:
+                self.state["total"] = TURBO_AR_DOWNLOAD_BYTES
+            if not convert_only:
+                os.makedirs(src, exist_ok=True)
+                log.info("download %s -> %s", model_id, src)
+                res = self._spawn(self.command(model_id, src), token)
+                if res is None:
+                    return
+                if res[0] != 0 or not os.path.isfile(os.path.join(src, "model.safetensors")):
+                    return self._fail("download_failed", res[1] or f"exit {res[0]}", False, token)
+                with self.lock:
+                    if self._live(token):
+                        self.state["phase"] = "verifying"
+            if _sha256_of(os.path.join(src, "model.safetensors")) != TURBO_AR_SHA256:
+                return self._fail("checksum_mismatch", "sha256 mismatch, bad files removed: model.safetensors",
+                                  False, token)
+            with self.lock:
+                if not self._live(token):
+                    return
+                self.state["phase"] = "converting"
+                self.converting_since = time.time()
+            shutil.rmtree(tmp, ignore_errors=True)
+            res = self._spawn(self.convert_command(src, tmp), token)
+            if res is None:
+                return
+            if res[0] != 0:
+                return self._fail("conversion_failed", f"conversion failed: {res[1] or 'exit ' + str(res[0])}",
+                                  True, token)
+            with self.lock:
+                if not self._live(token):
+                    return
+                os.rename(tmp, dest)               # atomic: the folder is either absent or complete
+                shutil.rmtree(src, ignore_errors=True)
+                self.state.update(status="done", phase=None, bytes=_dir_bytes(dest), finished_at=_now_iso(),
+                                  elapsed_s=int(time.time() - self.converting_since))
+            log.info("download %s finished: converted", model_id)
+        except Exception as e:  # disk, hashing, rename: report, never crash the worker
+            log.exception("download %s failed", model_id)
+            converting = self.state["phase"] == "converting"
+            self._fail("conversion_failed" if converting else "download_failed", f"{type(e).__name__}: {e}"[:500],
+                       converting, token)
+        finally:
+            with self.lock:
+                if self.run == token:
+                    self.proc = None
 
 
 DOWNLOADER = Downloader()
@@ -694,6 +937,10 @@ class ModelState:
             time.sleep(24 * 3600)
         if is_parakeet(model_id):
             return self._transcribe_parakeet(pcm, model_id, task)
+        if is_turbo_ar(model_id):     # #68: Arabic only, no vocabulary prompt (the handler refuses anything else first)
+            if task != "transcribe":
+                raise HttpError(400, f"{TURBO_AR_LABEL} cannot {task}", "task_unsupported")
+            language, prompt = "ar", None
         _, path = self._model(model_id)
         t = time.time()
         words = words and task == "transcribe"      # mlx warns that translate word times are unreliable
@@ -827,6 +1074,8 @@ class ModelState:
             name, expected = KNOWN_MODELS.get(mid, (mid.rsplit("/", 1)[-1], None))
             if is_parakeet(mid):
                 expected = PARAKEET_SIZE
+            if is_turbo_ar(mid):
+                name, expected = TURBO_AR_LABEL, TURBO_AR_DOWNLOAD_BYTES
             size = _dir_bytes(path) if present else expected
             row = {"id": mid, "name": name, "path": path, "present": present, "loaded": mid in loaded,
                    "size_bytes": size, "default": mid == MODEL_ID,
@@ -836,8 +1085,12 @@ class ModelState:
                    # P11 (additive, the CUDA worker's keys): which engine runs it, in which languages, licence.
                    # `languages: null` = unrestricted (Whisper); `provider` only on a Parakeet row.
                    "engine": "parakeet" if is_parakeet(mid) else "whisper",
-                   "languages": ["en"] if is_parakeet(mid) else None,
-                   "licence": PARAKEET_LICENCE if is_parakeet(mid) else "mit"}
+                   "languages": ["en"] if is_parakeet(mid) else ["ar"] if is_turbo_ar(mid) else None,
+                   "licence": PARAKEET_LICENCE if is_parakeet(mid) else "apache-2.0" if is_turbo_ar(mid) else "mit",
+                   # #68 (additive, the CUDA worker's keys): False = the vocabulary prompt is dropped; `converted` =
+                   # made on this worker by a conversion; `convertible` = a verified download is kept, only converting is left
+                   "promptable": not is_turbo_ar(mid), "converted": is_turbo_ar(mid),
+                   "convertible": is_turbo_ar(mid) and source_convertible(path)}
             if is_parakeet(mid):
                 # The CUDA worker's row, so the app's lookups work unchanged: `id` is the short name the app sends
                 # (`models.WORKER_IDS`); the repo id stays here and is accepted as a request `model` too.
@@ -845,6 +1098,8 @@ class ModelState:
                 row["provider"] = "mlx"
                 row["need_mb_long"] = PARAKEET_LONG_MB
                 row["long_audio_s"] = PARAKEET_LONG_AUDIO_S
+            if is_turbo_ar(mid):
+                row["repo_id"] = TURBO_AR_REPO
             out.append(row)
         return out
 
@@ -1253,6 +1508,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._dispatch({"/transcribe": self._transcribe, "/unload": self._unload, "/config": self._config,
                         "/download": self._download, "/download/cancel": self._download_cancel,
+                        "/download/convert": self._download_convert,
                         "/detect": self._detect, "/shutdown": self._shutdown,
                         "/text/generate": self._text_generate, "/text/context": self._text_context})
 
@@ -1268,8 +1524,8 @@ class Handler(BaseHTTPRequestHandler):
         language = opts.get("language")
         if language == "auto":
             language = None
-        if isinstance(language, str) and language.strip().lower() == "en":
-            language = "en"             # "EN" / " en ": the CUDA worker lower-cases and strips the same way
+        if isinstance(language, str) and language.strip().lower() in ("en", "ar"):
+            language = language.strip().lower()     # "EN" / " en ": the CUDA worker lower-cases and strips the same way
         if language is not None:
             from mlx_whisper.tokenizer import LANGUAGES
             if not isinstance(language, str) or language not in LANGUAGES:
@@ -1288,6 +1544,12 @@ class Handler(BaseHTTPRequestHandler):
     def _engine_refusal(model_id, language, task):
         """Parakeet is English only and has no translate task (PARAKEET-PLAN 4.2), as on the CUDA worker: a clear 400
         with a code instead of a transcript in the wrong language. No language (Auto) is the app's decision."""
+        if is_turbo_ar(model_id):
+            if task == "translate":
+                raise HttpError(400, f"{TURBO_AR_LABEL} only transcribes; translating needs Large-v3", "task_unsupported")
+            if language not in (None, "ar"):
+                raise HttpError(400, f"{TURBO_AR_LABEL} only reads Arabic (language={language} was requested)",
+                                "language_unsupported")
         if not is_parakeet(model_id):
             return
         if task == "translate":
@@ -1448,15 +1710,21 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             STATE.busy.release()
 
-    def _download(self):
+    def _download(self, convert_only=False):
         try:
             body = json.loads(self._read_body() or b"{}")
-            model_id = body.get("model_id") or MODEL_ID
+            model_id = body.get("model_id") or (None if convert_only else MODEL_ID)
         except (ValueError, AttributeError):
             raise HttpError(400, 'expected {"model_id": str}')
         if not isinstance(model_id, str):
             raise HttpError(400, "model_id must be a string")
-        return 202, {"download": DOWNLOADER.start(model_id)}
+        if model_id in TURBO_AR_NAMES:
+            model_id = TURBO_AR_ID
+        return 202, {"download": DOWNLOADER.start(model_id, convert_only)}
+
+    def _download_convert(self):
+        """#68 "Retry conversion": convert the kept, verified download again; never downloads (409 no_source)."""
+        return self._download(convert_only=True)
 
     def _download_cancel(self):
         self._read_body()
@@ -1599,6 +1867,7 @@ def main():
              "listed" if parakeet_available() else "not listed")
     if not text_model_present():
         log.warning("built-in text model not found: %s (Clean up with Built-in will fail)", TEXT_MODEL_PATH)
+    clean_turbo_ar_leftovers()
     STATE = ModelState(IDLE.value("whisper"))
     TEXT_STATE = TextModelState(IDLE.value("text"))
     threading.Thread(target=_idle_loop, daemon=True, name="idle-unload").start()

@@ -163,6 +163,27 @@ public final class FakeApp: @unchecked Sendable {
         public var callBody = #"{"id": "job-call-1", "source": "meeting"}"#
         public var consentAt: String? = nil
         public var calendarNowBody = #"{"items": []}"#
+        /// P12 S4 console: when set, every `/api/*` route needs HTTP Basic with this password (any user name), else 401.
+        public var consolePassword = ""
+        /// `GET /api/jobs` (status ≠ 200 answers `{"error": …}`), `GET /api/settings`, `GET /api/events` (an SSE body, then the
+        /// stream closes: the client reconnects), `POST /api/jobs/{id}/retry`, `DELETE /api/jobs/{id}`, `GET /api/jobs/{id}/export.txt`.
+        public var jobsStatus = 200
+        public var jobsBody = #"{"items": [], "next_cursor": null}"#
+        public var settingsBody = #"{"access_password_set": true, "default_language": "en"}"#
+        public var eventsBody = "event: hello\ndata: {\"boot\": \"b1\", \"versions\": {}}\n\n"
+        /// `GET /api/events` sends its head and `eventsBody`, then stays open and quiet (no Content-Length, never closed).
+        public var eventsHoldOpen = false
+        public var retryStatus = 200
+        public var retryBody = #"{"id": "job-retry", "filename": "a.wav", "source": "upload", "status": "queued", "created_at": "2026-11-09T14:05:00Z"}"#
+        public var deleteStatus = 204
+        public var exportText = "hello transcript\n"
+        /// N2 G2a: `GET /api/jobs/{id}` answers `jobDetailBody` (status `jobDetailStatus`); `GET …/audio` serves `jobAudio` with
+        /// Range → 206 + Content-Range (`jobAudioStatus` ≠ 200 answers that status, e.g. 410); `export.<fmt>` names the file
+        /// `standup_transcript[_timestamps].txt` / `standup.<fmt>` in Content-Disposition (as the server does).
+        public var jobDetailStatus = 200
+        public var jobDetailBody = #"{"id": "job-1", "filename": "standup.m4a", "source": "upload", "status": "done", "created_at": "2026-11-09T14:05:00Z", "segments": [], "marks": []}"#
+        public var jobAudio = Data()
+        public var jobAudioStatus = 200
         public init() {}
     }
 
@@ -245,6 +266,11 @@ public final class FakeApp: @unchecked Sendable {
                     : req.path.hasSuffix("/preview/audio") ? sc.previewPushDelay
                     : req.path.hasPrefix("/v1/assistant") ? sc.assistantDelay : 0
                 let send: @Sendable () -> Void = { c.send(content: Self.encode(resp), completion: .contentProcessed { _ in c.cancel() }) }
+                if req.path == "/api/events" && sc.eventsHoldOpen {
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                    c.send(content: Data(head.utf8) + resp.body, completion: .contentProcessed { _ in })
+                    return
+                }
                 if delay > 0 { self.queue.asyncAfter(deadline: .now() + delay, execute: send) } else { send() }
             } else if done || error != nil {
                 c.cancel()
@@ -290,6 +316,12 @@ public final class FakeApp: @unchecked Sendable {
         }
         // P8.1 item 6: pairing is outside the gate (the code is the credential); unpairing is the key's own call.
         if req.path == "/v1/dictate/pair" { return pairRoute(req, s, json) }
+        if !s.consolePassword.isEmpty, req.path.hasPrefix("/api/") {
+            let basic = Data(base64Encoded: String((req.header("authorization") ?? "").dropFirst(6))).map { String(decoding: $0, as: UTF8.self) } ?? ""
+            if !(req.header("authorization") ?? "").hasPrefix("Basic ") || !basic.hasSuffix(":" + s.consolePassword) {
+                return json(401, #"{"error": "authentication required", "detail": "password"}"#)
+            }
+        }
         let bearer = req.header("authorization") ?? ""
         if !s.password.isEmpty && bearer != "Bearer \(s.password)" && !s.acceptedKeys.contains(where: { bearer == "Bearer \($0)" }) {
             return req.path.hasPrefix("/v1/")
@@ -325,7 +357,33 @@ public final class FakeApp: @unchecked Sendable {
             return status == 200 ? json(200, #"{"id": "fake"}"#)
                 : json(status, #"{"error": {"message": "Dictation not found.", "type": "invalid_request_error", "param": null, "code": "dictation_not_found"}}"#)
         }
+        if req.path.hasPrefix("/api/jobs/") {
+            let id = req.path.dropFirst("/api/jobs/".count)
+            if req.method == "POST", id.hasSuffix("/retry") { return json(s.retryStatus, s.retryBody) }
+            if req.method == "DELETE", !id.contains("/") { return s.deleteStatus == 204 ? HTTPResponse(status: 204) : json(s.deleteStatus, #"{"error": "refused by the fake"}"#) }
+            if req.method == "GET", let dot = id.range(of: "/export.") {
+                let fmt = String(id[dot.upperBound...])
+                let name = fmt == "txt" ? "standup_transcript\(req.query.contains("timestamps=1") ? "_timestamps" : "").txt" : "standup.\(fmt)"
+                return HTTPResponse(status: 200, headers: ["Content-Type": "text/plain; charset=utf-8",
+                                                           "Content-Disposition": "attachment; filename=\"\(name)\"; filename*=UTF-8''\(name)"],
+                                    body: Data(s.exportText.utf8))
+            }
+            if req.method == "GET", id.hasSuffix("/audio") {
+                guard s.jobAudioStatus == 200 else { return json(s.jobAudioStatus, #"{"error": "audio was deleted by the retention policy"}"#) }
+                let all = s.jobAudio
+                guard let range = req.header("range")?.dropFirst("bytes=".count).split(separator: "-").compactMap({ Int($0) }), range.count == 2,
+                      range[0] < all.count else { return HTTPResponse(status: 200, headers: ["Content-Type": "audio/mp4"], body: all) }
+                let last = min(range[1], all.count - 1)
+                return HTTPResponse(status: 206, headers: ["Content-Type": "audio/mp4", "Content-Range": "bytes \(range[0])-\(last)/\(all.count)"],
+                                    body: all.subdata(in: range[0]..<(last + 1)))
+            }
+            if req.method == "GET", !id.contains("/") { return json(s.jobDetailStatus, s.jobDetailBody) }
+        }
         switch (req.method, req.path) {
+        case ("GET", "/api/jobs"): return json(s.jobsStatus, s.jobsStatus == 200 ? s.jobsBody : #"{"error": "refused by the fake"}"#)
+        case ("GET", "/api/settings"): return json(200, s.settingsBody)
+        case ("GET", "/api/events"):
+            return HTTPResponse(status: 200, headers: ["Content-Type": "text/event-stream"], body: Data(s.eventsBody.utf8))
         case ("POST", "/api/jobs"): return json(s.callStatus, s.callStatus == 201 ? s.callBody : #"{"error": "refused by the fake", "detail": "fake upload refusal"}"#)
         case ("GET", "/api/consent"), ("POST", "/api/consent"):
             if req.method == "POST" { lock.withLock { _script.consentAt = "2026-11-16T09:00:00Z" } }

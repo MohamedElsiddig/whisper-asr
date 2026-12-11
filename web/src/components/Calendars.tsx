@@ -16,7 +16,13 @@ import { useTileReport } from "./SystemLayout";
  * one. A private address on an internet link turns the form into a home-network link (`network: "home"`), allowed
  * for that link only.
  * Data: `GET/POST /api/calendars`, `POST /api/calendars/{id}/sync`, `DELETE /api/calendars/{id}`; topic `calendars`.
+ *
+ * P12 p12w-1 (approved 19 Nov): Microsoft/Google rows with where the sign-in is kept (`held`, `device`). Signing in and
+ * syncing a device-held row happen in Whisper Dictate, so the browser gets a note instead of a sign-in group, and
+ * device rows offer Disconnect only. The app's sign-in lands on the server (a new row, topic `calendars`).
  */
+
+const PROVIDER = { microsoft: "Microsoft", google: "Google" } as const;
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -90,18 +96,40 @@ export function CalendarsCard() {
           <ul className="p80-accs" aria-labelledby={`${uid}-g`}>
             {accs.map((a) => (
               <li className="p80-acc" key={a.id} aria-label={a.label}>
-                <span className={`p80-logo${a.network === "home" ? " home" : ""}`} aria-hidden="true"><Icon name={a.network === "home" ? "home" : "globe"} /></span>
+                {a.kind === "ics" ? (
+                  <span className={`p80-logo${a.network === "home" ? " home" : ""}`} aria-hidden="true"><Icon name={a.network === "home" ? "home" : "globe"} /></span>
+                ) : (
+                  <span className={`p80-logo ${a.kind}`} aria-hidden="true">{PROVIDER[a.kind][0]}</span>
+                )}
                 <span className="nm">
                   {a.label}
-                  {a.status === "syncing" ? <StatusChip tone="busy" word="Syncing" /> : a.status === "ok" ? <StatusChip tone="ok" word="Synced" /> : <StatusChip tone="bad" word="Sync failed" />}
+                  {a.status === "syncing" ? <StatusChip tone="busy" word="Syncing" />
+                  : a.status === "ok" ? <StatusChip tone="ok" word="Synced" />
+                  : a.status === "waiting" ? <StatusChip tone="warn" word={`Waiting for ${a.device ?? "the app"}`} />
+                  : a.status === "reauth" ? <StatusChip tone="bad" word="Sign in again" />
+                  : <StatusChip tone="bad" word="Sync failed" />}
+                  {a.kind !== "ics" && (
+                    <span className="p80-net"><Icon name={a.held === "device" ? "lock" : "srv"} />{a.held !== "device" ? "On the server" : `On ${a.device}`}</span>
+                  )}
                 </span>
-                <span className="ds">
-                  Calendar link · <code>{a.account_hint}</code> ·{" "}
-                  <span className="p80-net"><Icon name={a.network === "home" ? "home" : "globe"} />{a.network === "home" ? "Home network" : "Internet"}</span>
-                  {a.last_sync && <> · {relTime(a.last_sync, now)}</>}
-                </span>
+                {a.kind === "ics" ? (
+                  <span className="ds">
+                    Calendar link · <code>{a.account_hint}</code> ·{" "}
+                    <span className="p80-net"><Icon name={a.network === "home" ? "home" : "globe"} />{a.network === "home" ? "Home network" : "Internet"}</span>
+                    {a.last_sync && <> · {relTime(a.last_sync, now)}</>}
+                  </span>
+                ) : (
+                  <span className="ds">
+                    {PROVIDER[a.kind]} · {a.account_hint}
+                    {a.last_sync && <> · {relTime(a.last_sync, now)}</>}
+                    {a.held === "device" && <> · synced by Whisper Dictate on {a.device}</>}
+                  </span>
+                )}
                 <span className="ac">
-                  <button type="button" className="btn sm ghost" disabled={a.status === "syncing"} onClick={() => void sync(a)}>Sync now</button>
+                  {/* A device row syncs only in the app that holds its sign-in. */}
+                  {a.held !== "device" && (
+                    <button type="button" className="btn sm ghost" disabled={a.status === "syncing"} onClick={() => void sync(a)}>Sync now</button>
+                  )}
                   <button type="button" className="btn sm ghost danger" aria-expanded={confirm === a.id} onClick={() => setConfirm(a.id)}>Disconnect</button>
                 </span>
                 {(a.status === "error" && a.last_error) || confirm === a.id || rowErr?.id === a.id ? (
@@ -109,7 +137,7 @@ export function CalendarsCard() {
                     {a.status === "error" && a.last_error && <p className="p80-err">{a.last_error}</p>}
                     {confirm === a.id && (
                       <div className="p80-row p80-confirm" role="group" aria-label={`Disconnect ${a.label}`}>
-                        <span>Disconnect “{a.label}”? Its link and cached events are removed; linked recordings keep their meeting.</span>
+                        <span>Disconnect “{a.label}”? Its {a.kind === "ics" ? "link" : "sign-in"} and cached events are removed; linked recordings keep their meeting.</span>
                         <button type="button" className="btn sm danger" autoFocus onClick={() => void disconnect(a.id)}>Disconnect</button>
                         <button type="button" className="btn sm ghost" onClick={() => setConfirm(null)}>Cancel</button>
                       </div>
@@ -122,7 +150,16 @@ export function CalendarsCard() {
           </ul>
         </>
       )}
-      <div className="hint p80-foot">Polled every 15 minutes, now − 1 day to now + 2 days. Tokens and attendee emails stay on this machine.</div>
+      {accs && (
+        <div className="p80-box soft p80-signnote" role="note">
+          <h3><Icon name="device" />Sign in to Microsoft or Google from Whisper Dictate</h3>
+          <p>On a Mac: Open Console… in its menu bar, then System → Calendars. On Linux: its Calendars page. Calendar links work here.</p>
+        </div>
+      )}
+      <div className="hint p80-foot">
+        Polled every 15 minutes, now − 1 day to now + 2 days. Tokens and attendee emails stay on this machine.{" "}
+        Accounts kept on a Mac sync only while Whisper Dictate runs there.
+      </div>
     </section>
   );
 }

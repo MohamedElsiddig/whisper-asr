@@ -2,6 +2,7 @@
 // taken from the approved mockups (design/whisper-ui/mockups/p55-*.html). Every colour is a light/dark pair
 // (dynamic NSColor), text colours keep ≥ 4.5:1 on their surface in both appearances; sizes in points.
 import AppKit
+import DictateConsole
 import DictateUI
 import SwiftUI
 
@@ -78,6 +79,15 @@ import SwiftUI
     /// #59 warning sub-rows (Input Monitoring off, the 🌐 setting): the warn hue at 7 % / 10 % fill, 22 % / 30 % border.
     static let warnTint = dynamic(0x9A5B00, 0xE3A33B, alpha: 0.07, darkAlpha: 0.10)
     static let warnBorder = dynamic(0x9A5B00, 0xE3A33B, alpha: 0.22, darkAlpha: 0.30)
+    /// P12 p12d-02 d: the info banner (*Server is newer*), the link hue at the warn banner's strengths.
+    static let infoTint = dynamic(0x0A66D8, 0x5AA7FF, alpha: 0.07, darkAlpha: 0.10)
+    static let infoBorder = dynamic(0x0A66D8, 0x5AA7FF, alpha: 0.22, darkAlpha: 0.30)
+    /// P12 p12d-01: the console sidebar width.
+    static let consoleSidebarWidth: CGFloat = 232
+    static let consoleSize = NSSize(width: 1280, height: 800)
+    /// P12 p12d-04 (78-1 C bubbles): your lines' bubble, and the other speakers' name inks in order of appearance.
+    static let youBubble = dynamic(0xE3EEFC, 0x1F3555)
+    static let speakerInks = [dynamic(0xB4421B, 0xFF9B73), dynamic(0x0B7A55, 0x4FD1A0), dynamic(0x7A3FB8, 0xC9A2FF)]
 
     /// Sidebar page tiles (System Settings style), white glyphs on these.
     static func tile(_ page: DictateUIPage) -> NSColor {
@@ -91,6 +101,11 @@ import SwiftUI
         case .paste: return rgb(0x34A853)
         case .permissions: return rgb(0x6366F1)
         }
+    }
+
+    /// P12 p12d-01: the console sidebar tiles (Transcribe red, History blue, Notes amber, Dictation purple, People indigo, System grey).
+    static func consoleTile(_ s: ConsoleSection) -> NSColor {
+        rgb([0xE5484D, 0x2F7CF6, 0xF59E0B, 0xA855F7, 0x6366F1, 0x8E8E93][s.rawValue])
     }
 
     static let brandStart = AppIcon.gradientStart

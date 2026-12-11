@@ -6,7 +6,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import __version__
+from . import API_LEVEL, __version__
 from .db import Database
 from .events import Broker
 from .ids import now_iso
@@ -285,7 +285,7 @@ class HealthMonitor:
                 **(self.restarts_fn() if self.restarts_fn else
                    {"restarts_today": 0, "last_restart_at": None, "restart_note": None, "last_restart_reason": None}),
             },
-            "app": {"uptime_sec": round(time.monotonic() - self.started, 1), "version": __version__},
+            "app": {"uptime_sec": round(time.monotonic() - self.started, 1), "version": __version__, "api": API_LEVEL},
             "queue": self.counts_fn(),
             "limits": {"max_upload_mb": self.max_upload_mb},
             # P3.8 S4: the dialog footer's number; null when yt-dlp is missing from the image.

@@ -204,7 +204,7 @@ export function stripText(l: WyListener, kind: NonNullable<StatusView["strip"]>[
         return { b: `${engineLabel(l)} isn't downloaded on this machine.`, rest: " Home Assistant gets an error until you download it." };
       }
       if (l.engine === "parakeet" && l.engine_state && !l.engine_state.ready) return parakeetWhy(l, o.workerName, false, o.workerNative);
-      if (isTurboAr(l.model) && l.engine_state && !l.engine_state.ready) return turboArWhy(l, o.workerName);
+      if (isTurboAr(l.model) && l.engine_state && !l.engine_state.ready) return turboArWhy(l, o.workerName, o.workerNative);
       return { b: `${engineLabel(l)} isn't available on ${o.workerName}.`, rest: " Home Assistant gets an error until you install it." };
   }
 }
@@ -225,10 +225,11 @@ function parakeetWhy(l: WyListener, worker: string, fb: boolean, native = false)
 }
 
 /** #68: why a Turbo · Arabic dialects listener can't answer at all (Large-v3 answers only while it isn't downloaded). */
-function turboArWhy(l: WyListener, worker: string): { b: string; rest: string } {
+function turboArWhy(l: WyListener, worker: string, native = false): { b: string; rest: string } {
   const r = l.engine_state?.reason;
   if (r === "not_downloaded") return { b: `${TURBO_AR_NAME} isn't downloaded on ${worker}, and Large-v3 isn't installed either,`, rest: " so Home Assistant gets an error until you download one of them." };
-  if (r === "addon_missing") return { b: `${TURBO_AR_NAME} isn't available on ${worker} — update the worker.`, rest: " Home Assistant gets an error until then, or Edit → Whisper Large-v3." };
+  // #68 Mac: an older Mac worker has no row; it needs the worker update, not an add-on.
+  if (r === "addon_missing") return { b: native ? `${TURBO_AR_NAME} isn't on ${worker} yet — update this Mac's worker to get it.` : `${TURBO_AR_NAME} isn't available on ${worker} — update the worker.`, rest: " Home Assistant gets an error until then, or Edit → Whisper Large-v3." };
   return { b: `${worker} can't run ${TURBO_AR_NAME}.`, rest: " Home Assistant gets an error until you pick another engine or worker in Edit." };
 }
 

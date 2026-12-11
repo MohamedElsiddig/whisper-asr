@@ -36,8 +36,10 @@ list() { find "$1" -name '*.swift' | LC_ALL=C sort; }
 core=(); while IFS= read -r f; do core+=("$f"); done < <(list "$HERE/Sources/DictateCore")
 devices=(); while IFS= read -r f; do devices+=("$f"); done < <(list "$HERE/Sources/DictateDevices")
 ui=(); while IFS= read -r f; do ui+=("$f"); done < <(list "$HERE/Sources/DictateUI")
+console=(); while IFS= read -r f; do console+=("$f"); done < <(list "$HERE/Sources/DictateConsole")
 support=(); while IFS= read -r f; do support+=("$f"); done < <(list "$HERE/Sources/DictateTestSupport")
 tests=(); while IFS= read -r f; do tests+=("$f"); done < <(list "$HERE/Tests/DictateCoreTests")
+ctests=(); while IFS= read -r f; do ctests+=("$f"); done < <(list "$HERE/Tests/DictateConsoleTests")
 dtests=(); while IFS= read -r f; do dtests+=("$f"); done < <(list "$HERE/Tests/DictateDevicesTests")
 uitests=(); while IFS= read -r f; do uitests+=("$f"); done < <(list "$HERE/Tests/DictateUITests")
 app=(); while IFS= read -r f; do app+=("$f"); done < <(list "$HERE/Sources/WhisperDictate")
@@ -62,6 +64,11 @@ swiftc "${COMMON[@]}" -module-name DictateTestSupport -emit-library -emit-module
   -emit-module-path "$OUT/DictateTestSupport.swiftmodule" -Xlinker -install_name -Xlinker @rpath/libDictateTestSupport.dylib \
   "${support[@]}" -o "$OUT/libDictateTestSupport.dylib"
 
+echo "test: building DictateConsole (${#console[@]} files)"
+swiftc "${COMMON[@]}" -enable-testing -module-name DictateConsole -emit-library -emit-module -I "$OUT" -L "$OUT" -lDictateCore \
+  -emit-module-path "$OUT/DictateConsole.swiftmodule" -Xlinker -install_name -Xlinker @rpath/libDictateConsole.dylib \
+  "${console[@]}" -o "$OUT/libDictateConsole.dylib"
+
 TESTING=(-F "$FW" -framework Testing -plugin-path "$PLUGINS"
          -Xlinker -rpath -Xlinker "$OUT" -Xlinker -rpath -Xlinker "$FW" -Xlinker -rpath -Xlinker "$INTEROP")
 
@@ -73,12 +80,16 @@ echo "test: building the devices test runner (${#dtests[@]} files)"
 swiftc "${COMMON[@]}" -module-name DictateDevicesTests -I "$OUT" -L "$OUT" -lDictateCore -lDictateDevices -lDictateTestSupport \
   "${FRAMEWORKS[@]}" "${TESTING[@]}" "${dtests[@]}" -o "$OUT/DictateDevicesTests"
 
+echo "test: building the console test runner (${#ctests[@]} files)"
+swiftc "${COMMON[@]}" -module-name DictateConsoleTests -I "$OUT" -L "$OUT" -lDictateCore -lDictateConsole -lDictateTestSupport \
+  "${TESTING[@]}" "${ctests[@]}" -o "$OUT/DictateConsoleTests"
+
 echo "test: building the UI test runner (${#uitests[@]} files)"
 swiftc "${COMMON[@]}" -module-name DictateUITests -I "$OUT" -L "$OUT" -lDictateCore -lDictateDevices -lDictateUI -lDictateTestSupport \
   "${FRAMEWORKS[@]}" "${TESTING[@]}" "${uitests[@]}" -o "$OUT/DictateUITests"
 
 echo "test: building WhisperDictate (${#app[@]} files: the app, --self-test, --render-ui)"
-swiftc "${COMMON[@]}" -module-name WhisperDictate -I "$OUT" -L "$OUT" -lDictateCore -lDictateDevices -lDictateUI -lDictateTestSupport \
+swiftc "${COMMON[@]}" -module-name WhisperDictate -I "$OUT" -L "$OUT" -lDictateCore -lDictateDevices -lDictateUI -lDictateTestSupport -lDictateConsole \
   "${APPFW[@]}" -Xlinker -rpath -Xlinker "$OUT" "${app[@]}" -o "$OUT/WhisperDictate"
 
 # Swift Testing exits 69 when a --filter matches nothing in one runner; that is fine while filtering.
@@ -87,6 +98,8 @@ echo "test: running the core tests"
 runner "$OUT/DictateCoreTests" "$@"
 echo "test: running the devices tests"
 runner "$OUT/DictateDevicesTests" "$@"
+echo "test: running the console tests"
+runner "$OUT/DictateConsoleTests" "$@"
 echo "test: running the UI tests"
 runner "$OUT/DictateUITests" "$@"
 if [[ $# -eq 0 ]]; then

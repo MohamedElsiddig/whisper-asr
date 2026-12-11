@@ -20,7 +20,7 @@ from http.server import ThreadingHTTPServer
 
 TMP = tempfile.mkdtemp(prefix="worker-test-")
 os.environ.update(MODELS_ROOT=TMP, WORKER_TOKEN="t" * 20, MODEL_ID="mlx-community/whisper-large-v3-turbo",
-                  WORKER_DOWNLOAD_ALLOWLIST="mlx-community/whisper-large-v3-turbo,tiny/test-repo",
+                  WORKER_DOWNLOAD_ALLOWLIST="mlx-community/whisper-large-v3-turbo,tiny/test-repo,large-v3-turbo-ar",
                   WORKER_DATA_DIR=os.path.join(TMP, "worker-data"))     # MI idle.json: never the real folder
 os.environ.pop("MODEL_PATH", None)
 for _name in ("MODEL_IDLE_UNLOAD_MIN", "WHISPER_IDLE_UNLOAD_MIN", "TEXT_IDLE_UNLOAD_MIN"):
@@ -355,6 +355,308 @@ class ModelRouteTests(unittest.TestCase):
         code, body = self.post_pcm("/transcribe", {})        # the default model missing: 503 as before
         self.assertEqual(code, 503)
         self.assertIn("model_not_found", body["error"])
+
+
+AR_ID = "large-v3-turbo-ar"
+AR_BYTES = b"ar-fake-checkpoint"
+CONVERT_GATE = os.path.join(TMP, "convert-gate")
+CONVERT_FAIL = os.path.join(TMP, "convert-fail")
+FAKE_AR_DOWNLOAD = f"""
+import os, sys, time
+dest = sys.argv[2]
+for name in ("config.json", "generation_config.json"):
+    open(os.path.join(dest, name), "w").write("{{}}")
+while not os.path.exists({GATE!r}):
+    time.sleep(0.02)
+open(os.path.join(dest, "model.safetensors"), "wb").write({AR_BYTES!r})
+"""
+FAKE_AR_CONVERT = f"""
+import os, sys, time
+out = sys.argv[2]
+os.makedirs(out)
+open(os.path.join(out, "config.json"), "w").write("{{}}")
+open(os.path.join(out, "weights.safetensors"), "wb").write(b"\\0" * 50)
+while not os.path.exists({CONVERT_GATE!r}):
+    time.sleep(0.02)
+if os.path.exists({CONVERT_FAIL!r}):
+    sys.exit("ValueError: tensor 3 is wrong")
+"""
+
+
+def _tiny_hf_checkpoint(path, positions=None):
+    """A Hugging Face Whisper checkpoint (names under `model.`) small enough to convert in a blink."""
+    import numpy as np
+    import mlx.core as mx
+    from mlx_whisper import whisper
+    nm, ctx, d, vocab, tctx = 4, 6, 8, 10, 5
+    rng = np.random.default_rng(0)
+    t = {}
+
+    def mat(*shape):
+        return rng.standard_normal(shape).astype("float32")
+
+    def ln(p):
+        t[p + ".weight"], t[p + ".bias"] = mat(d), mat(d)
+
+    def attn(p):
+        for name in ("q_proj", "v_proj", "out_proj"):
+            t[f"{p}.{name}.weight"], t[f"{p}.{name}.bias"] = mat(d, d), mat(d)
+        t[f"{p}.k_proj.weight"] = mat(d, d)          # Whisper's key projection has no bias
+
+    def block(p, cross):
+        attn(p + ".self_attn"), ln(p + ".self_attn_layer_norm")
+        if cross:
+            attn(p + ".encoder_attn"), ln(p + ".encoder_attn_layer_norm")
+        t[p + ".fc1.weight"], t[p + ".fc1.bias"] = mat(4 * d, d), mat(4 * d)
+        t[p + ".fc2.weight"], t[p + ".fc2.bias"] = mat(d, 4 * d), mat(d)
+        ln(p + ".final_layer_norm")
+
+    t["encoder.conv1.weight"], t["encoder.conv1.bias"] = mat(d, nm, 3), mat(d)
+    t["encoder.conv2.weight"], t["encoder.conv2.bias"] = mat(d, d, 3), mat(d)
+    t["encoder.embed_positions.weight"] = np.array(whisper.sinusoids(ctx, d)) if positions is None else positions
+    block("encoder.layers.0", False), ln("encoder.layer_norm")
+    t["decoder.embed_tokens.weight"], t["decoder.embed_positions.weight"] = mat(vocab, d), mat(tctx, d)
+    block("decoder.layers.0", True), ln("decoder.layer_norm")
+    os.makedirs(path, exist_ok=True)
+    mx.save_safetensors(os.path.join(path, "model.safetensors"),
+                        {"model." + k: mx.array(v) for k, v in t.items()} | {"proj_out.weight": mx.array(mat(vocab, d))})
+    with open(os.path.join(path, "config.json"), "w") as f:
+        json.dump({"num_mel_bins": nm, "max_source_positions": ctx, "d_model": d, "encoder_attention_heads": 2,
+                   "encoder_layers": 1, "vocab_size": vocab, "max_target_positions": tctx,
+                   "decoder_attention_heads": 2, "decoder_layers": 1}, f)
+
+
+class TurboArTests(unittest.TestCase):
+    """#68: the Arabic-dialect Turbo, downloaded from the Hub and converted to MLX on this Mac. The Hub child and the
+    conversion child are fakes (gates in TMP); the conversion itself is tested on a tiny checkpoint."""
+    setUpClass = classmethod(WorkerTests.setUpClass.__func__)
+    tearDownClass = classmethod(WorkerTests.tearDownClass.__func__)
+    req, wait_status, open_gate = WorkerTests.req, WorkerTests.wait_status, WorkerTests.open_gate
+    post_pcm = ModelRouteTests.post_pcm
+
+    def setUp(self):
+        import shutil
+        self.dest = self.w.TURBO_AR_PATH
+        for f in (GATE, FAILFLAG, CONVERT_GATE, CONVERT_FAIL):
+            if os.path.exists(f):
+                os.remove(f)
+        for suffix in ("", ".src", ".tmp"):
+            shutil.rmtree(self.dest + suffix, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, os.path.join(TMP, "oddadmix"), True)
+        real_du = self.w.shutil.disk_usage
+        self.w.shutil.disk_usage = lambda path: types.SimpleNamespace(free=10**12)    # the test disk is not the subject
+        self.addCleanup(setattr, self.w.shutil, "disk_usage", real_du)
+        self.w.DOWNLOADER = self.w.Downloader()
+        self.w.DOWNLOADER.command = lambda repo, dest: [sys.executable, "-c", FAKE_AR_DOWNLOAD, repo, dest]
+        self.w.DOWNLOADER.convert_command = lambda src, out: [sys.executable, "-c", FAKE_AR_CONVERT, src, out]
+        import hashlib
+        real = self.real_sha = self.w.TURBO_AR_SHA256
+        self.w.TURBO_AR_SHA256 = hashlib.sha256(AR_BYTES).hexdigest()       # the fake download's hash
+        self.addCleanup(setattr, self.w, "TURBO_AR_SHA256", real)
+
+    def row(self):
+        return {m["id"]: m for m in self.req("GET", "/health")[1]["models"]}[AR_ID]
+
+    def wait_phase(self, phase, timeout=5):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            d = self.req("GET", "/health")[1]["download"]
+            if d["phase"] == phase and d["status"] == "running":
+                return d
+            time.sleep(0.03)
+        self.fail(f"never reached phase {phase}: {d}")
+
+    def test_constants_match_the_cuda_worker(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "cuda_models", os.path.join(os.path.dirname(__file__), "cuda", "models.py"))
+        cuda = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cuda)
+        row = cuda.KNOWN[cuda.TURBO_AR_ID]
+        self.assertEqual((self.w.TURBO_AR_ID, self.w.TURBO_AR_REPO, self.w.TURBO_AR_REVISION),
+                         (cuda.TURBO_AR_ID, row.repo, cuda.TURBO_AR_REVISION))
+        self.assertEqual((self.real_sha, self.w.TURBO_AR_DOWNLOAD_BYTES, self.w.TURBO_AR_LABEL),
+                         (row.source.sha256, row.bytes, row.label))
+        self.assertEqual(self.w.TURBO_AR_FILES, tuple(f for f in row.source.allow_patterns if f in self.w.TURBO_AR_FILES))
+        self.assertEqual(row.languages, ("ar",))
+
+    def test_row_and_names(self):
+        row = self.row()
+        self.assertEqual((row["engine"], row["languages"], row["licence"], row["promptable"]),
+                         ("whisper", ["ar"], "apache-2.0", False))
+        self.assertEqual((row["present"], row["converted"], row["convertible"], row["downloadable"]),
+                         (False, True, False, True))
+        self.assertEqual((row["size_bytes"], row["repo_id"]), (self.w.TURBO_AR_DOWNLOAD_BYTES, self.w.TURBO_AR_REPO))
+        self.assertEqual(row["path"], os.path.join(TMP, "oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2-mlx"))
+        for name in ("turbo-ar", AR_ID, self.w.TURBO_AR_REPO):
+            self.assertEqual(self.w.resolve_model(name), AR_ID)
+        self.assertFalse(self.row_of("large-v3-turbo")["converted"])
+
+    def row_of(self, name):
+        return {m["name"]: m for m in self.req("GET", "/health")[1]["models"]}[name]
+
+    def test_phases_then_done(self):
+        self.assertEqual(self.req("POST", "/download", {"model_id": "turbo-ar"})[1]["download"]["phase"], "downloading")
+        self.wait_phase("downloading")
+        self.assertTrue(os.path.isdir(self.dest + ".src"))          # fetched beside the final folder, never in it
+        self.open_gate()
+        d = self.wait_phase("converting")
+        self.assertEqual(d["bytes"], d["total"])
+        self.assertIsInstance(d["elapsed_s"], int)
+        self.assertFalse(self.row()["present"])                     # nothing is listed until the rename
+        time.sleep(0.5)                                             # the child makes its folder as it starts
+        self.assertTrue(os.path.isdir(self.dest + ".tmp"))
+        open(CONVERT_GATE, "w").close()
+        d = self.wait_status("done")
+        self.assertEqual((d["phase"], d["code"], d["error"]), (None, None, None))
+        self.assertIsInstance(d["elapsed_s"], int)
+        self.assertFalse(os.path.exists(self.dest + ".src") or os.path.exists(self.dest + ".tmp"))
+        row = self.row()
+        self.assertTrue(row["present"] and not row["convertible"])
+
+    def test_wrong_checksum_removes_everything(self):
+        self.w.TURBO_AR_SHA256 = "0" * 64
+        self.req("POST", "/download", {"model_id": AR_ID})
+        self.open_gate()
+        d = self.wait_status("failed")
+        self.assertEqual((d["code"], d["phase"]), ("checksum_mismatch", "verifying"))
+        self.assertIn("sha256 mismatch", d["error"])
+        self.assertFalse(os.path.exists(self.dest + ".src"))
+
+    def test_cancel_while_downloading_removes_the_partial_files(self):
+        self.req("POST", "/download", {"model_id": AR_ID})
+        self.wait_phase("downloading")
+        time.sleep(0.2)
+        d = self.req("POST", "/download/cancel")[1]["download"]
+        self.assertEqual((d["status"], d["phase"]), ("cancelled", None))
+        self.assertFalse(os.path.exists(self.dest + ".src"))
+        self.assertFalse(self.row()["convertible"])
+
+    def test_cancel_while_converting_keeps_the_source_and_the_convert_route_finishes_it(self):
+        self.req("POST", "/download", {"model_id": AR_ID})
+        self.open_gate()
+        self.wait_phase("converting")
+        self.assertEqual(self.req("POST", "/download/cancel")[1]["download"]["status"], "cancelled")
+        self.assertTrue(os.path.isfile(os.path.join(self.dest + ".src", "model.safetensors")))
+        self.assertFalse(os.path.exists(self.dest + ".tmp"))
+        self.assertTrue(self.row()["convertible"])
+        open(CONVERT_GATE, "w").close()
+        code, body = self.req("POST", "/download/convert", {"model_id": AR_ID})
+        self.assertEqual((code, body["download"]["phase"]), (202, "verifying"))   # re-checked, never re-downloaded
+        d = self.wait_status("done")
+        self.assertEqual(d["phase"], None)
+        self.assertTrue(self.row()["present"])
+        self.assertFalse(os.path.exists(self.dest + ".src"))
+
+    def test_failed_conversion_keeps_the_source(self):
+        open(CONVERT_FAIL, "w").close()
+        self.req("POST", "/download", {"model_id": AR_ID})
+        self.open_gate()
+        open(CONVERT_GATE, "w").close()
+        d = self.wait_status("failed")
+        self.assertEqual((d["code"], d["phase"]), ("conversion_failed", "converting"))
+        self.assertIn("ValueError: tensor 3 is wrong", d["error"])
+        self.assertTrue(self.row()["convertible"])
+        self.assertFalse(os.path.exists(self.dest + ".tmp"))
+
+    def test_convert_route_checks(self):
+        self.assertEqual(self.req("POST", "/download/convert", {})[0], 400)                    # no model_id
+        self.assertEqual(self.req("POST", "/download/convert", {"model_id": "evil/repo"})[0], 403)
+        code, body = self.req("POST", "/download/convert", {"model_id": AR_ID})
+        self.assertEqual((code, body["code"]), (409, "no_source"))                              # nothing kept
+        self.assertEqual(self.req("POST", "/download/convert", {"model_id": "tiny/test-repo"})[0], 409)
+
+    def keep_source(self):
+        os.makedirs(self.dest + ".src")
+        open(os.path.join(self.dest + ".src", "model.safetensors"), "wb").write(AR_BYTES)
+
+    def test_cancelling_a_retry_while_verifying_keeps_the_source(self):
+        self.keep_source()
+        release = threading.Event()
+        real = self.w._sha256_of
+        self.w._sha256_of = lambda path: release.wait(5) and real(path)
+        self.addCleanup(setattr, self.w, "_sha256_of", real)
+        self.assertEqual(self.req("POST", "/download/convert", {"model_id": AR_ID})[0], 202)
+        self.assertEqual(self.req("POST", "/download/cancel")[1]["download"]["status"], "cancelled")
+        release.set()
+        time.sleep(0.3)
+        self.assertTrue(os.path.isfile(os.path.join(self.dest + ".src", "model.safetensors")))
+        self.assertTrue(self.row()["convertible"])
+
+    def test_a_stale_run_cannot_fail_a_newer_one(self):
+        d = self.w.Downloader()
+        d.run, d.state["status"], d.state["path"] = 2, "running", self.dest
+        d._fail("conversion_failed", "late", True, 1)          # token 1 is an old thread
+        self.assertEqual(d.state["status"], "running")
+        d._fail("conversion_failed", "now", True, 2)
+        self.assertEqual(d.state["status"], "failed")
+
+    def test_start_up_removes_leftovers(self):
+        os.makedirs(self.dest + ".tmp")
+        self.keep_source()
+        self.w.clean_turbo_ar_leftovers()
+        self.assertFalse(os.path.exists(self.dest + ".tmp"))
+        self.assertTrue(os.path.isdir(self.dest + ".src"))          # nothing converted yet: the source stays
+        os.makedirs(self.dest, exist_ok=True)
+        for name in ("config.json", "weights.safetensors"):
+            open(os.path.join(self.dest, name), "wb").write(b"\0")
+        self.w.clean_turbo_ar_leftovers()
+        self.assertFalse(os.path.exists(self.dest + ".src"))        # a finished model: the source is dead weight
+
+    def test_not_enough_disk_is_refused_before_anything_starts(self):
+        self.w.shutil.disk_usage = lambda path: types.SimpleNamespace(free=1_000_000_000)
+        code, body = self.req("POST", "/download", {"model_id": AR_ID})
+        self.assertEqual((code, body["code"]), (409, "disk_full"))
+        self.assertEqual(self.req("GET", "/health")[1]["download"]["status"], "idle")
+        self.assertFalse(os.path.exists(self.dest + ".src"))
+
+    def test_a_tiny_checkpoint_converts_and_strict_loads(self):
+        import mlx.core as mx
+        src, out = os.path.join(TMP, "ar-tiny-src"), os.path.join(TMP, "ar-tiny-out")
+        _tiny_hf_checkpoint(src)
+        self.w.convert_checkpoint(src, out)               # raises if the result does not strict-load
+        weights = mx.load(os.path.join(out, "weights.safetensors"))
+        self.assertTrue(all(v.dtype == mx.float16 for k, v in weights.items() if k != "alignment_heads"))
+        self.assertEqual(weights["encoder.conv1.weight"].shape, (8, 3, 4))                      # (out, k, in)
+        self.assertEqual(weights["alignment_heads"].shape, (6, 2))
+        self.assertNotIn("encoder.positional_embedding", weights)
+        self.assertEqual(json.load(open(os.path.join(out, "config.json")))["model_type"], "whisper")
+        from mlx_whisper.load_models import load_model
+        load_model(out)                                    # and mlx_whisper's own loader takes it
+
+    def test_non_sinusoidal_encoder_positions_are_refused(self):
+        import numpy as np
+        src, out = os.path.join(TMP, "ar-bad-src"), os.path.join(TMP, "ar-bad-out")
+        _tiny_hf_checkpoint(src, positions=np.ones((6, 8), dtype="float32"))
+        with self.assertRaisesRegex(ValueError, "sinusoids"):
+            self.w.convert_checkpoint(src, out)
+
+    def test_language_translate_and_prompt_rules(self):
+        os.makedirs(self.dest)
+        for name in ("config.json", "weights.safetensors"):
+            open(os.path.join(self.dest, name), "wb").write(b"\0" * 10)
+        for opts, code in (({"model": "turbo-ar", "language": "en"}, "language_unsupported"),
+                           ({"model": "turbo-ar", "language": "ar", "task": "translate"}, "task_unsupported"),
+                           ({"model": "turbo-ar", "task": "translate"}, "task_unsupported")):
+            status, body = self.post_pcm("/transcribe", opts)
+            self.assertEqual((status, body.get("code")), (400, code), opts)
+        import numpy as np
+        seen = []
+        import mlx_whisper
+        real = mlx_whisper.transcribe
+        mlx_whisper.transcribe = lambda pcm, **kw: seen.append(kw) or {"language": "ar", "segments": []}
+        self.addCleanup(setattr, mlx_whisper, "transcribe", real)
+        st = self.w.ModelState(5)
+        st._load_model = lambda path: types.SimpleNamespace(path=path)
+        self.w.STATE = st
+        pcm = np.zeros(1600, dtype="float32")
+        for language in ("ar", "AR", None, "auto"):       # empty / auto / any case of ar: Arabic, no detection
+            status, body = self.post_pcm("/transcribe", {"model": AR_ID, "language": language, "prompt": "hello"})
+            self.assertEqual(status, 200, (language, body))
+            self.assertEqual((seen[-1]["language"], seen[-1]["initial_prompt"]), ("ar", None))
+        with self.assertRaises(self.w.HttpError) as e:     # the backstop for direct callers
+            st.transcribe(pcm, "ar", "", AR_ID, "translate")
+        self.assertEqual(e.exception.code, "task_unsupported")
 
 
 class FakeTextState:

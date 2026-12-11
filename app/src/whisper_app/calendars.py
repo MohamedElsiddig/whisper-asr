@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin, urlsplit
 
@@ -59,6 +60,22 @@ SCHEMA = (
     PRIMARY KEY (account_id, uid, starts_at))""",
     "CREATE INDEX IF NOT EXISTS calendar_events_time ON calendar_events(starts_at, ends_at)",
 )
+# P12: additive columns. held = who syncs (server | device); device = the desktop's name; scopes = from the token
+# response; fails / retry_at = the back-off of a server row (15 -> 30 -> 60 min).
+COLUMNS = (("held", "TEXT NOT NULL DEFAULT 'server'"), ("device", "TEXT"), ("scopes", "TEXT"),
+           ("fails", "INTEGER NOT NULL DEFAULT 0"), ("retry_at", "TEXT"))
+WAIT = timedelta(minutes=45)                # a device row with no push for this long shows "waiting"
+BACKOFF_MIN = (15, 30, 60)
+CAPS = {"title": 200, "name": 120, "email": 254}
+MAX_ATTENDEES = 300
+
+
+class ProviderError(Exception):
+    """A provider failure with a safe message; `reauth` = the refresh token is dead (invalid_grant)."""
+
+    def __init__(self, message: str, reauth: bool = False):
+        super().__init__(message)
+        self.reauth = reauth
 
 
 def iso(dt: datetime) -> str:
@@ -132,7 +149,10 @@ def _platform(*texts) -> tuple[str | None, str | None]:
     for text in texts:
         for url in URL_RE.findall(str(text or "").replace("\\n", " ")):
             url = url.rstrip(".,;)")
-            host = (urlsplit(url).hostname or "").lower()
+            try:
+                host = (urlsplit(url).hostname or "").lower()
+            except ValueError:                                  # e.g. `http://[x`
+                continue
             for suffix, platform in PLATFORM_HOSTS:
                 if host == suffix or host.endswith("." + suffix):
                     return url, platform
@@ -221,10 +241,49 @@ def _full(r) -> dict:
 
 
 def account_row(r) -> dict:
-    """The CalendarAccount of §7.1: the secret never leaves the table."""
+    """The CalendarAccount of §7.1 + P12: the secret and tokens never leave the table."""
+    device, status = r["held"] == "device", r["status"]
+    if device and datetime.now(timezone.utc) - to_utc(r["last_sync"] or r["created_at"]) > WAIT:
+        status = "waiting"                                          # computed on read: the app is closed or asleep
     return {"id": r["id"], "kind": r["kind"], "label": r["label"], "account_hint": r["account_hint"],
-            "network": r["network"], "status": r["status"], "last_sync": r["last_sync"],
-            "last_error": r["last_error"], "scopes": []}
+            "network": r["network"], "status": status, "last_sync": r["last_sync"],
+            "last_error": r["last_error"], "held": r["held"], "device": r["device"],
+            "scopes": [] if device else (r["scopes"] or "").split()}
+
+
+def _txt(value, limit: int) -> str:
+    """Trimmed, control characters out (a newline becomes a space), cut to `limit`."""
+    value = re.sub(r"[\t\r\n]+", " ", str(value or ""))
+    return "".join(c for c in value if unicodedata.category(c) != "Cc").strip()[:limit]
+
+
+def clean_device_events(events: list[dict], now: datetime) -> list[dict]:
+    """Pushed DeviceEvents -> calendar_events rows: lengths capped, times as UTC `FMT`, only the server's window.
+    Raises LinkError(422 invalid)."""
+    lo, hi = iso(now - WINDOW_BACK), iso(now + WINDOW_FWD)
+    person = lambda p: {"name": _txt(p["name"], CAPS["name"]), "email": _txt(p.get("email"), CAPS["email"]) or None}  # noqa: E731
+    out = []
+    for e in events:
+        try:
+            starts, ends = to_utc(e["starts_at"]), to_utc(e["ends_at"])
+        except ValueError:
+            raise LinkError(422, "invalid", "An event time isn't an ISO 8601 time.") from None
+        starts_at, ends_at = iso(starts), iso(max(ends, starts))
+        if ends_at < lo or starts_at > hi:
+            continue
+        url = _txt(e.get("conference_url"), 1000)
+        try:
+            url = url if urlsplit(url).scheme.lower() in ("http", "https") else None     # it is opened by a click
+        except ValueError:                                                                # e.g. `http://[x`
+            url = None
+        out.append({"uid": _txt(e["uid"], 500), "starts_at": starts_at, "ends_at": ends_at,
+                    "title": _txt(e["title"], CAPS["title"]), "all_day": e["all_day"], "status": e["status"],
+                    "organizer": person(e["organizer"]) if e.get("organizer") else None,
+                    "attendees": [{**person(a), "response": a["response"], "is_organizer": a["is_organizer"],
+                                   **({"is_self": True} if a.get("is_self") else {})} for a in e["attendees"][:MAX_ATTENDEES]],
+                    "conference_url": url, "platform": e.get("platform"),
+                    "online_meeting_id": _txt(e.get("online_meeting_id"), 200) or None})
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ queries
@@ -291,16 +350,52 @@ def match_recording(db: Database, recorded_at: str, duration_sec: float | None, 
 
 # ------------------------------------------------------------------------------------------------ service
 class Calendars:
-    def __init__(self, db: Database, transport=None):
+    def __init__(self, db: Database, transport=None, settings=None):
+        from .calendar_oauth import OAuth                          # it imports this module
+        from .config import Settings
         self.db, self.transport = db, transport                    # transport: tests only
+        self.oauth = OAuth(self, settings or Settings())
         for stmt in SCHEMA:
             db.execute(stmt)
-        db.execute("UPDATE calendar_accounts SET status='ok' WHERE status='syncing'")   # a sync died with the app
+        have = {c["name"] for c in db.all("PRAGMA table_info(calendar_accounts)")}
+        for col, ddl in COLUMNS:
+            if col not in have:
+                db.execute(f"ALTER TABLE calendar_accounts ADD COLUMN {col} {ddl}")
+        # a sync died with the app (a device row is "syncing" until its first push, so only server rows)
+        db.execute("UPDATE calendar_accounts SET status='ok' WHERE status='syncing' AND held='server'")
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: dict[str, asyncio.Task] = {}
 
     def accounts(self) -> list[dict]:
         return [account_row(r) for r in self.db.all("SELECT * FROM calendar_accounts ORDER BY created_at, id")]
+
+    def account(self, account_id: str) -> dict:
+        return account_row(self.db.one("SELECT * FROM calendar_accounts WHERE id=?", (account_id,)))
+
+    def add_device(self, kind: str, label: str | None, hint: str, device: str) -> tuple[dict, bool]:
+        """(account, created): the same kind + email again is the same row (a reinstall or a renamed machine)."""
+        label, hint, device = _txt(label, 80), _txt(hint, 254), _txt(device, 64)
+        if not hint or not device:
+            raise LinkError(422, "invalid", "A device calendar needs an account_hint and a device name.")
+        r = self.db.one("SELECT id FROM calendar_accounts WHERE kind=? AND held='device' AND lower(account_hint)=?",
+                        (kind, hint.lower()))
+        if r:
+            self.db.execute("UPDATE calendar_accounts SET device=? WHERE id=?", (device, r["id"]))
+            return self.account(r["id"]), False
+        account_id = ulid()
+        self.db.execute("INSERT INTO calendar_accounts (id, kind, label, account_hint, status, created_at, network,"
+                        " held, device) VALUES (?,?,?,?, 'syncing', ?, 'internet', 'device', ?)",
+                        (account_id, kind, label or hint, hint, now_iso(), device))
+        return self.account(account_id), True
+
+    def put_events(self, account_id: str, events: list[dict]) -> None:
+        """A device push: replaces the cache in one transaction, like a sync. Events are already shape-checked."""
+        now = datetime.now(timezone.utc)
+        self._store(account_id, clean_device_events(events, now), now, None)
+
+    def held(self, account_id: str) -> str | None:
+        r = self.db.one("SELECT held FROM calendar_accounts WHERE id=?", (account_id,))
+        return r["held"] if r else None
 
     async def add_ics(self, url: str, label: str | None, network: str) -> dict:
         url = url.strip()
@@ -328,9 +423,10 @@ class Calendars:
         """Replace the account's cached events in one transaction; `etag` carries the day it was fetched, so an
         unchanged feed is still re-read once a day (its recurring events enter the window)."""
         rows = [("INSERT OR REPLACE INTO calendar_events (account_id, uid, starts_at, ends_at, title, organizer,"
-                 " attendees, conference_url, platform, status, all_day) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                 " attendees, conference_url, platform, status, all_day, online_meeting_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                  (account_id, e["uid"], e["starts_at"], e["ends_at"], e["title"], json.dumps(e["organizer"]),
-                  json.dumps(e["attendees"]), e["conference_url"], e["platform"], e["status"], int(e["all_day"])))
+                  json.dumps(e["attendees"]), e["conference_url"], e["platform"], e["status"], int(e["all_day"]),
+                  e.get("online_meeting_id")))
                 for e in events]
         self.db.transaction([
             ("DELETE FROM calendar_events WHERE account_id=?", (account_id,)), *rows,
@@ -347,18 +443,21 @@ class Calendars:
             return None
         if account_id in self._tasks:                               # already running: no second one
             return self._tasks[account_id]
-        self.db.execute("UPDATE calendar_accounts SET status='syncing' WHERE id=?", (account_id,))
-        task = asyncio.create_task(self.sync(account_id), name="calendar-sync")
+        self.db.execute("UPDATE calendar_accounts SET status='syncing' WHERE id=? AND status != 'reauth'",
+                        (account_id,))
+        task = asyncio.create_task(self.sync(account_id, force=True), name="calendar-sync")
         self._tasks[account_id] = task
         task.add_done_callback(lambda _: self._tasks.pop(account_id, None))
         return task
 
-    async def sync(self, account_id: str) -> None:
+    async def sync(self, account_id: str, force: bool = False) -> None:
         async with self._locks.setdefault(account_id, asyncio.Lock()):
             r = self.db.one("SELECT * FROM calendar_accounts WHERE id=?", (account_id,))
-            if r is None:
+            if r is None or r["held"] == "device":                  # a device row is pushed to, never pulled
                 return
             now = datetime.now(timezone.utc)
+            if r["kind"] != "ics":
+                return await self._sync_oauth(r, now, force)
             etag = (r["etag"] or "").partition("|")
             fresh = etag[0] == f"{now:%Y-%m-%d}"
             try:
@@ -375,6 +474,31 @@ class Calendars:
             except Exception as e:                                  # noqa: BLE001 - one account never stops the loop
                 log.warning("calendar sync failed: %s", type(e).__name__)
                 self._fail(account_id, f"Sync failed ({type(e).__name__}).")
+
+    async def _sync_oauth(self, r, now: datetime, force: bool) -> None:
+        """Graph / Google. reauth stops all attempts until sign-in again; any other failure backs off 15 -> 30 -> 60 min
+        (the poll skips the row until then; Sync now does not wait)."""
+        account_id = r["id"]
+        if r["status"] == "reauth" or (not force and r["retry_at"] and r["retry_at"] > iso(now)):
+            return
+        reauth, message = False, None
+        try:
+            self._store(account_id, clean_device_events(await self.oauth.events(r, now), now), now, None)
+            self.db.execute("UPDATE calendar_accounts SET fails=0, retry_at=NULL WHERE id=?", (account_id,))
+            return
+        except ProviderError as e:
+            reauth, message = e.reauth, str(e)
+        except Exception as e:                                      # noqa: BLE001 - one account never stops the loop
+            log.warning("calendar sync failed: %s", type(e).__name__)
+            message = f"Sync failed ({type(e).__name__})."
+        if reauth:
+            self.db.execute("UPDATE calendar_accounts SET status='reauth', last_error=? WHERE id=?",
+                            (message[:300], account_id))
+            return
+        fails = r["fails"] + 1
+        wait = BACKOFF_MIN[min(fails, len(BACKOFF_MIN)) - 1]
+        self.db.execute("UPDATE calendar_accounts SET status='error', last_error=?, fails=?, retry_at=? WHERE id=?",
+                        (message[:300], fails, iso(now + timedelta(minutes=wait)), account_id))
 
     def _fail(self, account_id: str, message: str) -> None:
         self.db.execute("UPDATE calendar_accounts SET status='error', last_error=? WHERE id=?",

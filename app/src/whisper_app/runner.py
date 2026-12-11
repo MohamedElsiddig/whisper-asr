@@ -636,7 +636,8 @@ class JobRunner:
             call_rule = bool(self.call_rule_on())
             # Not for a two-lane call: words snap a line's span to its words, so a hallucinated credit on the silent
             # lane would shrink under LONG_SPAN_SEC / CALL_SPAN_SEC and escape the filler rules (the "you" lane never splits).
-            want_words = (row["task"] or TASK_TRANSCRIBE) == TASK_TRANSCRIBE and not stereo and (
+            # The dialect Turbo never gets word times (its lines are estimated inside its ~30 s blocks, on every worker).
+            want_words = (row["task"] or TASK_TRANSCRIBE) == TASK_TRANSCRIBE and not stereo and not ar_model and (
                 self.speakers_wanted is not None and bool(self.speakers_wanted(row)))
             rms = None
             if stereo or fillers:

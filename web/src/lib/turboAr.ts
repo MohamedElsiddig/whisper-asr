@@ -1,8 +1,8 @@
 /**
  * #68 (approved 7 Nov): "Whisper Turbo · Arabic dialects" (oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2), served
- * by the CUDA worker only, for Home Assistant's Arabic listeners only for now. Pure helpers: which worker offers it, the
+ * by the CUDA worker and (#68 Mac, 19 Nov) the native Mac worker. Pure helpers: which worker offers it, the
  * Models row's state from the worker's `download` (phase, code, elapsed_s) + its `models[]` row (present, convertible),
- * and the listener sentences. A worker that never lists the row (a native Mac, a plain server, an older CUDA worker)
+ * and the listener sentences. A worker that never lists the row (a plain server, an older Mac or CUDA worker)
  * makes every helper here answer "not offered", so nothing about it is shown there.
  * Contract: docs/API-CONTRACT.md "Arabic-dialect Whisper Turbo and fixed listener languages (#68 S2/S3)".
  */
@@ -10,7 +10,7 @@ import type { DownloadState, Health, WorkerInfo, WorkerModelRow, WyListener, WyR
 
 /** The listener / app key (`model: "turbo-ar"`). */
 export const TURBO_AR = "turbo-ar";
-/** The CUDA worker's own id (downloads, convert, unload, remove, `/api/workers` → `models[].id`). */
+/** The worker's own id (downloads, convert, unload, remove, `/api/workers` → `models[].id`). */
 export const TURBO_AR_ID = "large-v3-turbo-ar";
 export const TURBO_AR_REPO = "oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2";
 /** Full name (engine card, table, notes) and short name (Models row, Last requests, hints). */
@@ -21,7 +21,7 @@ export const TURBO_AR_ROW_NAME = "whisper-large-v3-turbo-ar";
 /** On disk after the conversion (and on the card); the fp32 download is twice that and is deleted after converting. */
 export const TURBO_AR_SIZE = 1_617_884_929;
 export const TURBO_AR_DOWNLOAD = 3_235_581_408;
-export const TURBO_AR_SPEED = "spoken dialects · ~25× realtime";
+export const TURBO_AR_SPEED = "spoken dialects · faster than Large-v3";
 export const TURBO_AR_ABOUT = "Turbo fine-tuned on 13 Arabic dialects incl. Sudanese · no word list · oddadmix · Apache-2.0";
 
 /** `turbo-ar`, the worker id or the repo id (the API accepts all three). */
@@ -31,11 +31,11 @@ export const isTurboAr = (m: string | null | undefined): boolean => {
 };
 
 /**
- * The worker's Turbo · Arabic dialects row, only on a model-managing worker that is not the native Mac worker and
- * lists it (downloaded or not). Everything else: null (the row, the card and the strips stay hidden).
+ * The worker's Turbo · Arabic dialects row, only on a model-managing worker (CUDA or the Mac's native one) that lists it
+ * (downloaded or not). Everything else: null (the row, the card and the strips stay hidden).
  */
 export function turboArRow(w: WorkerInfo | null | undefined): WorkerModelRow | null {
-  if (!w || w.kind === "native" || w.kind === "cloud" || !w.models_capable) return null;
+  if (!w || w.kind === "cloud" || !w.models_capable) return null;
   return w.models?.find((r) => r.id === TURBO_AR_ID) ?? null;
 }
 
@@ -112,7 +112,7 @@ export const onArFallback = (l: Pick<WyListener, "type" | "model" | "engine_stat
 // ---- #68 (owner, 8 Nov, no mockup): Turbo · Arabic dialects for console jobs and Compare.
 // Contract: docs/API-CONTRACT.md "Arabic-dialect Turbo for jobs and Compare".
 
-/** Usable for a job on `w`: the worker lists the row (not Mac, not cloud) and it is downloaded. Else hidden. */
+/** Usable for a job on `w`: the worker lists the row (not cloud) and it is downloaded. Else hidden. */
 export const turboArUsable = (w: WorkerInfo | null | undefined): boolean => !!turboArRow(w)?.present;
 
 /** The per-job picker's words (owner, 8 Nov: Auto + this model = Arabic, shown as a hint). */
@@ -156,9 +156,9 @@ export function turboArRefusalText(code: TurboArRefusal, where: "job" | "compare
         ? `${TURBO_AR_NAME} can't translate, so it can't be compared on a translation.`
         : `${TURBO_AR_NAME} can't translate. Pick Large-v3 to translate.`;
     case "cloud_not_allowed":
-      return `${TURBO_AR_NAME} runs on your own GPU worker, not on a cloud worker. Pick a local worker.`;
+      return `${TURBO_AR_NAME} runs on your own worker, not on a cloud worker. Pick a local worker.`;
     case "model_unsupported":
-      return `This worker can't run ${TURBO_AR_NAME} — it runs on the GPU (CUDA) worker only. Pick that worker or another model.`;
+      return `This worker doesn't offer ${TURBO_AR_NAME}. Pick another worker or model.`;
     case "model_not_installed":
       return `${TURBO_AR_NAME} isn't downloaded on this worker yet. Download it in System → Models, or pick another model.`;
   }

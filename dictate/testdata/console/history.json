@@ -1,0 +1,30 @@
+{
+  "_doc": "Console History vectors (dictate/mac ConsoleAPI.swift + ConsoleRows.swift; the web equivalents are web/src/api/client.ts jobsQueryString, lib/format.ts, lib/history.ts, lib/meetings.ts). queries: filters -> the exact query string (empty = not set; q is trimmed; + and & are percent-encoded). rows: a Job (the fields History reads) -> the words of its row; date is shown in zone UTC.",
+  "queries": [
+    {"name": "no filters", "filters": {}, "query": ""},
+    {"name": "every filter, web order", "filters": {"q": "budget", "status": "done", "language": "ar", "since": "2026-11-01", "limit": 50, "cursor": "c1", "source": "upload", "exclude_source": "dictation"},
+     "query": "q=budget&status=done&language=ar&since=2026-11-01&limit=50&cursor=c1&source=upload&exclude_source=dictation"},
+    {"name": "q is trimmed", "filters": {"q": "  weekly sync  "}, "query": "q=weekly%20sync"},
+    {"name": "plus, ampersand, equals, non-ASCII", "filters": {"q": "a+b & c=d é"}, "query": "q=a%2Bb%20%26%20c%3Dd%20%C3%A9"},
+    {"name": "blank q is dropped", "filters": {"q": "   ", "status": "failed"}, "query": "status=failed"},
+    {"name": "hide dictation", "filters": {"exclude_source": "dictation", "limit": 50}, "query": "limit=50&exclude_source=dictation"}
+  ],
+  "rows": [
+    {"name": "finished upload", "job": {"id": "j1", "filename": "standup.m4a", "source": "upload", "audio_sec": 65.04, "language_req": "auto", "language": "en", "language_source": "detected", "status": "done", "created_at": "2026-11-09T14:05:00Z", "speed_x": 38.46, "segment_count": 12, "model": "whisper-large-v3-turbo"},
+     "want": {"title": "standup.m4a", "subLine": null, "duration": "01:05.0", "date": "9 Nov 14:05", "language": "English (auto-detected)", "model": "Turbo", "source": "Upload", "speed": "38.5×", "status": "ok"}},
+    {"name": "meeting shows its title, file name in the sub-line", "job": {"id": "j2", "filename": "call.wav", "source": "meeting", "audio_sec": 3725.5, "language_req": "en", "language": "en", "status": "done", "created_at": "2026-11-09T09:30:00.250Z", "speed_x": 12, "segment_count": 90, "model": "large-v3", "meeting": {"id": "m1", "title": "Q4 planning", "platform": "zoom", "attendees": 3, "open_action_items": 2}},
+     "want": {"title": "Q4 planning", "subLine": "Zoom · 3 attendees · 2 open action items · call.wav", "duration": "1:02:05.5", "date": "9 Nov 09:30", "language": "English (en)", "model": "Large-v3", "source": "Meeting", "speed": "12.0×", "status": "ok"}},
+    {"name": "meeting without a title, one attendee, no action items", "job": {"id": "j3", "filename": "teams.wav", "source": "meeting", "audio_sec": 10, "language_req": "auto", "language": "ar", "language_source": "model", "status": "done", "created_at": "2026-11-09T10:00:00Z", "segment_count": 4, "meeting": {"id": "m2", "title": null, "platform": "teams", "attendees": 1, "open_action_items": 0}},
+     "want": {"title": "teams.wav", "subLine": "Teams · 1 attendee · no action items · teams.wav", "duration": "00:10.0", "date": "9 Nov 10:00", "language": "Arabic (set by the model)", "model": "—", "source": "Meeting", "speed": "—", "status": "ok"}},
+    {"name": "two-channel recording is a call", "job": {"id": "j4", "filename": "rec.wav", "source": "record", "channels": 2, "audio_sec": null, "language_req": "auto", "status": "running", "progress": 0.4, "created_at": "2026-11-09T11:00:00Z"},
+     "want": {"title": "rec.wav", "subLine": null, "duration": "—", "date": "9 Nov 11:00", "language": "detecting language…", "model": "—", "source": "Call", "speed": "—", "status": "running · 40%"}},
+    {"name": "queued link, position 2", "job": {"id": "j5", "filename": "talk", "source": "link", "audio_sec": 0, "language_req": "ar", "status": "queued", "queue_position": 2, "created_at": "2026-11-09T12:00:00Z"},
+     "want": {"title": "talk", "subLine": null, "duration": "00:00.0", "date": "9 Nov 12:00", "language": "Arabic (ar)", "model": "—", "source": "Link", "speed": "—", "status": "queued · #2"}},
+    {"name": "failed dictation, no speech", "job": {"id": "j6", "filename": "d.wav", "source": "dictation", "audio_sec": 2, "language_req": "en", "language": "en", "status": "done", "created_at": "2026-11-09T13:00:00Z", "segment_count": 0},
+     "want": {"title": "d.wav", "subLine": null, "duration": "00:02.0", "date": "9 Nov 13:00", "language": "No speech", "model": "—", "source": "Dictation", "speed": "—", "status": "ok"}},
+    {"name": "failed api job, Parakeet then Large-v3", "job": {"id": "j7", "filename": "x.mp3", "source": "mcp", "audio_sec": 100, "language_req": "en", "language": "en", "status": "failed", "error": "worker offline", "created_at": "2026-11-09T15:00:00Z", "model": "large-v3", "model_parts": [{"model": "large-v3"}, {"model": "parakeet-v2"}]},
+     "want": {"title": "x.mp3", "subLine": null, "duration": "01:40.0", "date": "9 Nov 15:00", "language": "English (en)", "model": "Parakeet v2 + Large-v3", "source": "API", "speed": "—", "status": "failed"}},
+    {"name": "cancelled, date that does not parse", "job": {"id": "j8", "filename": "c.wav", "source": "upload", "language_req": "auto", "status": "cancelled", "created_at": "yesterday"},
+     "want": {"title": "c.wav", "subLine": null, "duration": "—", "date": "—", "language": "—", "model": "—", "source": "Upload", "speed": "—", "status": "cancelled"}}
+  ]
+}
