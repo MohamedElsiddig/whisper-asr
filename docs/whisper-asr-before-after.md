@@ -351,7 +351,6 @@ Score: 81 done · 3 partly · 7 not yet (91 requests)
 ## Open items
 
 **For you (the owner):**
-0. Cohere Live (12 Dec, decided for you overnight, please confirm): one fixed note under the Live choice; a worker without Cohere refuses Live rather than swapping; Turbo text shows until the language is known; one Cohere call per window (fast enough, no resident server). Known limit: a phrase worded differently by the two engines at a switch can repeat.
 1. P6: done — you added Groq, tested it and ran a real job (9 Nov, confirmed again 13 Nov). Optional only: Run on This Mac (shows only on a failed/waiting cloud job), one OpenAI call, an English job on Mac Parakeet.
 2. Were any of the remaining "Done (live)" features already tested by you? (P1.5, P1.6 and P3.4–P3.8 confirmed tested 6 Nov.)
 

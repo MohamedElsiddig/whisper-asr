@@ -1367,6 +1367,8 @@ Owner, 9 Dec: add Cohere Transcribe 2 to the Linux CUDA worker for recordings on
 | 93-6 | **Live radio + recorder Live segment offer Cohere like Turbo** (owner 11 Dec: "select it for live transcription same for turbo"; no mockup needed per owner). Same pattern as Final: shown only when the worker lists Cohere, disabled until downloaded (the Live segment says `Download Cohere Transcribe 2 first (System → Models)`); a stored Live pick survives a reload. With Live = Cohere, one neutral `p57-fb` note under the Live radios: `Live on Cohere: the language check and windows under 4 s use Turbo (needs Turbo downloaded); names & terms aren't used.` Supersedes 93-1's "never in the Final / Live radios". Images `93-6-*` (`tools/run.sh p93-final-ha.cjs` on the mock preview; captures light only, for the record (owner: no mockup needed for this addition)). | S · low | **approved** | owner 11 Dec |
 | 93-7 | **HA listener engine card copy for Cohere**: "slower and weaker on short commands" → "recommended · fewest made-up words · about 0.75 s" (owner 12 Dec: Cohere "hallucinates way less than the others" on HA commands, "so far the best one"; "Yes please"). Copy only; new listeners are not auto-switched, existing listeners unchanged. | S · medium | **approved** | owner 12 Dec |
 
+**Owner, 12 Dec:** confirmed the four Cohere-Live choices made overnight ("Confirmed all 4, go with them"): one fixed note under the Live choice; a worker without Cohere refuses Live (409, no swap); Turbo text until ar/en is known; one CLI call per window (no resident server).
+
 ## P12 desktop app — owner answers (decision page, 18 Nov)
 | # | Question | Owner decision |
 |---|---|---|
