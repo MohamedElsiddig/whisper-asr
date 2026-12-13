@@ -271,9 +271,13 @@ export function ListenerForm({
   // null to the Turbo card. A new listener starts on Turbo (what the card shows).
   const [model, setModel] = useState<string | null>(() => {
     if (editing) return editing.type === "stt" ? editing.model : null;
-    const m = seed?.type === "stt" ? seed.model ?? "turbo" : "turbo";
+    const dw = workers.find((w) => w.is_default);
+    const hasCo = !!dw?.models?.some((r) => r.id === COHERE_ID);
+    // Owner, 13 Dec: a new English listener starts on Cohere when the default worker lists it (else Turbo).
+    const m = seed?.type === "stt" ? seed.model ?? "turbo" : (init?.language ?? "en") === "en" && hasCo ? COHERE : "turbo";
     // #68: the `assist_ar` preset names turbo-ar; a default worker that doesn't list it gets Large-v3 instead.
-    return isTurboAr(m) && !turboArRow(workers.find((w) => w.is_default)) ? "large-v3" : m;
+    if (isTurboAr(m) && !turboArRow(dw)) return "large-v3";
+    return m === COHERE && !hasCo ? "large-v3" : m;
   });
   const shownModel = normModel(model) ?? "turbo";
   // P11 S5 (#64j): Parakeet's fallback, turbo (recommended) or large-v3; there is no "no fallback".
@@ -353,7 +357,7 @@ export function ListenerForm({
     // an edited Turbo · Arabic dialects listener set to English moves to Turbo (it reads Arabic only).
     if (!tts && (!editing || (l !== "en" && shownModel === PARAKEET_MODEL) || (l !== "ar" && shownModel === TURBO_AR))) {
       const seedPk = !editing && l === "en" && seed?.type === "stt" && isParakeetModel(seed.model);
-      setModel(l === "ar" ? (!editing && arOffered && !arPresetOff ? TURBO_AR : "large-v3") : seedPk ? PARAKEET_MODEL : "turbo");
+      setModel(l === "ar" ? (!editing && arOffered && !arPresetOff ? TURBO_AR : "large-v3") : seedPk ? PARAKEET_MODEL : !editing && l === "en" && coOn(worker) ? COHERE : "turbo");
       if (seedPk) setFallback(seed?.fallback_model === "large-v3" ? "large-v3" : "turbo");
     }
   };

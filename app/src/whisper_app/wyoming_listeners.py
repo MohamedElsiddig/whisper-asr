@@ -105,8 +105,9 @@ PRESETS = (
      "model": PARADEE_MODEL, "voice": "af_heart"},
     {"key": "speak_ar", "type": "tts", "name": "Speak AR", "port": 10201, "language": "ar",
      "engine": "supertonic", "model": SUPERTONIC_MODEL, "voice": "ar_female"},
+    # Owner, 13 Dec: English starts on Cohere ("superior" for commands); a default worker without it gets Large-v3.
     {"key": "assist_en", "type": "stt", "name": "Assist EN", "port": 10300, "language": "en", "engine": "whisper",
-     "model": "large-v3", "voice": None},
+     "model": "cohere", "voice": None},
     # #68: Arabic starts on the dialect Turbo (CUDA worker only; a Mac or cloud default worker gets Large-v3).
     {"key": "assist_ar", "type": "stt", "name": "Assist AR", "port": 10302, "language": "ar", "engine": "whisper",
      "model": TURBO_AR, "voice": None},
@@ -661,6 +662,7 @@ class WyomingManager:
                  platform: Callable[[], str | None] | str | None = None,
                  gateway_fn: Callable[[], str | None] = default_gateway, server_cls=ListenerServer,
                  tts_server_cls=TtsListenerServer, turbo_ar_possible: Callable[[], bool] | None = None,
+                 cohere_possible: Callable[[], bool] | None = None,
                  enhance_fn: Callable[[], dict] | None = None):
         self.store, self.engines, self.net, self.limits = store, engines, net, limits
         self.on_result = on_result
@@ -672,6 +674,7 @@ class WyomingManager:
         # #68: does the default worker list the dialect Turbo? (False for a cloud worker or one that does not offer it:
         # the `assist_ar` preset then falls back to large-v3.) Default: yes.
         self.turbo_ar_possible = turbo_ar_possible or (lambda: True)
+        self.cohere_possible = cohere_possible or (lambda: True)
         self.budget = ConnBudget(limits.max_conn_total)
         self._slots: dict[str, _Slot] = {}
         self._lock = asyncio.Lock()
@@ -923,6 +926,8 @@ class WyomingManager:
             model = p["model"]
             if model == TURBO_AR and not self.turbo_ar_possible():
                 model = "large-v3"           # a cloud or older default worker does not offer it (68b4 A)
+            if model == "cohere" and not self.cohere_possible():
+                model = "large-v3"           # the Mac or a cloud default worker has no Cohere
             out.append({**p, "model": model, "port": p["port"] if port is None else port,
                         "available": (p["type"], p["engine"]) in self.engines and gate is None, "reason": gate})
         return out

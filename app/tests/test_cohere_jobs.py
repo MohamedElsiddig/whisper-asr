@@ -528,3 +528,17 @@ async def test_a_cohere_fallback_chunk_in_a_language_it_cannot_read_goes_to_larg
     assert (tr.key, tr.model, tr.language) == ("large-v3", LARGE_ID, "tr")
     de = await h.svc.runner._route_chunk(route, None, "p", 0, n, wrow, 10.0, "de", "de", "en", False)
     assert (de.key, de.model) == (COHERE, CO)
+
+
+# ---------------------------------------------------------------- owner, 13 Dec: English listeners start on Cohere
+async def test_assist_en_preset_is_cohere_on_a_worker_that_lists_it(make_harness):
+    h, stt, w = await rig(make_harness)
+    assert (await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})).status_code == 200
+    ov = (await h.client.get("/api/wyoming")).json()
+    assert next(p for p in ov["presets"] if p["key"] == "assist_en")["model"] == COHERE
+
+
+async def test_assist_en_preset_is_large_v3_without_cohere(make_harness):
+    h = await make_harness()                                      # the native Mac fake: no Cohere
+    ov = (await h.client.get("/api/wyoming")).json()
+    assert next(p for p in ov["presets"] if p["key"] == "assist_en")["model"] == "large-v3"

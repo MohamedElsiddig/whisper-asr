@@ -750,7 +750,7 @@ async def test_self_test_describe_and_silence(manager_for, db):
 
 def test_presets_match_the_owner_decisions():
     by = {p["key"]: p for p in PRESETS}
-    assert (by["assist_en"]["port"], by["assist_en"]["model"], by["assist_en"]["language"]) == (10300, "large-v3", "en")
+    assert (by["assist_en"]["port"], by["assist_en"]["model"], by["assist_en"]["language"]) == (10300, "cohere", "en")
     assert (by["assist_ar"]["port"], by["assist_ar"]["model"], by["assist_ar"]["language"]) == (10302, "turbo-ar",
                                                                                                "ar")      # #68
     assert (by["speak_en"]["engine"], by["speak_en"]["voice"]) == ("paradee", "af_heart")

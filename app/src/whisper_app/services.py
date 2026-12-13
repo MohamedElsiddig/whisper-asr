@@ -298,7 +298,8 @@ class Services:
                                                ("tts", "supertonic"): lambda _cfg: self.supertonic},
                                       net=wy_net, limits=wy_limits, on_result=self.store_utterance_job,
                                       platform=lambda: self.host.host_file().get("platform"),
-                                      turbo_ar_possible=self._turbo_ar_possible, enhance_fn=self.farfield_options)
+                                      turbo_ar_possible=self._turbo_ar_possible,
+                                      cohere_possible=self._cohere_possible, enhance_fn=self.farfield_options)
         # #68: when a probe lists the dialect Turbo (downloaded or not), the Arabic Large-v3 listeners switch to it, once.
         def _models_listed(wid, listed):
             default = self.workers.default()
@@ -354,6 +355,11 @@ class Services:
         if not isinstance(_field(default, "models"), (list, tuple)):    # not probed yet: the pre-Mac rule (CUDA only)
             return default["kind"] != "native"
         return supports(default, TURBO_AR)
+
+    def _cohere_possible(self) -> bool:
+        """The default worker lists Cohere Transcribe 2 (the CUDA worker): a new English listener starts on it."""
+        default = self.workers.default()
+        return default is not None and not is_cloud(default) and supports(default, COHERE)
 
     # --- lifecycle ---
     async def start(self) -> None:
