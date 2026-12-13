@@ -27,6 +27,11 @@
 > **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac cd42332 → GitHub 0fba9e7 (18 Nov).** (The scratchpad clone can lose files to the macOS /tmp cleaner; re-clone `git@github.com:MohamedElsiddig/whisper-asr.git` if it breaks.)
 
 
+## 13 Dec — Translate with: Text model or Large-v3 (04d7fcb, live)
+- Owner deleted Large-v3 from the laptop and asked for a configurable translate. New settings in System → Wording → Text model card: `translate_engine` text|whisper (default text), `translate_source` same|lmstudio|ollama|cloud, `translate_model`. Text engine: transcribe (console: Final model, Cohere) then the text model translates; Whisper engine: Large-v3, 409 `model_not_installed` when missing; no silent fallback. Dictation apps follow it unchanged. Laptop live: text / same (LM Studio qwen3.8-4b). Design review waived by owner (#94). Parakeet fallback setting changed to Turbo on the live DB (Large-v3 gone).
+- Tests: app 6037 passed (known fails only), web 2640, dictation suites green; code-reviewer final: no Critical/Warning. Not checked: real LM Studio run (it was not running at deploy), browser look, Mac app.
+- Behaviour change: an install with no text model now gets 409 `no_text_model` on translate instead of a Large-v3 answer.
+
 ## 13 Dec — HA: new English listeners start on Cohere (8a6e507, live)
 - Owner: "cohere in homeassistant is superior make it the default for english". `assist_en` preset → `cohere` (Large-v3 when the default worker lacks Cohere: `_cohere_possible`); a blank English listener in the form starts on Cohere when the default worker lists it. Existing listeners untouched (owner's Assist EN was already on Cohere). Tests: HA backend 302 passed; web 2632/2633 (note-summary timing flake, passes alone), tsc clean; code-reviewer: no Critical/Warning.
 ## ▶ LAPTOP: next (Mac, 17 Nov) — READ THIS FIRST; replaces the 16 Nov lists below (they are not done yet and are folded in here)
