@@ -408,7 +408,7 @@ export function ModelsSection({ inCard = false }: { inCard?: boolean } = {}) {
       <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} extra={[COHERE]} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })}>
         {/* #93: Cohere as the Final default still hands these jobs to other models (backend routing). */}
         {finalM === COHERE && (
-          <span className="p57-fb" role="note">Dictation and the API use Turbo; clips under 4 s use Turbo, translations Large-v3; Auto language needs Turbo downloaded, or jobs are refused.</span>
+          <span className="p57-fb" role="note">Dictation and the API use Turbo; clips under 4 s use Turbo, translations follow Translate with (Wording); Auto language needs Turbo downloaded, or jobs are refused.</span>
         )}
         {finalM === PARAKEET && isOffered(models, PARAKEET) && (
           <FallbackPick value={fallbackOf(settings)} models={models} disabled={saving || noSetup} onChange={(v) => save({ parakeet_fallback_model: v })} />

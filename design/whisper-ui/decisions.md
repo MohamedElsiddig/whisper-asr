@@ -1370,6 +1370,13 @@ Owner, 9 Dec: add Cohere Transcribe 2 to the Linux CUDA worker for recordings on
 
 **Owner, 12 Dec:** confirmed the four Cohere-Live choices made overnight ("Confirmed all 4, go with them"): one fixed note under the Live choice; a worker without Cohere refuses Live (409, no swap); Turbo text until ar/en is known; one CLI call per window (no resident server).
 
+## #94 — Translate with — 13 Dec — **owner waived design review; built with tech-lead defaults**
+Owner, 13 Dec: "I want translation to be configurable in the Settings page so I can choose whatever I want without being locked to one thing." No mockups (owner waived review 13 Dec). Defaults below are **tech-lead default, owner waived review 13 Dec**:
+- System → Wording → Text model card: **Translate with** = Text model (transcribe with the normal model, then translate the text) | Whisper Large-v3 (speech translate; disabled "not installed" when the default worker lacks it). Default **Text model** (Large-v3 is gone from the laptop).
+- **Text model for translation** = "Same as Text model" (default) or its own source LM Studio / Ollama / Cloud (Cloud only when cloud is allowed) + model.
+- The chosen engine that can't run returns a clear error (OpenAI-style on `/v1/audio/translations`); never a silent swap to the other engine (the old Large-v3 backup is removed).
+- Console, `/v1/audio/translations` and the Linux/Mac dictation translate key all follow the setting; the dictation apps need no change.
+
 ## P12 desktop app — owner answers (decision page, 18 Nov)
 | # | Question | Owner decision |
 |---|---|---|

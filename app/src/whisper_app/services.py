@@ -466,7 +466,25 @@ class Services:
     def _job_complete(self, job_id: str) -> None:
         """Runner hook: a finished job becomes a variant (A/B run) first — that removes the run's job and its
         index rows — then the job's segments are indexed for search. The write runs in a thread so a large
-        transcript never blocks the event loop; the task is tracked and awaited on stop."""
+        transcript never blocks the event loop; the task is tracked and awaited on stop.
+        Translate with = Text model (13 Dec): the translation runs first, so the hooks below read its English."""
+        row = self.store.row(job_id)
+        if row is not None and row["translate_after"]:
+            task = asyncio.create_task(self._translate_then_complete(job_id), name=f"translate-{job_id}")
+            self._index_tasks.add(task)                    # awaited on stop, like the index writes
+            task.add_done_callback(self._index_done)
+        else:
+            self._complete_hooks(job_id)
+
+    async def _translate_then_complete(self, job_id: str) -> None:
+        try:
+            await audio_translate.translate_job(self, job_id)
+        except Exception:                                   # noqa: BLE001 - the hooks below must still run
+            log.exception("translate with: job %s failed outside its batches", job_id)
+        finally:
+            self._complete_hooks(job_id)
+
+    def _complete_hooks(self, job_id: str) -> None:
         try:
             self.variants.on_complete(job_id)
         except Exception:                                   # noqa: BLE001 - must not skip the speakers hook
@@ -587,6 +605,7 @@ class Services:
                      # the owner allows it (D3); clean up stays manual unless `cleanup_auto` is turned on (D8).
                      text_model_source="lmstudio", text_model_base_url="", text_model_name="",
                      text_model_provider_id=None, text_model_cloud_allowed=False, cleanup_auto=False,
+                     translate_engine="text", translate_source="same", translate_model="",
                      # #44: the built-in's saved choice (None = the worker's default row), the switch (None =
                      # the band's default) and the context preference (None = the worker's TEXT_N_CTX)
                      builtin_model=None, unload_whisper=None, builtin_n_ctx=None,
@@ -664,6 +683,9 @@ class Services:
                    text_model_provider_id=self.db.get_setting("text_model_provider_id"),
                    text_model_cloud_allowed=bool(self.db.get_setting("text_model_cloud_allowed", False)),
                    cleanup_auto=bool(self.db.get_setting("cleanup_auto", False)),
+                   translate_engine=self.db.get_setting("translate_engine", "text"),
+                   translate_source=self.db.get_setting("translate_source", "same"),
+                   translate_model=self.db.get_setting("translate_model", ""),
                    # #44 the built-in's saved choice (validated by TextModelService.update / the API models)
                    builtin_model=self.db.get_setting("builtin_model"),
                    unload_whisper=self.db.get_setting("unload_whisper"),
@@ -970,7 +992,7 @@ class Services:
                         channels: int = 1, marks: list[dict] | None = None, model: str | None = None,
                         vocabulary: bool = True, task: str = TASK_TRANSCRIBE, language_source: str | None = None,
                         failed: tuple[str, str] | None = None, speakers: dict | None = None,
-                        note_id: str | None = None, model_explicit: bool = False) -> dict:
+                        note_id: str | None = None, model_explicit: bool = False, translate_after: bool = False) -> dict:
         """`model_explicit`: the request named the model (a default Cohere is swapped under 4 s). `speakers` (P4): the upload form's own request (speakers.parse_upload_fields); `failed=(error, code)` (P8.1): the take is kept as a failed job with its audio (a dictation while the
         worker is offline) and never queued."""
         try:
@@ -988,7 +1010,7 @@ class Services:
                           recorded_at=recorded_at, worker_req=worker_id, marks=marks,
                           model_req=model or self.runtime_settings()["final_model"], vocabulary=vocabulary,
                           task=task, language_source=language_source, status="failed" if failed else "queued",
-                          note_id=note_id, model_explicit=model_explicit)
+                          note_id=note_id, model_explicit=model_explicit, translate_after=translate_after)
         self.speakers.init_job(job_id, speakers)
         if failed:
             self.store.update(job_id, error=failed[0], error_code=failed[1], finished_at=now_iso())
@@ -1042,6 +1064,7 @@ class Services:
             self._check_note(note_id)
             language, prompt = self._validate(language, prompt)
             task = self._task(task)
+            translate_after = False
             asked = bool(model)               # P6: a cloud worker with no model asked for never gets `final_model`
             model = self.check_model(model, source)
             language, lang_source = self.check_arabic_model(model, language, task)     # #68
@@ -1055,6 +1078,8 @@ class Services:
             if failed is None:
                 worker_id = self.check_worker(worker_id, source=source, model=model, task=task, model_explicit=asked)
                 model = self._cloud_model(worker_id, asked) or model
+                if task == TASK_TRANSLATE and self.runtime_settings()["translate_engine"] == "text":
+                    task, translate_after = TASK_TRANSCRIBE, True     # transcribe now, the text model translates after
                 await self.check_installed(model, worker_id, task, language, asked, source)
             filename = up.filename or "recording"
             ext = pick_extension(filename, up.content_type)
@@ -1070,7 +1095,8 @@ class Services:
                                     source=source, size=up.size, language=language, prompt=prompt, recorded_at=recorded_at,
                                     worker_id=worker_id, channels=channels, marks=marks, model=model,
                                     vocabulary=vocabulary, task=task, language_source=lang_source, failed=failed,
-                                    speakers=speakers, note_id=note_id, model_explicit=asked)
+                                    speakers=speakers, note_id=note_id, model_explicit=asked,
+                                    translate_after=translate_after)
 
     async def ingest_path(self, real_path: str, *, language: str | None, prompt: str | None,
                           source: str = "mcp", worker_id: str | None = None, model: str | None = None,
@@ -1220,7 +1246,12 @@ class Services:
                                   "cloud_not_allowed")
             replaces = True
         target = self._retry_worker(r, worker_id)
-        task = self._task(task) if task else (r["task"] or TASK_TRANSCRIBE)
+        # a console translation that failed keeps translate_after=1 (audio_translate.translate_job): Retry
+        # translates again, with whatever Translate with says now, unless the caller named a task
+        task = self._task(task) if task else (TASK_TRANSLATE if r["translate_after"] else r["task"] or TASK_TRANSCRIBE)
+        translate_after = self.runtime_settings()["translate_engine"] == "text" and task == TASK_TRANSLATE
+        if translate_after:
+            task = TASK_TRANSCRIBE             # Translate with = Text model: transcribe now, translate after
         if model:
             model = await self.check_rerun(r, model, target, language or r["language_req"], task)
         asked_model = model or self._retry_model(r)
@@ -1255,7 +1286,7 @@ class Services:
                           channels=r["channels"] or 1, marks=self.store.marks(job_id),
                           model_req=asked_model, vocabulary=bool(r["vocabulary"]),
                           task=task, language_source=lang_source,
-                          model_explicit=bool(model) or bool(r["model_explicit"]))
+                          model_explicit=bool(model) or bool(r["model_explicit"]), translate_after=translate_after)
         if replaces:
             self.runner.cancel(job_id)                  # the cloud job stops waiting (its kept answers are dropped)
             self.runner.drop_pcm(job_id, r["channels"] or 1)

@@ -90,6 +90,7 @@ async def test_a_terse_english_take_the_text_model_echoes_stays_english_without_
 
 async def test_a_non_english_non_arabic_detection_is_not_forced_to_arabic(h, wav):
     """Only a suspect `en` is forced to ar; any other detection keeps auto (services maps non ar|en to auto)."""
+    h.whisper_engine()
     h.worker.detected = "fr"
     h.worker.segments = [{"start": 0.0, "end": 2.9, "text": "Je voudrais aller au marché demain"}]
     r = await _post(h, wav)
@@ -116,6 +117,7 @@ async def test_a_forced_arabic_take_whose_only_segment_is_a_credit_hallucination
 
 
 async def test_a_short_arabic_thanks_translated_by_large_v3_is_not_a_502(h, wav):
+    h.whisper_engine()
     def segs(audio_sec, model):
         text = "Thank you." if model == LARGE else "شكرا جزيلا"
         return [{"start": 0.0, "end": 1.2, "text": text}]
@@ -149,8 +151,8 @@ async def test_worker_none_never_frees_whisper_on_the_app_path(h, wav, monkeypat
     state = await use_laptop_lm(h, monkeypatch)
     assert (await h.client.put("/api/gpu-share", json={"worker": "none"})).status_code == 200
     r = await _post(h, wav)
-    assert r.status_code == 200, r.text
-    assert r.json()["served_by_note"].startswith("text model couldn't load: model_load_failed")
+    assert r.status_code == 502, r.text
+    assert "the text model couldn't load: model_load_failed" in r.json()["error"]["message"]
     assert h.worker.unloads == 0 and len([e for e in state["log"] if e[0] == "load"]) == 1
 
 
@@ -158,8 +160,8 @@ async def test_a_worker_busy_transcribing_keeps_whisper_and_does_not_retry(h, wa
     state = await use_laptop_lm(h, monkeypatch)
     h.worker.unload_fail = WorkerBusy("busy: transcribing")
     r = await _post(h, wav)
-    assert r.status_code == 200, r.text
-    assert r.json()["served_by_note"].startswith("text model couldn't load: model_load_failed")
+    assert r.status_code == 502, r.text
+    assert "the text model couldn't load: model_load_failed" in r.json()["error"]["message"]
     assert len([e for e in state["log"] if e[0] == "load"]) == 1              # no retry when nothing was freed
 
 
@@ -196,9 +198,9 @@ async def test_a_load_error_that_is_not_memory_still_retries_only_once(h, wav, m
         raise TextModelError(502, "LM Studio at x could not load qwen-4b: model not found")
     monkeypatch.setattr(h.svc.text_models, "generate", generate)
     r = await _post(h, wav)
-    assert r.status_code == 200
+    assert r.status_code == 502
     assert len(seen) == 1 and h.worker.unloads == 0
-    assert r.json()["served_by_note"] == "text model couldn't load: model not found — translated by Whisper large-v3"
+    assert r.json()["error"]["message"] == "Couldn't translate — the text model couldn't load: model not found"
 
 
 def test_kv_error_reason_survives_the_note():

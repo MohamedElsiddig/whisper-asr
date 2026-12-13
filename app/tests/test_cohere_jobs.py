@@ -99,6 +99,7 @@ async def test_auto_detects_on_turbo_and_cohere_gets_an_explicit_language_and_no
 
 async def test_translate_runs_on_large_v3_with_the_note(make_harness, long_wav):
     h, stt, w = await rig(make_harness)
+    h.whisper_engine()
     r = await post(h, long_wav, worker_id=w["id"], language="en", model="cohere", task="translate")
     assert r.status_code == 201, r.text
     done = await h.wait_status(r.json()["id"])
@@ -153,6 +154,7 @@ async def test_final_cohere_with_an_unknown_length_runs_on_cohere(make_harness, 
 
 async def test_final_cohere_translate_runs_on_large_v3(make_harness, long_wav):
     h, stt, w = await rig(make_harness)
+    h.whisper_engine()
     await final_cohere(h)
     r = await post(h, long_wav, worker_id=w["id"], language="en", task="translate")
     done = await h.wait_status(r.json()["id"])
@@ -365,6 +367,7 @@ async def test_cohere_fallback_on_a_worker_without_cohere_uses_large_v3(make_har
 
 async def test_a_translation_with_the_cohere_fallback_runs_on_large_v3(make_harness, long_wav):
     h, stt, w = await pk_cohere(make_harness)
+    h.whisper_engine()
     done = await pk_job(h, w, long_wav, language="ar", task="translate")
     assert done["status"] == "done" and co_calls(stt) == [] and all(m == LARGE_ID for m, _ in stt.seq)
 
@@ -497,6 +500,7 @@ async def test_v1_cohere_not_downloaded_is_409(make_harness, wav):
 
 async def test_v1_cohere_translations_is_400_and_makes_no_job(make_harness, wav):
     h, stt, w = await rig(make_harness)
+    h.whisper_engine()
     await _use_remote(h, w)
     r = await _v1(h, wav, "translations", model="cohere")
     assert r.status_code == 400 and r.json()["error"]["code"] == "task_unsupported"

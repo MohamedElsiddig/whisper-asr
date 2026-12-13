@@ -191,6 +191,7 @@ async def test_stats_and_settings(h, wav):
             # P3.8 S5 (written by PUT /api/textmodel, readable here)
             "text_model_source": "lmstudio", "text_model_base_url": "", "text_model_name": "",
             "text_model_provider_id": None, "text_model_cloud_allowed": False, "cleanup_auto": False,
+            "translate_engine": "text", "translate_source": "same", "translate_model": "",   # Translate with
             # #44: the built-in's saved choice (written by PUT /api/textmodel, readable here)
             "builtin_model": None, "unload_whisper": None, "builtin_n_ctx": None,
             # P3.8 S7: meaning search (off by default; the model is the one baked into the image)

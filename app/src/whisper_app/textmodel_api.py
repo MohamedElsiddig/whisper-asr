@@ -44,6 +44,10 @@ class TextModelPatch(BaseModel):
     provider_id: str | None = Field(None, max_length=64)
     cloud_allowed: bool | None = None
     cleanup_auto: bool | None = None
+    # "Translate with": engine text|whisper, source same|lmstudio|ollama|cloud (+ model); the service validates (422)
+    translate_engine: str | None = Field(None, max_length=16)
+    translate_source: str | None = Field(None, max_length=16)
+    translate_model: str | None = Field(None, max_length=MAX_MODEL_CHARS)
     builtin_model: str | None = Field(None, max_length=MODEL_KEY_CHARS)
     # Strict: `"no"` is not `false` at this boundary — the worker switch must be a real boolean.
     unload_whisper: StrictBool | None = None

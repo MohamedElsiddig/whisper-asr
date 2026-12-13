@@ -348,6 +348,7 @@ async def test_two_overlapping_uploads_the_last_to_succeed_wins(h, wav):
 
 # ------------------------------------------------------------------ English translations
 async def test_translate_ok_through_each_path(h, wav, monkeypatch):
+    h.whisper_engine()
     # no text model: Large-v3 translates
     r = await say(h, wav, route="translations", headers=tag(**{"X-Dictation-Client": "mac/0.1.0",
                                                                 "X-Dictation-Mode": "translate"}))
@@ -360,6 +361,7 @@ async def test_translate_ok_through_each_path(h, wav, monkeypatch):
     [job] = await jobs(h)
     assert job["task"] == "translate" and len(await jobs(h)) == 1                      # the hidden child is gone
     # the text model translates
+    h.svc.db.set_setting("translate_engine", "text")
     await text_model(h, monkeypatch, "Hello, access to GoDaddy")
     await say(h, wav, route="translations", headers=tag(ID2))
     e2 = await get_entry(h, ID2)
@@ -378,6 +380,7 @@ async def test_translate_already_english(h, wav):
 
 
 async def test_a_failed_english_translation_keeps_the_transcript(h, wav):
+    h.whisper_engine()
     h.worker.installed = {TURBO}                                          # no Large-v3: the backup is a 409
     h.svc.pool.forget_probe(h.svc.workers.default()["id"])
     r = await say(h, wav, route="translations", headers=tag())
@@ -424,6 +427,7 @@ async def test_a_failed_transcription_inside_a_translation_keeps_the_failed_job(
 async def test_a_client_that_goes_away_mid_translation_keeps_the_take(h, wav):
     """The request is cancelled while the Large-v3 backup waits: the take stays as its transcript, the hidden child
     goes, and the entry says why."""
+    h.whisper_engine()
     h.worker.installed = {TURBO, LARGE}
     calls = {"n": 0}
     real = h.worker.transcribe

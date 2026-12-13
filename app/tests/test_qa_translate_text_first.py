@@ -18,7 +18,7 @@ from whisper_app.models import MODELS
 TURBO, LARGE = MODELS["turbo"], MODELS["large-v3"]
 SPOKEN = "مرحبا access to GoDaddy"
 ENGLISH = "Hello, access to GoDaddy"
-FALLBACK = "translated by Whisper large-v3 (text model unavailable)"
+FALLBACK = "translated by Whisper large-v3"   # the `whisper` engine's note
 
 
 async def _post(h, wav, prefix="/v1", route="translations", **data):
@@ -87,24 +87,25 @@ async def test_text_step_obeys_the_gpu_policy_like_clean_up(h, wav, monkeypatch,
     assert all(c["task"] == "transcribe" for c in h.worker.calls)               # no Large-v3 run
 
 
-async def test_a_slow_text_model_times_out_closes_its_scope_and_large_v3_answers(h, wav, monkeypatch):
+async def test_a_slow_text_model_times_out_closes_its_scope_and_is_an_error(h, wav, monkeypatch):
     from whisper_app import audio_translate
     monkeypatch.setattr(audio_translate, "TIMEOUT_SEC", 0.2)
     state = await use_lm_studio(h, monkeypatch, "always", chat_delay=30)
     r = await _post(h, wav)
-    assert r.status_code == 200 and r.json()["served_by_note"] == FALLBACK
+    assert r.status_code == 502 and "timed out" in r.json()["error"]["message"]
     for _ in range(300):
         if ("unload", "new-qwen-4b") in state["log"] and not h.svc.text_models._scoped:
             break
         await asyncio.sleep(0.01)
     assert ("unload", "new-qwen-4b") in state["log"] and not h.svc.text_models._scoped
-    assert [(c["model"], c["task"]) for c in h.worker.calls][-1] == (LARGE, "translate")
+    assert "translate" not in {c["task"] for c in h.worker.calls}               # no silent Large-v3
 
 
 # ------------------------------------------------------------------ (4) served_by_note per format
 @pytest.mark.parametrize("prefix", ["/v1", "/openai/v1"])
 async def test_note_only_on_json_and_verbose_json_on_both_prefixes(h, wav, prefix):
     """No text model in the harness -> Large-v3 backup. json/verbose_json carry the note; text/srt/vtt don't."""
+    h.whisper_engine()
     j = (await _post(h, wav, prefix=prefix)).json()
     assert j["served_by_note"] == FALLBACK
     v = (await _post(h, wav, prefix=prefix, response_format="verbose_json")).json()
@@ -154,8 +155,11 @@ async def test_what_history_shows_for_each_path(h, wav, monkeypatch):
     assert [s["text"] for s in detail["segments"]] == [ENGLISH] and detail["source_text"] == SPOKEN
 
     async def broken(system, user, max_tokens=None, timeout=None):
-        return user                                                              # echo -> backup
+        return user                                                              # echo -> an error, no row
     monkeypatch.setattr(h.svc.text_models, "generate", broken)
+    assert (await _post(h, wav)).status_code == 502
+    assert len((await h.client.get("/api/jobs")).json()["items"]) == 1
+    h.whisper_engine()                                                           # the Large-v3 engine
     await _post(h, wav)
     items = (await h.client.get("/api/jobs")).json()["items"]
     assert len(items) == 2                                                       # one row per take
@@ -175,9 +179,10 @@ async def test_no_text_in_logs_on_the_timeout_path(h, wav, monkeypatch, caplog):
     async def slow(system, user, max_tokens=None, timeout=None):
         await asyncio.sleep(5)
     monkeypatch.setattr(h.svc.text_models, "generate", slow)
-    assert (await _post(h, wav)).json()["served_by_note"] == FALLBACK
+    r = await _post(h, wav)
+    assert r.status_code == 502
     for secret in ("مرحبا", "GoDaddy"):
-        assert secret not in caplog.text
+        assert secret not in caplog.text and secret not in r.text
 
 
 async def test_no_text_in_logs_when_the_crash_message_quotes_the_input(h, wav, monkeypatch, caplog):
@@ -187,8 +192,8 @@ async def test_no_text_in_logs_when_the_crash_message_quotes_the_input(h, wav, m
     async def crash(system, user, max_tokens=None, timeout=None):
         raise RuntimeError(f"bad input {user}")
     monkeypatch.setattr(h.svc.text_models, "generate", crash)
-    assert (await _post(h, wav)).json()["served_by_note"] == FALLBACK
-    assert "مرحبا" not in caplog.text
+    r = await _post(h, wav)
+    assert r.status_code == 502 and "مرحبا" not in caplog.text and "مرحبا" not in r.text
 
 
 # ------------------------------------------------------------------ bugs found by QA (fixed, kept as regressions)
@@ -202,12 +207,12 @@ async def test_cloud_text_model_is_never_used_for_dictation_translation(h, wav, 
         return ENGLISH
     monkeypatch.setattr(h.svc.text_models, "generate", generate)
     r = await _post(h, wav)
-    assert r.status_code == 200
+    assert r.status_code == 409 and r.json()["error"]["code"] == "no_text_model"
     assert calls == []                                    # the transcript must not leave the machine
-    assert r.json()["served_by_note"] == FALLBACK
 
 
 async def test_backup_still_works_when_audio_is_kept_zero_days(h, wav):
+    h.whisper_engine()
     r = await h.client.put("/api/settings", json={"audio_retention_days": 0})
     assert r.status_code == 200, r.text
     r = await _post(h, wav)                               # no text model -> backup needed
@@ -217,6 +222,7 @@ async def test_backup_still_works_when_audio_is_kept_zero_days(h, wav):
 
 async def test_retention_zero_audio_goes_after_the_translation(h, wav):
     """BUG-2 fixed: the take's audio is held through the backup, then retention 0 removes it as usual."""
+    h.whisper_engine()
     await h.client.put("/api/settings", json={"audio_retention_days": 0})
     r = await _post(h, wav)
     assert r.status_code == 200 and r.json()["served_by_note"] == FALLBACK

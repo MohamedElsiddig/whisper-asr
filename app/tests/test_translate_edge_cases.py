@@ -20,7 +20,7 @@ from whisper_app.main import create_app
 from conftest import Lifespan, no_local_text_server
 from test_translate_model import ENGLISH, LABEL_NOTE, text_model
 
-FALLBACK = "translated by Whisper large-v3 (text model unavailable)"
+FALLBACK = "translated by Whisper large-v3"
 
 
 async def _post(h, wav, **data):
@@ -64,6 +64,7 @@ async def test_plan_skip_covers_every_window(h, wav):
 
 async def test_hourly_sweep_during_the_flow_does_not_take_the_backups_audio(h, wav):
     """The sweep fires between the transcription and the Large-v3 backup: the take is held, so no 409 audio_gone."""
+    h.whisper_engine()
     _keep_zero_days(h.svc)
     real, swept = h.svc.whisper_translate, []
 

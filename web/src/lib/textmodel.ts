@@ -112,6 +112,9 @@ export function normaliseState(raw: unknown, settings?: Settings | null, platfor
     lmstudio_token_host: str(r.lmstudio_token_host),
     // an older backend (before W3) does not say: a saved token then applies, as it did
     lmstudio_token_applies: r.lmstudio_token_set === true && r.lmstudio_token_applies !== false,
+    translate_engine: r.translate_engine === "whisper" ? "whisper" : "text",
+    translate_source: r.translate_source === "lmstudio" || r.translate_source === "ollama" || r.translate_source === "cloud" ? r.translate_source : "same",
+    translate_model: str(r.translate_model) ?? "",
     ready: bool(r.ready),
     reason: str(r.reason),
     sources,

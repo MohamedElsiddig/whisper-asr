@@ -127,7 +127,8 @@ async def test_a_long_take_gets_a_longer_text_model_deadline(h, wav, monkeypatch
 
 @pytest.mark.parametrize("case", ["off", "error", "crash", "echo", "arabic", "preamble-only", "empty", "dictionary",
                                   "cloud"])
-async def test_text_model_unusable_falls_back_to_large_v3(h, wav, monkeypatch, case):
+async def test_text_model_unusable_is_an_error_never_large_v3(h, wav, monkeypatch, case):
+    """13 Dec (owner): Translate with = Text model never switches to Large-v3 silently; it says why."""
     from whisper_app.text_models import TextModelError
     if case == "dictionary":
         for t in ("GoDaddy", "Nvidia", "Hermes"):
@@ -136,7 +137,7 @@ async def test_text_model_unusable_falls_back_to_large_v3(h, wav, monkeypatch, c
                "echo": SPOKEN, "arabic": "مرحبا بالجميع هنا اليوم", "preamble-only": "Here is the translation:",
                "empty": "  ", "dictionary": "GoDaddy, Nvidia, Hermes"}
     calls = []
-    if case == "cloud":                                          # D3: never a cloud model for dictation
+    if case == "cloud":                                          # D3: never a saved cloud model for dictation
         h.svc.providers.create(kind="openai_compatible", base_url="http://p.local/v1", model="deepseek", api_key="k")
         await h.client.put("/api/textmodel", json={"source": "cloud", "model": "deepseek", "cloud_allowed": True})
 
@@ -147,15 +148,17 @@ async def test_text_model_unusable_falls_back_to_large_v3(h, wav, monkeypatch, c
     elif case != "off":
         await text_model(h, monkeypatch, replies[case])
     r = await _post(h, wav, model="whisper-1")
-    assert r.status_code == 200, r.text
-    assert r.json() == {"text": SPOKEN, "served_by_note": "translated by Whisper large-v3 (text model unavailable)"}
-    assert _seq(h)[-1] == (LARGE, "translate") and (TURBO, "translate") not in _seq(h)
+    err = r.json()["error"]
+    assert r.status_code == (409 if case in ("off", "cloud") else 502), r.text
+    assert err["code"] == ("no_text_model" if case in ("off", "cloud") else "text_model_failed")
+    assert err["message"].startswith("Couldn't translate — ")
+    assert "translate" not in {task for _, task in _seq(h)}      # Large-v3's translate task never ran
     assert calls == []
-    [job] = (await h.client.get("/api/jobs")).json()["items"]     # one take, one row
-    assert (job["task"], job["model"], job["model_requested"]) == ("translate", "large-v3", "turbo")
+    assert (await h.client.get("/api/jobs")).json()["items"] == []     # a failed take leaves no row
 
 
 async def test_whisper_backup_that_is_not_english_is_a_502_never_pasted(h, wav):
+    h.whisper_engine()
     h.worker.segments = [{"start": 0.0, "end": 2.9, "text": "مرحبا بالجميع هنا اليوم"}]
     r = await _post(h, wav)
     assert r.status_code == 502 and r.json()["error"]["code"] == "not_english"
@@ -164,6 +167,7 @@ async def test_whisper_backup_that_is_not_english_is_a_502_never_pasted(h, wav):
 
 async def test_backup_child_runs_next_in_the_queue(h, wav):
     """Review W2: the Large-v3 child inherits the take's created_at, so it is ahead of uploads queued later."""
+    h.whisper_engine()
     seen = {}
     real = h.svc.whisper_translate
 
@@ -181,6 +185,7 @@ async def test_a_plain_server_is_never_used_for_the_backup(make_harness, wav):
     """Review W1: a plain OpenAI-compatible worker runs its own model; the app can't make it Large-v3."""
     stt = FakeSTT()
     h = await make_harness(worker_transport=httpx.MockTransport(stt))
+    h.whisper_engine()
     w = await add_remote(h)
     await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
     r = await _post(h, wav)
@@ -189,22 +194,23 @@ async def test_a_plain_server_is_never_used_for_the_backup(make_harness, wav):
     assert (await h.client.get("/api/jobs")).json()["items"] == []
 
 
-async def test_text_model_timeout_falls_back_to_large_v3(h, wav, monkeypatch):
+async def test_text_model_timeout_is_an_error_not_large_v3(h, wav, monkeypatch):
     from whisper_app import audio_translate
     monkeypatch.setattr(audio_translate, "TIMEOUT_SEC", 0.1)
     await text_model(h, monkeypatch, delay=5)
     r = await _post(h, wav)
-    assert r.json()["served_by_note"] == "translated by Whisper large-v3 (text model unavailable)"
-    assert _seq(h)[-1] == (LARGE, "translate")
+    assert r.status_code == 502 and "timed out" in r.json()["error"]["message"]
+    assert "translate" not in {task for _, task in _seq(h)}
 
 
 async def test_no_text_model_and_no_large_v3_is_a_clear_409(h, wav):
+    h.whisper_engine()
     h.worker.installed = {TURBO}
     _forget(h)
     r = await _post(h, wav, model="large-v3-turbo")
     assert r.status_code == 409 and r.json()["error"]["code"] == "model_not_installed"
     msg = r.json()["error"]["message"]
-    assert "needs large-v3" in msg and "System → Workers & models" in msg
+    assert "needs large-v3" in msg and "System → Models" in msg
     assert (TURBO, "translate") not in _seq(h)                  # never the wrong language from Turbo
     assert (await h.client.get("/api/jobs")).json()["items"] == []          # no stray finished row
 
@@ -249,6 +255,7 @@ async def test_turbo_transcription_stays_on_turbo(h, wav):
 
 async def test_model_swaps_to_large_v3_and_back(h, wav):
     """The worker is simply asked for another model per request, like any model change (no text model here)."""
+    h.whisper_engine()
     await _post(h, wav, route="transcriptions", model="large-v3-turbo")
     await _post(h, wav, model="large-v3-turbo")
     await _post(h, wav, route="transcriptions", model="large-v3-turbo")
@@ -259,6 +266,7 @@ async def test_model_swaps_to_large_v3_and_back(h, wav):
 
 # ------------------------------------------------------------------ console jobs, retry, compare
 async def test_api_job_translate_with_turbo_runs_on_large_v3(h, wav):
+    h.whisper_engine()
     job = await h.upload(wav, task="translate", model="turbo")
     done = await h.wait_status(job["id"])
     assert (done["model"], done["model_requested"], done["model_note"]) == ("large-v3", "turbo", NOTE)
@@ -266,16 +274,18 @@ async def test_api_job_translate_with_turbo_runs_on_large_v3(h, wav):
 
 
 async def test_large_v3_removed_after_queueing_fails_the_job_honestly(h, wav):
+    h.whisper_engine()
     _forget(h)
     job = await h.upload(wav, task="translate", model="turbo")
     h.worker.installed = {TURBO}                                 # deleted between the check and the run
     job = await h.wait_status(job["id"])
-    assert job["status"] == "failed" and "System → Workers & models" in job["error"]
+    assert job["status"] == "failed" and "System → Models" in job["error"]
     assert "can't translate" in job["error"] and job["segment_count"] == 0
     assert all(c["model"] != TURBO for c in h.worker.calls)
 
 
 async def test_retry_of_a_translation_stays_on_large_v3(h, wav):
+    h.whisper_engine()
     job = await h.upload(wav, task="translate", model="turbo")
     await h.wait_status(job["id"])
     retry = (await h.client.post(f"/api/jobs/{job['id']}/retry")).json()
@@ -284,6 +294,7 @@ async def test_retry_of_a_translation_stays_on_large_v3(h, wav):
 
 
 async def test_compare_with_turbo_on_a_translation_is_refused(h, wav):
+    h.whisper_engine()
     job = await h.upload(wav, task="translate", model="turbo")
     await h.wait_status(job["id"])
     r = await h.client.post(f"/api/jobs/{job['id']}/variants", json={"model": "turbo"})
@@ -294,6 +305,7 @@ async def test_compare_with_turbo_on_a_translation_is_refused(h, wav):
 async def test_cuda_worker_is_asked_for_large_v3(make_harness, wav):
     stt = FakeSTT(device="cuda", models=[{**m, "present": True} for m in CUDA_MODELS])
     h = await make_harness(worker_transport=httpx.MockTransport(stt))
+    h.whisper_engine()
     w = await add_remote(h)
     job = await h.upload(wav, worker_id=w["id"], task="translate", model="turbo")
     done = await h.wait_status(job["id"])
@@ -305,11 +317,12 @@ async def test_cuda_worker_is_asked_for_large_v3(make_harness, wav):
 async def test_cuda_worker_without_large_v3_is_a_clear_error(make_harness, wav):
     stt = FakeSTT(device="cuda", models=[dict(m) for m in CUDA_MODELS])     # large-v3 not present
     h = await make_harness(worker_transport=httpx.MockTransport(stt))
+    h.whisper_engine()
     w = await add_remote(h)
     with open(wav, "rb") as f:
         r = await h.client.post("/api/jobs", files={"file": ("a.wav", f, "audio/wav")},
                                 data={"worker_id": w["id"], "task": "translate", "model": "turbo"})
-    assert r.status_code == 409 and "System → Workers & models" in r.json()["error"]
+    assert r.status_code == 409 and "System → Models" in r.json()["error"]
     assert not any(q["path"].endswith("/audio/translations") for q in stt.requests)
 
 
@@ -317,6 +330,7 @@ async def test_plain_server_keeps_its_own_model_and_claims_no_switch(make_harnes
     """A plain OpenAI-compatible server serves its configured model; the app can't switch it, so no note."""
     stt = FakeSTT()
     h = await make_harness(worker_transport=httpx.MockTransport(stt))
+    h.whisper_engine()
     w = await add_remote(h)
     job = await h.upload(wav, worker_id=w["id"], task="translate", model="turbo")
     done = await h.wait_status(job["id"])

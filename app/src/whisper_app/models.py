@@ -202,7 +202,8 @@ def translate_note(key: str) -> str:
 def translate_missing(worker_name: str) -> str:
     """The honest error when a translation needs Large-v3 and the worker doesn't have it (never Turbo instead)."""
     return (f"Translating into English needs {DISPLAY[TRANSLATE_MODEL]} ({DISPLAY['turbo']} can't translate), "
-            f"and it isn't downloaded on {worker_name}; download Large-v3 in System → Workers & models")
+            f"and it isn't downloaded on {worker_name}; download Large-v3 in System → Models, or set Translate with "
+            "to Text model in System → Wording")
 
 
 def key_for_repo(repo: str | None) -> str | None:

@@ -22,7 +22,8 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from .auth import request_authorized, request_key_id
 from .exports import to_flat_text, to_srt, to_vtt
 from .jobs import TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, remove_file
-from .models import COHERE, DISPLAY, PARAKEET, TURBO_AR, WORKER_IDS, job_default, lenient, turbo_ar_translate_message
+from .models import (COHERE, DISPLAY, PARAKEET, TRANSLATE_MODEL, TURBO_AR, WORKER_IDS, job_default, lenient,
+                     turbo_ar_translate_message)
 from . import dictations_api
 from .dictations import SOURCE as DICTATION_SOURCE, parse_take
 from .services import IngestError, Services
@@ -138,7 +139,9 @@ async def _audio_take(request: Request, svc: Services, task: str, take, cap):
     # Cohere / turbo-ar only by their explicit name (a dictation take stays on Turbo / Large-v3)
     model = lenient(f.get("model"), job_default(svc.runtime_settings()["final_model"]),
                     allow_ar=not take, allow_cohere=not take)
-    if task == TASK_TRANSLATE and model in (COHERE, TURBO_AR):
+    # Cohere only transcribes: under Translate with = Text model it is fine, Whisper's translate can't use it
+    if task == TASK_TRANSLATE and (model == TURBO_AR or (
+            model == COHERE and svc.text_models.config()["translate_engine"] == "whisper")):
         remove_file(up.path)
         msg = turbo_ar_translate_message() if model == TURBO_AR else (
             f"{DISPLAY[COHERE]} can't translate: use /v1/audio/transcriptions, or another model to translate")
@@ -147,12 +150,16 @@ async def _audio_take(request: Request, svc: Services, task: str, take, cap):
     if task == TASK_TRANSLATE and language == "en":
         language = "auto"          # "translate from English" is a client default, not a fact: detect the take
     try:
+        # no dictation entry: refuse before transcribing. An entry keeps the take as its transcript, so it runs first
+        if cap is None and task == TASK_TRANSLATE and svc.text_models.config()["translate_engine"] == "whisper":
+            await svc.check_installed(TRANSLATE_MODEL, None, TASK_TRANSLATE)
         # vocabulary=False: an API client keeps its own prompt; the owner's terms are not injected (P3.8 D5).
         # A translation starts as a transcription in the spoken language (owner 29 Oct, audio_translate.py).
         job = await svc.ingest_upload(up, language=language, prompt=f.get("prompt"),
                                       source=DICTATION_SOURCE if take else "api", model=model, vocabulary=False,
                                       task=TASK_TRANSCRIBE, display_name=take.display_name if take else None)
     except IngestError as e:
+        remove_file(up.path)                 # idempotent: ingest_upload already did, the pre-check above did not
         param = {"model_unsupported": "model", "model_not_installed": "model",
                  "language_unsupported": "language"}.get(e.code, "file")
         return oai_error(e.status, str(e), param, e.code)

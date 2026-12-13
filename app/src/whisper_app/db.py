@@ -382,6 +382,9 @@ COLUMNS = [
     ("jobs", "model_explicit", "INTEGER NOT NULL DEFAULT 0"),
     # a dictation translation (/v1/audio/translations): the transcript as spoken; the segments hold the English
     ("jobs", "source_text", "TEXT"),
+    # "Translate with" = Text model (13 Dec): a console translate job transcribes first; 1 = translate its lines
+    # with the text model when it finishes (audio_translate.translate_job). Cleared when that starts.
+    ("jobs", "translate_after", "INTEGER NOT NULL DEFAULT 0"),
     # P11 MR (Parakeet routing): why some audio ran on the fallback model (not_english | timeout | unavailable),
     # that the prompt / vocabulary was not used (parakeet_no_prompt), and what ran how much (JSON list
     # [{model, audio_sec, chunks}]; only for a job that asked for Parakeet). NULL = nothing of the kind.

@@ -251,9 +251,11 @@ async def translate(request: Request, body: TranslateRequest, entry=None):
         # Nothing to translate: the client asked for the language it already has. No model call, no model needed.
         return {"text": text, "target": target, "source": source, "model": _model(text_models, config),
                 "engine": _engine(config), "skipped": True}
-    ready, reason = text_models.ready()
-    if not ready:
-        return _err(409, NO_MODEL_MESSAGE, reason)
+    try:
+        config = await text_models.translate_config()     # Translate with: the saved model, or its own source/model
+    except TextModelError as e:
+        return _err(409, NO_MODEL_MESSAGE, _reason(e))
+    kw = {"config": config} if config.get("override") else {}
     system = system_prompt(target, _terms(svc.vocabulary), style)
     # #54: one translation is a run of its own — the same residency a clean-up has. Before the call the worker
     # releases Whisper (when "Unload Whisper while cleaning up" is on) and an LM Studio model is loaded only if
@@ -263,7 +265,7 @@ async def translate(request: Request, body: TranslateRequest, entry=None):
     try:
         token = await text_models.begin_run(config, task="translate")
         with thinking_task("translate"):
-            reply = await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=TIMEOUT_SEC)
+            reply = await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=TIMEOUT_SEC, **kw)
     except TextModelError as e:
         why = _reason(e)
         log.warning("text translation into %s failed (%s): %s", target, e.status, why)

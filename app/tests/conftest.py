@@ -391,6 +391,10 @@ class Harness:
         self.app, self.client, self.worker = app, client, worker
         self.svc = app.state.services
 
+    def whisper_engine(self):
+        """'Translate with' = Whisper Large-v3 (the default is the text model, 13 Dec)."""
+        self.svc.db.set_setting("translate_engine", "whisper")
+
     async def upload(self, wav, **form):
         with open(wav, "rb") as f:
             r = await self.client.post("/api/jobs", files={"file": ("recording.wav", f, "audio/wav")},

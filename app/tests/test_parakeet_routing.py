@@ -260,6 +260,7 @@ async def test_no_probabilities_never_means_parakeet(make_harness, wav):
 
 async def test_translation_runs_on_large_v3_whatever_was_asked(make_harness, wav):
     h, stt, w = await harness(make_harness, probs={"en": 0.95})
+    h.whisper_engine()
     done = await h.wait_status((await h.upload(wav, worker_id=w["id"], task="translate", model="parakeet-v2"))["id"])
     assert done["status"] == "done" and done["model"] == "large-v3" and done["fallback_reason"] is None
     assert "can't translate" in done["model_note"] and PK not in _models(stt) and done["model_parts"] is None

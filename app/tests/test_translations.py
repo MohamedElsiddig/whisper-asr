@@ -37,16 +37,18 @@ async def _translate(h, wav, prefix="/v1", **data):
 # ------------------------------------------------------------------ the endpoint
 @pytest.mark.parametrize("prefix", ["/v1", "/openai/v1"])
 async def test_translations_json_on_both_prefixes(h, wav, prefix):
+    h.whisper_engine()
     r = await _translate(h, wav, prefix)
     # Owner 29 Oct: no text model is set up in this harness, so Whisper Large-v3 translated (the backup) and says so
     assert r.status_code == 200 and r.json() == {
-        "text": "مرحبا access to GoDaddy", "served_by_note": "translated by Whisper large-v3 (text model unavailable)"}
+        "text": "مرحبا access to GoDaddy", "served_by_note": "translated by Whisper large-v3"}
     job = (await h.client.get("/api/jobs")).json()["items"][0]
     assert job["task"] == "translate" and job["source"] == "api" and job["model"] == "large-v3"
     assert h.worker.calls[-1]["task"] == "translate"          # the native client was asked to translate
 
 
 async def test_translations_formats_and_verbose_shape(h, wav):
+    h.whisper_engine()
     r = await _translate(h, wav, response_format="text")
     assert r.text == "مرحبا access to GoDaddy" and r.headers["content-type"].startswith("text/plain")
     assert (await _translate(h, wav, response_format="srt")).text.startswith("1\n00:00:00,000 --> ")
@@ -59,6 +61,7 @@ async def test_translations_formats_and_verbose_shape(h, wav):
 
 async def test_translation_ignores_a_foreign_language_code_like_transcription(h, wav):
     """OpenAI semantics: an unsupported source code is auto-detected, never a 400."""
+    h.whisper_engine()
     assert (await _translate(h, wav, language="fr")).status_code == 200
     [take] = (await h.client.get("/api/jobs")).json()["items"]          # one take, one row
     assert take["language_req"] == "auto" and take["task"] == "translate"   # transcribed on auto, then translated
@@ -87,6 +90,7 @@ async def test_translations_route_is_served_under_its_own_openapi(h):
 
 # ------------------------------------------------------------------ ingestion (`/api/jobs`)
 async def test_api_job_records_the_task(h, wav):
+    h.whisper_engine()
     job = await h.upload(wav, task="translate", language="ar")
     assert job["task"] == "translate"
     assert (await h.client.get(f"/api/jobs/{job['id']}")).json()["task"] == "translate"
@@ -111,6 +115,7 @@ async def test_api_job_rejects_an_unknown_task(h, wav):
 
 
 async def test_retry_keeps_the_task(h, wav):
+    h.whisper_engine()
     job = await h.upload(wav, task="translate")
     await h.wait_status(job["id"])
     retry = (await h.client.post(f"/api/jobs/{job['id']}/retry")).json()
@@ -144,6 +149,7 @@ async def test_openai_compat_worker_reports_a_missing_translation_route(tmp_path
 
 async def test_job_on_an_openai_compatible_worker_sends_the_task(hw, wav, stt):
     """End to end: the runner passes the job's task to a remote worker's client too."""
+    hw.whisper_engine()
     w = await add_remote(hw)
     job = await hw.upload(wav, worker_id=w["id"], language="ar", task="translate")
     done = await hw.wait_status(job["id"])
@@ -178,6 +184,7 @@ def test_translate_jobs_do_not_get_the_arabic_lead_in():
 
 
 async def test_translate_job_prompt_has_no_arabic_lead_in(h, wav):
+    h.whisper_engine()
     job = await h.upload(wav, task="translate", language="ar", prompt="Omar, GoDaddy")
     await h.wait_status(job["id"])
     assert h.worker.calls[-1]["prompt"] == "Omar, GoDaddy"

@@ -14,19 +14,18 @@ clients) runs in this order:
    stays a pass-through. A refused take goes to the text model; if the model hands the Latin text back unchanged
    it is taken as English after all ("already English"), otherwise its translation is the answer. Its Large-v3
    backup runs with the source fixed to Arabic (the app's only other language): `auto` would say `en` again.
-3. Otherwise the **System → Wording text model** translates the transcript into English: the `/v1/text/translate`
-   prompt (`translate.system_prompt("en", terms)`) inside `gpu_share.for_text` (the #54 residency + GPU sharing,
-   as clean-up). The deadline grows with the take: `budget()`. A **cloud** source is never used (D3: dictation
-   never leaves the machine).
-4. The text model off / cloud / not ready, failing, slow, or answering something the guards refuse (empty, a
-   preamble only, the source echoed, the dictionary echoed, not English, far too long) -> **Whisper Large-v3**
-   translates the same audio in a hidden child job that runs next (`Services.whisper_translate`). Its answer
-   passes the language guard too (else 502, never non-English text). 409 `model_not_installed` when Large-v3 is
-   missing, 409 `model_not_switchable` when the worker serves its own model.
-   BUG-2 (laptop, 30 Oct): when LM Studio **refuses to load** the text model (8 GB card, no room for the KV
-   cache), Whisper is released on the worker (`gpu_share.free_whisper_after_failed_load`) and the load is tried
-   once more; if it still can't load, the note says why: "text model couldn't load: <reason> — translated by
-   Whisper large-v3".
+3. Then **Translate with** (System → Wording, `translate_engine`) decides, and never falls back to the other engine
+   (owner 13 Dec: no silent swap). `text` (default): the saved text model, or `translate_source`/`translate_model`,
+   translates the transcript: the `/v1/text/translate` prompt (`translate.system_prompt("en", terms)`) inside
+   `gpu_share.for_text` (the #54 residency + GPU sharing, as clean-up). The deadline grows with the take:
+   `budget()`. A **cloud** source is used only when Translate with = Cloud and the cloud is allowed (D3). The text
+   model off / not ready / failing / slow / refused by a guard (empty, preamble only, source echoed, dictionary
+   echoed, not English, far too long) -> an OpenAI-style error with the reason (409 `no_text_model`, 502
+   `text_model_failed`). BUG-2: when LM Studio refuses to load the model, Whisper is released on the worker
+   (`gpu_share.free_whisper_after_failed_load`) and the load is tried once more.
+4. `whisper`: **Whisper Large-v3** translates the same audio in a hidden child job that runs next
+   (`Services.whisper_translate`), with no text-model call. Its answer passes the language guard (else 502). 409
+   `model_not_installed` when Large-v3 is missing, 409 `model_not_switchable` when the worker serves its own model.
 
 History: one take = one row. The take's job ends as `task: "translate"` whose segments are the English that was
 pasted, with the transcript as spoken in `source_text` and the path in `model_note`; the backup child is removed
@@ -38,8 +37,9 @@ restart mid-flow, `recover` removes the orphan child and releases the hold; the 
 
 No transcript or translated text is ever logged: only reasons, languages and lengths.
 
-The console's `/api/jobs task=translate` is a different feature (a whole recording translated by Whisper, with
-timestamps per segment) and keeps the Whisper translate task on Large-v3 (`models.for_task`).
+The console's `/api/jobs task=translate`: engine `whisper` = the Whisper translate task on Large-v3
+(`models.for_task`); engine `text` = the job transcribes with the normal model (`jobs.translate_after`), then
+`translate_job` translates its lines through the text model, keeping each start/end.
 """
 import asyncio
 import logging
@@ -50,6 +50,7 @@ from .exports import to_flat_text
 from .gpu_share import load_failed, load_reason, memory_failure
 from .models import DISPLAY
 from .text_models import TextModelError, thinking_task
+from .cleanup import parse_reply, plan_batches, wire
 from .translate import _engine, _model, _reason, _terms, max_tokens_for, system_prompt
 
 log = logging.getLogger(__name__)
@@ -63,6 +64,8 @@ LATIN_MIN_SHARE = 0.5                      # of the words: English answers are m
 ARABIC_MAX_SHARE = 0.5                     # names may stay in Arabic script ("Call محمد tomorrow")
 LONG_FACTOR, LONG_SLACK = 4.0, 80          # far longer than the source = an answer, not a translation
 NOTE_ENGLISH = "already English"
+LINES_RULE = ("\nThe text is numbered lines like `[1] ...`. Translate every line and reply with every line, "
+              "numbered exactly the same way, one per line.")
 # BUG-1 (QA-1/QA-2, review W3a, round 3 W3): an "en" detection is distrusted only on POSITIVE evidence of Arabic
 # written in Latin letters. Evidence needs at least one STRONG mark (a strong word, an Arabizi digit letter or a
 # lower-case al-/el-/il- prefix); weak words (also short English / other words) only add to it. The total must beat
@@ -107,9 +110,8 @@ class Echoed(Unavailable):
     """The text model handed the (Latin-script) source back unchanged (guard:same)."""
 
 
-class CouldNotLoad(Unavailable):
-    """BUG-2: LM Studio refused to load the text model (even after Whisper was released); the message is the
-    short reason the note shows."""
+class NoTextModel(Unavailable):
+    """No usable text model for this translation (off, not ready, cloud not allowed); the message is why."""
 
 
 class TranslateFailed(Exception):
@@ -124,11 +126,8 @@ def note_text_model(label: str) -> str:
     return f"transcribed, then translated by {label}"
 
 
-def note_whisper(model: str | None, load_error: str | None = None) -> str:
-    name = DISPLAY.get(model, model or "its own model")
-    if load_error:
-        return f"text model couldn't load: {load_error} — translated by Whisper {name}"
-    return f"translated by Whisper {name} (text model unavailable)"
+def note_whisper(model: str | None) -> str:
+    return f"translated by Whisper {DISPLAY.get(model, model or 'its own model')}"
 
 
 def budget(text: str) -> float:
@@ -234,23 +233,29 @@ def label(text_models, config: dict) -> str:
     return _model(text_models, config) or _engine(config) or "the text model"
 
 
-async def by_text_model(svc, text: str, timeout: float | None = None) -> tuple[str, str]:
-    """(the transcript in English, the model's label) from the Wording text model. Raises Unavailable(reason)."""
+async def by_text_model(svc, text: str, timeout: float | None = None, lines: bool = False,
+                        config: dict | None = None) -> tuple[str, str]:
+    """(the transcript in English, the model's label) from the text model chosen by Translate with. Raises
+    Unavailable(reason). `lines` (the console's numbered-line batches) returns the raw reply, unguarded; the
+    console resolves `config` once per job and passes it in."""
     timeout = timeout or budget(text)
     text_models = svc.text_models
-    config = text_models.config()
-    ready, reason = text_models.ready()
-    if not ready:
-        raise Unavailable(f"not ready: {reason or 'no text model'}")
-    if config["source"] == "cloud":
-        raise Unavailable("the cloud is never used for dictation (D3)")
+    if config is None:
+        try:
+            config = await text_models.translate_config()
+        except TextModelError as e:
+            raise NoTextModel(_reason(e)) from e
+    if config["source"] == "cloud" and not config.get("override"):     # only Translate with = Cloud allows it
+        raise NoTextModel("the cloud text model is only used when Translate with names it (System → Wording)"
+                          if lines else "the cloud is never used for dictation (D3)")
     terms = _terms(svc.vocabulary)
-    system = system_prompt("en", terms)
+    system = system_prompt("en", terms) + (LINES_RULE if lines else "")
+    kw = {"config": config} if config.get("override") else {}
 
     async def run() -> str:
         async with svc.gpu_share.for_text(config, task="translate"):
             with thinking_task("translate"):
-                return await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=timeout)
+                return await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=timeout, **kw)
 
     async def work() -> str:
         try:
@@ -293,10 +298,12 @@ async def by_text_model(svc, text: str, timeout: float | None = None) -> tuple[s
         reply = task.result()
     except TextModelError as e:
         if load_failed(e):
-            raise CouldNotLoad(load_reason(e)) from e
+            raise Unavailable(f"the text model couldn't load: {load_reason(e)}") from e
         raise Unavailable(_reason(e)) from e
     except Exception as e:                         # never a 500, never the input in the log: Large-v3 is the backup
         raise Unavailable(f"the text model failed ({type(e).__name__})") from e
+    if lines:
+        return reply, label(text_models, config)
     out, refused = english_guard(text, reply, terms)
     if refused == "guard:same":
         raise Echoed(refused)
@@ -370,30 +377,79 @@ async def translate_audio(svc, job: dict, wait_sec: float, keep: bool = False) -
                  "— translating it", jid, len(text))
     # a suspect "en" take: Large-v3 must not auto-detect "en" again (it did on the laptop) — fix the source
     backup_language = FALLBACK_LANGUAGE if language == "en" else None
-    load_error = None
+    if svc.text_models.config()["translate_engine"] == "whisper":
+        return await _backup(svc, jid, text, wait_sec, language=backup_language, keep=keep)
     try:
         english, name = await by_text_model(svc, text)
     except Echoed:
         if backup_language is not None and _latin_text(text) and weak_evidence(text):
             # QA-1: a take Whisper called English with little Arabizi evidence, handed back unchanged by the text
-            # model, is English after all (round 3 W1: strong evidence echoed still goes to Large-v3 with ar)
+            # model, is English after all (round 3 W1: strong evidence echoed still counts as a failure)
             log.info("dictation translation (job %s): the text model kept it as it was — already English", jid)
             svc.store.update(jid, model_note=NOTE_ENGLISH)
             return svc.store.public(jid), segs
-        load_error = None
-        log.info("dictation translation (job %s, %s, %d chars): text model not used (guard:same) — Large-v3 "
-                 "translates", jid, language, len(text))
+        raise _failed(svc, jid, keep, Unavailable("the text model returned the text untranslated"))
     except Unavailable as e:
-        load_error = str(e) if isinstance(e, CouldNotLoad) else None
-        log.info("dictation translation (job %s, %s, %d chars): text model not used (%s) — Large-v3 translates",
-                 jid, language, len(text), e)
-    else:
-        log.info("dictation translation (job %s, %s -> en): %d -> %d chars by the text model",
-                 jid, job.get("language"), len(text), len(english))
-        end = max((s["end"] for s in segs), default=0.0)
-        return await _settle(svc, jid, [{"start": 0.0, "end": end, "text": english}], source_text=text,
-                             model_note=note_text_model(name))
-    return await _backup(svc, jid, text, wait_sec, language=backup_language, load_error=load_error, keep=keep)
+        raise _failed(svc, jid, keep, e)
+    log.info("dictation translation (job %s, %s -> en): %d -> %d chars by the text model",
+             jid, job.get("language"), len(text), len(english))
+    end = max((s["end"] for s in segs), default=0.0)
+    return await _settle(svc, jid, [{"start": 0.0, "end": end, "text": english}], source_text=text,
+                         model_note=note_text_model(name))
+
+
+def _failed(svc, jid: str, keep: bool, e: Unavailable) -> TranslateFailed:
+    """Owner rule (13 Dec): a text-model failure is an error with its reason, never a silent switch to Large-v3."""
+    log.info("dictation translation (job %s): text model not used (%s)", jid, e)
+    _drop(svc, jid, keep)
+    code, status = ("no_text_model", 409) if isinstance(e, NoTextModel) else ("text_model_failed", 502)
+    return TranslateFailed(status, f"Couldn't translate — {e}", code)
+
+
+async def translate_job(svc, job_id: str) -> None:
+    """A console job with Translate with = Text model (`jobs.translate_after`): its transcript, line by line,
+    through the text model, keeping each line's start/end. A text-model failure keeps the transcript (and
+    `translate_after`, for Retry) and says why in `model_note`; anything else propagates (the caller still
+    runs the completion hooks).
+    shortcut: one residency scope per batch (a long recording reloads an LM Studio model per batch),
+    wrap the whole job in one scope when that costs too much."""
+    row = svc.store.row(job_id)
+    segs = svc.store.segments(job_id)
+    text = to_flat_text(segs).strip()
+    if row is None:
+        return
+    if not text:
+        svc.store.update(job_id, translate_after=0)
+        return
+    if row["language_detected"] == "en" and looks_english(text):
+        svc.store.update(job_id, model_note=NOTE_ENGLISH, translate_after=0)
+        return svc.runner.publish(job_id)
+    done: dict[int, str] = {}
+    try:
+        try:
+            config = await svc.text_models.translate_config()
+        except TextModelError as e:
+            raise NoTextModel(_reason(e)) from e
+        for batch in plan_batches(segs):
+            reply, name = await by_text_model(svc, "".join(f"[{i}] {wire(s['text'])}\n" for i, s in enumerate(batch, 1)),
+                                              lines=True, config=config)
+            parsed = parse_reply(reply, len(batch))
+            if parsed is None or len(parsed) < len(batch):
+                raise Unavailable("the model's answer couldn't be read")
+            done.update({s["idx"]: parsed[i] for i, s in enumerate(batch, 1)})
+        if not done:
+            raise Unavailable("no line could be sent to the text model")
+    except Unavailable as e:
+        log.info("console translation (job %s): text model not used (%s)", job_id, e)
+        svc.store.update(job_id, model_note=f"Couldn't translate — {e}")
+        return svc.runner.publish(job_id)
+    if svc.store.row(job_id) is None:                  # deleted mid-translation: no orphan segments
+        return
+    out = [{**s, "text": done.get(s["idx"], s["text"])} for s in segs]
+    by = DISPLAY.get(row["model"], row["model"] or "Whisper")
+    # translate_after stays 1 on every failure above, so Retry translates again; only a success clears it
+    await _settle(svc, job_id, out, source_text=text, translate_after=0,
+                  model_note=f"transcribed by {by}, translated by {name}")
 
 
 def _backup_segments(svc, child_id: str) -> list[dict]:
@@ -408,7 +464,7 @@ def _backup_segments(svc, child_id: str) -> list[dict]:
 
 
 async def _backup(svc, jid: str, text: str, wait_sec: float, *, language: str | None = None,
-                  load_error: str | None = None, keep: bool = False) -> tuple[dict, list[dict]]:
+                  keep: bool = False) -> tuple[dict, list[dict]]:
     from .services import IngestError
     try:
         child = await svc.whisper_translate(jid, language=language)
@@ -437,6 +493,6 @@ async def _backup(svc, jid: str, text: str, wait_sec: float, *, language: str | 
     child_row = svc.store.row(done["id"])
     result = await _settle(svc, jid, english_segs, source_text=text, model=child_row["model"],
                            transcribed_by=child_row["transcribed_by"],
-                           model_note=note_whisper(child_row["model"], load_error))
+                           model_note=note_whisper(child_row["model"]))
     _drop(svc, done["id"])
     return result

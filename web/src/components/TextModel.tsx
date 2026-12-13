@@ -16,6 +16,7 @@ import { SkeletonRows, SysEmpty, SysError } from "./SysStates";
 import { ModelCombo, type ComboData } from "./ModelPicker";
 import { relTime } from "../lib/format";
 import { useHostPlatform } from "../lib/platform";
+import { isInstalled, useWorkerModels } from "../lib/models";
 import {
   DOT_WORD,
   SOURCE_IDS,
@@ -166,6 +167,7 @@ export function TextModelCard() {
   const providers = useStore((s) => s.providers);
   const health = useStore((s) => s.health);
   const platform = useHostPlatform();
+  const largeInstalled = isInstalled(useWorkerModels(), "large-v3");
   const [state, setState] = useState<TextModelFull | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [reload, setReload] = useState(0);
@@ -717,6 +719,13 @@ export function TextModelCard() {
   const modelData: ComboData | null =
     source === "cloud" ? (probes.cloud ? { models: probeModels(probes.cloud) } : null) : { models: localModels };
 
+  // Translate with (13 Dec): its own source reuses the card's probes; the cloud list is still only fetched on open.
+  const trEngine = state?.translate_engine ?? "text";
+  const trSource = state?.translate_source ?? "same";
+  const cloudOk = !!state?.cloud_allowed && cloudAvailable;
+  const trData: ComboData | null =
+    trSource === "same" ? null : trSource === "cloud" && !probes.cloud ? null : { models: probeModels(probes[trSource]) };
+
   return (
     <section className="card tmodel" id="tmcard" aria-labelledby="h-tmodel">
       <div className="ch">
@@ -1046,6 +1055,68 @@ export function TextModelCard() {
               )}
             </>
           )}
+
+          {/* 13 Dec: what Translate runs on — Whisper translates the speech, the text model translates the transcript. */}
+          <dl className="kv tm">
+            <dt><label htmlFor="tm-tr-engine">Translate with</label></dt>
+            <dd>
+              <select
+                id="tm-tr-engine"
+                className="sel"
+                value={trEngine}
+                aria-describedby={largeInstalled ? undefined : "tm-tr-missing"}
+                onChange={(e) => {
+                  const v = e.target.value as "text" | "whisper";
+                  void save({ translate_engine: v }, { translate_engine: v });
+                }}
+              >
+                <option value="text">Text model — transcribe, then translate the text</option>
+                <option value="whisper" disabled={!largeInstalled}>Whisper Large-v3 — speech translate</option>
+              </select>
+              {!largeInstalled && (
+                <span id="tm-tr-missing" className={trEngine === "whisper" ? "msg err" : "sub"}>
+                  {trEngine === "whisper" ? "✗ Whisper Large-v3 is not installed — " : "Whisper Large-v3: not installed — "}
+                  download it in <a className="link" href="#/system?tab=models">System → Models</a>.
+                </span>
+              )}
+            </dd>
+            {trEngine === "text" && (
+              <>
+                <dt><label htmlFor="tm-tr-source">Text model for translation</label></dt>
+                <dd>
+                  <select
+                    id="tm-tr-source"
+                    className="sel"
+                    value={trSource}
+                    onChange={(e) => {
+                      const v = e.target.value as typeof trSource;
+                      // A model id belongs to its source: a new source starts unchosen.
+                      void save({ translate_source: v, translate_model: "" }, { translate_source: v, translate_model: "" });
+                    }}
+                  >
+                    <option value="same">Same as Text model</option>
+                    <option value="lmstudio">{sourceInfo(state, "lmstudio").label}</option>
+                    <option value="ollama">{sourceInfo(state, "ollama").label}</option>
+                    {(cloudOk || trSource === "cloud") && <option value="cloud">{sourceInfo(state, "cloud").label}</option>}
+                  </select>
+                  {trSource !== "same" && (
+                    <ModelCombo
+                      label="Translation"
+                      value={state.translate_model ?? ""}
+                      data={trData}
+                      loading={!!probing[trSource]}
+                      error={probeErr[trSource] ? probeErrorText(probeErr[trSource]) : null}
+                      onRefresh={() => void probe(trSource, true)}
+                      onCommit={(id) => void save({ translate_model: id }, { translate_model: id })}
+                      disabled={trSource === "cloud" && !cloudOk}
+                      lockedText={trSource === "cloud" && !cloudOk ? "Cloud clean-up is off" : undefined}
+                      onOpen={() => void probe(trSource)}
+                    />
+                  )}
+                </dd>
+              </>
+            )}
+          </dl>
 
           {/* A64: how much the model thinks, per task. Auto = today's request, unchanged. */}
           <div className="tmthink" role="group" aria-labelledby="tm-think-h">

@@ -58,6 +58,8 @@ log = logging.getLogger(__name__)
 SOURCES = ("lmstudio", "ollama", "builtin", "cloud")
 LABELS = {"lmstudio": "LM Studio", "ollama": "Ollama", "builtin": "Built-in", "cloud": "Cloud"}
 LOCAL = ("lmstudio", "ollama")
+TRANSLATE_ENGINES = ("text", "whisper")
+TRANSLATE_SOURCES = ("same", "lmstudio", "ollama", "cloud")   # no built-in: it has no per-run model pick here
 DEFAULT_BASE_URL = {"lmstudio": "http://host.docker.internal:1234/v1",
                     "ollama": "http://host.docker.internal:11434/v1"}
 # LM Studio accepts any key (and shows the request as a local one); Ollama's OpenAI endpoint needs no key.
@@ -651,6 +653,21 @@ class TextModelService:
         cfg.update(model=chosen, model_label=chosen, provider_id=row["id"], provider_row=dict(row))
         return cfg
 
+    async def translate_config(self) -> dict:
+        """The config a translation uses: the saved Text model ("same"), or the Translate-with source/model for
+        this run (`run_config`, which validates it and sets `override`). Raises TextModelError(409) when it can't run.
+        The cloud is used only when it was chosen here **and** allowed; a saved cloud model is refused by callers."""
+        saved = self.config()
+        src = saved["translate_source"]
+        if src == "same":
+            ok, why = self.ready()
+            if not ok:
+                raise TextModelError(409, why or NO_MODEL)
+            return saved
+        if src == "cloud" and not saved["cloud_allowed"]:
+            raise TextModelError(409, "Cloud translation is off (turn on the cloud in System → Wording).")
+        return await self.run_config(src, saved["translate_model"] or None)
+
     # ---------------------------------------------------------------- configuration
     def _urls(self) -> dict:
         """The last custom base URL kept per local source (so switching LM Studio ↔ Ollama never loses one).
@@ -677,6 +694,10 @@ class TextModelService:
             "provider_id": s.get("text_model_provider_id") or None,
             "cloud_allowed": bool(s.get("text_model_cloud_allowed", False)),
             "cleanup_auto": bool(s.get("cleanup_auto", False)),
+            # "Translate with" (13 Dec): how speech becomes English. The source/model only apply to "text".
+            "translate_engine": s.get("translate_engine") if s.get("translate_engine") in TRANSLATE_ENGINES else "text",
+            "translate_source": s.get("translate_source") if s.get("translate_source") in TRANSLATE_SOURCES else "same",
+            "translate_model": (s.get("translate_model") or "").strip(),
             # #54: the one saved "Unload Whisper while cleaning up" switch, so the LM Studio panel can render the
             # same tick the Built-in panel shows. `null` = never set (the Built-in then uses its band default,
             # exposed as `builtin.unload_whisper`; an LM Studio run releases nothing).
@@ -1281,6 +1302,13 @@ class TextModelService:
                 if not isinstance(fields[key], bool):
                     raise TextModelError(422, f"{key} must be true or false")
                 new[key] = fields[key]
+        for key, allowed in (("translate_engine", TRANSLATE_ENGINES), ("translate_source", TRANSLATE_SOURCES)):
+            if key in fields and fields[key] is not None:
+                if fields[key] not in allowed:
+                    raise TextModelError(422, f"{key} must be one of {', '.join(allowed)}")
+                new[key] = fields[key]
+        if "translate_model" in fields and fields["translate_model"] is not None:
+            new["translate_model"] = _check_model(fields["translate_model"])
         # #44/#47: the built-in's own three settings. `None` clears each back to the worker's default.
         builtin = self._builtin_settings()
         builtin_model, builtin_unload, builtin_ctx = builtin["model"], builtin["unload"], builtin["n_ctx"]
@@ -1351,6 +1379,9 @@ class TextModelService:
             "text_model_provider_id": new["provider_id"],
             "text_model_cloud_allowed": bool(new["cloud_allowed"]),
             "cleanup_auto": bool(new["cleanup_auto"]),
+            "translate_engine": new["translate_engine"],
+            "translate_source": new["translate_source"],
+            "translate_model": new["translate_model"],
         }
         before = self.settings_fn() or {}
         if ((before.get("text_model_name") or "").strip(), before.get("text_model_source")) != (new["model"], new["source"]):

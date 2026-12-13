@@ -90,31 +90,35 @@ async def test_a_suspect_en_take_the_text_model_echoes_is_english_after_all(h, w
     assert {(m, t) for m, t, _ in _seq(h)} == {(TURBO, "transcribe")}
 
 
-async def test_a_strong_arabizi_take_the_text_model_echoes_goes_to_large_v3_with_arabic(h, wav, monkeypatch):
-    """Round 3 W1: strong evidence (many Arabizi words) echoed back is not English — Large-v3, source ar."""
+async def test_a_strong_arabizi_take_the_text_model_echoes_is_an_error(h, wav, monkeypatch):
+    """Round 3 W1: strong evidence (many Arabizi words) echoed back is not English — an error (13 Dec: no
+    silent Large-v3), and the Large-v3 engine fixes the source to Arabic."""
     await fake_generate(h, monkeypatch, lambda user: user)
     h.worker.detected = "en"
     h.worker.segments = [{"start": 0.0, "end": 2.9, "text": TRANSLIT}]
     h.worker.segments_fn = lambda sec, model: ([{"start": 0.0, "end": 2.9, "text": ENGLISH}]
                                                if model == LARGE else h.worker.segments)
     r = await _post(h, wav)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "text_model_failed"
+    assert {t for _, t, _ in _seq(h)} == {"transcribe"}
+    h.whisper_engine()
+    r = await _post(h, wav)
     assert r.status_code == 200, r.text
-    assert r.json() == {"text": ENGLISH, "served_by_note": "translated by Whisper large-v3 (text model unavailable)"}
+    assert r.json() == {"text": ENGLISH, "served_by_note": "translated by Whisper large-v3"}
     assert _seq(h)[-1] == (LARGE, "translate", "ar")
 
 
 async def test_an_arabic_script_echo_is_never_already_english(h, wav, monkeypatch):
-    """The echo rule is for Latin text only: an `ar` take echoed back still goes to Large-v3."""
+    """The echo rule is for Latin text only: an `ar` take echoed back is an error, never 'already English'."""
     await fake_generate(h, monkeypatch, lambda user: user)
     h.worker.segments = [{"start": 0.0, "end": 2.9, "text": "مرحبا بالجميع هنا اليوم"}]
-    h.worker.segments_fn = lambda sec, model: ([{"start": 0.0, "end": 2.9, "text": "Hello everyone here today"}]
-                                               if model == LARGE else h.worker.segments)
     r = await _post(h, wav)
-    assert r.status_code == 200 and r.json()["text"] == "Hello everyone here today"
-    assert _seq(h)[-1][:2] == (LARGE, "translate")
+    assert r.status_code == 502 and "untranslated" in r.json()["error"]["message"]
+    assert {t for _, t, _ in _seq(h)} == {"transcribe"}
 
 
 async def test_a_suspect_en_take_with_no_text_model_uses_large_v3_with_arabic_fixed(h, wav):
+    h.whisper_engine()
     h.worker.detected = "en"
     h.worker.segments = [{"start": 0.0, "end": 2.9, "text": TRANSLIT}]
     r = await _post(h, wav)
@@ -132,6 +136,7 @@ async def test_a_real_english_take_stays_a_cheap_pass_through(h, wav, monkeypatc
 
 async def test_an_arabic_detection_keeps_its_own_language_for_the_backup(h, wav):
     """Only a suspect `en` take is fixed to Arabic; an `ar` take keeps the detected language (unchanged)."""
+    h.whisper_engine()
     r = await _post(h, wav)
     assert r.status_code == 200 and _seq(h)[-1] == (LARGE, "translate", "ar")
 
@@ -190,21 +195,20 @@ async def test_a_refused_load_frees_whisper_and_the_retry_translates(h, wav, mon
     assert {(m, t) for m, t, _ in _seq(h)} == {(TURBO, "transcribe")}        # no Large-v3
 
 
-async def test_a_load_that_still_fails_says_why_in_the_note(h, wav, monkeypatch):
+async def test_a_load_that_still_fails_says_why_in_the_error(h, wav, monkeypatch):
     state = await use_laptop_lm(h, monkeypatch, always_fail=True)
     r = await _post(h, wav)
-    assert r.status_code == 200, r.text
-    note = r.json()["served_by_note"]
-    assert note == ("text model couldn't load: model_load_failed: Failed to initialize the context: failed to "
-                    "allocate buffer for kv cache — translated by Whisper large-v3")
+    assert r.status_code == 502, r.text
+    assert r.json()["error"]["message"] == ("Couldn't translate — the text model couldn't load: model_load_failed: "
+                                            "Failed to initialize the context: failed to allocate buffer for kv cache")
     assert h.worker.unloads == 1 and len([e for e in state["log"] if e[0] == "load"]) == 2
-    assert _seq(h)[-1][:2] == (LARGE, "translate")
+    assert "translate" not in {t for _, t, _ in _seq(h)}                     # no silent Large-v3
 
 
 async def test_policy_off_never_frees_whisper_but_still_names_the_reason(h, wav, monkeypatch):
     state = await use_laptop_lm(h, monkeypatch, policy="off")
     r = await _post(h, wav)
-    assert r.json()["served_by_note"].startswith("text model couldn't load: model_load_failed")
+    assert "the text model couldn't load: model_load_failed" in r.json()["error"]["message"]
     assert h.worker.unloads == 0 and len([e for e in state["log"] if e[0] == "load"]) == 1
 
 
@@ -218,7 +222,7 @@ async def test_a_non_load_error_is_not_retried(h, wav, monkeypatch):
         raise TextModelError(502, "LM Studio answered 500")
     monkeypatch.setattr(h.svc.text_models, "generate", generate)
     r = await _post(h, wav)
-    assert r.json()["served_by_note"] == "translated by Whisper large-v3 (text model unavailable)"
+    assert r.status_code == 502 and "LM Studio answered 500" in r.json()["error"]["message"]
     assert seen == [1] and h.worker.unloads == 0
 
 
@@ -229,9 +233,7 @@ def test_load_failed_and_its_reason():
     assert load_failed("CUDA out of memory") and load_reason("CUDA out of memory") == "out of GPU memory"
     assert not load_failed("LM Studio answered 500") and not load_failed("No answer from x — is LM Studio running?")
     assert len(load_reason("could not load m: " + "x" * 500)) <= 121
-    assert note_whisper("large-v3", "out of GPU memory") == \
-        "text model couldn't load: out of GPU memory — translated by Whisper large-v3"
-    assert note_whisper("large-v3") == "translated by Whisper large-v3 (text model unavailable)"
+    assert note_whisper("large-v3") == "translated by Whisper large-v3"
 
 
 def _share(worker, *, policy="always", workers=None, **settings):
@@ -286,8 +288,7 @@ async def test_a_load_refused_for_another_reason_frees_nothing(h, wav, monkeypat
     await h.client.put("/api/textmodel", json={"source": "lmstudio", "model": "lfm3-1.7b", "base_url": LAPTOP_LM})
     await h.client.put("/api/gpu-share", json={"policy": "always"})
     r = await _post(h, wav)
-    assert r.json()["served_by_note"] == \
-        "text model couldn't load: model_not_found: lfm3-1.7b — translated by Whisper large-v3"
+    assert r.json()["error"]["message"] == "Couldn't translate — the text model couldn't load: model_not_found: lfm3-1.7b"
     assert h.worker.unloads == 0 and state["log"] == [("load", 0)]
 
 

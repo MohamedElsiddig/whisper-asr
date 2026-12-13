@@ -134,7 +134,7 @@ def _warning_text(raw) -> str | None:
 
 
 # ---------------------------------------------------------------- the numbered-line protocol
-def _wire(text: str) -> str:
+def wire(text: str) -> str:
     """One line as sent to the model: the protocol is line based, so a newline or a run of spaces inside a
     segment would break the numbering (a pasted/edited line can contain both)."""
     return " ".join((text or "").split())
@@ -148,7 +148,7 @@ def plan_batches(segments: list[dict], max_chars: int = MAX_BATCH_CHARS) -> list
         text = s.get("text") or ""
         if not text.strip() or len(text) > MAX_LINE_CHARS:
             continue
-        cost = len(_wire(text)) + BATCH_OVERHEAD
+        cost = len(wire(text)) + BATCH_OVERHEAD
         if cur and used + cost > max_chars:
             batches.append(cur)
             cur, used = [], 0
@@ -164,7 +164,7 @@ def user_message(batch: list[dict], language: str | None = None) -> str:
     name = LANG_NAMES.get(language or "", None)
     head = (f"The transcript is in {name}. " if name else "") + \
         "Clean up these transcript lines. Return every line, numbered exactly as below.\n"
-    return head + "".join(f"[{i}] {_wire(s.get('text') or '')}\n" for i, s in enumerate(batch, 1))
+    return head + "".join(f"[{i}] {wire(s.get('text') or '')}\n" for i, s in enumerate(batch, 1))
 
 
 def parse_reply(reply, count: int) -> dict[int, str] | None:
@@ -194,7 +194,7 @@ def guard_line(original: str, cleaned: str | None) -> str:
         return original
     if len(cleaned) > MAX_LINE_CHARS or len(cleaned) > len(original) * LINE_GROWTH + LINE_SLACK:
         return original
-    if _wire(cleaned) == _wire(original):
+    if wire(cleaned) == wire(original):
         return original
     return cleaned
 

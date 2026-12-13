@@ -79,7 +79,7 @@ describe("#56n4: LM Studio token", () => {
     fireEvent.change(field(), { target: { value: "x" } });
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
     // it sits between Base URL and Model
-    const dts = [...document.querySelectorAll(".kv.tm dt")].map((d) => d.textContent);
+    const dts = [...document.querySelector(".kv.tm")!.querySelectorAll("dt")].map((d) => d.textContent);
     expect(dts).toEqual(["Base URL", "LM Studio token", "Model"]);
   });
 

@@ -632,6 +632,11 @@ export interface TextModelState {
   /** Review W3: the `host:port` the token is bound to (it is only ever sent there), and whether that is the current LM Studio Base URL. */
   lmstudio_token_host?: string | null;
   lmstudio_token_applies?: boolean;
+  /** Translate with (13 Dec): Whisper speech translate, or the text model; `same` = the Text model above. Optional: an older backend has none. */
+  translate_engine?: "text" | "whisper";
+  translate_source?: "same" | "lmstudio" | "ollama" | "cloud";
+  /** Used when `translate_source` is not `same` ("" = not chosen yet). */
+  translate_model?: string;
   /** Can a clean-up run with this configuration right now (before any detection). */
   ready: boolean;
   reason: string | null;
@@ -705,6 +710,9 @@ export interface TextModelPatch {
   builtin_n_ctx?: number;
   /** #56n4: write-only; `""` clears it. Never read back — the state says only `lmstudio_token_set`. */
   lmstudio_token?: string;
+  translate_engine?: TextModelState["translate_engine"];
+  translate_source?: TextModelState["translate_source"];
+  translate_model?: string;
 }
 /** POST /api/textmodel/test: the only call that costs anything, and only when the owner presses Test. */
 export interface TextModelTest {

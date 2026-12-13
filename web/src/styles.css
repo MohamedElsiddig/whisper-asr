@@ -2145,6 +2145,7 @@ a.pill.netpill { text-decoration: none; }
 .tmodel .field { width: 320px; max-width: 100%; }
 .tmodel .field input { font-family: var(--mono); font-feature-settings: normal; }
 .tmodel .pkf { width: 320px; max-width: 100%; }
+.tmodel .sel { max-width: 100%; } /* "Translate with" has long option text: never wider than a 390 px row */
 .tmst { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--green-ink); white-space: nowrap; }
 .tmst.off { color: var(--faint); font-weight: 500; }
 .tm .sub { font-size: 11.5px; color: var(--muted); }

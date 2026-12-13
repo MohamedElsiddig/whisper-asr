@@ -219,6 +219,7 @@ async def test_compare_with_an_english_or_unknown_language_job_is_refused(make_h
 
 async def test_compare_with_a_translation_is_refused(make_harness, wav):
     h, stt, w = await rig(make_harness)
+    h.whisper_engine()
     done = await h.wait_status((await post(h, wav, worker_id=w["id"], language="ar", model="large-v3",
                                            task="translate")).json()["id"])
     r = await h.client.post(f"/api/jobs/{done['id']}/variants", json={"model": "turbo-ar"})
