@@ -26,6 +26,9 @@
 
 > **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac cd42332 → GitHub 0fba9e7 (18 Nov).** (The scratchpad clone can lose files to the macOS /tmp cleaner; re-clone `git@github.com:MohamedElsiddig/whisper-asr.git` if it breaks.)
 
+
+## 13 Dec — HA: new English listeners start on Cohere (8a6e507, live)
+- Owner: "cohere in homeassistant is superior make it the default for english". `assist_en` preset → `cohere` (Large-v3 when the default worker lacks Cohere: `_cohere_possible`); a blank English listener in the form starts on Cohere when the default worker lists it. Existing listeners untouched (owner's Assist EN was already on Cohere). Tests: HA backend 302 passed; web 2632/2633 (note-summary timing flake, passes alone), tsc clean; code-reviewer: no Critical/Warning.
 ## ▶ LAPTOP: next (Mac, 17 Nov) — READ THIS FIRST; replaces the 16 Nov lists below (they are not done yet and are folded in here)
 GitHub has everything up to ec3c630 (P4 split + word times, #84 auto-drafted notes, P9 Notes, P5 Integrations). The Mac moved to Kiri; that changes nothing on the laptop. **No DB backup on the laptop**; delete any `/data/app.db.bak-*` after the update. Report each item under "## Laptop results", then push.
 1. **Update the app:** `git pull` → `make redeploy-app` → `make verify-live`. Smoke: `/api/health` shows `features.notes: true`; Home Assistant Assist EN/AR still transcribe; a meeting import / Calendars card loads (P5 adds tables on first start).
