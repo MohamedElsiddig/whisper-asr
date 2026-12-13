@@ -9,7 +9,7 @@ A request starts a **task** held in memory (10 min after it ends). The route wai
 answers `running` and the client polls. Anything that costs money, leaves the machine or takes long asks first:
 `confirm` / `choose` tokens are single-use, bound to the client key and the take id, and expire after 120 s.
 
-The Text model is the one System → Wording selects, **including Cloud** (owner A2): every reply says `cloud` when
+The Text model is the one System → Text & documents selects, **including Cloud** (owner A2): every reply says `cloud` when
 the model that was asked is the Cloud one, so the client can show "The transcript text leaves this machine". The router
 prompt holds only the spoken command; summaries and answers hold transcript text, like documents do.
 Nothing here logs a command, a snippet, an answer or a transcript: only intent, source, status, lengths, timings.

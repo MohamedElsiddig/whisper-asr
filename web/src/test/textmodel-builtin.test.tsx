@@ -1037,7 +1037,7 @@ describe("26 Oct: Unload and Remove from disk for the built-in model", () => {
 });
 
 /**
- * 27 Oct 2026 — the owner's iPad, System → Wording: **Not downloaded** sat directly above **2.0 GB on disk**
+ * 27 Oct 2026 — the owner's iPad, System → Text & documents: **Not downloaded** sat directly above **2.0 GB on disk**
  * (the worker's `models/text/` is empty, so `size_bytes` was the download's expected size, not a file), and the
  * Context line read "Running 16K now — 32K saved", which reads as if 32K were in force. The payload below is the
  * live answer (only the derived parts changed), so these assertions are the owner's screen.

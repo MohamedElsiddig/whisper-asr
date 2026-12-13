@@ -14,7 +14,7 @@ clients) runs in this order:
    stays a pass-through. A refused take goes to the text model; if the model hands the Latin text back unchanged
    it is taken as English after all ("already English"), otherwise its translation is the answer. Its Large-v3
    backup runs with the source fixed to Arabic (the app's only other language): `auto` would say `en` again.
-3. Then **Translate with** (System → Wording, `translate_engine`) decides, and never falls back to the other engine
+3. Then **Translate with** (System → Text & documents, `translate_engine`) decides, and never falls back to the other engine
    (owner 13 Dec: no silent swap). `text` (default): the saved text model, or `translate_source`/`translate_model`,
    translates the transcript: the `/v1/text/translate` prompt (`translate.system_prompt("en", terms)`) inside
    `gpu_share.for_text` (the #54 residency + GPU sharing, as clean-up). The deadline grows with the take:
@@ -246,7 +246,7 @@ async def by_text_model(svc, text: str, timeout: float | None = None, lines: boo
         except TextModelError as e:
             raise NoTextModel(_reason(e)) from e
     if config["source"] == "cloud" and not config.get("override"):     # only Translate with = Cloud allows it
-        raise NoTextModel("the cloud text model is only used when Translate with names it (System → Wording)"
+        raise NoTextModel("the cloud text model is only used when Translate with names it (System → Text & documents)"
                           if lines else "the cloud is never used for dictation (D3)")
     terms = _terms(svc.vocabulary)
     system = system_prompt("en", terms) + (LINES_RULE if lines else "")

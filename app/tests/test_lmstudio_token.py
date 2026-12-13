@@ -1,4 +1,4 @@
-"""#56n4: the optional LM Studio token (System → Wording, LM Studio source only).
+"""#56n4: the optional LM Studio token (System → Text & documents, LM Studio source only).
 
 One write-only setting, shared by Wording, Clean up and GPU sharing: sent as `Authorization: Bearer <token>` on every
 LM Studio call (the OpenAI-compatible `/v1` and LM Studio's own `/api/v1`) instead of the fixed "lm-studio" key; never

@@ -2,7 +2,7 @@
 docs/WYOMING-PLAN.md §12, decisions 56n/56n3/56n4).
 
 Home Assistant's Local LLMs plugin talks to LM Studio through this small HTTP listener (default :10320) inside the
-app container instead of reaching LM Studio's own :1234. It reuses the System → Wording LM Studio address and its one
+app container instead of reaching LM Studio's own :1234. It reuses the System → Text & documents LM Studio address and its one
 optional token (56n4, host-bound), gates every caller with its own API key (plus the allowlist, like the Wyoming
 listeners), passes only an allow table of routes through, strips outside MCP tools by default, can pin one model,
 and counts its generation requests as "in flight" for Smart GPU sharing so the model it is answering with is never

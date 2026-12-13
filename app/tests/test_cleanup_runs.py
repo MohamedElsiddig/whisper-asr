@@ -132,7 +132,7 @@ async def test_the_per_run_body_is_validated(h, wav, monkeypatch):
     await saved_model(h)
     calls = []
     monkeypatch.setattr(h.svc.text_models, "generate", text_model(record=calls))
-    # a base URL is never overridable per run (it is changed in System → Wording)
+    # a base URL is never overridable per run (it is changed in System → Text & documents)
     r = await h.client.post(f"/api/jobs/{job['id']}/cleanup", json={"base_url": "http://h:1234/v1"})
     assert r.status_code == 422 and "base_url" in r.json()["error"]
     assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup", json={"source": "nope"})).status_code == 422

@@ -665,7 +665,7 @@ class TextModelService:
                 raise TextModelError(409, why or NO_MODEL)
             return saved
         if src == "cloud" and not saved["cloud_allowed"]:
-            raise TextModelError(409, "Cloud translation is off (turn on the cloud in System → Wording).")
+            raise TextModelError(409, "Cloud translation is off (turn on the cloud in System → Text & documents).")
         return await self.run_config(src, saved["translate_model"] or None)
 
     # ---------------------------------------------------------------- configuration

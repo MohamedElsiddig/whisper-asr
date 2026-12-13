@@ -8,7 +8,7 @@ unless a key is required (the "Require a key on /v1" switch, or the API_KEY env)
 app-wide access password is needed (see api_keys.py). Uploads stream to disk.
 
 `POST …/audio/translations` (P8): speech in any language -> English. Owner, 29 Oct: Whisper transcribes, an
-English take is returned as is, anything else is translated by the System → Wording text model, and Whisper
+English take is returned as is, anything else is translated by the System → Text & documents text model, and Whisper
 Large-v3's translate task is the backup (audio_translate.py). json / verbose_json add `served_by_note` saying
 which path served it; a worker without Large-v3 is a 409 when the backup is needed.
 """

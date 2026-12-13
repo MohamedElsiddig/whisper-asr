@@ -140,10 +140,10 @@ curl http://localhost:9000/v1/audio/transcriptions -F file=@meeting.m4a -F model
 # explicit picks, never a default (CUDA worker): model=cohere-transcribe-2 (14 languages) or model=large-v3-turbo-ar
 # (Arabic dialects); neither translates, and a worker without it answers 422 instead of swapping
 # translate: Arabic (or any language) speech -> English text, same form fields. Whisper transcribes, your
-# System -> Wording text model translates ("Translate with": Text model, the default; or Whisper Large-v3, which
+# System -> Text & documents text model translates ("Translate with": Text model, the default; or Whisper Large-v3, which
 # must be downloaded in System -> Models). No silent fallback: a missing text model is an error.
 curl http://localhost:9000/v1/audio/translations -F file=@arabic.m4a -F language=ar
-# clean up a dictated text with your local text model (System -> Wording); the language is kept as spoken
+# clean up a dictated text with your local text model (System -> Text & documents); the language is kept as spoken
 curl http://localhost:9000/v1/text/cleanup -H 'content-type: application/json' \
   -d '{"text": "um so the meeting is is on tuesday", "style": "light"}'
 ```
@@ -298,7 +298,7 @@ kept unless you tick **Also delete my settings**). Re-running it never overwrite
   forced in **Whisper Dictate → Settings → Language**).
 - **`Meta+Alt+T`** translates into the target picked in **Whisper Dictate → Settings → Translate target**
   (English by default). English: Whisper transcribes, an English take is typed as is, anything else is translated by
-  the **System → Wording** text model (local only unless you pick Cloud in **Translate with**; 30 s plus a
+  the **System → Text & documents** text model (local only unless you pick Cloud in **Translate with**; 30 s plus a
   little per character, at most 90 s). If that model is off or fails it is an error, not a switch to Large-v3 —
   set **Translate with → Whisper Large-v3** (download it in **System → Models**) to use Whisper instead. History shows one row
   per take with the English that was pasted; **any other language needs a text

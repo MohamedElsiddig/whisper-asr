@@ -61,7 +61,7 @@ async def test_whisper_engine_without_large_v3_is_a_409_naming_the_setting(h, wa
     r = await _post(h, wav, model="large-v3-turbo")
     err = r.json()["error"]
     assert r.status_code == 409 and err["code"] == "model_not_installed"
-    assert "System → Models" in err["message"] and "Translate with" in err["message"] and "Wording" in err["message"]
+    assert "System → Models" in err["message"] and "Translate with" in err["message"] and "Text & documents" in err["message"]
     assert calls == [] and h.worker.calls == []     # refused before any transcription, no worker call
 
 

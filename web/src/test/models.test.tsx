@@ -678,7 +678,7 @@ describe("#93: Cohere Transcribe 2", () => {
     render(<ModelsSection />);
     const fin = within(screen.getByRole("group", { name: "Final transcripts:" }));
     expect(fin.getByRole("radio", { name: "Cohere Transcribe 2" })).toBeChecked();
-    expect(fin.getByRole("note")).toHaveTextContent("Dictation and the API use Turbo; clips under 4 s use Turbo, translations follow Translate with (Wording); Auto language needs Turbo downloaded, or jobs are refused.");
+    expect(fin.getByRole("note")).toHaveTextContent("Dictation and the API use Turbo; clips under 4 s use Turbo, translations follow Translate with (System → Text & documents); Auto language needs Turbo downloaded, or jobs are refused.");
     expect(within(screen.getByRole("group", { name: "Live:" })).queryByRole("note")).toBeNull();
   });
   it("Live offers Cohere when listed (greyed until downloaded); its note shows only for Live = Cohere", () => {

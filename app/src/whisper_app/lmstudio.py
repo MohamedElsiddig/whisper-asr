@@ -20,7 +20,7 @@ and every caller then behaves exactly as it did before — nothing is loaded, no
 so. A request body or a prompt is never logged: the sentences here name the host, the model and the status only.
 
 #56n4: an LM Studio with "Require authentication" on wants `Authorization: Bearer <token>` on every call. The owner
-saves **one** token in System → Wording (write-only; `text_models.TOKEN_SETTING`), bound to the LM Studio host it was
+saves **one** token in System → Text & documents (write-only; `text_models.TOKEN_SETTING`), bound to the LM Studio host it was
 saved for (review W3: a Base URL moved to another machine never receives it). `TextModelService` registers a token
 source here (`set_token_source(fn(url))`), so every client — the Wording card's, GPU sharing's and later the
 proxy's — sends it to that host without each caller passing it along. No token saved = no header (exactly the old behaviour). The token is
