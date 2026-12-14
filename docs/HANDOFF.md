@@ -27,6 +27,9 @@
 > **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac cd42332 → GitHub 0fba9e7 (18 Nov).** (The scratchpad clone can lose files to the macOS /tmp cleaner; re-clone `git@github.com:MohamedElsiddig/whisper-asr.git` if it breaks.)
 
 
+## 14 Dec — /v1: worker 4xx comes back as that 4xx (1877f15, live)
+- A worker 400/413/422 with a JSON message → same status, OpenAI error `worker_rejected` (was 500). Full suite 6055 passed / 7 known fails; code-reviewer clean on pass 2. "Health summary lists Cohere": no summary lists any model but Turbo/Large-v3 (`MODELS`); owner asked which screen he meant.
+
 ## 13 Dec — Translate with: Text model or Large-v3 (04d7fcb, live)
 - Owner deleted Large-v3 from the laptop and asked for a configurable translate. New settings in System → Wording → Text model card: `translate_engine` text|whisper (default text), `translate_source` same|lmstudio|ollama|cloud, `translate_model`. Text engine: transcribe (console: Final model, Cohere) then the text model translates; Whisper engine: Large-v3, 409 `model_not_installed` when missing; no silent fallback. Dictation apps follow it unchanged. Laptop live: text / same (LM Studio qwen3.8-4b). Design review waived by owner (#94). Parakeet fallback setting changed to Turbo on the live DB (Large-v3 gone).
 - Tests: app 6037 passed (known fails only), web 2640, dictation suites green; code-reviewer final: no Critical/Warning. Not checked: real LM Studio run (it was not running at deploy), browser look, Mac app.
