@@ -44,7 +44,7 @@ from .jobs import TERMINAL, TASK_TRANSCRIBE, JobStore, remove_file
 from .rules import clean_segments, prepare_prompt
 from . import boost
 from .worker_client import (TranscriptionWorker, WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing,
-                            WorkerModelNotInstalled, WorkerOffline, WorkerStalled, WorkerTimeout,
+                            WorkerModelNotInstalled, WorkerOffline, WorkerRejected, WorkerStalled, WorkerTimeout,
                             WorkerVramInsufficient)
 
 log = logging.getLogger(__name__)
@@ -932,7 +932,12 @@ class JobRunner:
             if unnoted:
                 self._note_cloud(job_id, unnoted)
                 unnoted.clear()
-            return self._fail(job_id, str(e), self._cloud_code(e) if cloud else None)
+            code = None
+            if isinstance(e, WorkerRejected):
+                code = f"worker_{e.status}"
+            elif cloud:
+                code = self._cloud_code(e)
+            return self._fail(job_id, str(e), code)
         except asyncio.CancelledError:
             keep_pcm = True
             self._requeue(job_id, "app shutting down")

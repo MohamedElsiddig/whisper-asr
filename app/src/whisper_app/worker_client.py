@@ -57,6 +57,16 @@ class WorkerBusy(WorkerError):
     """The worker is already transcribing (409); retry later."""
 
 
+class WorkerRejected(WorkerError):
+    """The worker refused the request itself with a 4xx and a message (e.g. 400 "Cohere Transcribe 2 needs the
+    language"): the caller's input is at fault, so the job fails with that message and /v1 answers a 4xx, not a 500.
+    `status` is the worker's own 400, 413 or 422; other 4xx stay a plain WorkerError."""
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
 class WorkerAuthError(WorkerError):
     """X-Worker-Token rejected (401): app and worker .env disagree."""
 
@@ -610,6 +620,15 @@ class OpenAICompatWorker:
             return str(msg or body)[:300]
         except ValueError:
             return r.text[:300]
+
+    @staticmethod
+    def _json_message(r: httpx.Response) -> bool:
+        try:
+            body = r.json()
+        except ValueError:
+            return False
+        err = body.get("error", body) if isinstance(body, dict) else None
+        return bool(err.get("message") if isinstance(err, dict) else err)
 
     async def models(self) -> list[str]:
         r = await self._send("GET", f"{self.base_url}/models", timeout=5.0)
@@ -1197,6 +1216,8 @@ class OpenAICompatWorker:
             if r.status_code == 400 and fmt == "verbose_json" and "format" in err.lower():
                 self.verbose_ok = False   # server doesn't do verbose_json: retry this chunk as json
                 continue
+            if r.status_code in (400, 413, 422) and self._json_message(r):   # not a proxy's HTML page
+                raise WorkerRejected(err, r.status_code)
             if r.status_code >= 400:
                 raise WorkerError(f"{self.base_url} returned {r.status_code}: {err}")
             return self._parse(r, audio_sec, _time.monotonic() - t0)

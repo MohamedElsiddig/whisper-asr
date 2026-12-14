@@ -91,6 +91,9 @@ def _not_done(job: dict | None, task: str) -> JSONResponse | None:
         # the message keeps its old wording for transcriptions ("transcription still running")
         return oai_error(504, f"{'translation' if task == TASK_TRANSLATE else 'transcription'} still "
                               f"{job['status']} after {SYNC_TIMEOUT_SEC} s", code="timeout")
+    code = job.get("error_code") or ""
+    if code.startswith("worker_4"):      # the worker rejected the request (WorkerRejected): its 4xx and message
+        return oai_error(int(code[7:]), job["error"], code="worker_rejected")
     return oai_error(500, job["error"] or f"job {job['status']}", code=job["status"])
 
 

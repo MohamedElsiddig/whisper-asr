@@ -374,6 +374,10 @@ Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq la
 - Synchronous: waits in the same queue. 503 `worker_offline` if the worker is down at submit time.
 - Auth: any `Authorization: Bearer <x>` is accepted, unless a key is required (the "Require a key on /v1" switch, or `API_KEY` set in `.env`): then a `v1` API key (`wak_...`) or the access password is needed (401 otherwise). If the app-wide access password is set, the password (Basic or Bearer) is accepted too; `GET …/models` stays public. See "Authentication" and "API keys per client".
 - Errors use the OpenAI shape `{"error": {"message", "type", "param", "code"}}` (413 `file_too_large`, 415, 422, 503, 507, 500).
+  A worker answer of 400, 413 or 422 with a JSON `message` (e.g. Cohere Transcribe 2's 400 "needs the language") comes back
+  as that same status with the worker's message and `error.code` `worker_rejected`; the job ends `failed` with
+  `error_code` `worker_400` / `worker_413` / `worker_422`. Everything else is unchanged: other worker 4xx (404, 403, 415 …),
+  non-JSON bodies, 5xx and failures stay 500; busy 503, timeouts 504.
 - `GET …/models` → `{object:"list", data:[{id:"large-v3-turbo", object:"model", owned_by:"local"}]}`.
 
 ### Use with Hermes Agent / Groq clients (API page snippet)

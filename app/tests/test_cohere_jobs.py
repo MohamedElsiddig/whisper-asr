@@ -546,3 +546,73 @@ async def test_assist_en_preset_is_large_v3_without_cohere(make_harness):
     h = await make_harness()                                      # the native Mac fake: no Cohere
     ov = (await h.client.get("/api/wyoming")).json()
     assert next(p for p in ov["presets"] if p["key"] == "assist_en")["model"] == "large-v3"
+
+
+# ---------------------------------------------------------------- a worker 4xx reaches the client as a 4xx
+class RejectingSTT(CoSTT):
+    def __init__(self, status, **kw):
+        super().__init__(**kw)
+        self.status = status
+
+    def __call__(self, request):
+        resp = super().__call__(request)
+        if request.url.path.endswith("/audio/transcriptions") and self.seq and self.seq[-1][0] == CO:
+            msg = "Cohere Transcribe 2 needs the language (ar, en, …)"
+            return httpx.Response(self.status, json={"error": {"message": msg}})
+        return resp
+
+
+@pytest.mark.parametrize("status,want", [(400, 400), (422, 422), (413, 413)])
+async def test_v1_worker_4xx_is_the_same_4xx_with_the_workers_message(make_harness, wav, status, want):
+    stt = RejectingSTT(status)
+    h = await make_harness(worker_transport=httpx.MockTransport(stt))
+    await _use_remote(h, await add_remote(h))
+    r = await _v1(h, wav, model="cohere", language="en")
+    assert r.status_code == want, r.text
+    e = r.json()["error"]
+    assert e["code"] == "worker_rejected" and e["message"] == "Cohere Transcribe 2 needs the language (ar, en, …)"
+    job = h.svc.db.all("SELECT status, error_code FROM jobs")[0]
+    assert (job["status"], job["error_code"]) == ("failed", f"worker_{want}")
+
+
+async def test_v1_worker_415_stays_a_500(make_harness, wav):
+    h = await make_harness(worker_transport=httpx.MockTransport(RejectingSTT(415)))
+    await _use_remote(h, await add_remote(h))
+    r = await _v1(h, wav, model="cohere", language="en")
+    assert r.status_code == 500 and r.json()["error"]["code"] == "failed"
+
+
+async def test_v1_worker_5xx_stays_a_500(make_harness, wav):
+    h = await make_harness(worker_transport=httpx.MockTransport(RejectingSTT(500)))
+    await _use_remote(h, await add_remote(h))
+    r = await _v1(h, wav, model="cohere", language="en")
+    assert r.status_code == 500 and r.json()["error"]["code"] == "failed"
+
+
+@pytest.mark.parametrize("status,body,exc", [
+    (409, {"error": {"message": "busy"}}, "WorkerBusy"), (429, {"error": {"message": "slow"}}, "WorkerBusy"),
+    (503, {"error": {"message": "down"}}, "WorkerBusy"),
+    (404, {"error": {"message": "model_not_installed: x"}}, "WorkerModelNotInstalled"),
+    (401, {"error": {"message": "bad token"}}, "WorkerAuthError"),
+    (500, {"error": {"message": "boom"}}, "WorkerError"),
+    (400, "<html>proxy</html>", "WorkerError"), (404, {"error": {"message": "no route"}}, "WorkerError"),
+    (415, {"error": {"message": "nope"}}, "WorkerError"), (422, {"error": {"message": "bad"}}, "WorkerRejected")])
+async def test_client_maps_statuses_to_exceptions(tmp_path, status, body, exc):
+    from whisper_app import worker_client as wc
+    pcm = tmp_path / "a.f32"
+    pcm.write_bytes(b"\0" * 64000)
+    resp = httpx.Response(status, text=body) if isinstance(body, str) else httpx.Response(status, json=body)
+    w = wc.OpenAICompatWorker("http://w", "t", "m", tmp_dir=str(tmp_path),
+                              transport=httpx.MockTransport(lambda r: resp))
+    with pytest.raises(wc.WorkerError) as ei:
+        await w.transcribe(str(pcm), "en", "", 1.0)
+    assert type(ei.value).__name__ == exc
+
+
+async def test_v1_openai_prefix_worker_4xx_is_the_same_4xx(make_harness, wav):
+    h = await make_harness(worker_transport=httpx.MockTransport(RejectingSTT(400)))
+    await _use_remote(h, await add_remote(h))
+    with open(wav, "rb") as f:
+        r = await h.client.post("/openai/v1/audio/transcriptions", files={"file": ("a.wav", f, "audio/wav")},
+                                data={"model": "cohere", "language": "en"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "worker_rejected"
