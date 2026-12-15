@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
-from .auth import MAX_PASSWORD_LEN, MIN_PASSWORD_LEN
+from .auth import MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, request_key_scope
 from .cleanup import CleanupError
 from .docs_gen.prompt_store import PromptInvalid, PromptStore
 from .docs_gen.prompts import KINDS
@@ -21,6 +21,7 @@ from .imports import LinkError
 from .meetings import MeetingError, parse_meeting, parse_recorded_at
 from .jobs import MarksInvalid, decode_cursor, parse_marks
 from .live import MAX_WINDOW_SEC, LiveError
+from .translate import TranslateRequest, translate
 from .variants import VariantError
 from .providers import (DEFAULT_BASE_URL, KINDS as PROVIDER_KINDS, ProviderError, ProviderInvalid, ProviderNeedsKey,
                         check_probe_url)
@@ -183,6 +184,11 @@ class LiveCreate(BaseModel):
     model: str | None = None
 
 
+class LiveTranslate(BaseModel):
+    text: str
+    source: str | None = None
+
+
 class PromptPut(BaseModel):
     text: str
 
@@ -248,6 +254,10 @@ def build_router() -> APIRouter:
         try:
             up = await svc.receive(request, extra_files=("file_others",))
             source = up.fields.get("source") or "upload"
+            if request_key_scope(request) == "upload":     # #95: a share-sheet key sends a file (+ language/task), nothing else
+                if set(up.fields) - {"language", "task", "source"} or up.extra or source != "upload":
+                    _drop(up)
+                    return _err(422, "an upload key may only send file, language and task (source=upload)", "upload_key_fields")
             if source not in ("upload", "record", "meeting"):
                 _drop(up)
                 return _err(422, "source must be upload, record or meeting")
@@ -476,6 +486,17 @@ def build_router() -> APIRouter:
             return await live.audio(sid, channel, t0, bytes(buf))
         except LiveError as e:
             return _live_err(e)
+
+    @r.post("/live/sessions/{sid}/translate")
+    async def live_translate(request: Request, sid: str, body: LiveTranslate):
+        """#96 subtitles: a finished Live line into English by the Translate-with model, held for the session."""
+        try:
+            s = _svc(request).live.get(sid)
+        except LiveError as e:
+            return _live_err(e)
+        if s.tr_off:
+            return JSONResponse({"reason": "subtitles_off", "error": s.tr_off, "detail": s.tr_off}, status_code=409)
+        return await translate(request, TranslateRequest(text=body.text, target="en", source=body.source), live=s)
 
     @r.delete("/live/sessions/{sid}", status_code=204)
     async def live_delete(request: Request, sid: str):

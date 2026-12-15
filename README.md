@@ -5,7 +5,7 @@ A self-hosted transcription app for meetings, calls and voice notes. It runs **W
 - **Fast and private:** about 30–45× realtime on an M-series Mac, so a 26-minute meeting takes about 40 s. No cloud is needed for transcription; Groq or OpenAI can be added as an option.
 - **Arabic + English (any language):** automatic language detection. A detect-first step stops Whisper from translating the opening of the recording.
 - **Call recording:** records your mic **and** the other side of a Slack, Meet or Teams call (Chrome system audio), on two channels labelled **You / Others**. The Mac and Linux dictation apps also notice a call starting and ask "Record this call?", then upload it as a meeting.
-- **Live transcript (optional):** text a few seconds behind the speakers, with Faster, Balanced or Accurate latency, and **⚑ Mark** for important moments.
+- **Live transcript (optional):** text a few seconds behind the speakers, with Faster, Balanced or Accurate latency, and **⚑ Mark** for important moments. `POST /api/live/sessions/{id}/translate` gives an English subtitle for a finished line (Translate-with model, preview only).
 - **Documents:** turns a transcript into a **requirements spec or meeting notes** (the type is detected automatically), plus a full **English translation**, as HTML and PDF. Uses the LLM provider you choose (Claude, OpenAI, OpenCode Zen/Go or any OpenAI-compatible API), or your MCP client (e.g. Claude Desktop) writes them on its own subscription.
 - **Speakers:** labels who spoke (sherpa-onnx + TitaNet-S, on the CPU), remembers voices so later recordings name people automatically, mark your own voice with **This is me**, and picks up names from self-introductions ("I'm Sara…").
 - **Notes:** every recording gets a note (folders, pin, Trash, versions, search) with **AI Summary** (time links back to the audio), ask a note or all your notes, a follow-up email draft (never sent by the app), PDF/Markdown export, **Record more** into the same note, and **Add Last Dictation to Notes** from the Mac menu. Text AI uses your local model (LM Studio/Ollama) or a cloud provider only while *Cloud allowed* is on.
@@ -104,7 +104,7 @@ Set `MS_CLIENT_ID` (+ `MS_TENANT`, default `common`) and `GOOGLE_CLIENT_ID` / `G
 
 ### API keys per client
 
-Give each app its own key instead of sharing the password or one `API_KEY`, so you can see what each one uses and revoke it alone. A key is shown once when you create it (`wak_<id>_<secret>`), scoped to `v1` (`/v1` and `/openai/v1`: transcription, translation, TTS, dictation clean-up), `mcp` (`/mcp`) and/or `lm_proxy` (the LM Studio proxy). Create, rename, rotate and revoke them with `POST/PATCH/DELETE /api/keys` (or the **API keys** card in System → Storage & access), then put the key where the client expects an API key:
+Give each app its own key instead of sharing the password or one `API_KEY`, so you can see what each one uses and revoke it alone. A key is shown once when you create it (`wak_<id>_<secret>`), scoped to `v1` (`/v1` and `/openai/v1`: transcription, translation, TTS, dictation clean-up), `mcp` (`/mcp`), `lm_proxy` (the LM Studio proxy) and/or `upload` (only `POST /api/jobs`, for the iPhone share shortcut: `docs/IPHONE-SHARE.md`). Create, rename, rotate and revoke them with `POST/PATCH/DELETE /api/keys` (or the **API keys** card in System → Storage & access), then put the key where the client expects an API key:
 
 ```sh
 curl http://localhost:9000/v1/audio/transcriptions -H "Authorization: Bearer wak_xxxxxxxx_..." -F file=@a.wav

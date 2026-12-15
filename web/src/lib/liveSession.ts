@@ -6,7 +6,7 @@
 import { useSyncExternalStore } from "react";
 import type { QuietReason, WorkerInfo } from "../api/types";
 import { getState } from "../api/store";
-import { CLIENT_ID, CLIENT_ID_HEADER } from "../api/client";
+import { CLIENT_ID, CLIENT_ID_HEADER, readError } from "../api/client";
 import { mergeLive, type LiveSeg, type LiveWindow } from "./liveWindow";
 
 export type LiveStatus = "off" | "starting" | "live" | "paused" | "offline" | "error" | "ended";
@@ -26,10 +26,19 @@ export interface LiveState {
   quietReason: QuietReason | null;
   /** The gain was capped by the clipping guard (Live records the same shape as a job). */
   quietLimited: boolean | null;
+  /** #96: English subtitles by line key (`subKey`): the English, "wait" (Loading translator…) or "behind" (given up). */
+  subs: Record<string, string>;
+  /** #96: why subtitles stopped (the backend's message); null = running. Live itself carries on. */
+  subsPaused: string | null;
 }
 
+/** #96: a final line is identified by its start and speaker. */
+export const subKey = (l: LiveSeg) => `${l.start}|${l.speaker ?? ""}`;
+const LATIN_ONLY = /^[\p{Script=Latin}\p{P}\p{S}\p{N}\s]*$/u; // a line already in English needs no subtitle
+const SUBS_MAX_WAIT = 6;
+
 const LAG_SAMPLE_MS = 500, LAG_WINDOW = 20; // 20 × 0.5 s = 10 s, more than one Accurate slice
-const initial: LiveState = { status: "off", reason: null, lines: [], language: null, lagSec: null, sessionId: null, auto: true, gainDb: null, quietReason: null, quietLimited: null };
+const initial: LiveState = { status: "off", reason: null, lines: [], language: null, lagSec: null, sessionId: null, auto: true, gainDb: null, quietReason: null, quietLimited: null, subs: {}, subsPaused: null };
 
 export interface LiveOpts {
   channels: 1 | 2;
@@ -97,6 +106,12 @@ export class LiveSession {
   private lastEnd: number | null = null;
   private lagSamples: number[] = [];
   private lagTimer: ReturnType<typeof setInterval> | null = null;
+  // #96 subtitles: final lines already looked at (no backfill), the keys waiting, one request in flight.
+  private subsOn = false;
+  private subsSeen = new Set<string>();
+  private subsQueue: string[] = [];
+  private subsBusy = false;
+  private subsAnswered = false;
 
   constructor(readonly opts: LiveOpts, private elapsed: () => number, private fetchFn: typeof fetch = (...a) => fetch(...a)) {
     this.state = { ...initial, auto: !opts.language || opts.language === "auto" };
@@ -206,6 +221,7 @@ export class LiveSession {
             language: d.language ?? this.state.language,
             ...readLiveQuiet(d),
           });
+          this.queueSubs();
           if (lastEnd != null) {
             this.lastEnd = lastEnd;
             this.sampleLag(true);
@@ -215,6 +231,64 @@ export class LiveSession {
       }
     } finally {
       this.inflight = false;
+    }
+  }
+
+  /** #96: the "English subtitles" switch. On translates only lines that finish from now; Off stops new requests. */
+  setSubs(on: boolean) {
+    this.subsOn = on;
+    if (!on) this.subsQueue = [];
+    this.set({ subsPaused: null }); // Off then On starts unpaused
+    this.queueSubs();
+  }
+
+  /** #96: Retry after a pause resends the oldest waiting group. */
+  retrySubs() {
+    this.set({ subsPaused: null });
+    void this.drainSubs();
+  }
+
+  private queueSubs() {
+    const en = this.opts.language === "en" || this.state.language === "en";
+    for (const l of this.state.lines) {
+      const k = subKey(l);
+      if (!l.final || this.subsSeen.has(k)) continue;
+      this.subsSeen.add(k);
+      if (this.subsOn && !en && !LATIN_ONLY.test(l.text)) this.subsQueue.push(k);
+    }
+    void this.drainSubs();
+  }
+
+  private async drainSubs() {
+    while (this.subsOn && !this.subsBusy && !this.state.subsPaused && !this.ended && this.subsQueue.length && this.state.sessionId) {
+      const subs = { ...this.state.subs };
+      for (const k of this.subsQueue.splice(0, this.subsQueue.length - SUBS_MAX_WAIT)) subs[k] = "behind";
+      const texts = new Map(this.state.lines.map((l) => [subKey(l), l.text]));
+      // everything still waiting goes as one request; lines that left the window are dropped (an empty text 422s)
+      const group = this.subsQueue.splice(0).filter((k) => texts.get(k));
+      this.set({ subs: this.subsAnswered || !group.length ? subs : { ...subs, [group[0]]: "wait" } });
+      if (!group.length) continue;
+      const text = group.map((k) => texts.get(k)).join(" ");
+      this.subsBusy = true;
+      const r = await this.fetchFn(`/api/live/sessions/${encodeURIComponent(this.state.sessionId)}/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", [CLIENT_ID_HEADER]: CLIENT_ID },
+        body: JSON.stringify({ text, source: this.state.language ?? null }),
+      }).catch(() => null);
+      this.subsBusy = false;
+      if (this.ended) return;
+      const d = r?.ok ? ((await r.json().catch(() => null)) as { text?: string } | null) : null;
+      if (!d) {
+        this.subsQueue.unshift(...group); // Retry sends this group again
+        const why = !r ? "the app can't be reached." : r.ok ? "the app sent a bad reply." : (await readError(r)).message;
+        this.set({ subs, subsPaused: why }); // `subs` is the copy without "wait"
+        return;
+      }
+      this.subsAnswered = true;
+      const done = { ...this.state.subs };
+      for (const k of group) delete done[k];
+      done[group[group.length - 1]] = d.text ?? "";
+      this.set({ subs: done });
     }
   }
 

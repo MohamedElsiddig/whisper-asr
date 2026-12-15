@@ -38,7 +38,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
+from difflib import SequenceMatcher, get_close_matches
 
 import numpy as np
 
@@ -109,8 +109,24 @@ def _words(text: str) -> list[str]:
     return _TOKEN.findall(text or "")
 
 
-def _norm_words(words: list[str]) -> list[str]:
-    return [normalise(w) for w in words]
+def _fold(w: str) -> str:
+    """normalise() plus the Arabic forms engines disagree on: alef maqsura/ya, ta marbuta/ha."""
+    return normalise(w).replace("ى", "ي").replace("ة", "ه")
+
+
+def _norm_words(words: list[str], ref: list[str] | None = None) -> list[str]:
+    """Folded words; with `ref`, one of the first 12 words that is a near-spelling (ratio >= 0.8) of a ref word
+    becomes that ref word, so two engines wording the overlap slightly differently still match. Words with a
+    digit never match fuzzily ("10:30" vs "10:35")."""
+    out = [_fold(w) for w in words]
+    if ref is not None:
+        known = list(dict.fromkeys(ref))
+        for i, w in enumerate(out[:12]):               # only the start of the window can begin the boundary match
+            if w not in known and len(w) >= 3 and not any(c.isdigit() for c in w):
+                near = get_close_matches(w, [r for r in known if not any(c.isdigit() for c in r)], n=1, cutoff=0.8)
+                if near:
+                    out[i] = near[0]
+    return out
 
 
 def trim_repeated_prefix(prev_text: str, text: str, min_size: int = 2) -> tuple[str, bool]:
@@ -120,9 +136,10 @@ def trim_repeated_prefix(prev_text: str, text: str, min_size: int = 2) -> tuple[
     prev_w, new_w = _words(prev_text), _words(text)
     if not prev_w or not new_w:
         return text, False
-    # shortcut: words are compared normalised (case, punctuation) but exactly, so an engine switch (Turbo -> Cohere)
-    # that words the overlap differently ("a" vs "the") keeps it duplicated; upgrade to fuzzy word match if seen.
-    a, b = _norm_words(prev_w[-40:]), _norm_words(new_w)
+    # shortcut: fuzzy only per word spelling (see _norm_words); an overlap reworded with different words ("a" vs
+    # "the") is still kept twice; upgrade to timestamp-based trimming if seen.
+    a = _norm_words(prev_w[-40:])
+    b = _norm_words(new_w, a)
     sm = SequenceMatcher(None, a, b, autojunk=False)
     best = None
     for blk in sm.get_matching_blocks():
@@ -242,6 +259,10 @@ class LiveSession:
     detect_next: float = 0.0
     hold_for_language: bool = False                   # no words until the language is known (Auto)
     pcm_prefix: str = "live"                          # temp file name prefix
+    # #96 subtitles: the text-model hold of this session, and why subtitles went off (transcription won the GPU)
+    tr_token: dict | None = None
+    tr_off: str | None = None
+    tr_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
     def current_language(self) -> str | None:
@@ -250,7 +271,8 @@ class LiveSession:
 
 class LiveManager:
     def __init__(self, pool, tmp_dir: str, settings_fn, health, clock=time.monotonic, vocabulary=None,
-                 gpu_share=None):
+                 gpu_share=None, text_models=None):
+        self.text_models = text_models   # #96: ends the session's subtitle hold
         self.pool = pool                 # workers.WorkerPool
         self.tmp_dir = tmp_dir
         self.settings_fn = settings_fn   # -> runtime settings (filler rules, model_idle_unload_min)
@@ -374,9 +396,16 @@ class LiveManager:
         for ch in s.lanes:
             remove_file(self._pcm(s, ch))
         remove_file(self._pcm(s, "detect"))
+        s.tr_off = s.tr_off or "the live session ended."     # a translate still holding the model releases it itself
+        await self._release_subtitles(s)
         log.info("live session %s %s", s.id, why)
         if not self.active_on(s.worker_id):
             await self._warm(s.worker_id)
+
+    async def _release_subtitles(self, s: LiveSession) -> None:
+        token, s.tr_token = s.tr_token, None
+        if token is not None and self.text_models is not None:
+            await self.text_models.end_run(token)
 
     def _cached_idle_mode(self, row) -> str | None:
         """The idle mode the app last read for this worker without a request: the health loop's last read for
@@ -618,6 +647,10 @@ class LiveManager:
             if s.vram_retried or self.gpu_share is None or is_cloud(row):
                 raise
             s.vram_retried = True
+            # shortcut: a translate mid-call via Ollama/cloud (no VRAM here) also turns subtitles off; rare, refine if reported
+            if s.tr_token is not None or s.tr_lock.locked():  # #96: transcription wins; subtitles go off
+                s.tr_off = "not enough GPU memory for the text model."
+                await self._release_subtitles(s)
             log.warning("live %s: short of GPU memory (need %s MB, %s MB free) — freeing and retrying once",
                         s.id, first.need_mb, first.free_mb)
             try:

@@ -133,7 +133,7 @@ describe("#77-1 A: Pair Whisper Dictate", () => {
     render(<ApiKeysCard />);
     await flush();
     const head = card().querySelector(".ch .end")!;
-    expect([...head.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Pair Whisper Dictate", "Create key"]);
+    expect([...head.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Pair Whisper Dictate", "iPhone share", "Create key"]);
     expect(pairBtn()).toHaveAttribute("aria-expanded", "false");
     expect(pairBtn().querySelector("use")).toHaveAttribute("href", "#i-device");
     fireEvent.click(pairBtn());

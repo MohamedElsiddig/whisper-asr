@@ -1370,6 +1370,11 @@ table.dt td.muted { color: var(--muted); }
 .llist li.lline p { margin: 0; font-size: 15px; line-height: 1.7; color: var(--text-2); overflow-wrap: anywhere; }
 .llist[lang=ar] li.lline p, .llist li.lline p[dir=rtl] { font-family: var(--arabic); }
 .llist li.lline .ts { cursor: default; }
+/* #96: the English subtitle sits in the text column under the line it translates, on the same edge */
+.llist li.lline p.lsub { grid-column: -2 / -1; margin-top: -4px; font-family: inherit; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.llist[dir=rtl] li.lline p.lsub { text-align: right; }
+.llist li.lline p.lsub.pending { font-style: italic; }
+.lreason.subs-pause .btn { margin-left: auto; flex: none; }
 .llist li.partial p { color: var(--faint); font-style: italic; }
 .llist .lli { color: var(--faint); font-style: italic; font-size: 12px; }
 .llist .lempty { padding: 14px 6px; color: var(--muted); font-size: 12.5px; }
@@ -1404,6 +1409,7 @@ table.dt td.muted { color: var(--muted); }
   .llist li.lline, .llist:has(.spk) li.lline { grid-template-columns: 58px minmax(0, 1fr); }
   .llist li.lline .spk { grid-column: 2; grid-row: 1; justify-self: start; }
   .llist li.lline p { grid-column: 1 / -1; font-size: 16px; }
+  .llist li.lline p.lsub { grid-column: 1 / -1; font-size: 14px; }
   .rb-live { flex-basis: 100%; max-width: 100%; order: 10; }
   .markbtn kbd { display: none; }
   .lmark { flex-wrap: wrap; }
@@ -2941,6 +2947,8 @@ a.pill.netpill { text-decoration: none; }
     align-items: center; column-gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--row); }
   #p-history .dt td { display: none; padding: 0; border: 0; height: auto; white-space: normal; text-align: left; }
   #p-history .dt td.wrap { display: block; grid-area: f; min-width: 0; }
+  /* #95 QA: the 44 px tap height (≤1180 rule below) is a minimum here — a Note / meeting line must grow the row, not overlap the next. */
+  #p-history .dt tbody tr:not(.sn) td.wrap { height: auto; min-height: 44px; }
   #p-history .dt td.wrap .fcell { display: block; max-width: none; }
   #p-history .dt td.wrap .fcell a { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
   #p-history .dt td.wrap .fcell span { display: inline; }
@@ -4593,6 +4601,29 @@ a.pill.netpill { text-decoration: none; }
 .ak-dev { display: inline-flex; color: var(--text-2); }
 .ak-dev svg.i { width: 15px; height: 15px; }
 .ak-paired { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: var(--r-pill); font-size: 11px; font-weight: 600; white-space: nowrap; background: var(--inset); color: var(--text-2); border: 1px solid var(--border); }
+/* #95-1 iPhone share: the Send from iPhone steps (values from changes/95-iphone-share.js, .p95-* → .akq-*). */
+.akq-steps { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-width: 880px; }
+.akq-steps li { display: flex; gap: 12px; align-items: flex-start; padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-ctl); }
+.akq-n { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font: 600 12px var(--sans); background: var(--inset); color: var(--text); border: 1px solid var(--border-strong); }
+.akq-steps li.ok .akq-n { background: var(--green-soft); color: var(--green-ink, var(--green)); border-color: color-mix(in srgb, var(--green) 45%, var(--border)); }
+.akq-t { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); }
+.akq-t > b { display: block; font-weight: 600; }
+.akq-t .sub, .akq-t .akp-amber { display: block; margin-top: 2px; font-size: 12px; }
+.akq-t .sub { color: var(--text-2); }
+.akq-t code { font: 12px var(--mono); overflow-wrap: anywhere; }
+.akq-a { flex: none; display: flex; gap: 8px; align-items: center; }
+.akq-where { margin: 6px 0 0; font-size: 12px; color: var(--text-2); }
+.akq-where code { font: 12px var(--mono); color: var(--text); }
+.akq-steps .ak-secret { display: block; margin-top: 8px; }
+@media (max-width: 760px) {
+  .akq-steps li { flex-wrap: wrap; }
+  .akq-a { width: 100%; padding-left: 34px; }
+  .akq-a .btn { min-height: 44px; flex: 1; justify-content: center; }
+  .akq-where { display: none; }
+  /* Three header buttons: a full-width row under the title, each button growing, instead of a ragged wrap. */
+  #api-keys .ch .end { flex: 1 1 100%; flex-wrap: wrap; margin-left: 0; }
+  #api-keys .ch .end .btn { flex: 1 1 auto; justify-content: center; }
+}
 /* 77-3 B: the Dictation card's one row when the app sends to another server. */
 .dict .dremote { flex-wrap: wrap; border-bottom: 0; }
 .dict .dremote .dt1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

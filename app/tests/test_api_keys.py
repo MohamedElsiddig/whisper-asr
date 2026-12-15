@@ -287,6 +287,63 @@ async def test_no_key_ever_opens_api(gate):
         assert (await lan.get(path, headers={"authorization": f"Bearer {PASSWORD}"})).status_code == 200
 
 
+async def test_upload_key_opens_only_post_api_jobs(gate, wav):
+    """#95 iPhone share: scope `upload` = exactly POST /api/jobs, also with the LAN password set."""
+    h, lan, loop = gate
+    item, key = h.svc.api_keys.create("iPhone", ["upload"])
+    _, v1key = h.svc.api_keys.create("app", ["v1"])
+    h.svc.auth.max_failures = 100                               # the fixture locks out after 3 bad tries
+    h.svc.auth.set_password(PASSWORD)
+    bearer = {"authorization": f"Bearer {key}"}
+
+    def up(token):
+        return lan.post("/api/jobs", files={"file": ("a.wav", wav.read_bytes(), "audio/wav")},
+                        data={"language": "en", "source": "upload"}, headers={"authorization": f"Bearer {token}"})
+    r = await up(key)
+    assert r.status_code == 201 and r.json()["id"]
+    assert (await up(v1key)).status_code == 401                 # a v1 key cannot upload
+    for method, path in (("GET", "/api/jobs"), ("GET", f"/api/jobs/{r.json()['id']}"), ("POST", "/v1/audio/speech"),
+                         ("POST", "/mcp"), ("GET", "/api/keys")):
+        assert (await lan.request(method, path, headers=bearer)).status_code == 401, (method, path)
+    jid = r.json()["id"]
+    for method, path in (("POST", "/api/jobs/"), ("HEAD", "/api/jobs"), ("PUT", "/api/jobs"),
+                         ("POST", "/api/jobs/x"), ("POST", f"/api/jobs/{jid}/retry")):
+        assert (await lan.request(method, path, headers=bearer)).status_code == 401, (method, path)
+    h.svc.api_keys.revoke(item["id"])
+    assert (await up(key)).status_code == 401
+    assert (await up(PASSWORD)).status_code == 201              # the password still works
+
+
+async def test_upload_key_form_fields_limited(gate, wav):
+    """#95: an upload key sends file + language/task only; the console password keeps every field."""
+    h, lan, loop = gate
+    _, key = h.svc.api_keys.create("iPhone", ["upload"])
+    h.svc.auth.set_password(PASSWORD)
+
+    def up(token, **data):
+        return lan.post("/api/jobs", files={"file": ("a.wav", wav.read_bytes(), "audio/wav")},
+                        data={"language": "en", **data}, headers={"authorization": f"Bearer {token}"})
+    assert (await up(key)).status_code == 201
+    for extra in ({"model": "whisper-large-v3"}, {"speakers": "off"}, {"worker_id": "w1"}, {"source": "record"}, {"note_id": "n"}):
+        assert (await up(key, **extra)).status_code == 422, extra
+    assert (await up(PASSWORD, speakers="off")).status_code == 201
+
+
+async def test_no_password_revoked_key_on_post_jobs(gate, wav):
+    """W2: without a LAN password a dead `wak_` bearer on POST /api/jobs is 401 key_revoked; a live v1 key and no key pass."""
+    h, lan, loop = gate
+    item, key = h.svc.api_keys.create("iPhone", ["upload"])
+    _, v1key = h.svc.api_keys.create("app", ["v1"])
+    h.svc.api_keys.revoke(item["id"])
+
+    def up(token=None):
+        return lan.post("/api/jobs", files={"file": ("a.wav", wav.read_bytes(), "audio/wav")},
+                        headers={"authorization": f"Bearer {token}"} if token else {})
+    assert (await up(key)).status_code == 401
+    assert (await up(v1key)).status_code == 201
+    assert (await up()).status_code == 201
+
+
 async def test_env_api_key_keeps_todays_rule(settings, make_harness):
     settings.api_key = "env-key-1"
     h = await make_harness()
@@ -356,7 +413,7 @@ async def test_api_shapes_never_leak_and_no_store(gate, caplog):
     listing = r.json()
     assert [k["id"] for k in listing["keys"]] == [item["id"]]
     assert listing["require"] == {"v1": {"on": False, "source": "default"}, "mcp": {"on": False, "source": "default"}}
-    assert listing["scopes"] == ["v1", "mcp", "lm_proxy"] and listing["limits"] == {"max_keys": 50, "max_name": 64}
+    assert listing["scopes"] == ["v1", "mcp", "lm_proxy", "upload"] and listing["limits"] == {"max_keys": 50, "max_name": 64}
     assert await post(lan, key) == 404
     r = await lan.patch(f"/api/keys/{item['id']}", json={"name": "Hermes 2", "scopes": ["v1"]})
     clean(r)
@@ -504,7 +561,8 @@ def test_scope_for_path_trailing_slashes():
     from whisper_app.auth import scope_for_path
     assert scope_for_path("/openai/v1/") == "v1" and scope_for_path("/openai/v1/audio/speech") == "v1"
     assert scope_for_path("/v1/") == "v1" and scope_for_path("/mcp/") == "mcp" and scope_for_path("/mcp") == "mcp"
-    assert scope_for_path("/mcpx") is None and scope_for_path("/openai/v1x") is None and scope_for_path("/api/keys") is None
+    assert scope_for_path("/api/jobs", "POST") == "upload" and scope_for_path("/api/jobs") is None
+    assert scope_for_path("/api/jobs/x", "POST") is None and scope_for_path("/mcpx") is None and scope_for_path("/openai/v1x") is None and scope_for_path("/api/keys") is None
 
 
 async def test_trailing_slash_paths_are_gated(gate):

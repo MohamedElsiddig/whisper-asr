@@ -222,8 +222,9 @@ class Services:
                                     machine_label=self.health.machine_label,
                                     cleaned_segments=self.cleanup.segments)
         self.docs.thinking_level = lambda: self.text_models.thinking_level("documents")     # A64
+        # BUG-7: the speech-side decision for Live too
         self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health, vocabulary=self.vocabulary,
-                                gpu_share=self.gpu_share)     # BUG-7: the speech-side decision for Live too
+                                gpu_share=self.gpu_share, text_models=self.text_models)
         # P8.1 item 5: the dictation streaming preview rides Live's engine at the lowest priority
         self.dictation_preview = PreviewManager(self.live, self.pool, self.tmp, self.runtime_settings,
                                                 gpu_share=self.gpu_share,

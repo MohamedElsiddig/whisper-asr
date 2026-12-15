@@ -1,7 +1,10 @@
 import { modelKeyOf, MODELS } from "../lib/models";
+import { api } from "../api/client";
+import type { TextModelState } from "../api/types";
+import { SOURCE_LABEL } from "../lib/textmodel";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fmtChip, langName } from "../lib/format";
-import { useLiveState, type LiveState } from "../lib/liveSession";
+import { subKey, useLiveState, type LiveState } from "../lib/liveSession";
 import { LATENCY_HINT, LATENCY_LABEL, type LiveLatency, type LiveSeg } from "../lib/liveWindow";
 import { useRecorderCtx, type Mark } from "../lib/RecorderContext";
 import { MenuButton } from "./ExportBar";
@@ -43,6 +46,28 @@ export function LiveSwitch({ compact = false, stateText = false, labelledBy }: {
   );
 }
 
+/** #96: role=switch "English subtitles" (On/Off, named by its row label), only while Live is on. */
+export function SubsSwitch({ compact = false, labelledBy }: { compact?: boolean; labelledBy: string }) {
+  const { liveOn, subsOn, setSubsOn } = useRecorderCtx();
+  if (!liveOn) return null;
+  return (
+    <button type="button" role="switch" aria-checked={subsOn} aria-labelledby={labelledBy} className={`lswitch${subsOn ? " on" : ""}${compact ? " compact" : ""}`} onClick={() => setSubsOn(!subsOn)}>
+      <span className="ltrack" aria-hidden="true"><i /></span>
+      <span className="lstate solo">{subsOn ? "On" : "Off"}</span>
+    </button>
+  );
+}
+
+/** #96: the Options hint; the source name is the Translate-with source (a free GET, no model call). */
+export function SubsHint() {
+  const [tm, setTm] = useState<TextModelState | null>(null);
+  useEffect(() => {
+    api.textModel().then(setTm, () => {});
+  }, []);
+  const src = tm && (tm.translate_source && tm.translate_source !== "same" ? tm.translate_source : tm.source);
+  return <>An English line under each finished line{src ? ` · by ${SOURCE_LABEL[src]}` : ""} · not saved</>;
+}
+
 /** 23a: Faster / Balanced / Accurate, visible while Live is on; a change applies from the next slice. */
 export function LatencySeg({ labelledBy }: { labelledBy?: string }) {
   const { liveOn, latency, setLatency } = useRecorderCtx();
@@ -71,6 +96,18 @@ export function LiveSpeedLabelled() {
   );
 }
 
+/** #96: "English subtitles [On]" for the recorder's top row, after Live speed. */
+export function SubsLabelled() {
+  const { liveOn } = useRecorderCtx();
+  if (!liveOn) return null;
+  return (
+    <span className="lspeed">
+      <span className="olab" id="rec-opt-subs">English subtitles</span>
+      <SubsSwitch compact labelledBy="rec-opt-subs" />
+    </span>
+  );
+}
+
 /** Compact "⏱ Balanced ▾" for the global bar. */
 export function LatencyMenu() {
   const { liveOn, latency, setLatency } = useRecorderCtx();
@@ -90,6 +127,19 @@ export function LiveReason() {
   const ls = useLiveState(live);
   if (!liveOn || !pausedState(ls) || !ls.reason) return null;
   return <p className="lreason" role="status"><Icon name="alert" />{ls.reason}</p>;
+}
+
+/** #96: subtitles stopped (no model, LM Studio down…); Live carries on. Retry resends the oldest waiting group. */
+function SubsReason() {
+  const { live, subsOn } = useRecorderCtx();
+  const ls = useLiveState(live);
+  if (!subsOn || !live || !ls.subsPaused) return null;
+  return (
+    <p className="lreason subs-pause" role="status">
+      <Icon name="alert" /><span>Subtitles paused — {ls.subsPaused}</span>
+      <button type="button" className="btn sm" onClick={() => live.retrySubs()}>Retry</button>
+    </p>
+  );
 }
 
 export function MarkButton({ small = false }: { small?: boolean }) {
@@ -141,18 +191,21 @@ export function MarkRow({ m, i, editable }: { m: Mark; i: number; editable: bool
 type Item = { k: "line"; l: LiveSeg } | { k: "mark"; m: Mark; i: number };
 const TAIL = 300; // long meetings: only the newest rows are in the DOM
 
-function LiveRow({ l, two }: { l: LiveSeg; two: boolean }) {
+const SUB_TEXT: Record<string, string> = { wait: "Loading translator…", behind: "not translated (behind)" };
+
+function LiveRow({ l, two, sub }: { l: LiveSeg; two: boolean; sub?: string }) {
   return (
     <li className={`lline${l.final ? "" : " partial"}`}>
       <span className="ts" dir="ltr">{fmtChip(l.start)}</span>
       {two && (l.speaker ? <SpeakerChip who={l.speaker} /> : <span aria-hidden="true" />)}
       <p dir={textDir(l.text)}>{l.final ? l.text : <>{l.text} <span className="lli">… listening</span></>}</p>
+      {l.final && sub && <p className={`lsub${SUB_TEXT[sub] ? " pending" : ""}`} lang="en" dir="ltr">{SUB_TEXT[sub] ?? sub}</p>}
     </li>
   );
 }
 
 /** The live list: role=log, newest at the bottom, auto-scroll with "Jump to latest" when scrolled up. */
-export function LiveList({ lines, marks, two, language, dim = false, editable = true }: { lines: LiveSeg[]; marks: Mark[]; two: boolean; language: string | null; dim?: boolean; editable?: boolean }) {
+export function LiveList({ lines, marks, two, language, dim = false, editable = true, subs }: { lines: LiveSeg[]; marks: Mark[]; two: boolean; language: string | null; dim?: boolean; editable?: boolean; subs?: Record<string, string> }) {
   const box = useRef<HTMLOListElement>(null);
   const [pinned, setPinned] = useState(true);
   const [showAll, setShowAll] = useState(false);
@@ -185,7 +238,7 @@ export function LiveList({ lines, marks, two, language, dim = false, editable = 
             <button type="button" className="btn sm" onClick={() => setShowAll(true)}>Show {items.length - TAIL} earlier lines</button>
           </li>
         )}
-        {shown.map((it) => (it.k === "line" ? <LiveRow key={`l${it.l.start}-${it.l.speaker ?? ""}-${it.l.final}`} l={it.l} two={two} /> : <MarkRow key={`m${it.i}`} m={it.m} i={it.i} editable={editable} />))}
+        {shown.map((it) => (it.k === "line" ? <LiveRow key={`l${it.l.start}-${it.l.speaker ?? ""}-${it.l.final}`} l={it.l} two={two} sub={subs?.[subKey(it.l)]} /> : <MarkRow key={`m${it.i}`} m={it.m} i={it.i} editable={editable} />))}
         {!items.length && <li className="lempty">Waiting for speech…</li>}
       </ol>
       {!pinned && !dim && (
@@ -199,10 +252,11 @@ export function LiveList({ lines, marks, two, language, dim = false, editable = 
 
 /** Live panel under the recorder while recording with Live on. */
 export function LivePanel() {
-  const { live, liveOn, marks, rec } = useRecorderCtx();
+  const { live, liveOn, marks, rec, subsOn } = useRecorderCtx();
   const ls = useLiveState(live);
   if (!liveOn || !live) return null;
   const paused = pausedState(ls);
+  const en = live.opts.language === "en" || ls.language === "en";
   return (
     <section className="livep" aria-label="Live transcript">
       <div className="lhead">
@@ -213,11 +267,13 @@ export function LivePanel() {
           {modelKeyOf(live.opts.model) ? ` · ${MODELS[modelKeyOf(live.opts.model)!].label}` : ""}
           {ls.language ? ` · ${langName(ls.language).replace(/ \(\w+\)$/, "")}${ls.auto ? " (auto-detected)" : ""}` : ""}
         </span>
+        {subsOn && en && <span className="muted">· English speech, no subtitles needed</span>}
         <span className="sp" />
         {marks.length > 0 && <span className="lmarks">⚑ {marks.length} {marks.length === 1 ? "mark" : "marks"}</span>}
       </div>
       <LiveReason />
-      <LiveList lines={ls.lines} marks={marks} two={rec.st.mode === "call"} language={ls.language} />
+      <SubsReason />
+      <LiveList lines={ls.lines} marks={marks} two={rec.st.mode === "call"} language={ls.language} subs={subsOn ? ls.subs : undefined} />
     </section>
   );
 }

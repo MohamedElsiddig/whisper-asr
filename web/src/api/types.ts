@@ -2003,7 +2003,7 @@ export interface WorkerIdle {
 export type WorkerIdlePut = Partial<Record<IdleKind, IdleValue>>;
 
 // ---------- API keys per client (docs/API-CONTRACT.md "API keys per client") ----------
-export type ApiKeyScope = "v1" | "mcp" | "lm_proxy";
+export type ApiKeyScope = "v1" | "mcp" | "lm_proxy" | "upload";
 export interface ApiKey {
   id: string;
   name: string;

@@ -29,7 +29,7 @@ export interface LiveDraft {
   marks: Mark[];
 }
 
-const LIVE_KEY = "liveOn", LAT_KEY = "liveLatency", LMODEL_KEY = "liveModel";
+const LIVE_KEY = "liveOn", SUBS_KEY = "liveSubs", LAT_KEY = "liveLatency", LMODEL_KEY = "liveModel";
 function readPref<T extends string>(k: string, allowed: readonly T[]): T | null {
   try {
     const v = localStorage.getItem(k);
@@ -91,6 +91,9 @@ export interface RecorderCtx {
   /** P3.7 (owner): the Live model is selectable too (default from Settings.live_model, else Turbo). */
   liveModel: ModelKey;
   setLiveModel: (m: ModelKey) => void;
+  /** #96: English subtitles under finished Live lines (remembered, default Off). */
+  subsOn: boolean;
+  setSubsOn: (on: boolean) => void;
   /** The current (or last) live session; null when Live was off. */
   live: LiveSession | null;
   marks: Mark[];
@@ -159,6 +162,9 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
   const [liveStored, setLiveStored] = useState<"on" | "off" | null>(() => readPref(LIVE_KEY, ["on", "off"] as const));
   const [latStored, setLatStored] = useState<LiveLatency | null>(() => readPref(LAT_KEY, ["faster", "balanced", "accurate"] as const));
   const liveOn = liveStored ? liveStored === "on" : !!settings?.live_default; // default OFF
+  const [subsOn, setSubsStored] = useState(() => readPref(SUBS_KEY, ["on", "off"] as const) === "on");
+  const subsRef = useRef(subsOn);
+  subsRef.current = subsOn;
   const latency: LiveLatency = latStored ?? settings?.live_latency ?? "balanced";
   const [liveModelStored, setLiveModelStored] = useState<ModelKey | null>(() => readPref(LMODEL_KEY, ["turbo", "large-v3", "parakeet-v2", "cohere"] as const));
   const liveModel: ModelKey = liveModelStored ?? settings?.live_model ?? "turbo";
@@ -250,6 +256,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
     (opts: SessionOpts, channels: 1 | 2, elapsed: () => number) => {
       const ls = new LiveSession({ channels, language: opts.language, prompt: opts.prompt, workerId: opts.workerId, model: liveModelFor(liveModelRef.current, opts.language) }, elapsed);
       liveRef.current = ls;
+      ls.setSubs(subsRef.current);
       setLive(ls);
       void ls.start();
       if (graphRef.current) void attachTap(ls);
@@ -427,6 +434,11 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
     },
     [active, beginLive, endLive, rec],
   );
+  const setSubsOn = useCallback((on: boolean) => {
+    setSubsStored(on);
+    savePref(SUBS_KEY, on ? "on" : "off");
+    liveRef.current?.setSubs(on);
+  }, []);
   const setLiveModel = useCallback((m: ModelKey) => {
     setLiveModelStored(m);
     savePref(LMODEL_KEY, m);
@@ -447,11 +459,11 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
     () => ({
       rec, active, noteId, event, setEvent, start, stopAndUpload, discard, endedEarly, dismissEndedEarly: () => setEndedEarly(null),
       recovery: active ? null : recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks,
-      liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, live, marks, editingMark, addMark, setMarkNote, closeMarkNote: () => setEditingMark(null),
+      liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, subsOn, setSubsOn, live, marks, editingMark, addMark, setMarkNote, closeMarkNote: () => setEditingMark(null),
       draftFor: (id: string) => drafts.current.get(id) ?? null,
       micId: mic.id, micLabel: mic.label, setMic, micPickerWanted, setMicPickerWanted,
     }),
-    [rec, active, noteId, event, setEvent, start, stopAndUpload, discard, endedEarly, recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks, liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, live, marks, editingMark, addMark, setMarkNote, mic, setMic, micPickerWanted],
+    [rec, active, noteId, event, setEvent, start, stopAndUpload, discard, endedEarly, recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks, liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, subsOn, setSubsOn, live, marks, editingMark, addMark, setMarkNote, mic, setMic, micPickerWanted],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

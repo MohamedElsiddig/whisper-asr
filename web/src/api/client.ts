@@ -81,7 +81,7 @@ function messageOf(body: any): string | null {
  * Read an error response once: the sentence (as before) plus the backend's plain `detail`/`error` string,
  * which a 4xx keeps for its own copy (a refused line save says why).
  */
-async function readError(res: Response): Promise<{ message: string; detail: string | null; body: unknown }> {
+export async function readError(res: Response): Promise<{ message: string; detail: string | null; body: unknown }> {
   let body: any = null;
   try {
     body = await res.json();

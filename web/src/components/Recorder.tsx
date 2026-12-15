@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { fmtChip } from "../lib/format";
 import { callWarning, type Recorder, type Track } from "../lib/recorder";
 import { Icon } from "./Icons";
-import { LiveSpeedLabelled, LiveSwitch, MarkButton } from "./Live";
+import { LiveSpeedLabelled, LiveSwitch, MarkButton, SubsLabelled } from "./Live";
 import { MicPicker } from "./MicPicker";
 import { LiveQuietChip } from "./Quiet";
 
@@ -137,6 +137,7 @@ export function RecorderPanel({ rec, onStop, busy, children }: { rec: Recorder; 
           <span className="olab" id="rec-opt-live">Live transcript</span>
           <LiveSwitch compact stateText labelledBy="rec-opt-live" />
           <LiveSpeedLabelled />
+          <SubsLabelled />
         </span>
       </div>
       {children}

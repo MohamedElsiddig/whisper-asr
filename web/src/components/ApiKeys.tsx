@@ -12,16 +12,22 @@
  * P8.1 item 6 (#77-1 A / #77-2, owner-approved 11 Nov): `Pair Whisper Dictate` before Create key opens the pairing
  * code card (PairPanel; one panel at a time with the create form and the shown-once key); a key made by pairing
  * (`paired`) shows the device glyph, a `Paired` chip, the app version on its usage line and no Rotate.
+ *
+ * #95 (owner-approved 15 Dec): `iPhone share` opens the "Send from iPhone" steps (IphonePanel); Copy setup code makes
+ * an upload-only key ("iPhone share", "iPhone share 2", …) and copies `<address>|<key>` for the iCloud shortcut. The
+ * code lives only in the panel: "Copy again" while it is open, gone once it closes. Its row: phone glyph, Upload
+ * only, no Rotate. Plain http only for now (Q1 B): no certificate step.
  */
 import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import { DEFER, PanelActive, useChange } from "../api/changes";
 import { useStore } from "../api/store";
 import type { ApiKey, ApiKeyRequire, ApiKeyScope, ApiKeysState } from "../api/types";
-import { keyErrorText, legacyChip, maskedPrefix, nameError, normaliseKeys, NOT_AVAILABLE, revokedLine, SCOPE_CHOICE, SCOPE_LABEL, SCOPE_ORDER, sortKeys, usageLine } from "../lib/apiKeys";
+import { iphoneKeyName, isUploadKey, keyErrorText, legacyChip, maskedPrefix, nameError, normaliseKeys, NOT_AVAILABLE, revokedLine, SCOPE_CHOICE, SCOPE_LABEL, SCOPE_ORDER, sortKeys, usageLine } from "../lib/apiKeys";
 import { RELOADED_TEXT, useRemoteDraft } from "../lib/remoteDraft";
 import { ChangedElsewhere } from "./ChangedElsewhere";
 import { CopyButton } from "./ExportBar";
+import { copyText } from "../lib/clipboard";
 import { Icon } from "./Icons";
 import { PairPanel } from "./PairPanel";
 import { pairedAppWord } from "../lib/remoteServer";
@@ -47,6 +53,8 @@ export function ApiKeysCard() {
   const [creating, setCreating] = useState(false);
   /** #77-1: the pairing code card is open (its code lives only inside PairPanel). */
   const [pairing, setPairing] = useState(false);
+  /** #95: the Send from iPhone steps are open (the setup code lives only inside IphonePanel). */
+  const [iphone, setIphone] = useState(false);
   const [shown, setShown] = useState<Shown | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
@@ -92,6 +100,7 @@ export function ApiKeysCard() {
       setShown(null);
       // #77-1: leaving the tab closes the code card; its unmount cancels the code (DELETE).
       setPairing(false);
+      setIphone(false);
     }
   }, [panel]);
 
@@ -198,6 +207,7 @@ export function ApiKeysCard() {
   const openCreate = () => {
     setCreating(true);
     setPairing(false);
+    setIphone(false);
     setShown(null);
     later(() => document.getElementById(`${uid}-name`)?.focus());
   };
@@ -208,9 +218,29 @@ export function ApiKeysCard() {
       return;
     }
     setPairing(true);
+    setIphone(false);
     setCreating(false);
     setShown(null);
   };
+  const openIphone = () => {
+    setIphone(true);
+    setPairing(false);
+    setCreating(false);
+    setShown(null);
+  };
+  const closeIphone = () => {
+    setIphone(false);
+    focusId(`${uid}-iphone`);
+  };
+  /** #95: the upload-only key for the shortcut; the key itself goes to the panel only, never to `shown`. */
+  async function createUpload(): Promise<{ key: string } | { err: string }> {
+    let out: { key: string } | { err: string } = { err: "" };
+    await write("create", () => api.createApiKey({ name: iphoneKeyName(st?.keys.map((k) => k.name) ?? []), scopes: ["upload"] }), (r) => {
+      upsert(r.item);
+      out = { key: r.key };
+    }, (t) => (out = { err: t }));
+    return out;
+  }
   const closePair = () => {
     setPairing(false);
     // S3: after a pair the list may be full (both buttons disabled): fall back to Create key, then the heading.
@@ -240,6 +270,18 @@ export function ApiKeysCard() {
             onClick={openPair}
           >
             <Icon name="device" />Pair Whisper Dictate
+          </button>
+          <button
+            id={`${uid}-iphone`}
+            type="button"
+            className="btn sm"
+            aria-expanded={iphone}
+            aria-controls={iphone ? `${uid}-iphonep` : undefined}
+            disabled={!st || full}
+            title={full ? "Delete revoked keys to make room" : undefined}
+            onClick={openIphone}
+          >
+            <Icon name="phone" />iPhone share
           </button>
           <button
             id={`${uid}-create`}
@@ -274,6 +316,8 @@ export function ApiKeysCard() {
               />
             </div>
           )}
+
+          {iphone && <IphonePanel id={`${uid}-iphonep`} busy={busy === "create"} onCreate={createUpload} onClose={closeIphone} />}
 
           {shown && (
             <div className="ak-new" ref={newBox} tabIndex={-1} role="group" aria-labelledby={`${uid}-newh`}>
@@ -470,7 +514,7 @@ function EditForm({ uid, row, max, busy, onSave, onClose }: { uid: string; row: 
     const p: { name?: string; scopes?: ApiKeyScope[] } = {};
     if (!b) return p;
     if (name.trim() !== b.name) p.name = name.trim();
-    if (!b.legacy && scopes.join(",") !== b.scopes.join(",")) p.scopes = scopes;
+    if (!b.legacy && !isUploadKey(b) && scopes.join(",") !== b.scopes.join(",")) p.scopes = scopes;
     return p;
   };
   // #69a: a clean form follows the key; a dirty one keeps your draft and says what changed elsewhere.
@@ -523,7 +567,8 @@ function EditForm({ uid, row, max, busy, onSave, onClose }: { uid: string; row: 
           aria-describedby={err ? `${uid}-e` : undefined}
           onChange={(e) => { setName(e.target.value); setErr(null); setMsg(null); }} />
       </span>
-      <ScopeBoxes value={scopes} onChange={(v) => { setScopes(v); setErr(null); setMsg(null); }} disabled={legacy} legendId={`${uid}-sc`} />
+      {/* #95: an iPhone share key only ever uploads; Edit renames it. */}
+      {!(base && isUploadKey(base)) && <ScopeBoxes value={scopes} onChange={(v) => { setScopes(v); setErr(null); setMsg(null); }} disabled={legacy} legendId={`${uid}-sc`} />}
       {legacy && <p className="sub ak-note">An original key keeps its scope. To change it, create a new key, then revoke this one.</p>}
       {err && <p className="ak-err" id={`${uid}-e`} role="alert">{err}</p>}
     </form>
@@ -550,10 +595,12 @@ function KeyRow({
   const cid = btnId("confirm", k.id);
   const working = busy === `${confirm}:${k.id}`;
   const paired = k.paired ?? null;
+  const upload = isUploadKey(k);
   const text =
     confirm === "revoke"
       ? paired
         ? `Revoke '${k.name}'? That device stops dictating to this machine at once; pair it again to undo.`
+        : upload ? `Revoke '${k.name}'? The shortcut stops sending at once; set it up again to undo.`
         : `Revoke '${k.name}'? Apps using it get 401 at once.`
       : confirm === "rotate" ? `Rotate '${k.name}'? The old key stops working at once; you'll see the new one once.`
         : `Delete '${k.name}' for good? Its usage counts go too.`;
@@ -564,6 +611,7 @@ function KeyRow({
         <div className="ak-main">
           <div className="ak-l1">
             {paired && <span className="ak-dev"><Icon name="device" /></span>}
+            {upload && <span className="ak-dev"><Icon name="phone" /></span>}
             <b className="ak-name">{k.name}</b>
             {chip && <span className="ak-legacy">{chip}</span>}
             {!k.legacy && <code className="ak-prefix">{maskedPrefix(k.prefix)}</code>}
@@ -582,7 +630,8 @@ function KeyRow({
             <>
               <button id={btnId("edit", k.id)} type="button" className="btn sm ghost" aria-label={`Edit ${k.name}`} aria-expanded={editing} disabled={!!busy} onClick={onEdit}>Edit</button>
               {/* #77-2: a paired device can't receive a rotated key — pair it again instead (no Rotate). */}
-              {!k.legacy && !paired && (
+              {/* #95: neither can the iPhone shortcut — set it up again instead. */}
+              {!k.legacy && !paired && !upload && (
                 <button id={btnId("rotate", k.id)} type="button" className="btn sm" aria-label={`Rotate ${k.name}`} aria-expanded={confirm === "rotate"} disabled={!!busy} onClick={() => onAsk("rotate")}>Rotate</button>
               )}
               <button id={btnId("revoke", k.id)} type="button" className="btn sm ghost danger" aria-label={`Revoke ${k.name}`} aria-expanded={confirm === "revoke"} disabled={!!busy} onClick={() => onAsk("revoke")}>Revoke</button>
@@ -617,5 +666,105 @@ function KeyRow({
       {err && <p className="ak-err" role="alert">{err}</p>}
       {editForm}
     </li>
+  );
+}
+
+/** #95: set this to the owner's published iCloud link. */
+// shortcut: placeholder until the owner publishes the iCloud shortcut, replace with his link
+const IPHONE_SHORTCUT_URL = "";
+
+const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i;
+
+/** #95-1: the inline "Send from iPhone" steps (prototype changes/95-iphone-share.js). */
+function IphonePanel({ id, busy, onCreate, onClose }: { id: string; busy: boolean; onCreate: () => Promise<{ key: string } | { err: string }>; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [code, setCode] = useState<string | null>(null);
+  const [copied, setCopied] = useState<boolean | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  // Plain http on the LAN (owner Q1 B): the code carries this page's own address, which the iPhone reaches too.
+  const origin = location.origin;
+  const http = location.protocol === "http:";
+  const loop = LOOPBACK.test(location.hostname);
+  useEffect(() => box.current?.focus(), []);
+
+  async function copySetup() {
+    setErr(null);
+    const r = await onCreate();
+    if ("err" in r) return setErr(r.err);
+    const c = `${origin}|${r.key}`;
+    setCode(c);
+    setCopied(await copyText(c));
+  }
+  const again = async () => code && setCopied(await copyText(code));
+
+  const head = (title: string, right: React.ReactNode) => (
+    <div className="akp-h">
+      <b><Icon name="phone" /><span id={`${id}-t`}>{title}</span></b>
+      <span className="end">{right}</span>
+    </div>
+  );
+  const keyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      onClose();
+    }
+  };
+  if (loop) {
+    return (
+      <div className="akp bad" id={id} ref={box} tabIndex={-1} role="alert" onKeyDown={keyDown}>
+        {head("Open this page by its network address first", <button type="button" className="btn sm ghost" onClick={onClose}>Close</button>)}
+        <p className="akp-msg">This page is open as <code>{location.hostname}</code>, so the iPhone couldn&apos;t use the address. Open it by this machine&apos;s network address (its IP or name, as the iPhone reaches it), then set up iPhone share.</p>
+      </div>
+    );
+  }
+  const steps: { ok?: boolean; title: string; sub: React.ReactNode; extra?: React.ReactNode; act?: React.ReactNode }[] = [
+    {
+      title: "Copy the setup code",
+      ok: !!code,
+      sub: code
+        ? copied ? "Copied. Shown once — the shortcut keeps it." : "Couldn’t copy. Press Copy again, or select the code."
+        : "Makes an upload-only key named “iPhone share”.",
+      extra: code ? <code className="ak-secret" aria-label="Setup code">{code}</code> : null,
+      act: (
+        // Not `disabled` while busy: that would drop focus to the page (the card's write() already refuses a second click).
+        <button type="button" className={`btn sm${code ? "" : " primary"}`} aria-disabled={busy || undefined} onClick={() => void (code ? again() : copySetup())}>
+          <Icon name={code ? "check" : "copy"} />{code ? "Copy again" : busy ? "Making the key…" : "Copy setup code"}
+        </button>
+      ),
+    },
+    {
+      title: "Add the shortcut",
+      sub: <>When it asks for <b>Setup code</b>, paste.{IPHONE_SHORTCUT_URL ? "" : " Link coming soon."}</>,
+      act: IPHONE_SHORTCUT_URL ? (
+        <a className={`btn sm${code ? " primary" : ""}`} href={IPHONE_SHORTCUT_URL} target="_blank" rel="noopener noreferrer"><Icon name="ext" />Add the shortcut</a>
+      ) : (
+        <button type="button" className="btn sm" disabled><Icon name="ext" />Add the shortcut</button>
+      ),
+    },
+    { title: "Share a file", sub: <>In Voice Memos, Files or Photos: Share → <b>Send to Whisper</b>. It shows up in History.</> },
+  ];
+  return (
+    <div className="akp" id={id} ref={box} tabIndex={-1} role="group" aria-labelledby={`${id}-t`} onKeyDown={keyDown}>
+      {head("Send from iPhone", code ? <button type="button" className="btn sm" onClick={onClose}>Done</button> : <button type="button" className="btn sm ghost" onClick={onClose}>Close</button>)}
+      <p className="akq-where">Do these steps on the iPhone, in Safari, at <code>{origin}</code>.</p>
+      <ol className="akq-steps" aria-label="Setup steps">
+        {/* Owner Q1 B: no certificate step for now; on plain http it is this amber line (on https it is left out). */}
+        {http && (
+          <li>
+            <span className="akq-n" aria-hidden="true">1</span>
+            <span className="akq-t"><b>No certificate — plain http</b><span className="akp-amber"><Icon name="alert" />Your recordings travel unencrypted on this network. Run <code>make tls</code> for HTTPS.</span></span>
+          </li>
+        )}
+        {steps.map((s, i) => (
+          <li key={s.title} className={s.ok ? "ok" : undefined}>
+            <span className="akq-n" aria-hidden="true">{s.ok ? "✓" : i + (http ? 2 : 1)}</span>
+            <span className="akq-t"><b>{s.title}</b><span className="sub">{s.sub}</span>{s.extra}</span>
+            {s.act && <span className="akq-a">{s.act}</span>}
+          </li>
+        ))}
+      </ol>
+      {err && <p className="ak-err" role="alert">{err}</p>}
+      <span className="sr" role="status" aria-live="polite">{copied ? "Setup code copied" : ""}</span>
+    </div>
   );
 }

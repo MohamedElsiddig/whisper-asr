@@ -6,8 +6,9 @@ entropy, so a fast hash is enough), plus the lookup prefix `wak_<id>`. A key car
     v1        /v1 and /openai/v1 (transcription, translation, text translate, TTS, dictation clean-up)
     mcp       /mcp
     lm_proxy  the LM Studio conversation proxy (its own port, lm_proxy.py)
+    upload    `POST /api/jobs` and nothing else (#95 iPhone share)
 
-No key ever opens `/api` (the console): only the access password does.
+No key opens the rest of `/api` (the console): only the access password does.
 
 Two kinds of *legacy* row keep the keys that existed before this feature working without a change on the
 client's side. They are not `wak_` keys, so they are matched by their full hash:
@@ -37,7 +38,7 @@ from .ids import now_iso, ulid
 
 log = logging.getLogger(__name__)
 
-SCOPES = ("v1", "mcp", "lm_proxy")
+SCOPES = ("v1", "mcp", "lm_proxy", "upload")
 KEY_PREFIX = "wak_"
 ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
 ID_LEN = 8

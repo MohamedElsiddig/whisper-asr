@@ -94,6 +94,38 @@ def test_merge_drops_segments_inside_final_time():
     assert st.final_until == pytest.approx(6.0)
 
 
+def test_trim_repeated_prefix_engine_switch_wording():
+    # Arabic forms the two engines disagree on: ta marbuta/ha, alef maqsura/ya, harakat, alef hamza
+    assert trim_repeated_prefix("شغل أضواء غرفة المعيشة الآن", "غرفه المعيشه الان في المكتب") == ("في المكتب", True)
+    assert trim_repeated_prefix("ذهب علَى الطريق السريع", "على الطريق السريع ثم") == ("ثم", True)
+    # a near spelling inside the overlap (Turbo "colour" / Cohere "color" style)
+    assert trim_repeated_prefix("we mailed the colour proofs", "the color proofs on Friday") == ("on Friday", True)
+    # genuine new speech that merely looks alike is not trimmed
+    assert trim_repeated_prefix("we ship the release", "the relays go on Friday") == ("the relays go on Friday", False)
+    assert trim_repeated_prefix("شغل المروحة", "اطفئ الضوء") == ("اطفئ الضوء", False)
+
+
+def test_trim_repeated_prefix_digits_never_fuzzy():
+    assert trim_repeated_prefix("see you at 10:30 sharp", "10:35 sharp then") == ("10:35 sharp then", False)
+    assert trim_repeated_prefix("code 12345 ok", "12346 ok done") == ("12346 ok done", False)
+
+
+def test_trim_repeated_prefix_fuzzy_no_false_trim():
+    # QA adversarial: look-alikes that must stay (single fuzzy/short matches, below the 2-word run)
+    for prev, new in [("we need the form", "from the office today"), ("send the form to him", "from him to them"),
+                      ("اشتريت كتابا جديدا", "كتب جديدة كثيرة"), ("اكتب الرسالة", "كتاب الرسالة"),
+                      ("I will see the data", "the date is set"), ("pay 1500 riyals", "pay 1501 riyals"),
+                      ("هذا جيد جدا", "جدا جدا جدا"), ("افتح الباب الان", "افتح النافذه")]:
+        assert trim_repeated_prefix(prev, new) == (new, False), (prev, new)
+    # a real overlap with English/Arabic mixed is still trimmed
+    assert trim_repeated_prefix("شغل the lights الان", "the light الان في المطبخ") == ("في المطبخ", True)
+
+
+def test_trim_repeated_prefix_numbers_differing_one_digit():
+    assert "0501234568 ok" in trim_repeated_prefix("the number is 0501234567", "is 0501234568 ok")[0]
+    assert trim_repeated_prefix("total 10000 dollars", "total 10001 dollars")[0] != ""
+
+
 def test_trim_repeated_prefix():
     assert trim_repeated_prefix("we will ship the release", "the release on Friday") == ("on Friday", True)
     assert trim_repeated_prefix("we will ship the release.", "The release, on Friday.") == ("on Friday.", True)

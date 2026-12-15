@@ -96,6 +96,10 @@ def _err(status: int, message: str, detail: str | None = None) -> JSONResponse:
     return JSONResponse({"error": message, "detail": detail or message}, status_code=status)
 
 
+def _subtitles_off(live) -> JSONResponse:
+    return JSONResponse({"reason": "subtitles_off", "error": live.tr_off, "detail": live.tr_off}, status_code=409)
+
+
 def _code(value, field: str) -> str:
     """A lowercase ISO 639-1 code from the allowlist, else 422 `unsupported <field> language: <x>`."""
     v = " ".join(str(value or "").split()).lower()
@@ -226,8 +230,11 @@ def _terms(vocabulary) -> list[str]:
     return [r["term"] for r in vocabulary.store.prompt_rows()]
 
 
-async def translate(request: Request, body: TranslateRequest, entry=None):
+async def translate(request: Request, body: TranslateRequest, entry=None, live=None):
     """POST /v1/text/translate and /openai/v1/text/translate (one handler, both prefixes).
+
+    `live` (a LiveSession, #96 subtitles): the text model is held for the whole session instead of per call, and
+    Whisper is never released for it.
 
     English targets do not need this route — the dictation clients use /v1/audio/translations, which (owner,
     29 Oct) transcribes and then uses this module's prompt itself, with Whisper Large-v3 as the backup.
@@ -263,14 +270,29 @@ async def translate(request: Request, body: TranslateRequest, entry=None):
     # one the call below uses (`generate()` re-reads the same saved choice), so the scope always matches it.
     token = None
     try:
-        token = await text_models.begin_run(config, task="translate")
+        if live is not None:
+            async with live.tr_lock:                  # one hold per session, even when two lines arrive together
+                if live.tr_off:                   # ended / 507 while we waited for the lock
+                    return _subtitles_off(live)
+                if live.tr_token is None:
+                    held = await text_models._hold(config, release_whisper=False, task="translate")
+                    if live.tr_off:               # session ended / 507 during the (slow) hold: nobody else will release it
+                        await text_models.end_run(held)
+                        return _subtitles_off(live)
+                    live.tr_token = held
+        else:
+            token = await text_models.begin_run(config, task="translate")
         with thinking_task("translate"):
             reply = await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=TIMEOUT_SEC, **kw)
     except TextModelError as e:
         why = _reason(e)
+        if live is not None and live.tr_off:          # the hold was released under the call: say why, not a vague 502
+            return _subtitles_off(live)
         log.warning("text translation into %s failed (%s): %s", target, e.status, why)
         return _err(502, _FAILED + why, why)
     except Exception as e:                 # never a 500 with a traceback: the dictation client shows the error
+        if live is not None and live.tr_off:
+            return _subtitles_off(live)
         log.warning("text translation into %s crashed (%s)", target, type(e).__name__)   # no traceback: no text
         why = f"the text model failed ({type(e).__name__})"
         return _err(502, _FAILED + why, why)

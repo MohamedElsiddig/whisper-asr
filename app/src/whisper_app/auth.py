@@ -12,7 +12,7 @@ item 6's `POST /v1/dictate/pair` (+ `/openai/v1/…`: same idea, exact paths) an
 is a raw ASGI app, not `BaseHTTPMiddleware`: SSE (`/api/events`) and audio streaming must not be buffered.
 
 API keys (api_keys.py): a `wak_…` key (or the legacy `API_KEY`) with the path's scope is accepted next to the
-password on `/v1`, `/openai/v1` (scope `v1`) and `/mcp` (scope `mcp`), never on `/api`. With no password set the gate
+password on `/v1`, `/openai/v1` (scope `v1`) and `/mcp` (scope `mcp`), never on `/api` except `POST /api/jobs` (scope `upload`, #95). With no password set the gate
 only applies to a scope whose "Require a key" switch is on (`ApiKeys.required`). Loopback stays trusted. A bad
 credential counts toward the per-address lockout like a bad password. Every request the middleware lets through
 carries `state["auth_ok"] = True`; the route helper `request_authorized` reads it.
@@ -260,8 +260,11 @@ def is_openai_path(path: str) -> bool:
     return any(path == p or path.startswith(p + "/") for p in OAI_PREFIXES)
 
 
-def scope_for_path(path: str) -> str | None:
-    """The API-key scope a path belongs to (`/api` and everything else: None, no key opens it)."""
+def scope_for_path(path: str, method: str = "") -> str | None:
+    """The API-key scope a path belongs to (`/api` and everything else: None, no key opens it), except #95's
+    `upload` scope: exactly `POST /api/jobs`."""
+    if method == "POST" and path == "/api/jobs":
+        return "upload"
     if is_openai_path(path):
         return "v1"
     if path == "/mcp" or path.startswith("/mcp/"):
@@ -292,6 +295,11 @@ def request_key_id(request) -> str | None:
     """The API-key row that opened this request (set by the gate), None for the password, loopback or open mode."""
     state = request.scope.get("state") or {}
     return state.get("api_key_id")
+
+
+def request_key_scope(request) -> str | None:
+    """The scope the opening API key was verified under (None: password, loopback, open mode)."""
+    return (request.scope.get("state") or {}).get("api_key_scope")
 
 
 class AccessAuthMiddleware:
@@ -348,14 +356,16 @@ class AccessAuthMiddleware:
             state["access_authed"] = True
 
     @staticmethod
-    def _mark_key(scope, key: dict | None) -> None:
+    def _mark_key(scope, key: dict | None, key_scope: str | None = None) -> None:
         """P8.1: which API-key row opened this request (None: password, loopback, open mode). Dictation history
-        shows a key only the entries that key created."""
+        shows a key only the entries that key created. #95: also the scope it was opened under (create_job limits
+        an `upload` key's form fields)."""
         if key:
             state = scope.get("state")
             if not isinstance(state, dict):
                 scope["state"] = state = {}
             state["api_key_id"] = key["id"]
+            state["api_key_scope"] = key_scope
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http":
@@ -367,7 +377,7 @@ class AccessAuthMiddleware:
         self._state(scope)["client_ip"] = client
         if method == "OPTIONS" or self._exempt(method, path):
             return await self.app(scope, receive, send)
-        key_scope = scope_for_path(path) if self.keys is not None else None
+        key_scope = scope_for_path(path, method) if self.keys is not None else None
         password = self.guard.password_set
         if not password and not (key_scope and self.keys.required(key_scope)):
             if key_scope and self._note_key(scope, key_scope, method, path):    # a dead key is never anonymous
@@ -388,7 +398,7 @@ class AccessAuthMiddleware:
         if secret:
             key = self.keys.verify(secret, key_scope) if key_scope else None
             verified = bool(key)
-            self._mark_key(scope, key)
+            self._mark_key(scope, key, key_scope)
             if not verified and password:
                 # PBKDF2 (210k rounds) is CPU-bound: run it off the event loop so one login cannot stall SSE,
                 # audio streaming and the queue for every other client.
@@ -410,10 +420,10 @@ class AccessAuthMiddleware:
         if not secret:
             return False
         key = self.keys.verify(secret, key_scope)
-        self._mark_key(scope, key)
+        self._mark_key(scope, key, key_scope)
         if key or not KEY_RE.match(secret) or (method == "DELETE" and path.endswith("/dictate/pair")):
             return False
-        return not any(self.keys.verify(secret, sc) for sc in ("v1", "mcp") if sc != key_scope)
+        return not any(self.keys.verify(secret, sc) for sc in ("v1", "mcp", "upload") if sc != key_scope)
 
     async def _deny(self, scope, send, status: int, password: bool = True, revoked: bool = False) -> None:
         path = scope.get("path", "")

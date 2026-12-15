@@ -1,0 +1,112 @@
+<!doctype html>
+<!-- #95-2 iPhone share — the phone flow as a step sheet. iOS chrome is an ILLUSTRATION (drawn in CSS, system font),
+     not Apple's real screens. ?theme=dark for dark. Frame 6 (History) is filled by tools/p95-review.cjs with a capture
+     of the real console; opened alone it shows a placeholder. All names, times and the key are [sample]. -->
+<html lang="en"><head><meta charset="utf-8"><title>#95-2 iPhone share — phone flow</title>
+<style>
+:root{--bg:#eef1f6;--ink:#0f172a;--ink2:#475467;--ph:#f2f2f7;--card:#fff;--sep:#d1d5db;--ios:#007aff;--tint:#e8f0fe;--ok:#34c759;--bad:#b42318;--frame:#1f2937;--lab:#1e293b}
+html[data-theme=dark]{--bg:#05080d;--ink:#f2f4f7;--ink2:#cbd5e1;--ph:#000;--card:#1c1c1e;--sep:#3a3a3c;--ios:#0a84ff;--tint:#0b2a4a;--ok:#30d158;--bad:#ff8a80;--frame:#475467;--lab:#e2e8f0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;padding:24px}
+h1{font-size:20px;margin:0 0 4px}
+.lede{margin:0 0 18px;color:var(--ink2);font-size:13px}
+.row{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0;width:300px}
+figcaption{margin-top:10px;font-size:13px;color:var(--ink2)}
+figcaption b{display:block;color:var(--ink);font-size:14px;margin-bottom:2px}
+.n{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--ios);color:#fff;font-size:12px;font-weight:700;margin-right:6px}
+.ph{position:relative;width:300px;height:620px;border-radius:40px;border:8px solid var(--frame);background:var(--ph);overflow:hidden}
+.ill{position:absolute;right:10px;bottom:14px;z-index:5;font:600 10px system-ui;letter-spacing:.04em;text-transform:uppercase;background:#fef3c7;color:#713f12;padding:2px 6px;border-radius:6px}
+.sb{height:34px;display:flex;justify-content:space-between;align-items:center;padding:0 22px;font-size:12px;font-weight:600}
+.nav{padding:8px 16px;font-size:13px;color:var(--ios)}
+.big{padding:2px 16px 10px;font-size:24px;font-weight:700}
+.grp{margin:0 12px 14px;background:var(--card);border-radius:12px;overflow:hidden}
+.gh{margin:0 28px 6px;font-size:11px;text-transform:uppercase;color:var(--ink2);letter-spacing:.03em}
+.it{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--sep);font-size:14px}
+.it:last-child{border-bottom:0}
+.it .r{margin-left:auto;color:var(--ink2);font-size:13px}
+.tg{margin-left:auto;width:44px;height:26px;border-radius:13px;background:var(--ok);position:relative}
+.tg::after{content:"";position:absolute;right:2px;top:2px;width:22px;height:22px;border-radius:50%;background:#fff}
+.foot{margin:-6px 28px 12px;font-size:11.5px;color:var(--ink2)}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--card);border-radius:14px 14px 0 0;padding:14px 14px 30px;box-shadow:0 -6px 24px rgba(0,0,0,.18)}
+.dim{position:absolute;inset:0;background:rgba(0,0,0,.28)}
+.glyph{width:44px;height:44px;border-radius:11px;display:grid;place-items:center;color:#fff;font-weight:700;font-size:13px}
+.sc{background:linear-gradient(135deg,#5b5bd6,#d6336c)}
+.field{border:1px solid var(--sep);border-radius:10px;padding:10px 12px;font:12px ui-monospace,Menlo,monospace;color:var(--ink);background:var(--ph);overflow-wrap:anywhere}
+.btnp{margin-top:14px;background:var(--ios);color:#fff;border-radius:12px;text-align:center;padding:12px;font-weight:600;min-height:44px}
+.apps{display:flex;gap:12px;padding:8px 2px 12px;border-bottom:1px solid var(--sep);margin-bottom:8px}
+.apps div{text-align:center;font-size:10.5px;color:var(--ink2)}
+.apps i{display:block;width:46px;height:46px;border-radius:12px;margin:0 auto 4px}
+.act{display:flex;align-items:center;justify-content:space-between;padding:11px 12px;border-radius:10px;background:var(--ph);margin-top:6px;font-size:14px;min-height:44px}
+.act.on{background:var(--tint);outline:2px solid var(--ios);outline-offset:-2px;font-weight:600}
+.memo{margin:10px 12px;padding:12px 14px;background:var(--card);border-radius:12px}
+.memo b{display:block}
+.memo span{font-size:12px;color:var(--ink2)}
+.wall{position:absolute;inset:0;background:linear-gradient(160deg,#1e3a8a,#7c3aed 55%,#db2777)}
+.clock{position:relative;text-align:center;color:#fff;margin-top:40px;font-size:60px;font-weight:300}
+.date{position:relative;text-align:center;color:#fff;font-size:15px;font-weight:600}
+.ban{position:relative;margin:14px 10px 0;padding:10px 12px;border-radius:16px;background:rgba(245,245,247,.92);color:#0f172a;display:flex;gap:10px;align-items:flex-start;font-size:13px}
+html[data-theme=dark] .ban{background:rgba(44,44,46,.94);color:#f2f4f7}
+.ban .glyph{width:32px;height:32px;border-radius:8px;font-size:11px;flex:none}
+.ban small{display:block;font-size:11px;opacity:.75}
+.ban .bad{color:var(--bad);font-weight:600}
+.real{width:300px;height:620px;border-radius:40px;border:8px solid var(--frame);overflow:hidden;background:var(--card);display:grid;place-items:center;color:var(--ink2);font-size:13px;text-align:center}
+.real img{width:100%;display:block;align-self:start}
+</style></head>
+<body>
+<script>document.documentElement.dataset.theme=new URLSearchParams(location.search).get("theme")==="dark"?"dark":"light"</script>
+<h1>#95-2 · On the iPhone: set up once, then share</h1>
+<p class="lede">Frames 1–5 are an illustration of iOS (not real Apple screens). Frame 6 is the real console (UI preview). File name, times and key are [sample].</p>
+<div class="row">
+
+<figure><div class="ph"><span class="ill">illustration</span>
+  <div class="sb"><span>9:41</span><span>●●● 5G</span></div>
+  <div class="nav">‹ About</div><div class="big">Certificate Trust Settings</div>
+  <div class="grp"><div class="it">Trust Store Version<span class="r">2026112400</span></div></div>
+  <div class="gh">Enable full trust for root certificates</div>
+  <div class="grp"><div class="it">app.local<span class="tg" role="img" aria-label="on"></span></div></div>
+  <p class="foot">Shows only after the downloaded profile is installed (Settings → Profile Downloaded → Install).</p>
+</div><figcaption><b><span class="n">1</span>Trust the certificate</b>Only when HTTPS is on. Once per phone.</figcaption></figure>
+
+<figure><div class="ph"><span class="ill">illustration</span>
+  <div class="sb"><span>9:42</span><span>●●● 5G</span></div>
+  <div class="dim"></div>
+  <div class="sheet" style="top:120px">
+    <div style="display:flex;gap:10px;align-items:center"><div class="glyph sc">W</div><div><b>Set Up “Send to Whisper”</b><div style="font-size:12px;color:var(--ink2)">1 question</div></div></div>
+    <p style="margin:16px 0 6px;font-weight:600">Setup code</p>
+    <div class="field">https://app.local|wa_upl_EXAMPLE9f3kQ7mZ2xLr</div>
+    <p style="margin:6px 0 0;font-size:12px;color:var(--ink2)">Paste the code copied in the console.</p>
+    <div class="btnp">Add Shortcut</div>
+  </div>
+</div><figcaption><b><span class="n">2</span>Add the shortcut</b>From “Add the shortcut” in the console. It asks one question: paste.</figcaption></figure>
+
+<figure><div class="ph"><span class="ill">illustration</span>
+  <div class="sb"><span>17:20</span><span>●●● 5G</span></div>
+  <div class="big">All Recordings</div>
+  <div class="memo"><b>Team sync</b><span>15 Dec 2026 · 4:12</span></div>
+  <div class="dim"></div>
+  <div class="sheet" style="top:150px">
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px"><div class="glyph" style="background:#e11d48">●</div><div><b>Team sync</b><div style="font-size:12px;color:var(--ink2)">Audio · 4.1 MB</div></div></div>
+    <div class="apps"><div><i style="background:#0ea5e9"></i>AirDrop</div><div><i style="background:#22c55e"></i>Messages</div><div><i style="background:#3b82f6"></i>Mail</div><div><i style="background:#f59e0b"></i>Notes</div></div>
+    <div class="act">Copy<span>⧉</span></div>
+    <div class="act">Save to Files<span>▭</span></div>
+    <div class="act on">Send to Whisper<span class="glyph sc" style="width:26px;height:26px;border-radius:7px;font-size:11px">W</span></div>
+  </div>
+</div><figcaption><b><span class="n">3</span>Share → Send to Whisper</b>Voice Memos, Files, Photos (video) or any app that shares a file.</figcaption></figure>
+
+<figure><div class="ph"><span class="ill">illustration</span><div class="wall"></div>
+  <div class="clock">17:20</div><div class="date">Tuesday 15 December</div>
+  <div class="ban"><div class="glyph sc">W</div><div><small>SHORTCUTS · now</small><b>Sent: Team sync.m4a</b><br>It’s in History on the console.</div></div>
+</div><figcaption><b><span class="n">4</span>“Sent”</b>The file reached the console. Transcribing runs there; the phone can lock.</figcaption></figure>
+
+<figure><div class="ph"><span class="ill">illustration</span><div class="wall"></div>
+  <div class="clock">17:24</div><div class="date">Tuesday 15 December</div>
+  <div class="ban"><div class="glyph sc">W</div><div><small>SHORTCUTS · now</small><span class="bad">Not sent: Team sync.m4a</span><br>No answer from https://app.local. Same Wi-Fi?</div></div>
+  <div class="ban"><div class="glyph sc">W</div><div><small>SHORTCUTS · 2 min ago</small><span class="bad">Not sent: the key was revoked</span><br>Set up iPhone share again in the console.</div></div>
+</div><figcaption><b><span class="n">5</span>If it fails</b>One line says why. Nothing is queued on the phone; share again.</figcaption></figure>
+
+<figure><div class="real" id="p95-hist">Frame 6 = capture of the real console History (filled by tools/p95-review.cjs)</div>
+<figcaption><b><span class="n">6</span>In History</b>Real console (UI preview, sample data). The job is named after the file; source Upload.</figcaption></figure>
+
+</div>
+</body></html>

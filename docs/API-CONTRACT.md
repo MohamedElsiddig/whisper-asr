@@ -217,8 +217,9 @@ DB I/O. Keys, tokens and headers are never logged: key ids and names only.
 | `v1` | `/v1` and `/openai/v1`: transcription, translation, `text/translate`, `text/cleanup`, `audio/speech` (TTS) |
 | `mcp` | `/mcp` |
 | `lm_proxy` | the LM Studio conversation proxy (its own port, see below) |
+| `upload` | `POST /api/jobs` only (exact method and path; #95 iPhone share, multipart `file`, optional `language`, `source`). Every other `/api` route, `/v1` and `/mcp` answer `401` to it. Works with the access password set. A `v1`/`mcp` key cannot upload |
 
-**No key ever opens `/api`** (the console, including `/api/keys`): only the access password does.
+**No key opens the console `/api`** (including `/api/keys`) except `upload` on `POST /api/jobs`: only the access password does.
 
 **Who is let in, and when (the switches).** Two settings rows, `api_require_key_v1` and `api_require_key_mcp`
 (booleans; `PUT /api/keys/require`). `GET /api/keys` reports each as `{on, source}`.
@@ -260,7 +261,7 @@ trusted (the env-only strictness above applies only while no password is set).
 Responses carry `Cache-Control: no-store`. Errors: `{error, detail, code}`, never repeating the input.
 
 - `GET /api/keys` ->
-  `{keys: [Key], require: {v1: {on, source}, mcp: {on, source}}, scopes: ["v1","mcp","lm_proxy"], limits: {max_keys: 50, max_name: 64}}`
+  `{keys: [Key], require: {v1: {on, source}, mcp: {on, source}}, scopes: ["v1","mcp","lm_proxy","upload"], limits: {max_keys: 50, max_name: 64}}`
   with `Key = {id (ULID), name, prefix, scopes, created_at, last_used_at, revoked_at, legacy, uses_24h, uses_7d}`.
   `uses_24h` = uses today (UTC day), `uses_7d` = the last 7 UTC days; both include uses not yet written, and
   `last_used_at` too. `source` is `setting` (stored), `env` (v1 only: `API_KEY` set) or `default`. Never a hash or key.
@@ -1613,6 +1614,7 @@ until the int8 set is downloaded.
   - `POST /api/live/sessions` `{channels: 1|2, language: "auto"|code, prompt, worker_id?}` → `{session_id, gain_db, quiet}`
   - `POST /api/live/sessions/{id}/audio?channel=L|R&t0=<sec>` body = raw f32le PCM → `{segments:[{start,end,text,speaker,final:boolean}], language, gain_db, quiet}`. Absolute times; overlap de-duplication is done server-side, and `final:false` marks the trailing in-progress line. `gain_db`/`quiet` describe the session's locked quiet boost (P3.8 S2, see "Quiet boost"); both are in every audio response, so the client needs no extra call.
   - `DELETE /api/live/sessions/{id}` at Stop or Discard.
+  - `POST /api/live/sessions/{id}/translate` `{text, source?}` (#96 subtitles, preview only, never saved) → `200 {text, target:"en", source, model, engine, skipped}`: the line in English by the **Translate with** text model (same validation, vocabulary and `skipped:true` for `source:"en"` as `/v1/text/translate`; never falls back to the cloud). The first call holds the text model for the session (loaded once; Whisper is never released for it); Stop, Discard or expiry unloads it. Errors: `404 {"reason":"not_found"}`; `409 {"error":"No text model is configured…"}` (none usable); `409 {"reason":"subtitles_off","error":<why>}` after the session's one 507 made room for transcription (the hold is dropped, "not enough GPU memory for the text model."); `422` text empty / unsupported source; `413` over 20000 characters; `502 {"error":"Couldn't translate — …"}`.
 - The server detects the language on the first ~10 s of speech when auto (no prompt; same rule as 2a, including the Arabic lead-in), then fixes it for the session. Live sends to the chosen worker with **priority over queued batch jobs** for that slice, but never preempts a running batch chunk: if the worker is busy with a batch job, it returns `409 {"reason":"busy"}` and the UI shows "Live is paused while another job transcribes; recording continues". Offline → `503`.
 - Filler and silence filters apply to live segments too (mic-island gate on L).
 - Marks: the client keeps `[{t: sec, note: string}]` and sends them with the final upload: `POST /api/jobs` field `marks` (JSON). `Job.marks: {t, note}[]`. `PATCH /api/jobs/{id}` `{marks}` edits them later. Exports: txt-with-timestamps adds `[mm:ss] ⚑ note` lines, srt/vtt add a cue `⚑ note`, json includes `marks`. Documents: the user message interleaves `[MARK mm:ss] note` lines in time order; the default prompts treat them as owner-flagged important moments (highlight; action item or decision when it reads like one). The owner approves the wording diff.
@@ -5463,7 +5465,7 @@ conf; skip `POST /api/dictate/listener` for a non-loopback `APP_URL`; GTK Settin
   A legacy key (`API_KEY` env, prefix `legacy-env`) is a key but not a paired device: the same `409 not_a_key`.
   On an open server (and from trusted loopback) a revoked or unknown `wak_`-shaped Bearer is refused on every
   `/v1` and `/openai/v1` route with `401 key_revoked` ("Sign-in refused — pair again"), never treated as anonymous
-  (BUG-MAC-1, 11 Nov); a request with no key keeps working. `DELETE .../dictate/pair` is the one exception, so the
+  (BUG-MAC-1, 11 Nov); a request with no key keeps working. The same holds for `POST /api/jobs` (#95 `upload` scope): with no LAN password a revoked or unknown `wak_` bearer there now gets `401 key_revoked` (before: accepted anonymously); a live key or no key still passes. An `upload`-scoped key may send only `file`, `language`, `task` and `source=upload` to `POST /api/jobs`; any other field is `422 upload_key_fields` (the password is unrestricted). `DELETE .../dictate/pair` is the one exception, so the
   client can clean up: it answers
   `410 already_revoked` (idempotent; the app treats Unpair as done). No key or a password stays `409 not_a_key`.
   Fires the `api_keys` change topic (#69).

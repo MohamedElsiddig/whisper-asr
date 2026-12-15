@@ -13,6 +13,7 @@ export const SCOPE_LABEL: Record<ApiKeyScope, string> = {
   v1: "Transcription API",
   mcp: "MCP",
   lm_proxy: "LM Studio proxy",
+  upload: "Upload only",
 };
 
 /** The checkbox in the create / edit form (names what the scope opens). */
@@ -20,7 +21,20 @@ export const SCOPE_CHOICE: Record<ApiKeyScope, { label: string; hint: string }> 
   v1: { label: "Transcription API", hint: "/v1 and /openai/v1: transcription, translation, speech" },
   mcp: { label: "MCP", hint: "/mcp" },
   lm_proxy: { label: "LM Studio proxy", hint: "the conversation proxy for Home Assistant" },
+  // #95: made only by iPhone share (not in SCOPE_ORDER, so never a checkbox).
+  upload: { label: "Upload only", hint: "POST /api/jobs" },
 };
+
+/** #95: an iPhone share key opens uploads and nothing else. */
+export const isUploadKey = (k: Pick<ApiKey, "scopes">) => k.scopes.length === 1 && k.scopes[0] === "upload";
+
+/** #95: "iPhone share", then "iPhone share 2", … — the first name no key (revoked included) has. */
+export function iphoneKeyName(names: readonly string[]): string {
+  const taken = new Set(names);
+  let n = 1;
+  while (taken.has(n === 1 ? "iPhone share" : `iPhone share ${n}`)) n++;
+  return n === 1 ? "iPhone share" : `iPhone share ${n}`;
+}
 
 export const ENV_PREFIX = "legacy-env";
 export const PROXY_PREFIX = "legacy-lmproxy";

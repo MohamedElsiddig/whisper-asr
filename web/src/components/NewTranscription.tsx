@@ -25,7 +25,7 @@ import { isQuietTake } from "../lib/quiet";
 import { api } from "../api/client";
 import { setSettings } from "../api/store";
 import { QuietHint } from "./Quiet";
-import { LatencySeg, LivePanel, LiveReason, LiveSwitch, MarksStrip } from "./Live";
+import { LatencySeg, LivePanel, LiveReason, LiveSwitch, MarksStrip, SubsHint, SubsSwitch } from "./Live";
 import { LinkDialog } from "./LinkDialog";
 import { useDialogKeys } from "./Speakers";
 
@@ -476,6 +476,13 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
               {liveModelHint(models)}
               {pkLive && <span className="p57-lh" id="p57-lh">{pkLive}</span>}
             </span>
+          </div>
+        )}
+        {recCtx.liveOn && (
+          <div className="orow sub">
+            <span className="olab" id="opt-subs">English subtitles</span>
+            <span className="octl"><SubsSwitch labelledBy="opt-subs" /></span>
+            <span className="ohint"><SubsHint /></span>
           </div>
         )}
       </div>

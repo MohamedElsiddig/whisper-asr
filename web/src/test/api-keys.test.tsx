@@ -512,6 +512,88 @@ describe("API keys card", () => {
   });
 });
 
+describe("#95 iPhone share", () => {
+  const UPL = "wak_up00up00_UPLOADsampleUPLOADsampleUPLOADsample12345"; // [sample]
+  const phoneKey = key({ id: "k7", name: "iPhone share", prefix: "wak_up00up00", scopes: ["upload"] });
+  const ADDR = "http://192.168.1.50:9000"; // [sample]
+  const at = (origin: string) => {
+    const u = new URL(origin);
+    vi.stubGlobal("location", { origin, hostname: u.hostname, protocol: u.protocol });
+  };
+
+  it("Copy setup code makes the next free upload-only key and copies <address>|<key>; Copy again; Done drops it", async () => {
+    const copy = vi.spyOn(clip, "copyText").mockResolvedValue(true);
+    mockApi({
+      "GET /api/keys": () => json(listing({ keys: [key(), phoneKey] })),
+      "POST /api/keys": (b) => json({ key: UPL, item: key({ id: "k8", name: b.name, prefix: "wak_up11up11", scopes: b.scopes, created_at: new Date().toISOString() }) }, 201),
+    });
+    at(ADDR);
+    render(<ApiKeysCard />);
+    const btn = await screen.findByRole("button", { name: "iPhone share" });
+    // Header order: Pair · iPhone share · Create key
+    expect([...card().querySelectorAll(".ch .end button")].map((b) => b.textContent)).toEqual(["Pair Whisper Dictate", "iPhone share", "Create key"]);
+    fireEvent.click(btn);
+    const panel = screen.getByRole("group", { name: "Send from iPhone" });
+    await waitFor(() => expect(panel).toHaveFocus());
+    expect(within(panel).getByText("No certificate — plain http")).toBeInTheDocument();
+    const copyBtn = within(panel).getByRole("button", { name: "Copy setup code" });
+    copyBtn.focus();
+    fireEvent.click(copyBtn);
+    const code = await within(panel).findByLabelText("Setup code");
+    // Focus stays on the same button, now "Copy again"
+    expect(within(panel).getByRole("button", { name: "Copy again" })).toHaveFocus();
+    expect(writes()).toEqual([{ method: "POST", url: "/api/keys", body: { name: "iPhone share 2", scopes: ["upload"] } }]);
+    expect(code).toHaveTextContent(`${ADDR}|${UPL}`);
+    expect(copy).toHaveBeenCalledWith(`${ADDR}|${UPL}`);
+    expect(within(panel).getByText("Copied. Shown once — the shortcut keeps it.")).toBeInTheDocument();
+    expect(within(panel).getByRole("status")).toHaveTextContent("Setup code copied");
+    // Not shown in the shared shown-once box, and never persisted
+    expect(screen.queryByRole("group", { name: /^Key for/ })).toBeNull();
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain("wak_up00");
+    fireEvent.click(within(panel).getByRole("button", { name: "Copy again" }));
+    await waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
+    expect(writes()).toHaveLength(1);
+    fireEvent.click(within(panel).getByRole("button", { name: "Done" }));
+    expect(screen.queryByText(new RegExp(UPL))).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: "iPhone share" })).toHaveFocus());
+  });
+
+  it("opened by localhost: refused before any key is made", async () => {
+    mockApi({ "GET /api/keys": () => json(listing()) });
+    at("http://localhost:9000");
+    render(<ApiKeysCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "iPhone share" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Open this page by its network address first");
+    expect(writes()).toEqual([]);
+  });
+
+  it("on https the amber plain-http line is left out and the steps start at 1", async () => {
+    mockApi({ "GET /api/keys": () => json(listing()) });
+    at("https://app.local");
+    render(<ApiKeysCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "iPhone share" }));
+    const panel = screen.getByRole("group", { name: "Send from iPhone" });
+    expect(within(panel).queryByText("No certificate — plain http")).toBeNull();
+    expect([...panel.querySelectorAll(".akq-n")].map((n) => n.textContent)).toEqual(["1", "2", "3"]);
+  });
+
+  it("an upload key row: phone glyph, Upload only chip, Edit + Revoke, no Rotate; revoke confirm words; Edit has no scopes", async () => {
+    mockApi({ "GET /api/keys": () => json(listing({ keys: [phoneKey] })) });
+    render(<ApiKeysCard />);
+    const r = await waitFor(() => row("iPhone share"));
+    expect(within(r).getByText("Upload only")).toHaveClass("ak-scope");
+    expect(r.querySelector(".ak-dev use")!.getAttribute("href")).toBe("#i-phone");
+    expect(within(r).queryByRole("button", { name: "Rotate iPhone share" })).toBeNull();
+    fireEvent.click(within(r).getByRole("button", { name: "Revoke iPhone share" }));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Revoke 'iPhone share'? The shortcut stops sending at once; set it up again to undo.");
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(r).getByRole("button", { name: "Edit iPhone share" }));
+    const form = screen.getByRole("form", { name: "Edit key" });
+    expect(within(form).queryByRole("checkbox")).toBeNull();
+    expect(writes()).toEqual([]);
+  });
+});
+
 describe("LM Studio proxy card → API keys link", () => {
   it("links to System → Storage & access → API keys next to its key; Rotate key still there", async () => {
     const st = {
