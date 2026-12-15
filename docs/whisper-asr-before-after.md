@@ -7,6 +7,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 ## Now
 - **Built 12 Dec (laptop, overnight):** Cohere can be your **Live** model, picked like Turbo (Turbo checks the language and reads windows under 4 s; about 0.9 s per window vs Turbo 0.35 s, always under the step). Home Assistant's Cohere card now says "recommended · fewest made-up words" (your verdict). Live (64af078, d150111); also the Mac's last sync is now live on the laptop.
+- **Built 15 Dec (laptop):** Send from iPhone (share a memo/video → History; needs your Shortcut, steps in docs/IPHONE-SHARE.md), Live English subtitles, fewer repeated words when Live switches Turbo↔Cohere. Live (05c0989); awaiting your test.
 - **Built 13 Dec (laptop):** Translate with: pick Text model (Cohere transcript, then your LM Studio / Ollama / cloud model translates) or Whisper Large-v3, in System → Wording. Set to Text model for you. Live (04d7fcb).
 - **Built 11 Dec (laptop):** Cohere for the Arabic pipeline: Settings → "Other languages use" can be Cohere (English on Parakeet, Arabic and others on Cohere; language checks on Turbo). Cohere and Turbo-AR are now on `/v1` by name (no silent swap). Live (7047c89).
 - **Built 9 Dec (laptop), later:** Cohere can be your default model and a Home Assistant listener model (your request). Live (c90ece0). You made Cohere your default on 11 Dec and tested it: a 48-min recording in 53 s (fix 000e40e: a .webm upload was wrongly sent to Turbo as "too short").

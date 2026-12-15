@@ -27,6 +27,12 @@
 > **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac cd42332 → GitHub 0fba9e7 (18 Nov).** (The scratchpad clone can lose files to the macOS /tmp cleaner; re-clone `git@github.com:MohamedElsiddig/whisper-asr.git` if it breaks.)
 
 
+## 15 Dec — Send from iPhone (#95) + Live English subtitles (#96) + smoother Live overlaps (05c0989, live)
+- #95 (owner picks 1B plain http, 2A, 3A): `upload` key scope opens only POST /api/jobs (file/language/task); "iPhone share" panel on API keys; owner builds the Shortcut from docs/IPHONE-SHARE.md and sends the iCloud link for `IPHONE_SHORTCUT_URL` (button disabled until then). With no LAN password, a revoked `wak_` key on POST /api/jobs is now 401. History 390 px row overlap fixed.
+- #96 (tech-lead defaults, owner approved 15 Dec): Live "English subtitles" via POST /api/live/sessions/{id}/translate with the Translate-with text model; preview only; unloaded at Stop; on 507 the text model is dropped. Paused strip shows the raw LM Studio error (not the friendly copy) — open. Not run with real LM Studio on the 8 GB card yet.
+- Live dedupe: normalised + near-spelling overlap match (first 12 words, digits exact); synthetic replay 6→0 duplicated words; no real-worker measurement (worker key read blocked).
+- Tests: app 6070 passed (known fails + a load-flaky test_queue that passes alone), web 2653/2654 (note-summary flake), tsc clean; code-reviewer clean on both.
+
 ## 14 Dec — /v1: worker 4xx comes back as that 4xx (1877f15, live)
 - A worker 400/413/422 with a JSON message → same status, OpenAI error `worker_rejected` (was 500). Full suite 6055 passed / 7 known fails; code-reviewer clean on pass 2. "Health summary lists Cohere": no summary lists any model but Turbo/Large-v3 (`MODELS`); owner asked which screen he meant.
 
