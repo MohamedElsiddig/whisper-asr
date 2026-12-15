@@ -27,6 +27,9 @@
 > **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac cd42332 → GitHub 0fba9e7 (18 Nov).** (The scratchpad clone can lose files to the macOS /tmp cleaner; re-clone `git@github.com:MohamedElsiddig/whisper-asr.git` if it breaks.)
 
 
+## 16 Dec — LM proxy queues instead of instant "busy" (91f27ba, live)
+- Owner: the laptop proxy answered "busy" while LM Studio reloaded. Cause: 4 in-flight turns held every slot (max_concurrent) and the 5th got 429 at once. Now FIFO wait up to `LM_PROXY_QUEUE_SEC` (120 s, max 16 waiting), releases stay owed while a turn is queued (no unload/reload between back-to-back calls), shutdown fails waiters with 429. 365 proxy tests; code-reviewer: no Critical, W1–W3 fixed. Not run against a real LM Studio reload.
+
 ## 15 Dec — Send from iPhone (#95) + Live English subtitles (#96) + smoother Live overlaps (05c0989, live)
 - #95 (owner picks 1B plain http, 2A, 3A): `upload` key scope opens only POST /api/jobs (file/language/task); "iPhone share" panel on API keys; owner builds the Shortcut from docs/IPHONE-SHARE.md and sends the iCloud link for `IPHONE_SHORTCUT_URL` (button disabled until then). With no LAN password, a revoked `wak_` key on POST /api/jobs is now 401. History 390 px row overlap fixed.
 - #96 (tech-lead defaults, owner approved 15 Dec): Live "English subtitles" via POST /api/live/sessions/{id}/translate with the Translate-with text model; preview only; unloaded at Stop; on 507 the text model is dropped. Paused strip shows the raw LM Studio error (not the friendly copy) — open. Not run with real LM Studio on the 8 GB card yet.
