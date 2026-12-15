@@ -649,7 +649,7 @@ async def test_w4_a_named_release_waits_for_an_unresolved_turn():
 async def test_w2_the_busy_check_comes_before_the_model_read_and_counts_stay_balanced():
     studio, worker = CardStudio(models=(MODEL,)), FakeWorker(free_mb=7000)
     proxy, _ = make(studio, worker)
-    proxy.limits = ProxyLimits(max_concurrent=1)
+    proxy.limits = ProxyLimits(max_concurrent=1, queue_sec=0.05)
     proxy.active = 1                                        # full: refused before anything is read
     body = {"messages": [{"role": "user", "content": "hi"}]}
     async with asgi_client(proxy) as c:
@@ -745,3 +745,20 @@ async def test_an_unresolved_turn_hands_back_the_releases_it_cancelled(monkeypat
     await proxy.aclose()                                        # drain: whatever is pending goes out now
     assert studio.unloads                                       # (the fake names every JIT instance "inst-jit")
     assert not studio.instances[MODEL] and not studio.instances[other]
+
+
+async def test_w1_a_release_stays_owed_while_a_queued_turn_waits():
+    studio, worker = CardStudio(models=(MODEL,)), FakeWorker(free_mb=7000)
+    proxy, settings = make(studio, worker)
+    proxy._owe(_Handover(MODEL, set(), 0.0))
+    proxy._waiters.append(asyncio.get_running_loop().create_future())      # a queued turn may use MODEL next
+    proxy._turn_ended(_Turn("t", None, "POST", 0.0), settings)
+    assert MODEL in proxy._owed and not proxy._handover_tasks
+    proxy._waiters.clear()
+    proxy.active = 1                                                        # granted, its model not counted yet
+    proxy._turn_ended(_Turn("t", None, "POST", 0.0), settings)
+    assert MODEL in proxy._owed and not proxy._handover_tasks
+    proxy.active = 0                                                        # the last turn ends: it goes out
+    proxy._turn_ended(_Turn("t", None, "POST", 0.0), settings)
+    assert MODEL not in proxy._owed and proxy._handover_tasks               # scheduled once the queue drained
+    await settle(proxy)

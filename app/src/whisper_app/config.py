@@ -17,6 +17,7 @@ WYOMING_NUMBERS = {"wyoming_max_listeners": (8, 1, 64), "wyoming_max_conn": (4, 
 # P10 MP: the LM Studio conversation proxy (lm_proxy.py). Same rule: a bad value -> the default + a warning.
 LM_PROXY_NUMBERS = {"lm_proxy_port": (10320, 1024, 65535), "lm_proxy_max_body_mb": (8, 1, 64),
                     "lm_proxy_max_concurrent": (4, 1, 32), "lm_proxy_first_byte_sec": (120, 1, 3600),
+                    "lm_proxy_queue_sec": (120, 1, 3600),
                     "lm_proxy_idle_sec": (60, 1, 3600), "lm_proxy_max_sec": (600, 10, 86400),
                     "lm_proxy_write_stall_sec": (30, 1, 3600)}
 
@@ -125,7 +126,8 @@ class Settings(BaseSettings):
     # are its limits. On/off, the key, the allowlist and the model choice live in the DB (System → Home Assistant).
     lm_proxy_port: int = 10320
     lm_proxy_max_body_mb: int = 8             # a request body above this is refused (413)
-    lm_proxy_max_concurrent: int = 4          # generation requests at once; more -> 429 busy
+    lm_proxy_max_concurrent: int = 4          # generation requests at once; more queue (FIFO)
+    lm_proxy_queue_sec: float = 120           # a generation over the cap waits this long for a slot, then 429 busy
     lm_proxy_first_byte_sec: float = 120      # LM Studio's first answer byte (a cold model load)
     lm_proxy_idle_sec: float = 60             # the longest gap between two streamed chunks
     lm_proxy_max_sec: float = 600             # one answer's whole lifetime

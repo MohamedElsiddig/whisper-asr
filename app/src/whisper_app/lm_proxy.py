@@ -42,6 +42,7 @@ type only. The in-memory ring (`recent`, 20) holds counts and model ids only.
 import asyncio
 import contextlib
 import contextvars
+from collections import deque
 import errno
 import os
 import hashlib
@@ -124,6 +125,7 @@ def _grace_from_env(default: float = 5.0) -> float:
 
 HANDOVER_RELEASE_GRACE_SEC = _grace_from_env()
 RETRY_UNLOADED_WAIT_SEC = 1.0      # S6: a pause before the one automatic retry of "Model is unloaded."
+QUEUE_MAX = 16     # generations waiting for a slot; one more is refused at once (429 busy)
 COUNTERS = ("requests", "denied", "unauthorized", "blocked", "busy", "mcp_removed", "upstream_errors")
 RECENT_KEYS = ("at", "peer", "route", "method", "model", "model_from", "stream", "status", "outcome",
                "first_byte_ms", "duration_ms", "bytes_in", "bytes_out", "mcp_removed")
@@ -533,6 +535,7 @@ class ProxyLimits:
     port: int = 10320
     max_body_mb: int = 8
     max_concurrent: int = 4
+    queue_sec: float = 120.0          # a generation over max_concurrent waits this long for a slot, then 429 busy
     first_byte_sec: float = 120.0
     idle_sec: float = 60.0
     max_sec: float = 600.0
@@ -541,12 +544,13 @@ class ProxyLimits:
     @classmethod
     def from_settings(cls, s) -> "ProxyLimits":
         return cls(port=int(s.lm_proxy_port), max_body_mb=int(s.lm_proxy_max_body_mb),
-                   max_concurrent=int(s.lm_proxy_max_concurrent), first_byte_sec=float(s.lm_proxy_first_byte_sec),
+                   max_concurrent=int(s.lm_proxy_max_concurrent), queue_sec=float(s.lm_proxy_queue_sec),
+                   first_byte_sec=float(s.lm_proxy_first_byte_sec),
                    idle_sec=float(s.lm_proxy_idle_sec), max_sec=float(s.lm_proxy_max_sec),
                    write_stall_sec=float(s.lm_proxy_write_stall_sec))
 
     def public(self) -> dict:
-        return {"max_concurrent": self.max_concurrent, "max_body_mb": self.max_body_mb,
+        return {"max_concurrent": self.max_concurrent, "queue_sec": self.queue_sec, "max_body_mb": self.max_body_mb,
                 "first_byte_sec": self.first_byte_sec, "idle_sec": self.idle_sec, "max_sec": self.max_sec,
                 "write_stall_sec": self.write_stall_sec, "body_sec": BODY_SEC}
 
@@ -888,6 +892,7 @@ class LmProxy:
         self.ring = RecentRing(RECENT_MAX)
         self.counters = _Counters(dict.fromkeys(COUNTERS, 0), self.ring.touch)   # #69: either one moving is a change
         self.active = 0
+        self._waiters: deque[asyncio.Future] = deque()   # FIFO: callers waiting for a generation slot
         # QA W3: generations in flight per model, and the release a finished turn still owes while another turn
         # of that model is running: the **last** turn to end on a model the proxy loaded schedules the release.
         self._model_active: dict[str, int] = {}
@@ -918,6 +923,8 @@ class LmProxy:
         (the unloads need it) — a model the proxy loaded is not left resident on the card by a restart."""
         epoch = self._epoch
         self._drain.set()                         # a turn ending during the drain releases at once too
+        while self._waiters:                      # queued callers get 429 busy now (a cancelled future = the wait is over)
+            self._waiters.popleft().cancel()
         try:
             cfg = self.settings_fn()
             for model in list(self._owed):
@@ -1066,10 +1073,9 @@ class LmProxy:
                 turn.model = data["model"]            # S4b: the model the caller asks LM Studio to load
             body = serialise_body(data)
         if route.kind == "generation":
-            if self.active >= self.limits.max_concurrent:
-                self.counters["busy"] += 1
-                raise _Refused(429, "busy", headers=[(b"retry-after", b"1")])
-            self.active += 1
+            if not await self._take_slot(receive):
+                turn.outcome = "cancelled"          # the caller left while queued: no slot was taken
+                return
         try:
             if route.kind == "generation":
                 # A: name the model LM Studio would pick (bookkeeping only). The count goes up only once the key is
@@ -1080,8 +1086,53 @@ class LmProxy:
             await self._forward_until_disconnect(receive, send, route, cfg, headers, body, turn)
         finally:
             if route.kind == "generation":
-                self.active -= 1
+                self._free_slot()
                 self._turn_ended(turn, cfg)
+
+    async def _take_slot(self, receive) -> bool:
+        """Take a generation slot, waiting FIFO up to `queue_sec` (a slow turn, e.g. a model reload, holds its slot).
+        True = `self.active` was incremented; False = the caller disconnected while queued; _Refused 429 busy when the
+        queue is full or the wait ran out."""
+        if self.active < self.limits.max_concurrent and not self._waiters:
+            self.active += 1
+            return True
+        if len(self._waiters) >= QUEUE_MAX or self._drain.is_set():   # full, or shutting down: nobody new waits
+            raise self._busy_refusal()
+        fut = asyncio.get_running_loop().create_future()
+        self._waiters.append(fut)
+        watch = asyncio.create_task(_until_disconnect(receive))
+        try:
+            await asyncio.wait({fut, watch}, timeout=self.limits.queue_sec, return_when=asyncio.FIRST_COMPLETED)
+            if fut.done() and not fut.cancelled():
+                fut = None                          # granted: `_free_slot` already counted the slot for us
+                return True
+            left = watch.done()
+        finally:
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)   # retrieves its exception: no "never retrieved"
+            if fut is not None:
+                if fut.done() and not fut.cancelled():
+                    self._free_slot()               # granted at the same moment we were cancelled: pass it on
+                else:
+                    fut.cancel()
+                    with contextlib.suppress(ValueError):
+                        self._waiters.remove(fut)
+        if left:
+            return False
+        raise self._busy_refusal()
+
+    def _busy_refusal(self) -> _Refused:
+        self.counters["busy"] += 1
+        return _Refused(429, "busy", headers=[(b"retry-after", b"1")])
+
+    def _free_slot(self) -> None:
+        """Give a slot back and hand it straight to the oldest waiter(s), so FIFO holds and no one steals it."""
+        self.active -= 1
+        while self._waiters and self.active < self.limits.max_concurrent:
+            w = self._waiters.popleft()
+            if not w.done():
+                self.active += 1
+                w.set_result(None)
 
     def _busy(self, model: str) -> bool:
         """Another generation is in flight for `model` (an unnamed model, LM Studio's pick, counts every one)."""
@@ -1115,6 +1166,10 @@ class LmProxy:
             # the rest go back to `_owed`, or nothing would ever release them
             for model in list(self._carry):
                 self._owe(self._carry.pop(model))
+        # W1: a queued turn, or one just granted a slot that has not counted its model yet, may use this model next:
+        # keep the release owed (it goes out when the last of them ends) instead of unload + reload thrash
+        if not self._drain.is_set() and (self._waiters or self.active > sum(self._model_active.values())):
+            return
         # every owed release whose own model is idle goes out: an unresolved turn ending may free several models
         for model in list(self._owed):
             if not self._busy(model):

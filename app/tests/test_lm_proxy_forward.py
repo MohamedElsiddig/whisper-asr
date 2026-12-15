@@ -333,11 +333,11 @@ async def test_bad_base_url_is_502():
 
 
 # ---------------------------------------------------------------- busy + GPU sharing
-async def test_busy_is_429_without_waiting_and_in_flight_is_held():
+async def test_busy_is_429_after_the_queue_wait_and_in_flight_is_held():
     fake = FakeLmStudio()
     fake.hold = asyncio.Event()
     probe = InFlightProbe()
-    proxy, _ = make_proxy(fake, limits=ProxyLimits(max_concurrent=1), in_flight=probe)
+    proxy, _ = make_proxy(fake, limits=ProxyLimits(max_concurrent=1, queue_sec=0.1), in_flight=probe)
     async with asgi_client(proxy) as c:
         first = asyncio.create_task(c.post("/v1/chat/completions", headers=AUTH, json=chat()))
         for _ in range(100):
@@ -360,6 +360,112 @@ async def test_reads_are_not_capped_or_tracked():
     async with asgi_client(proxy) as c:
         assert (await c.get("/v1/models", headers=AUTH)).status_code == 200
     assert probe.seen == []
+
+
+async def _until(cond):
+    for _ in range(300):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("timeout")
+
+
+async def test_a_generation_over_the_cap_waits_fifo_and_succeeds():
+    fake = FakeLmStudio()
+    fake.hold = asyncio.Event()
+    proxy, _ = make_proxy(fake, limits=ProxyLimits(max_concurrent=1, queue_sec=5))
+    done = []
+    async with asgi_client(proxy) as c:
+        async def call(n):
+            r = await c.post("/v1/chat/completions", headers=AUTH, json=chat())
+            done.append((n, r.status_code))
+        tasks = [asyncio.create_task(call(0))]
+        await _until(lambda: proxy.active == 1)
+        for n in (1, 2):
+            tasks.append(asyncio.create_task(call(n)))
+            await _until(lambda n=n: len(proxy._waiters) == n)
+        assert proxy.counters["busy"] == 0
+        fake.hold.set()
+        await asyncio.gather(*tasks)
+    assert done == [(0, 200), (1, 200), (2, 200)] and proxy.active == 0 and not proxy._waiters
+
+
+async def test_queue_timeout_is_429_busy_and_leaves_no_waiter():
+    fake = FakeLmStudio()
+    fake.hold = asyncio.Event()
+    proxy, _ = make_proxy(fake, limits=ProxyLimits(max_concurrent=1, queue_sec=0.1))
+    async with asgi_client(proxy) as c:
+        first = asyncio.create_task(c.post("/v1/chat/completions", headers=AUTH, json=chat()))
+        await _until(lambda: proxy.active == 1)
+        r = await c.post("/v1/chat/completions", headers=AUTH, json=chat())
+        assert r.status_code == 429 and r.json()["error"]["code"] == "busy"
+        assert not proxy._waiters and proxy.active == 1
+        fake.hold.set()
+        assert (await first).status_code == 200
+
+
+async def test_a_full_queue_is_429_at_once(monkeypatch):
+    monkeypatch.setattr(lm_proxy, "QUEUE_MAX", 1)
+    fake = FakeLmStudio()
+    fake.hold = asyncio.Event()
+    proxy, _ = make_proxy(fake, limits=ProxyLimits(max_concurrent=1, queue_sec=30))
+    async with asgi_client(proxy) as c:
+        t = [asyncio.create_task(c.post("/v1/chat/completions", headers=AUTH, json=chat())) for _ in range(2)]
+        await _until(lambda: proxy.active == 1 and len(proxy._waiters) == 1)
+        r = await c.post("/v1/chat/completions", headers=AUTH, json=chat())
+        assert r.status_code == 429 and proxy.counters["busy"] == 1
+        fake.hold.set()
+        assert [(await x).status_code for x in t] == [200, 200]
+
+
+async def test_a_caller_that_disconnects_while_queued_takes_no_slot():
+    fake = FakeLmStudio()
+    fake.hold = asyncio.Event()
+    proxy, _ = make_proxy(fake, limits=ProxyLimits(max_concurrent=1, queue_sec=30))
+    body = json.dumps(chat()).encode()
+    gone = asyncio.Event()
+    sent = []
+
+    async def receive():
+        if not sent:
+            sent.append(1)
+            return {"type": "http.request", "body": body, "more_body": False}
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(_m):
+        pass
+    scope = {"type": "http", "method": "POST", "path": "/v1/chat/completions", "raw_path": b"/v1/chat/completions",
+             "client": ("127.0.0.1", 1), "headers": [(b"authorization", AUTH["Authorization"].encode()),
+                                                     (b"content-type", b"application/json")]}
+    async with asgi_client(proxy) as c:
+        first = asyncio.create_task(c.post("/v1/chat/completions", headers=AUTH, json=chat()))
+        await _until(lambda: proxy.active == 1)
+        queued = asyncio.create_task(proxy(scope, receive, send))
+        await _until(lambda: len(proxy._waiters) == 1)
+        gone.set()
+        await queued
+        assert not proxy._waiters and proxy.active == 1
+        fake.hold.set()
+        assert (await first).status_code == 200
+    assert proxy.active == 0 and proxy._model_active == {}
+
+
+async def test_cancelling_a_queued_request_leaks_no_slot():
+    fake = FakeLmStudio()
+    fake.hold = asyncio.Event()
+    proxy, _ = make_proxy(fake, limits=ProxyLimits(max_concurrent=1, queue_sec=30))
+    async with asgi_client(proxy) as c:
+        first = asyncio.create_task(c.post("/v1/chat/completions", headers=AUTH, json=chat()))
+        await _until(lambda: proxy.active == 1)
+        second = asyncio.create_task(c.post("/v1/chat/completions", headers=AUTH, json=chat()))
+        await _until(lambda: len(proxy._waiters) == 1)
+        second.cancel()
+        await asyncio.gather(second, return_exceptions=True)
+        await _until(lambda: not proxy._waiters)
+        fake.hold.set()
+        assert (await first).status_code == 200
+    assert proxy.active == 0
 
 
 # ---------------------------------------------------------------- who may call
@@ -670,3 +776,22 @@ async def test_upstream_403_stalled_body_is_bounded_by_read_sec(monkeypatch):
     async with asgi_client(proxy) as c:
         r = await asyncio.wait_for(c.post("/v1/chat/completions", headers=AUTH, json=chat()), 5)
     assert r.status_code == 502 and r.json()["error"]["code"] == "lmstudio_forbidden"
+
+
+async def test_a_new_arrival_does_not_jump_the_queue_and_shutdown_fails_the_waiters():
+    fake = FakeLmStudio()
+    fake.hold = asyncio.Event()
+    proxy, _ = make_proxy(fake, limits=ProxyLimits(max_concurrent=2, queue_sec=30))
+    async with asgi_client(proxy) as c:
+        t = [asyncio.create_task(c.post("/v1/chat/completions", headers=AUTH, json=chat())) for _ in range(2)]
+        await _until(lambda: proxy.active == 2)
+        w = asyncio.create_task(c.post("/v1/chat/completions", headers=AUTH, json=chat()))
+        await _until(lambda: len(proxy._waiters) == 1)
+        proxy.active = 1                                    # a slot is free but a waiter is ahead: queue, don't jump
+        late = asyncio.create_task(c.post("/v1/chat/completions", headers=AUTH, json=chat()))
+        await _until(lambda: len(proxy._waiters) == 2)
+        proxy.active = 2
+        await proxy.aclose()                                # shutdown: both waiters get 429 busy
+        assert [(await x).status_code for x in (w, late)] == [429, 429] and not proxy._waiters
+        fake.hold.set()
+        await asyncio.gather(*t, return_exceptions=True)

@@ -291,6 +291,8 @@ enabling the proxy with no active key creates one the same way (shown once). `GE
 when any active `lm_proxy` key exists; `key.hint`/`created_at` describe the original key. Keys created in the API
 keys card with scope `lm_proxy` are separate rows; the Recent requests ring holds no key and no key name.
 
+**LM Studio proxy: busy.** At most `LM_PROXY_MAX_CONCURRENT` (default 4) generations run at once. A generation over that waits in a FIFO queue (up to 16 waiting) for a slot for up to `LM_PROXY_QUEUE_SEC` (default 120, 1-3600; shown as `limits.queue_sec` in `/api/lm-proxy`), so a slow turn (GPU handover, a model reload) makes later ones wait instead of failing. Only a full queue (at once) or a wait that ran out answers `429 busy` with `Retry-After: 1`. A caller that disconnects while queued leaves the queue and takes no slot. Reads (`/v1/models`) are never capped.
+
 ## HTTPS (optional secure context, added 2026-10-23)
 
 Browsers only allow the microphone (`getUserMedia`) and the call recorder in a **secure context**
