@@ -27,6 +27,13 @@
 > **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac cd42332 → GitHub 0fba9e7 (18 Nov).** (The scratchpad clone can lose files to the macOS /tmp cleaner; re-clone `git@github.com:MohamedElsiddig/whisper-asr.git` if it breaks.)
 
 
+## 16 Dec — LM proxy: model-switch gate (5e13c29, live)
+
+- Why: a local search agent mixes chat + /v1/embeddings (other model) through the proxy; overlapping them made LM Studio evict the running model and fail both (400 Operation canceled / Model is unloaded / server is shutting down, 500 HTML). Same with no proxy.
+- Fix (lm_proxy.py): a request for a different model waits (FIFO, queue_sec) until the running model's requests finish; unnamed requests use their own gate key; a cold model takes one request until it answers 2xx (`_warm`), then up to the cap; one retry on load-race 400 / bare HTML 500 when nothing was sent and the request has no tools/integrations.
+- Verified: 383 lm_proxy tests; reviewer 3 passes clean; real LM Studio on a throwaway: 62 mixed requests (cold/warm, streaming, disconnect while queued) all 200, busy 0.
+- Open: lfm3-1.7b failed to load in LM Studio even directly during the test (owner to check); LM Studio idle-TTL eviction isn't seen by `_warm` (retry covers it).
+
 ## 16 Dec — LM proxy queues instead of instant "busy" (91f27ba, live)
 - Owner: the laptop proxy answered "busy" while LM Studio reloaded. Cause: 4 in-flight turns held every slot (max_concurrent) and the 5th got 429 at once. Now FIFO wait up to `LM_PROXY_QUEUE_SEC` (120 s, max 16 waiting), releases stay owed while a turn is queued (no unload/reload between back-to-back calls), shutdown fails waiters with 429. 365 proxy tests; code-reviewer: no Critical, W1–W3 fixed. Not run against a real LM Studio reload.
 
