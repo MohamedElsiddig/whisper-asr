@@ -40,6 +40,7 @@ path. Never a body, a path, a query, a header value, a key, a token or LM Studio
 type only. The in-memory ring (`recent`, 20) holds counts and model ids only.
 """
 import asyncio
+import base64
 import contextlib
 import contextvars
 from collections import deque
@@ -53,6 +54,7 @@ import logging
 import re
 import secrets
 import socket
+import struct
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -601,6 +603,7 @@ class _Turn:
         self.at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         self.route = "blocked"
         self.model: str | None = None
+        self.b64 = False           # /v1/embeddings asked for encoding_format "base64": LM Studio ignores it, we re-encode
         self.tooled = False        # the body has tools / integrations: a failed answer is never re-sent
         self.gate = ""             # the model gate's key (`model`, or `_UNNAMED`); set for a generation
         self.model_type = "llm"    # the route's: which of LM Studio's models `_resolve_model` looks among
@@ -730,6 +733,22 @@ class _Handover:
     carried: bool = False            # inherited from a cancelled release (W2): owed even if this request fails
 
 
+def _b64_embeddings(raw: bytes) -> bytes | None:
+    """`raw` with every float-list `data[i].embedding` replaced by base64 float32 LE; None = not that shape."""
+    try:
+        data = json.loads(raw)
+        rows = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return None
+        for row in rows:
+            v = row.get("embedding") if isinstance(row, dict) else None
+            if isinstance(v, list):               # a string is already encoded: left alone
+                row["embedding"] = base64.b64encode(struct.pack(f"<{len(v)}f", *v)).decode()
+        return json.dumps(data).encode()
+    except (ValueError, TypeError, struct.error, OverflowError):
+        return None
+
+
 class _Peek:
     """S6: the first chunk of an upstream answer, read before the response headers are sent to the caller.
 
@@ -775,7 +794,8 @@ class _Peek:
         return False
 
     RACE = (b"model is unloaded", b"unloaded while the request was still in queue", b"operation canceled",
-            b"server is shutting down", b"failed to load model")
+            b"server is shutting down", b"failed to load model", b"unable to allocate", b"error loading model")
+    ALLOC = (b"unable to allocate", b"error loading model", b"failed to load model")
 
     def retryable(self, status: int, tooled: bool) -> bool:
         """A load race LM Studio lost: the S6 "unloaded" 200, or a 400/500 naming one of `RACE`'s messages (a 500 is
@@ -788,6 +808,9 @@ class _Peek:
         if any(m in head for m in self.RACE):
             return True
         return status == 500 and b"<html" in head and b"internal server error" in head
+
+    def alloc_failed(self) -> bool:
+        return self.chunk is not None and any(m in self.chunk[:self.LOOK].lower() for m in self.ALLOC)
 
     def take(self) -> bytes:
         if self.exc is not None:
@@ -886,6 +909,7 @@ class _Counters(dict):
         self._on_change()
 
 
+B64_MAX_BYTES = 32 * 1024 * 1024   # an embeddings answer buffered to re-encode it as base64 (a batch is a few MB)
 _UNNAMED = "\0unnamed"        # the model gate's key for a request without `model`
 
 
@@ -920,6 +944,7 @@ class LmProxy:
         # models that answered 2xx since LM Studio last loaded something else: a cold model goes through the gate one
         # request at a time (concurrent first loads make LM Studio answer 500), a warm one up to the cap
         self._warm: set[str] = set()
+        self._stale = ""                      # the previous gate model, to unload before the switching request runs
         # QA W3: generations in flight per model, and the release a finished turn still owes while another turn
         # of that model is running: the **last** turn to end on a model the proxy loaded schedules the release.
         self._model_active: dict[str, int] = {}
@@ -1099,6 +1124,7 @@ class LmProxy:
                 turn.model = data.get("model")      # validated above (or the fixed one); None = LM Studio's choice
                 turn.stream = data.get("stream") is True
                 turn.tooled = bool(data.get("tools") or data.get("integrations"))
+                turn.b64 = route.key == "embeddings" and data.get("encoding_format") == "base64"
             if route.key == "load" and isinstance(data.get("model"), str) and MODEL_RE.match(data["model"]):
                 turn.model = data["model"]            # S4b: the model the caller asks LM Studio to load
             body = serialise_body(data)
@@ -1107,8 +1133,11 @@ class LmProxy:
             if not await self._take_slot(receive, gate):
                 turn.outcome = "cancelled"          # the caller left while queued: no slot was taken
                 return
+        stale, self._stale = self._stale, ""     # set by `_admit` for the request that switched models
         try:
             if route.kind == "generation":
+                if stale and stale != _UNNAMED:
+                    await self._unload_models(lambda k: k == stale)   # a clean card: LM Studio fails to allocate otherwise
                 # A: name the model LM Studio would pick (bookkeeping only). The count goes up only once the key is
                 # known, so a cancel during the read cannot unbalance it (`counted`).
                 turn.eff_model = turn.model or await self._resolve_model(cfg, turn)
@@ -1131,6 +1160,7 @@ class LmProxy:
         self.active += 1
         if model != self._gate_model:
             self._warm.discard(self._gate_model)    # LM Studio may evict the previous model for this one
+            self._stale = self._gate_model          # the request that triggered the switch unloads it first
         self._gate_model, self._gate_n = model, self._gate_n + 1
 
     async def _take_slot(self, receive, model: str) -> bool:
@@ -1195,6 +1225,27 @@ class LmProxy:
             self._want.pop(w, None)
             self._admit(model)
             w.set_result(None)
+
+    async def _unload_models(self, pick: Callable[[str], bool]) -> None:
+        """Unload every loaded instance of the LM Studio models whose key `pick` accepts (the owner's protected list
+        is kept), waiting for the unloads, bounded. Never raises; a model that goes is cold again. Does nothing with
+        the handover off (the Handover switch is what lets the proxy unload anything)."""
+        if self.handover is None or not self.settings_fn().handover:
+            return
+        try:
+            async with asyncio.timeout(HANDOVER_UNLOAD_SEC):
+                status, data = await self._lm_call(_ROUTE_V1_MODELS)
+                for row in (data.get("models") if status == 200 else None) or ():
+                    key = row.get("key") or row.get("id") if isinstance(row, dict) else None
+                    if not isinstance(key, str) or not pick(key):
+                        continue
+                    if self._is_protected(key):
+                        continue
+                    for inst in loaded_instances(row):
+                        await self._lm_call(_ROUTE_UNLOAD, {"instance_id": inst["id"]})
+                    self._warm.difference_update((key, _UNNAMED))
+        except TimeoutError:
+            log.info("lmproxy: unloading the previous model took too long — going on")
 
     def _busy(self, model: str) -> bool:
         """Another generation is in flight for `model` (an unnamed model, LM Studio's pick, counts every one)."""
@@ -1347,6 +1398,8 @@ class LmProxy:
                             and (peeked is None or not peeked.unloaded()) and turn.gate not in self._warm):
                         self._warm.add(turn.gate)
                         self._pump()                  # cold-model waiters may now run beside this one
+                    if turn.b64 and 200 <= resp.status_code < 300:
+                        resp, peeked = await self._embeddings_b64(resp, peeked, max_sec), None
                     await self._stream(send, resp, turn, first_byte, idle, max_sec, peeked)
                 finally:
                     await resp.aclose()
@@ -1390,6 +1443,33 @@ class LmProxy:
             return resp.status_code, {}
         return resp.status_code, data if isinstance(data, dict) else {}
 
+    async def _embeddings_b64(self, resp, peeked, max_sec: float) -> httpx.Response:
+        """The client asked for `encoding_format: "base64"`, which LM Studio ignores (it returns float lists): buffer
+        the answer (capped) and re-encode each `data[i].embedding` as base64 little-endian float32. An answer that is
+        not that shape goes back unchanged."""
+        buf = bytearray()
+        try:
+            async with asyncio.timeout(max_sec):
+                if peeked is not None:
+                    with contextlib.suppress(StopAsyncIteration):   # an empty body
+                        buf += peeked.take()
+                it = peeked.it if peeked is not None else resp.aiter_bytes()
+                async for chunk in it:
+                    buf += chunk
+                    if len(buf) > B64_MAX_BYTES:
+                        raise _Refused(502, "proxy_error", "The embeddings answer is too large to re-encode.")
+        except (TimeoutError, httpx.HTTPError):
+            raise _Refused(502, "proxy_error") from None
+        finally:
+            await resp.aclose()
+        body = _b64_embeddings(bytes(buf))
+        if body is None:
+            log.warning("lmproxy: could not re-encode the embeddings answer as base64 — passing it through unchanged")
+            body = bytes(buf)
+        skip = {"content-length", "content-encoding", "transfer-encoding"}
+        return httpx.Response(resp.status_code, content=body,
+                              headers=[(k, v) for k, v in resp.headers.items() if k.lower() not in skip])
+
     async def _peek_unloaded(self, resp, route, url, hdrs, body, turn, first_byte):
         """S6: read the first chunk of a 200 generation answer; when it says "Model is unloaded." (LM Studio's
         reply to a request that raced the release of its model) and nothing was sent yet, re-send the request
@@ -1398,6 +1478,9 @@ class LmProxy:
         peeked = await _Peek.read(resp, self.clock, turn.t0 + first_byte)
         if not peeked.retryable(resp.status_code, turn.tooled):
             return resp, peeked
+        if peeked.alloc_failed():                # a card too full to load the model: free every other model, then retry
+            model = turn.eff_model or turn.model or ""
+            await self._unload_models(lambda k: k != model)
         log.info("lmproxy req=%s: LM Studio said the model was unloaded — retrying once", turn.rid)
         await resp.aclose()
         await asyncio.sleep(RETRY_UNLOADED_WAIT_SEC)

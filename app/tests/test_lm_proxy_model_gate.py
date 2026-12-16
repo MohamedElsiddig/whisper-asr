@@ -7,7 +7,7 @@ import httpx
 from lmstudio_fakes import AUTH, FakeLmStudio, asgi_client, make_proxy
 from test_lm_proxy_forward import _until, chat
 from whisper_app import lm_proxy
-from whisper_app.lm_proxy import ProxyLimits
+from whisper_app.lm_proxy import Handover, ProxyLimits
 
 A, B = "qwen3.8-4b", "lfm3-1.7b"
 
@@ -302,3 +302,152 @@ async def test_a_request_with_tools_is_not_retried(monkeypatch):
     async with asgi_client(proxy) as c:
         r = await c.post("/v1/chat/completions", headers=AUTH, json=chat(model=A, tools=[tool]))
     assert r.status_code == 500 and upstream(fake) == []
+
+
+# ---------------------------------------------------------------- unload on a switch
+def with_handover(proxy):
+    """The unload on a switch is part of the handover: wire a Handover that has no worker to free."""
+    async def health():
+        return None
+
+    async def unload(_model):
+        pass
+    proxy.handover = Handover(health=health, unload=unload)
+
+
+def resident(fake, loaded: dict[str, str], log: list):
+    """Make the fake list `loaded` ({model: instance id}); an unload / chat is appended to `log` in order."""
+    async def handler(request):
+        path = request.url.path
+        if path.endswith("/api/v1/models") and request.method == "GET":
+            return httpx.Response(200, json={"models": [
+                {"key": m, "loaded_instances": [{"id": loaded[m], "config": {}}] if m in loaded else []} for m in (A, B)]})
+        if path.endswith("/api/v1/models/unload"):
+            iid = json.loads(request.content)["instance_id"]
+            log.append(("unload", iid))
+            loaded.pop(next(m for m, i in loaded.items() if i == iid), None)
+            return httpx.Response(200, json={"instance_id": iid})
+        if path == "/v1/chat/completions":
+            log.append(("chat", json.loads(request.content)["model"]))
+        return await fake.handler(request)
+    fake.transport = httpx.MockTransport(handler)
+
+
+async def test_a_switch_unloads_the_previous_model_before_the_new_one_runs():
+    fake, log, loaded = FakeLmStudio(), [], {A: "inst-a"}
+    resident(fake, loaded, log)
+    proxy, _ = make_proxy(fake)
+    with_handover(proxy)
+    async with asgi_client(proxy) as c:
+        assert (await post(c, A)).status_code == 200
+        assert (await post(c, B)).status_code == 200
+    assert log == [("chat", A), ("unload", "inst-a"), ("chat", B)]
+    assert A not in proxy._warm
+    clean(proxy)
+
+
+async def test_handover_off_unloads_nothing():
+    fake, log, loaded = FakeLmStudio(), [], {A: "inst-a"}
+    resident(fake, loaded, log)
+    proxy, cfg = make_proxy(fake, handover=False)
+    with_handover(proxy)
+    async with asgi_client(proxy) as c:
+        for m in (A, B):
+            assert (await post(c, m)).status_code == 200
+    assert log == [("chat", A), ("chat", B)]
+
+
+async def test_no_handover_at_all_unloads_nothing():
+    fake, log, loaded = FakeLmStudio(), [], {A: "inst-a"}
+    resident(fake, loaded, log)
+    proxy, _ = make_proxy(fake)
+    async with asgi_client(proxy) as c:
+        for m in (A, B):
+            assert (await post(c, m)).status_code == 200
+    assert log == [("chat", A), ("chat", B)]
+
+
+async def test_the_same_model_back_to_back_is_not_unloaded():
+    fake, log, loaded = FakeLmStudio(), [], {A: "inst-a"}
+    resident(fake, loaded, log)
+    proxy, _ = make_proxy(fake)
+    with_handover(proxy)
+    async with asgi_client(proxy) as c:
+        for _ in range(3):
+            assert (await post(c, A)).status_code == 200
+    assert log == [("chat", A)] * 3
+    clean(proxy)
+
+
+async def test_an_allocate_failure_unloads_the_others_and_retries_once(monkeypatch):
+    monkeypatch.setattr(lm_proxy, "RETRY_UNLOADED_WAIT_SEC", 0)
+    fake, log, loaded = FakeLmStudio(), [], {A: "inst-a"}
+    resident(fake, loaded, log)
+    inner, calls = fake.transport.handler, []
+
+    async def handler(request):
+        if request.url.path == "/v1/chat/completions" and not calls:
+            calls.append(1)
+            log.append(("chat-failed", json.loads(request.content)["model"]))
+            return httpx.Response(400, json={"error": "error loading model: unable to allocate CUDA0 buffer"})
+        return await inner(request)
+    fake.transport = httpx.MockTransport(handler)
+    proxy, _ = make_proxy(fake)
+    with_handover(proxy)
+    async with asgi_client(proxy) as c:
+        assert (await post(c, B)).status_code == 200    # B is the first request the proxy saw; A was loaded outside
+    assert log == [("chat-failed", B), ("unload", "inst-a"), ("chat", B)]
+    clean(proxy)
+
+
+# ---------------------------------------------------------------- encoding_format base64
+VEC = [(i - 384) / 97.0 for i in range(768)]
+
+
+def embed_fake(fake, answer):
+    inner = fake.transport.handler
+
+    async def handler(request):
+        if request.url.path == "/v1/embeddings":
+            return answer
+        return await inner(request)
+    fake.transport = httpx.MockTransport(handler)
+
+
+def decode(b64):
+    import base64
+    import struct
+    raw = base64.b64decode(b64)
+    return list(struct.unpack(f"<{len(raw) // 4}f", raw))
+
+
+async def _embed(answer, **body):
+    fake = FakeLmStudio()
+    embed_fake(fake, answer)
+    proxy, _ = make_proxy(fake)
+    async with asgi_client(proxy) as c:
+        return await c.post("/v1/embeddings", headers=AUTH, json={"model": "emb", "input": "hi", **body})
+
+
+async def test_base64_embeddings_decode_to_the_original_floats():
+    import struct
+    original = list(struct.unpack("<768f", struct.pack("<768f", *VEC)))     # float32 round trip
+    answer = httpx.Response(200, json={"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": VEC},
+                                                                   {"object": "embedding", "index": 1, "embedding": "AAAA"}]})
+    r = await _embed(answer, encoding_format="base64")
+    assert r.status_code == 200
+    rows = r.json()["data"]
+    assert isinstance(rows[0]["embedding"], str) and decode(rows[0]["embedding"]) == original
+    assert rows[1]["embedding"] == "AAAA"                                    # already a string: untouched
+
+
+async def test_float_or_absent_encoding_format_passes_byte_for_byte():
+    raw = json.dumps({"object": "list", "data": [{"index": 0, "embedding": VEC[:4]}]}).encode()
+    for kw in ({}, {"encoding_format": "float"}):
+        r = await _embed(httpx.Response(200, content=raw, headers={"content-type": "application/json"}), **kw)
+        assert r.content == raw
+
+
+async def test_base64_error_answers_pass_through_unchanged():
+    r = await _embed(httpx.Response(404, json={"error": {"message": "no such model"}}), encoding_format="base64")
+    assert r.status_code == 404 and r.json() == {"error": {"message": "no such model"}}
