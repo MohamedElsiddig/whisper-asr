@@ -7,8 +7,9 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 ## Now
 - **Built 12 Dec (laptop, overnight):** Cohere can be your **Live** model, picked like Turbo (Turbo checks the language and reads windows under 4 s; about 0.9 s per window vs Turbo 0.35 s, always under the step). Home Assistant's Cohere card now says "recommended · fewest made-up words" (your verdict). Live (64af078, d150111); also the Mac's last sync is now live on the laptop.
+- **Built 16 Dec (laptop):** LM Studio proxy no longer answers "busy" while a model reloads: extra requests wait in line (up to 2 min) and the model isn't reloaded between back-to-back calls. Live (91f27ba); real LM Studio test running.
 - **Built 15 Dec (laptop):** Send from iPhone (share a memo/video → History; needs your Shortcut, steps in docs/IPHONE-SHARE.md), Live English subtitles, fewer repeated words when Live switches Turbo↔Cohere. Live (05c0989); awaiting your test.
-- **Built 13 Dec (laptop):** Translate with: pick Text model (Cohere transcript, then your LM Studio / Ollama / cloud model translates) or Whisper Large-v3, in System → Wording. Set to Text model for you. Live (04d7fcb).
+- **Built 13 Dec (laptop):** Translate with: pick Text model (Cohere transcript, then your LM Studio / Ollama / cloud model translates) or Whisper Large-v3, in System → Text & documents. Set to Text model for you. Live (04d7fcb).
 - **Built 11 Dec (laptop):** Cohere for the Arabic pipeline: Settings → "Other languages use" can be Cohere (English on Parakeet, Arabic and others on Cohere; language checks on Turbo). Cohere and Turbo-AR are now on `/v1` by name (no silent swap). Live (7047c89).
 - **Built 9 Dec (laptop), later:** Cohere can be your default model and a Home Assistant listener model (your request). Live (c90ece0). You made Cohere your default on 11 Dec and tested it: a 48-min recording in 53 s (fix 000e40e: a .webm upload was wrongly sent to Turbo as "too short").
 - **Built 9 Dec (laptop):** Cohere Transcribe 2 on the laptop GPU worker, for recordings only (upload, record, link, meeting): your 80-min Arabic/English file in 79 s, English terms kept in English, word times. Pick it per job; Live, dictation, Home Assistant and translate stay on Whisper. Live (42d0b8c); 8 choices made on your behalf to confirm.
@@ -33,12 +34,12 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 86 |
 | Done (live) | Live and checked by QA, no owner test recorded | 26 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 1 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 2 |
 | In progress | Being built, designed or investigated now | 2 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 0 |
 | Dropped | Dropped or parked by your decision | 10 |
-| **Total** |  | **125** |
+| **Total** |  | **126** |
 
 ## Phase plan
 
@@ -170,6 +171,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Home Assistant speech-to-text | — | Wyoming listeners: Assist EN and Assist AR on Whisper Large-v3 (you moved Assist EN off Parakeet); each listener has a fixed language; Connections tab with listeners, network access and setup help | P10, #56 | Done & tested |
 | Home Assistant text-to-speech | — | Speak EN (Paradee) and Speak AR (Supertonic) | P10, #60, #65 | Done & tested |
 | LM Studio conversation proxy | — | Proxy on :10320 hands the GPU between speech and chat | P10 MP, #64 | Done & tested |
+| "Busy" during a model reload | A request over the limit (4 at once) got "busy" at once, e.g. while LM Studio reloaded a model | Extra requests wait in line, first come first served (up to 2 min, 16 waiting), then run; no unload/reload between back-to-back calls | owner 16 Dec | Built – awaiting owner test |
 | "Model is unloaded." error | Home Assistant's follow-up call failed | Chat model kept 5 s after an answer, plus one retry | BUG-8 | Done & tested |
 | One GPU for the whole voice loop | LM Studio's model was never freed for a transcription | Speech, chat and voice models free the card for each other | DR-3, BUG-7 | Done & tested |
 | Proxy serves as LM Studio | OpenAI-style chat only | LM Studio's own chat, embeddings, stored responses (read + stop; delete blocked) and every read; MCP stripped unless allowed; downloads only with Manage models; the screen lists every route and names each request | #66 (66a–66f, Q1–Q3); you tested 7 Nov | Done & tested |
