@@ -27,6 +27,12 @@
 > **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac cd42332 → GitHub 0fba9e7 (18 Nov).** (The scratchpad clone can lose files to the macOS /tmp cleaner; re-clone `git@github.com:MohamedElsiddig/whisper-asr.git` if it breaks.)
 
 
+## 16 Dec — LM proxy: base64 embeddings + unload on switch (350f3cd, live)
+
+- /v1/embeddings honours `encoding_format:"base64"` (LM Studio ignores it; OpenAI Node SDK clients got 192-dim zero vectors → search app found no sources).
+- A model switch unloads the previous model first (GPU handover on only; protected list kept); an "unable to allocate"/"error loading model" answer unloads other models and retries once.
+- Verified: 391 lm_proxy tests; reviewer pass 4 W1–W3 fixed (no 5th pass); real LM Studio: base64 == float (768 dims), lfm↔qwen↔nomic 10/10, overlap no regressions. Not reproduced: the CUDA allocate failure. Owner's agent tests inside the search app.
+
 ## 16 Dec — LM proxy: model-switch gate (5e13c29, live)
 
 - Why: a local search agent mixes chat + /v1/embeddings (other model) through the proxy; overlapping them made LM Studio evict the running model and fail both (400 Operation canceled / Model is unloaded / server is shutting down, 500 HTML). Same with no proxy.

@@ -7,6 +7,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 ## Now
 - **Built 12 Dec (laptop, overnight):** Cohere can be your **Live** model, picked like Turbo (Turbo checks the language and reads windows under 4 s; about 0.9 s per window vs Turbo 0.35 s, always under the step). Home Assistant's Cohere card now says "recommended · fewest made-up words" (your verdict). Live (64af078, d150111); also the Mac's last sync is now live on the laptop.
+- **Built 16 Dec (laptop), 3:** search app fixes: embeddings in the base64 form the OpenAI SDK asks for (was giving empty results), and the old model is unloaded before another loads (no "unable to allocate"). Live (350f3cd); your agent to test in the app.
 - **Built 16 Dec (laptop), 2:** chat and embeddings on different models (your search app) no longer kill each other in LM Studio: the proxy runs one model at a time, loads a cold model with one request first, retries LM Studio load errors once. Live (5e13c29); real LM Studio test: 62 mixed requests all OK.
 - **Built 16 Dec (laptop):** LM Studio proxy no longer answers "busy" while a model reloads: extra requests wait in line (up to 2 min) and the model isn't reloaded between back-to-back calls. Live (91f27ba). Tested on real LM Studio 16 Dec: 5 at once all served in turn, cold reloads never "busy"; only a full queue (17+) says busy.
 - **Built 15 Dec (laptop):** Send from iPhone (share a memo/video → History; needs your Shortcut, steps in docs/IPHONE-SHARE.md), Live English subtitles, fewer repeated words when Live switches Turbo↔Cohere. Live (05c0989); awaiting your test.
@@ -35,12 +36,12 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 |---|---|---|
 | Done & tested | Live, and your test is recorded | 86 |
 | Done (live) | Live and checked by QA, no owner test recorded | 26 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 3 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 4 |
 | In progress | Being built, designed or investigated now | 2 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 0 |
 | Dropped | Dropped or parked by your decision | 10 |
-| **Total** |  | **127** |
+| **Total** |  | **128** |
 
 ## Phase plan
 
@@ -174,6 +175,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | LM Studio conversation proxy | — | Proxy on :10320 hands the GPU between speech and chat | P10 MP, #64 | Done & tested |
 | "Busy" during a model reload | A request over the limit (4 at once) got "busy" at once, e.g. while LM Studio reloaded a model | Extra requests wait in line, first come first served (up to 2 min, 16 waiting), then run; no unload/reload between back-to-back calls (real LM Studio test 16 Dec: pass) | owner 16 Dec | Built – awaiting owner test |
 | Chat + embeddings together | A chat and an embedding request on different models at once made LM Studio unload the running model; both failed | The proxy runs one model at a time (the other waits in line), loads a cold model with one request first, retries LM Studio load errors once | owner 16 Dec | Built – awaiting owner test |
+| Embeddings for OpenAI SDK apps | The SDK asks for base64; LM Studio sent plain numbers, the app read them wrong and search found nothing | The proxy converts to base64 when asked; a model switch unloads the previous model first, so loading another no longer runs out of GPU memory | owner 16 Dec | Built – awaiting owner test |
 | "Model is unloaded." error | Home Assistant's follow-up call failed | Chat model kept 5 s after an answer, plus one retry | BUG-8 | Done & tested |
 | One GPU for the whole voice loop | LM Studio's model was never freed for a transcription | Speech, chat and voice models free the card for each other | DR-3, BUG-7 | Done & tested |
 | Proxy serves as LM Studio | OpenAI-style chat only | LM Studio's own chat, embeddings, stored responses (read + stop; delete blocked) and every read; MCP stripped unless allowed; downloads only with Manage models; the screen lists every route and names each request | #66 (66a–66f, Q1–Q3); you tested 7 Nov | Done & tested |
