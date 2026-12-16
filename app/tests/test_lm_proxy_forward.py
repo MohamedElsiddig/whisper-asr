@@ -782,6 +782,7 @@ async def test_a_new_arrival_does_not_jump_the_queue_and_shutdown_fails_the_wait
     fake = FakeLmStudio()
     fake.hold = asyncio.Event()
     proxy, _ = make_proxy(fake, limits=ProxyLimits(max_concurrent=2, queue_sec=30))
+    proxy._warm.add("qwen3.8-4b")     # a cold model goes one request at a time
     async with asgi_client(proxy) as c:
         t = [asyncio.create_task(c.post("/v1/chat/completions", headers=AUTH, json=chat())) for _ in range(2)]
         await _until(lambda: proxy.active == 2)

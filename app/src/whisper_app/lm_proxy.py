@@ -601,6 +601,8 @@ class _Turn:
         self.at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         self.route = "blocked"
         self.model: str | None = None
+        self.tooled = False        # the body has tools / integrations: a failed answer is never re-sent
+        self.gate = ""             # the model gate's key (`model`, or `_UNNAMED`); set for a generation
         self.model_type = "llm"    # the route's: which of LM Studio's models `_resolve_model` looks among
         self.counted = False       # `_model_active[eff_model]` was incremented for this turn
         self.rows: list | None = None   # LM Studio's model list as `_resolve_model` read it (None = not read)
@@ -772,6 +774,21 @@ class _Peek:
             return isinstance(data, dict) and "error" in data
         return False
 
+    RACE = (b"model is unloaded", b"unloaded while the request was still in queue", b"operation canceled",
+            b"server is shutting down", b"failed to load model")
+
+    def retryable(self, status: int, tooled: bool) -> bool:
+        """A load race LM Studio lost: the S6 "unloaded" 200, or a 400/500 naming one of `RACE`'s messages (a 500 is
+        also LM Studio's bare HTML "Internal Server Error" page). Never for a request with tools: it may have run."""
+        if status == 200:
+            return self.unloaded()
+        if self.exc is not None or self.chunk is None or tooled:
+            return False
+        head = self.chunk[:self.LOOK].lower()
+        if any(m in head for m in self.RACE):
+            return True
+        return status == 500 and b"<html" in head and b"internal server error" in head
+
     def take(self) -> bytes:
         if self.exc is not None:
             raise self.exc
@@ -869,6 +886,9 @@ class _Counters(dict):
         self._on_change()
 
 
+_UNNAMED = "\0unnamed"        # the model gate's key for a request without `model`
+
+
 class LmProxy:
     """The proxy as a raw ASGI app (no buffering, no framework). Ring and counters live here, so they survive a
     restart of the listener; the upstream httpx client is shared and created on first use (`transport` is the test
@@ -893,6 +913,13 @@ class LmProxy:
         self.counters = _Counters(dict.fromkeys(COUNTERS, 0), self.ring.touch)   # #69: either one moving is a change
         self.active = 0
         self._waiters: deque[asyncio.Future] = deque()   # FIFO: callers waiting for a generation slot
+        # model gate: LM Studio evicts a running model (and fails its requests) when another model is requested, so
+        # a named model other than the one in flight waits for it to drain. `_want`: waiter -> its named model.
+        self._want: dict[asyncio.Future, str] = {}
+        self._gate_model, self._gate_n = "", 0           # the gate key in flight and how many hold the gate
+        # models that answered 2xx since LM Studio last loaded something else: a cold model goes through the gate one
+        # request at a time (concurrent first loads make LM Studio answer 500), a warm one up to the cap
+        self._warm: set[str] = set()
         # QA W3: generations in flight per model, and the release a finished turn still owes while another turn
         # of that model is running: the **last** turn to end on a model the proxy loaded schedules the release.
         self._model_active: dict[str, int] = {}
@@ -924,7 +951,9 @@ class LmProxy:
         epoch = self._epoch
         self._drain.set()                         # a turn ending during the drain releases at once too
         while self._waiters:                      # queued callers get 429 busy now (a cancelled future = the wait is over)
-            self._waiters.popleft().cancel()
+            w = self._waiters.popleft()
+            self._want.pop(w, None)
+            w.cancel()
         try:
             cfg = self.settings_fn()
             for model in list(self._owed):
@@ -1069,11 +1098,13 @@ class LmProxy:
                         raise _Refused(400, "invalid_json", "`model` must be an LM Studio model id.")
                 turn.model = data.get("model")      # validated above (or the fixed one); None = LM Studio's choice
                 turn.stream = data.get("stream") is True
+                turn.tooled = bool(data.get("tools") or data.get("integrations"))
             if route.key == "load" and isinstance(data.get("model"), str) and MODEL_RE.match(data["model"]):
                 turn.model = data["model"]            # S4b: the model the caller asks LM Studio to load
             body = serialise_body(data)
+        gate = turn.gate = turn.model if isinstance(turn.model, str) else _UNNAMED
         if route.kind == "generation":
-            if not await self._take_slot(receive):
+            if not await self._take_slot(receive, gate):
                 turn.outcome = "cancelled"          # the caller left while queued: no slot was taken
                 return
         try:
@@ -1089,17 +1120,33 @@ class LmProxy:
                 self._free_slot()
                 self._turn_ended(turn, cfg)
 
-    async def _take_slot(self, receive) -> bool:
+    def _admissible(self, model: str) -> bool:
+        """A slot is free and `model` may run now: none is in flight, or it is the one in flight and warm. Requests
+        without a `model` (LM Studio's pick) are one more gate key, `_UNNAMED`: shortcut: they never share with a
+        named model even when LM Studio would pick the same one."""
+        return self.active < self.limits.max_concurrent and (
+            not self._gate_n or (model == self._gate_model and model in self._warm))
+
+    def _admit(self, model: str) -> None:
+        self.active += 1
+        if model != self._gate_model:
+            self._warm.discard(self._gate_model)    # LM Studio may evict the previous model for this one
+        self._gate_model, self._gate_n = model, self._gate_n + 1
+
+    async def _take_slot(self, receive, model: str) -> bool:
         """Take a generation slot, waiting FIFO up to `queue_sec` (a slow turn, e.g. a model reload, holds its slot).
-        True = `self.active` was incremented; False = the caller disconnected while queued; _Refused 429 busy when the
-        queue is full or the wait ran out."""
-        if self.active < self.limits.max_concurrent and not self._waiters:
-            self.active += 1
+        A model other than the one in flight also waits for that one to drain (the model gate); a waiter holds no
+        slot, so the running model always finishes and frees it.
+        True = `self.active` was incremented; False = the caller disconnected while queued; _Refused 429 busy when
+        the queue is full or the wait ran out."""
+        if self._admissible(model) and not self._waiters:
+            self._admit(model)
             return True
         if len(self._waiters) >= QUEUE_MAX or self._drain.is_set():   # full, or shutting down: nobody new waits
             raise self._busy_refusal()
         fut = asyncio.get_running_loop().create_future()
         self._waiters.append(fut)
+        self._want[fut] = model
         watch = asyncio.create_task(_until_disconnect(receive))
         try:
             await asyncio.wait({fut, watch}, timeout=self.limits.queue_sec, return_when=asyncio.FIRST_COMPLETED)
@@ -1108,15 +1155,17 @@ class LmProxy:
                 return True
             left = watch.done()
         finally:
-            watch.cancel()
-            await asyncio.gather(watch, return_exceptions=True)   # retrieves its exception: no "never retrieved"
-            if fut is not None:
+            if fut is not None:                     # synchronous first: a second cancel in the await below must not skip it
                 if fut.done() and not fut.cancelled():
                     self._free_slot()               # granted at the same moment we were cancelled: pass it on
                 else:
                     fut.cancel()
                     with contextlib.suppress(ValueError):
                         self._waiters.remove(fut)
+                    self._pump()                    # a head that blocked the line may be gone: let the rest in
+                self._want.pop(fut, None)
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)   # retrieves its exception: no "never retrieved"
         if left:
             return False
         raise self._busy_refusal()
@@ -1128,11 +1177,24 @@ class LmProxy:
     def _free_slot(self) -> None:
         """Give a slot back and hand it straight to the oldest waiter(s), so FIFO holds and no one steals it."""
         self.active -= 1
-        while self._waiters and self.active < self.limits.max_concurrent:
-            w = self._waiters.popleft()
-            if not w.done():
-                self.active += 1
-                w.set_result(None)
+        self._gate_n -= 1
+        self._pump()
+
+    def _pump(self) -> None:
+        """Grant waiters strictly in order; a head that must wait for a model switch blocks the ones behind it."""
+        while self._waiters:
+            w = self._waiters[0]
+            if w.done():
+                self._waiters.popleft()
+                self._want.pop(w, None)
+                continue
+            model = self._want.get(w, _UNNAMED)
+            if not self._admissible(model):
+                return
+            self._waiters.popleft()
+            self._want.pop(w, None)
+            self._admit(model)
+            w.set_result(None)
 
     def _busy(self, model: str) -> bool:
         """Another generation is in flight for `model` (an unnamed model, LM Studio's pick, counts every one)."""
@@ -1276,10 +1338,15 @@ class LmProxy:
                         self.counters["upstream_errors"] += 1
                         raise _Refused(502, "lmstudio_redirect")
                     peeked = None
-                    if route.kind == "generation" and resp.status_code == 200:
+                    if route.kind == "generation" and resp.status_code in (200, 400, 500):
                         # S6: LM Studio answers `200` + "Model is unloaded." when the model was released a moment
-                        # before this request: nothing has reached the caller yet, so ask once more
+                        # before this request (or 400/500 on a load race): nothing has reached the caller yet, so
+                        # ask once more
                         resp, peeked = await self._peek_unloaded(resp, route, url, hdrs, body, turn, first_byte)
+                    if (route.kind == "generation" and 200 <= resp.status_code < 300
+                            and (peeked is None or not peeked.unloaded()) and turn.gate not in self._warm):
+                        self._warm.add(turn.gate)
+                        self._pump()                  # cold-model waiters may now run beside this one
                     await self._stream(send, resp, turn, first_byte, idle, max_sec, peeked)
                 finally:
                     await resp.aclose()
@@ -1329,7 +1396,7 @@ class LmProxy:
         **once**. Returns `(response, peeked)`; `peeked` hands the chunk (or the failure) read here to `_stream`
         so the bytes the caller sees are exactly the upstream's."""
         peeked = await _Peek.read(resp, self.clock, turn.t0 + first_byte)
-        if not peeked.unloaded():
+        if not peeked.retryable(resp.status_code, turn.tooled):
             return resp, peeked
         log.info("lmproxy req=%s: LM Studio said the model was unloaded — retrying once", turn.rid)
         await resp.aclose()
@@ -1619,6 +1686,7 @@ class LmProxy:
                 if inst["id"] in handed.loaded_before:
                     continue
                 unloaded, _body = await self._lm_call(_ROUTE_UNLOAD, {"instance_id": inst["id"]})
+                self._warm.difference_update((handed.model, _UNNAMED))   # unloaded: cold again
                 if 200 <= unloaded < 300:
                     released.append(inst["id"])
                 else:
