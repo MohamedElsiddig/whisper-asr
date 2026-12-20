@@ -1,7 +1,7 @@
 #!/bin/sh
 # P11 S0-L: cut the Parakeet spike's measurement WAVs, inside the `clips` image target.
 #
-# Stage: docs/LAPTOP-GUIDE.md §L1. ffmpeg/ffprobe only (the `clips` target is `cpu` + ffmpeg, so
+# Stage: docs/plans/LAPTOP-GUIDE.md §L1. ffmpeg/ffprobe only (the `clips` target is `cpu` + ffmpeg, so
 # ffmpeg never enters either measured image). Everything is 16 kHz mono s16le PCM.
 #
 #   docker run --rm -v <scratch>:/clips -v <dir with recordings>:/src:ro \

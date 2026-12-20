@@ -1,4 +1,4 @@
-"""P8.1 item 4: what a spoken command means (docs/API-CONTRACT.md "P8.1 — Assistant key", plan docs/P8.1-PLAN.md).
+"""P8.1 item 4: what a spoken command means (docs/API-CONTRACT.md "P8.1 — Assistant key", plan docs/plans/P8.1-PLAN.md).
 
 Two steps, both pure and table-tested (app/tests/data/assistant.json):
 

@@ -1,4 +1,4 @@
-"""One short utterance -> text (P10 S1, docs/WYOMING-PLAN.md §3.4): the engine behind a Wyoming listener.
+"""One short utterance -> text (P10 S1, docs/plans/WYOMING-PLAN.md §3.4): the engine behind a Wyoming listener.
 
 Mirrors the Live path (`live.LiveManager._transcribe_window`, not refactored): the worker is used through its
 WorkerGate as *live* (never waits behind a batch chunk in flight -> LiveBusy), a silent utterance never reaches the

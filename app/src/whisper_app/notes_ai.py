@@ -15,7 +15,7 @@ links, never stored; the model never sees them and nothing it writes may carry a
 not in the input. The app never sends mail. `to` is only checked: the links the server builds (Note.email, PATCH)
 never carry it, so they hold no recipient; the client builds its own links with what is on screen.
 
-Auto notes (#84, docs/P9-AUTO-NOTES-PLAN.md): `start_draft` / `auto_draft` write My notes from the owner's OWN lines only
+Auto notes (#84, docs/plans/P9-AUTO-NOTES-PLAN.md): `start_draft` / `auto_draft` write My notes from the owner's OWN lines only
 (`note_ai` kind `draft`): an empty body gets "What I said" + "My to-dos" (`notes.ai_draft`=1, read as empty by the summary
 and chat until the owner edits it); a body with the owner's text only gets a "My to-dos" block appended. Never overwrites.
 """
@@ -147,7 +147,7 @@ def _text(s: dict, label: str, part: int, many: bool) -> str:
         who = f"{who[:-2]} (part {part}): "
     return f"[{label}{ts_short(s['start'])}] {who}{s['text'].strip()}"
 
-# --- auto notes (docs/P9-AUTO-NOTES-PLAN.md, owner answers 16 Nov): My notes drafted from the owner's own lines
+# --- auto notes (docs/plans/P9-AUTO-NOTES-PLAN.md, owner answers 16 Nov): My notes drafted from the owner's own lines
 DRAFT_MIN, DRAFT_WINDOWS = 200, 6          # the owner's characters needed; windows read (shortcut: later ones dropped + `truncated`)
 DRAFT_HEADS = {"en": ("What I said", "My to-dos"), "ar": ("ما قلته", "مهامي")}
 # The owner's lines = a real voice match to the person marked "This is me" (match auto >= 65 % or manual; the "Maybe" band

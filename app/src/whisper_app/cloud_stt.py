@@ -1,4 +1,4 @@
-"""Cloud speech-to-text (P6, docs/CLOUD-PLAN.md): Groq and OpenAI as a worker.
+"""Cloud speech-to-text (P6, docs/plans/CLOUD-PLAN.md): Groq and OpenAI as a worker.
 
 `CloudSTTWorker` is an `OpenAICompatWorker` that keeps the `TranscriptionWorker` contract but never probes the
 network on a status poll, re-encodes each chunk (FLAC / MP3, never WAV), keeps every request under the provider's

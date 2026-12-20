@@ -1,6 +1,6 @@
 /**
  * Change 58f (proposed) — the Dictation card (System → This machine) gains one "Clean up" row, read from the app's
- * dictation status (dictate.conf CLEANUP / CLEANUP_STYLE / CLEANUP_TIMEOUT_SEC, docs/GPU-SHARING-PLAN.md §4.4) — on top of the approved 55e card.
+ * dictation status (dictate.conf CLEANUP / CLEANUP_STYLE / CLEANUP_TIMEOUT_SEC, docs/plans/GPU-SHARING-PLAN.md §4.4) — on top of the approved 55e card.
  * Review only: run AFTER changes/55e-mac-dictation-card.js (tools/p58-review.cjs does both). Not imported by the app.
  *
  *   window.__S52 = { cleanup: 'on' | 'off' | 'nomodel' | 'cloud' }

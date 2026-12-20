@@ -1,11 +1,15 @@
 # Clean-up batch — plan (small items + laptop Restart/Stop)
 
+> **Purpose:** Plan for a batch of small fixes and worker Restart/Stop controls. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 > **Owner answers (10 Nov): "yes" — all 13 recommendations** (thinking auto/per task/high doubles local budget only; OpenCode format check only; LM Studio token checked as you type; Mac password checked on Return; one far-field switch + "boost off" tag; Restart/Stop on the Mac too; refuse while a job runs with "Stop anyway"; network warning banner + header pill; HTTPS proxy counts as open; no Mac menu warning now; revert this Mac to 127.0.0.1 — done 10 Nov). UI approved without mockups (decisions.md "Clean-up batch").
 
 Status: **PLAN** (architect, 10 Nov). Nothing built. Owner, 10 Nov: do these after P8.1 and before the next phase.
 Source rows: `docs/whisper-asr-before-after.md` "Small items" and "Laptop Restart/Stop button" (A64, A65, A76; the
 far-field switch belongs to #70). The fourth item of the batch, **a Mac as a remote worker (#50)**, has its own plan,
-`docs/WORKER-MAC-PAIRING-PLAN.md`, and is being built; it is not repeated here.
+`docs/plans/WORKER-MAC-PAIRING-PLAN.md`, and is being built; it is not repeated here.
 
 Placeholders only: app machine `192.168.1.50` / `gpu-laptop`, home `/Users/you`, ids `<job-id>`.
 

@@ -1,4 +1,4 @@
-// P12 S8 — start this Mac's own app container when it is down (docs/P12-DESKTOP-PLAN.md §3.3). Only `docker start <container>`:
+// P12 S8 — start this Mac's own app container when it is down (docs/plans/P12-DESKTOP-PLAN.md §3.3). Only `docker start <container>`:
 // no compose, no build, no `.env`, so it can never bypass `make redeploy-app`'s config. The process runner is injectable.
 import Foundation
 

@@ -1,6 +1,6 @@
 # #72 — Dictation history (P8.1 item 1) — spec
 
-Design only: no `web/`, `app/` or `dictate/` change. Plan: `docs/P8.1-PLAN.md` → Item 1 (data model, API, owner answers 9 Nov).
+Design only: no `web/`, `app/` or `dictate/` change. Plan: `docs/plans/P8.1-PLAN.md` → Item 1 (data model, API, owner answers 9 Nov).
 Prototype `changes/72-dictation-history.js`, Mac facsimile `mockups/p72-mac-menu.html`, captures `review-out/p72/`
 (`tools/p72-review.cjs`, `tools/p72-mac-shot.cjs`, sample data `tools/p72-sample.cjs`).
 Captures run on the **current web source (#71 built, live on the Mac)** served by a `VITE_MOCK=1` Vite in Docker

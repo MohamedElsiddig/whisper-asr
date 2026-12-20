@@ -1,5 +1,9 @@
 # P9 follow-up — My notes drafted from what I said (architect, 16 Nov)
 
+> **Purpose:** Plan for drafting personal notes from what you said in a meeting. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 Owner, 16 Nov: "my notes can also be auto generated based on the voice already saved from me" — all three options:
 (1) **Draft from what I said** button on an empty My notes, (2) automatic draft after a recording when the owner's voice
 is found, (3) **my to-dos** (what I said I'd do, "I'll send…" / "سأرسل…") as checkboxes. Not built; plan only.

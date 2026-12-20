@@ -1,6 +1,6 @@
 # #78 — P4 Speakers — spec + build checklist
 
-Design only: no `web/`, `app/`, `worker/` or `dictate/` change; nothing built or committed. Plan: `docs/P4-SPEAKERS-PLAN.md`
+Design only: no `web/`, `app/`, `worker/` or `dictate/` change; nothing built or committed. Plan: `docs/plans/P4-SPEAKERS-PLAN.md`
 (owner answers 10 Nov, **all 12 recommendations**: speakers found automatically on uploads / recordings / links over 1 minute,
 off for API, dictation and Home Assistant · opt-in voiceprints with a consent tick, per-recording fingerprints, **Forget all
 voices** · calls: Others split into people, your side only with "several people around one mic" · echo lines hidden first ·

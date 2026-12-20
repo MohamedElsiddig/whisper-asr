@@ -1,4 +1,4 @@
-"""The real speaker engine (P4, docs/P4-SPIKE-RESULTS.md): sherpa-onnx offline diarization = pyannote segmentation-3.0 +
+"""The real speaker engine (P4, docs/plans/P4-SPIKE-RESULTS.md): sherpa-onnx offline diarization = pyannote segmentation-3.0 +
 one ONNX voice embedder (TitaNet-S by default) + agglomerative clustering. Models are baked into the image
 (app/Dockerfile, /models/speakers); nothing is downloaded at runtime.
 

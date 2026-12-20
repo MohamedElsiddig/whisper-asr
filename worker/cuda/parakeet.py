@@ -1,6 +1,6 @@
 """Parakeet TDT 0.6B v2: the CUDA worker's English-only ASR engine (P11 S1a).
 
-onnx-asr on ONNX Runtime, not faster-whisper. L1 (`docs/LAPTOP-GUIDE.md` §L1, decision 4 = cuda) measured
+onnx-asr on ONNX Runtime, not faster-whisper. L1 (`docs/plans/LAPTOP-GUIDE.md` §L1, decision 4 = cuda) measured
 fp32 on the CUDA EP at 26 ms p50 for a 5 s clip and 134x realtime on a 900 s meeting chunk, while int8 on
 the CPU EP misses our 15x bar (9.8x) and is barely faster than the CPU on short clips. Two findings from
 that measurement shape this file:

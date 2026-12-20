@@ -1,6 +1,6 @@
 # #74 — Edit by voice (P8.1 item 3) — spec
 
-Design only: no `web/`, `app/` or `dictate/` change. Plan: `docs/P8.1-PLAN.md` → Item 3 (owner, 10 Nov: "all recommend" —
+Design only: no `web/`, `app/` or `dictate/` change. Plan: `docs/plans/P8.1-PLAN.md` → Item 3 (owner, 10 Nov: "all recommend" —
 ⌃⌥E / Meta+Alt+E following Toggle/Hold; fixed operations for common instructions, else free; questions/commands refused;
 ⌘C fallback on; edits kept in dictation history; Re-run edit (copy only); terminals / read-only → copy, never paste; Arabic
 keeps its dialect unless فصحى/MSA is asked; undo = ⌘Z + Copy original, the original never auto-copied; web placement = this review).

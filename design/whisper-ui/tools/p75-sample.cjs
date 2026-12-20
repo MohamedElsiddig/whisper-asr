@@ -1,5 +1,5 @@
 /**
- * #75 Assistant key — [sample] dictation entries in the contract's shape (docs/P8.1-PLAN.md Item 4 §4.4 "History: mode
+ * #75 Assistant key — [sample] dictation entries in the contract's shape (docs/plans/P8.1-PLAN.md Item 4 §4.4 "History: mode
  * `assistant`"): mode `assistant`, `text.command` (= spoken), `text.answer`, `text.copy` = answer ?? command, `links[]`,
  * `steps.assistant {status, at, sec, intent, args_public, source, target_job_id, model, engine, code}`, `delivered: "answered"`.
  * Two fields are design proposals (spec §3.2): `steps.assistant.understood` (the reply's "understood" line, kept) and

@@ -11,7 +11,7 @@ const T0 = "2026-10-23T09:12:00.000Z";
 
 /* ---------------------------------------------------------------- transcript (English sample) */
 /* [start, end, original, cleaned] — cleaned changes names, terms, capitalisation and punctuation
-   only (docs/P38-PLAN.md: clean-up fixes names/terms/punctuation, never rewrites meaning). */
+   only (docs/plans/P38-PLAN.md: clean-up fixes names/terms/punctuation, never rewrites meaning). */
 const LINES = [
   [0.0, 5.2, "Okay, so, um — this is the Q3 planning session for the Kimam platform.", "Okay, so, um — this is the Q3 planning session for the Qimam Platform."],
   [5.6, 11.4, "Nawaf is going to walk us through the budget for the new dashboard migration.", "Nawaf Al-Harbi is going to walk us through the budget for the new dashboard migration."],

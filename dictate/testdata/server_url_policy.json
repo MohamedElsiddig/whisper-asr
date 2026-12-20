@@ -1,6 +1,6 @@
 {
   "_doc": [
-    "Shared vectors for the Server URL rules (docs/P8.1-PLAN.md section 2.4), used by the Mac, Linux and server suites.",
+    "Shared vectors for the Server URL rules (docs/plans/P8.1-PLAN.md section 2.4), used by the Mac, Linux and server suites.",
     "cases[]: url = the text the user typed (already trimmed), expect = 'allow' | 'warn' | 'refuse', why = a human note.",
     "allow  : https:// to anything; http:// to a loopback host (127.0.0.1, localhost, ::1).",
     "warn   : http:// to an IP literal, a name ending in .local, or a bare host name (no dot): macOS allows it, the app shows",

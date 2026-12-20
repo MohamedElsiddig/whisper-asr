@@ -1,6 +1,6 @@
 # #75 — Assistant key (P8.1 item 4) — spec
 
-Design only: no `web/`, `app/` or `dictate/` change. Plan: `docs/P8.1-PLAN.md` → Item 4 (owner, 10 Nov: all recommended
+Design only: no `web/`, `app/` or `dictate/` change. Plan: `docs/plans/P8.1-PLAN.md` → Item 4 (owner, 10 Nov: all recommended
 except **A2** — the assistant (picking the action and writing summaries/answers) uses **the configured Text model, including
 Cloud**, so the existing cloud privacy note shows where an answer used it; A1 ⌃⌥A / Meta+Alt+A; A3 general questions refused;
 A4 > 30 min asks first; A5 "start recording" opens the Record page; A6 Copy only, never pasted; A7 history + Ask again;

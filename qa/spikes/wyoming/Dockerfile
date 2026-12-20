@@ -1,6 +1,6 @@
 # P10 S0a (L3): Wyoming spike image — throwaway, never deployed, never merged.
 #
-# Stage: docs/LAPTOP-GUIDE.md §L3 (WYOMING-PLAN §9 S0a). The real protocol core is Mac-built
+# Stage: docs/plans/LAPTOP-GUIDE.md §L3 (WYOMING-PLAN §9 S0a). The real protocol core is Mac-built
 # (`MW1`); this image only proves the wire, the peer address, the caps and the publish story on
 # the laptop. `wyoming==1.10.2` is the reference client (and the library used by client.py).
 FROM python:3.12-slim

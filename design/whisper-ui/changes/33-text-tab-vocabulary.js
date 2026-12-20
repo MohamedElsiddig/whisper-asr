@@ -31,7 +31,7 @@
   const lastPanel = document.getElementById("stpanel-storage");
   if (!strip || !lastPanel) return;
 
-  const CAP = 550; // characters, ≈ 223 Whisper tokens (docs/P38-PLAN.md)
+  const CAP = 550; // characters, ≈ 223 Whisper tokens (docs/plans/P38-PLAN.md)
   const SEP = ", ";
 
   // ------------------------------------------------------------------ sample data

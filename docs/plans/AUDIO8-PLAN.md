@@ -1,6 +1,11 @@
+# Audio8-TTS-Realistic-0.6B as a downloadable voice model: plan
+
+> **Purpose:** Plan for Audio8-TTS-Realistic-0.6B as a downloadable voice model. · **Audience:** developers · **Status:** historical (dropped, not built)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 > **DROPPED (owner, 30 Oct):** "drop it, no need for it, will stick with the current plan". Kept only as a record of the evaluation — do not build or reintroduce it.
 
-# Audio8-TTS-Realistic-0.6B as a downloadable voice model: plan
 
 Status: **plan only, nothing built** (architect, 2026-10-30). Owner request (30 Oct): add
 [Edge0/Audio8-TTS-Realistic-0.6b](https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b) as another TTS model, and

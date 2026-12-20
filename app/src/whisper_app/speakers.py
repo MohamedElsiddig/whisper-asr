@@ -1,4 +1,4 @@
-"""P4 Speakers (stage S1, docs/P4-SPEAKERS-PLAN.md section 4): who spoke which line of a finished transcript.
+"""P4 Speakers (stage S1, docs/plans/P4-SPEAKERS-PLAN.md section 4): who spoke which line of a finished transcript.
 
 A post-transcription step with its own small queue: the job is `done` and usable at once; the step then finds the
 speakers (an engine behind the `SpeakerEngine` interface), stores the raw turns, aligns them to the stored

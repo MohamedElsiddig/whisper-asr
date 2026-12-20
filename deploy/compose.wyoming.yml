@@ -5,7 +5,7 @@
 # non-numeric value such as "abc") stops the app from starting; remove the COMPOSE_FILE line from .env to recover.
 # Container port = host port, so the port in the console is the one Home Assistant uses. WYOMING_BIND defaults to
 # 127.0.0.1 (this machine only); set this machine's LAN address to let Home Assistant in, and give every listener
-# an allowlist (docs/WYOMING-PLAN.md §5). Never set APP_BIND for this.
+# an allowlist (docs/plans/WYOMING-PLAN.md §5). Never set APP_BIND for this.
 # `environment` hands the container the very values published here (compose reads the shell first, then .env;
 # env_file alone would give the container only .env), so the app's refuse rule always matches the publish, and
 # APP_HOST_PORT so the app's reserved-port list matches the app port compose publishes.

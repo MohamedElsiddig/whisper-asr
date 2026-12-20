@@ -1,4 +1,4 @@
-"""P4 Speakers S1: the people the owner names, and their voiceprints (docs/P4-SPEAKERS-PLAN.md 4.4).
+"""P4 Speakers S1: the people the owner names, and their voiceprints (docs/plans/P4-SPEAKERS-PLAN.md 4.4).
 
 Voiceprints are biometric: opt-in per person (a "this person agreed" consent, or "me"), local only, never
 returned by any API (the views carry counts, seconds and dates, never a vector), deletable one by one, per person

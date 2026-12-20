@@ -9,7 +9,7 @@ Design only; nothing built (`web/`, `app/`, `worker/` untouched; containers not 
 downloaded). Sheet `mockups/p38-semantic.html`, spec `mockups/p38-semantic.md`, prototype
 `changes/41-semantic.js` injected **on top of the approved `35-search.js`**, captures
 `review-out/p38-semantic/` (2560×1440 and 390×844, 2×, light + dark; sheets composed at 5120 desktop / 1600 phone,
-never downscaled). S7 of `docs/P38-PLAN.md`.
+never downscaled). S7 of `docs/plans/P38-PLAN.md`.
 
 **Baseline:** the approved-but-unbuilt #35 search page. CURRENT = #35 word search for the same query and sample
 data; NEW = #41 on top, so only the meaning layer differs. **Every result and every index number is sample data**
@@ -25,7 +25,7 @@ transcribed for this review.
 | 41e | **Option B, not recommended — the index as a card in System → Wording** (`41e-options-*.png`, right): `Local index` card with the same switch, one status line and `Rebuild` / `Delete`, landing in a half-width grid column next to the two dashed *Next stage* cards. Rejected because the mode and its index belong together (turning the switch on with no index must be recoverable in one click) and Wording is “how words are written”. Drawn so the owner can choose. | **proposed (alternative)** | |
 
 Not proposed here: a semantic index on the worker/GPU (S7 runs on the **CPU in the app container**, per
-`docs/P38-PLAN.md`); semantic search on the API (`/v1` stays word-free, like vocabulary, D5); re-ranking controls;
+`docs/plans/P38-PLAN.md`); semantic search on the API (`/v1` stays word-free, like vocabulary, D5); re-ranking controls;
 a similarity percentage on a hit.
 
 ### Measured (real console, 2×)

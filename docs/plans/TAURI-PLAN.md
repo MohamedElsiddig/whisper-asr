@@ -1,9 +1,13 @@
 # Tauri plan — the web console in a desktop window for Linux (and later other systems)
 
+> **Purpose:** Plan for wrapping the web console in a Linux desktop window with Tauri. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 > Architect, **20 Nov 2026**. Planning only: nothing is built, spiked or committed. Owner request (20 Nov): "let the
 > architect work on the Tauri app". Direction (decisions.md, 20 Nov): the Mac console is **native first**
-> (`docs/P12-DESKTOP-PLAN.md`, branch `p12native`, ≈ 127 agent-days), **then Tauri**; Q25: "Linux gets L1 only;
-> Tauri gives Linux a console later". Costing base: `docs/P12-TAURI-VS-NATIVE.md` §4.3 (Tauri ≈ 49, of which ≈ 20
+> (`docs/plans/P12-DESKTOP-PLAN.md`, branch `p12native`, ≈ 127 agent-days), **then Tauri**; Q25: "Linux gets L1 only;
+> Tauri gives Linux a console later". Costing base: `docs/plans/P12-TAURI-VS-NATIVE.md` §4.3 (Tauri ≈ 49, of which ≈ 20
 > was server + Mac sign-in + L1 work that the native plan now carries). This plan does **not** edit the native plan,
 > `docs/API-CONTRACT.md` or any code. Placeholders only: `192.168.1.50`, `gpu-laptop`, `app.local`, `/Users/you`.
 

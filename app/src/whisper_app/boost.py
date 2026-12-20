@@ -1,4 +1,4 @@
-"""P3.8 S2: quiet / whispered speech boost (docs/P38-PLAN.md, design change 34).
+"""P3.8 S2: quiet / whispered speech boost (docs/plans/P38-PLAN.md, design change 34).
 
 One **uniform** gain per lane — never per word or per chunk, so the level cannot pump. The decision is
 made from 1-s RMS statistics of the decoded PCM (channels.rms_and_peak, memmapped):

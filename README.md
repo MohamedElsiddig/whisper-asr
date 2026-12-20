@@ -73,15 +73,15 @@ Add `--header "Authorization: Bearer <key>"` when a password or key is required.
 
 ## Documentation
 
+The full index is [docs/README.md](docs/README.md). The most used documents:
+
 | Document | Contents |
 |---|---|
-| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Setup details, LAN and HTTPS, Home Assistant, LM Studio proxy, dictation |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Setup, network access and HTTPS, API keys, Home Assistant, dictation, testing |
 | [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | Every endpoint and its behaviour |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components and data flow |
-| [docs/LAPTOP-GUIDE.md](docs/LAPTOP-GUIDE.md) | Running on the Linux GPU laptop |
-| [docs/IPHONE-SHARE.md](docs/IPHONE-SHARE.md) | Sending recordings from an iPhone |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, job flow and security model |
 | [dictate/linux/README.md](dictate/linux/README.md) · [dictate/mac/README.md](dictate/mac/README.md) | Dictation apps |
-| [docs/whisper-asr-before-after.md](docs/whisper-asr-before-after.md) | Progress tracker |
+| [AGENTS.md](AGENTS.md) | Instructions for AI agents installing or checking the app |
 
 ## Repository layout
 

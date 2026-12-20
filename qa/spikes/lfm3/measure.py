@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """P10 S0b (L1b) latency matrix — built here, run by the independent QA pass, not by L1b.
 
-Stage: `docs/LAPTOP-GUIDE.md` §L1b. The spike's own numbers are the *route*, the control results
+Stage: `docs/plans/LAPTOP-GUIDE.md` §L1b. The spike's own numbers are the *route*, the control results
 and the load sweep; the 3/5/10 s p50/p95 matrix (cold + warm) is a separate, repeatable
 measurement, so it lives in its own phase and is deliberately not part of the discovery run: a
 cold start and a warm median measured while the same box is also answering someone else would be

@@ -14,6 +14,6 @@ yt-dlp==2026.10.21
 fastembed==0.9.0
 # P4 speakers: ONNX diarization on the CPU in this container. Its models are baked at image build (app/Dockerfile).
 sherpa-onnx==2.0.1
-# P5 S3 ICS calendars: parse + expand recurrence/time zones (docs/P5-MEETINGS-PLAN.md §4.2).
+# P5 S3 ICS calendars: parse + expand recurrence/time zones (docs/plans/P5-MEETINGS-PLAN.md §4.2).
 icalendar==7.3.0
 recurring-ical-events==3.8.2

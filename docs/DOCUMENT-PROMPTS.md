@@ -1,6 +1,10 @@
 # Document-generation prompts (default text)
 
-Source: `app/src/whisper_app/docs_gen/prompts.py`. The **editable** part is what you see on System → Document prompts; the **locked** part is always appended after it.
+> **Purpose:** The default prompts used to generate meeting notes, requirement specs and translations. · **Audience:** users, developers · **Status:** current
+
+The editable part of each prompt can be changed in System → Text & documents → Prompts; the locked part is always appended.
+
+Source: `app/src/whisper_app/docs_gen/prompts.py`.
 
 Per job, the user message adds: file, duration, detected language, recording date, the machine that transcribed it, the full `[MM:SS]` transcript (with `You:`/`Others:` on calls) and `[MARK MM:SS] note` lines for marks. For a job with a meeting it also has a `Meeting:` line (title, date, attendee names, silent attendees) and, for Document A, the stored action items.
 

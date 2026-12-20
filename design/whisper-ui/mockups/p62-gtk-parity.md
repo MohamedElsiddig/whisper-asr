@@ -1,7 +1,7 @@
 # #62 — Linux GTK dictation parity screens (design only, proposed 2026-10-30)
 
 Owner standing rule (30 Oct): the Linux app gets every Mac dictation feature unless the platform can't. This sheet
-designs the GTK screens `docs/DICTATION-PARITY.md` lists as "DESIGN first", plus the owner's 30 Oct Linux decisions
+designs the GTK screens `docs/plans/DICTATION-PARITY.md` lists as "DESIGN first", plus the owner's 30 Oct Linux decisions
 (refused shortcuts, restore clipboard). Nothing built or committed.
 
 - Mockup: `mockups/p62-gtk-parity.html` (self-contained, fonts inlined; `?theme=dark`, `?scene=<id>`).

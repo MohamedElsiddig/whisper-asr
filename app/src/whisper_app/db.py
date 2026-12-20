@@ -208,7 +208,7 @@ CREATE TABLE IF NOT EXISTS embeddings (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS embeddings_model ON embeddings(model);
 
--- P10 MW2: Wyoming listeners for Home Assistant (docs/WYOMING-PLAN.md §3.3, wyoming_listeners.ListenerStore).
+-- P10 MW2: Wyoming listeners for Home Assistant (docs/plans/WYOMING-PLAN.md §3.3, wyoming_listeners.ListenerStore).
 -- One table for speech-to-text (`stt`) and text-to-speech (`tts`, served from MT on). `name_key` = casefolded
 -- name (unique, like vocabulary.term_key); `port` is unique across all rows, disabled ones included, so turning a
 -- listener back on can never collide. `allow` = JSON list of normalised IPs/CIDRs. No seed rows.
@@ -256,7 +256,7 @@ CREATE TABLE IF NOT EXISTS api_key_usage (
 ) WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS wyoming_listeners_name ON wyoming_listeners(name_key);
 
--- P4 Speakers S1 (docs/P4-SPEAKERS-PLAN.md 4.3). Additive and reversible: an older build ignores these tables and
+-- P4 Speakers S1 (docs/plans/P4-SPEAKERS-PLAN.md 4.3). Additive and reversible: an older build ignores these tables and
 -- columns (DROP TABLE voiceprints, job_speakers, speaker_turns, people to undo; the added columns are inert).
 -- `people`: the owner's named people (P5 attendees link here later). `recognise` = auto-match this person in new
 -- recordings; `consent_at` = the owner ticked "this person agreed" (or is me). `name_key` = casefolded name.
@@ -391,7 +391,7 @@ COLUMNS = [
     ("jobs", "fallback_reason", "TEXT"),
     ("jobs", "vocab_skipped", "TEXT"),
     ("jobs", "model_parts", "TEXT"),
-    # P6 cloud transcription (docs/CLOUD-PLAN.md 3.8): which provider/model ran the job, the audio seconds and
+    # P6 cloud transcription (docs/plans/CLOUD-PLAN.md 3.8): which provider/model ran the job, the audio seconds and
     # requests it was billed for, the cost estimate (USD, NULL = no known price) and 1 = the model gave chunk-level
     # (approximate) timestamps. All NULL / 0 for a job that ran locally. Reversible: an older build ignores them.
     ("jobs", "cloud_provider", "TEXT"),

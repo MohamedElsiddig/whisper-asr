@@ -1,8 +1,12 @@
 # Laptop guide: P11 Parakeet and P10 Wyoming on the Linux laptop
 
+> **Purpose:** Build and verification log for Parakeet and Wyoming on the Linux CUDA host. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 For the **Linux laptop's Claude Code session** (RTX 4070 8 GB, the live CUDA worker, LM Studio, the app on `:8010`).
-Written 2026-10-29 from the tech-lead's plan, checked against CLAUDE.md, `docs/HANDOFF.md`, `docs/PARAKEET-PLAN.md`,
-`docs/WYOMING-PLAN.md`, `design/whisper-ui/decisions.md` #56/#57, the `Makefile` and `worker/cuda/`.
+Written 2026-10-29 from the tech-lead's plan, checked against CLAUDE.md, `docs/HANDOFF.md`, `docs/plans/PARAKEET-PLAN.md`,
+`docs/plans/WYOMING-PLAN.md`, `design/whisper-ui/decisions.md` #56/#57, the `Makefile` and `worker/cuda/`.
 **Owner decisions override this guide.** If this guide and a newer owner note disagree, follow the owner and say so.
 
 > **Owner rule, 29 Oct (verbatim): "whatever you can do here do it, that's the new rule; anything that requires the
@@ -216,7 +220,7 @@ Example: `LOCK worker/cuda/server.py — laptop — L2 — since 2026-11-03 10:0
   for that file in Docker, and name it in the results block so the Mac reviews it. Anything else → `Bug for the Mac`.
 - `homelab/docker/whisper-asr-api` (frozen, unsanitised): never edit, sync from or copy from it.
 - Design files: `design/whisper-ui/mockups/p5[5-7]-*`, `changes/5[5-7]*`, the #55/#56/#57 rows in `decisions.md`.
-- `docs/WYOMING-PLAN.md` and `docs/PARAKEET-PLAN.md`: do not rewrite them; record findings in HANDOFF. (One known
+- `docs/plans/WYOMING-PLAN.md` and `docs/plans/PARAKEET-PLAN.md`: do not rewrite them; record findings in HANDOFF. (One known
   mismatch: WYOMING-PLAN §9 says S0a uses `:10300`/`:10302`; the owner's decision 5, HANDOFF and #56 say
   **10310/10312** during the migration. Use 10310/10312; leave §9 for the Mac/owner to correct.)
 
@@ -290,7 +294,7 @@ as the Mac pushes `RV` entries, then **L11**. L1/L1b/L3 can interleave as long a
 
 **LAPTOP REQUIRED:** builds `FROM whisper-asr-api:local` (the CUDA image) and measures the 8 GB card.
 
-> **Image size (owner, 29 Oct):** follow `docs/PARAKEET-PLAN.md` §3.3 "Image-size rules" — CPU int8 uses the plain
+> **Image size (owner, 29 Oct):** follow `docs/plans/PARAKEET-PLAN.md` §3.3 "Image-size rules" — CPU int8 uses the plain
 > `onnxruntime` wheel, never a second CUDA runtime, `--no-cache-dir --no-deps` pins, nothing baked, and report the
 > Parakeet layer size from `docker history`. Targets: CPU ≤ +150 MB, GPU ≤ +400 MB over 6.12 GB; above → stop and ask.
 
@@ -299,7 +303,7 @@ as the Mac pushes `RV` entries, then **L11**. L1/L1b/L3 can interleave as long a
 cu13) vs the base's cuBLAS 12.9 / cuDNN 9; missing libs; image size delta from 6.12 GB; fp32 CUDA VRAM peak alone and
 next to a resident Large-v3; latency int8 CPU vs fp32 CUDA on 3/5/10 s English clips; ×realtime on a 15-min chunk
 with VAD; whether int8 on the CUDA EP falls back to CPU; the Silero VAD repo id.
-Plan: `docs/PARAKEET-PLAN.md` §2.3–2.5, §3.3, §8 (S0-L), §10 decision 4.
+Plan: `docs/plans/PARAKEET-PLAN.md` §2.3–2.5, §3.3, §8 (S0-L), §10 decision 4.
 
 **Entry gate.**
 - Owner: "start L1" + OK for a GPU window. Quote it.
@@ -439,7 +443,7 @@ Plan: WYOMING-PLAN §2, §3.5, §5.1, §9 (S0a), §12 owner notes.
 - Owner "start L3" + a GPU window (2.8) for item 5. Owner hands on HA (`192.168.1.60`) for the optional HA step.
 - The Mac's §12 notes and #56 rows must be pushed (both are pushed as of 526c9f3; re-check after the pull):
   ```sh
-  grep -c 'Proxy on both platforms' docs/WYOMING-PLAN.md        # ≥ 1, else ask the Mac to push
+  grep -c 'Proxy on both platforms' docs/plans/WYOMING-PLAN.md        # ≥ 1, else ask the Mac to push
   grep -n '^| 56m' design/whisper-ui/decisions.md                # present
   ```
 - Ports free: `ss -ltnp | grep -E ':(103[0-2][0-9])\b'` → note what holds 10300/10302 (old HA services); 10310–10320
@@ -504,7 +508,7 @@ its builds: peer IP → `MW2` allowlist, swap cost → `MG`/`MW4` budgets, proxy
 **LAPTOP REQUIRED:** `worker/cuda/` is built into the CUDA image and recreated on the live worker; the image size, ORT
 libs and VRAM are only real there. This is the laptop's one code build in P10/P11 (plus the GTK part of L10).
 
-> **Image size (owner, 29 Oct):** follow `docs/PARAKEET-PLAN.md` §3.3 "Image-size rules" — CPU int8 uses the plain
+> **Image size (owner, 29 Oct):** follow `docs/plans/PARAKEET-PLAN.md` §3.3 "Image-size rules" — CPU int8 uses the plain
 > `onnxruntime` wheel, never a second CUDA runtime, `--no-cache-dir --no-deps` pins, nothing baked, and report the
 > Parakeet layer size from `docker history`. Targets: CPU ≤ +150 MB, GPU ≤ +400 MB over 6.12 GB; above → stop and ask.
 
@@ -576,14 +580,14 @@ done, pushes the `RV` entry for L8.
 ### L4–L10 — laptop verification of Mac-built features
 
 **What the Mac builds (MAC, in Docker with fakes; never on the laptop).** Plans: WYOMING-PLAN §3, §5–§7, §9, §10, §12;
-PARAKEET-PLAN §4–§6, §8 (S2, S6); `docs/GPU-SHARING-PLAN.md` (Smart base, being written); #56/#57 in `decisions.md`.
+PARAKEET-PLAN §4–§6, §8 (S2, S6); `docs/plans/GPU-SHARING-PLAN.md` (Smart base, being written); #56/#57 in `decisions.md`.
 
 | Mac id | Feature (MAC) | Main files (Mac-owned) | Mac tests |
 |---|---|---|---|
 | `MW1` | P10 S1: Wyoming protocol core + Whisper engine | `app/src/whisper_app/wyoming.py`, `utterance.py` | `test_wyoming_protocol.py`, `test_wyoming_server.py` (fake worker, `wyoming==1.10.2` as test reference) |
 | `MW2` | P10 S2: listeners, API, publish, History | `wyoming_server.py`, `wyoming_api.py`, `db.py`, `config.py`, `services.py`, `jobs.py`, `main.py`, `deploy/compose.wyoming.yml`, `.env.example`, API-CONTRACT | `test_wyoming_api.py`, multi-listener tests |
 | `MW3` | Network switch: app side + helper action `wyoming_network` (**both** branches) — **built 2026-10-30** | `host.py`, `wyoming_network.py`, `wyoming_api.py`, `worker/host-helper.sh`, `worker/wyoming-network.sh` (new), `worker/test_host_helper.sh`, `worker/test_wyoming_network.sh` (new) | helper `sh` tests in Docker (both branches, faked `ip`/`ifconfig`/`ss`/`lsof`/docker/curl), `test_wyoming_network.py`; laptop check `qa/laptop/verify-mw3.sh` (L5) |
-| `MG` | Smart GPU sharing base (shared with dictation clean-up) | per `docs/GPU-SHARING-PLAN.md` (`app/src/whisper_app/`, reuses `lmstudio.py` #54) | fake LM Studio + fake worker; the Mac's own LM Studio |
+| `MG` | Smart GPU sharing base (shared with dictation clean-up) | per `docs/plans/GPU-SHARING-PLAN.md` (`app/src/whisper_app/`, reuses `lmstudio.py` #54) | fake LM Studio + fake worker; the Mac's own LM Studio |
 | `MW4` | Smart for Wyoming listeners (`gpu_share` per listener, swap rows in Last requests) | `wyoming_server.py`, `services.py` on top of `MG` | fake LM Studio tests |
 | `MP` | LM Studio conversation proxy (`:10320`) | proxy module + API | fake LM Studio; E2E against the Mac's own LM Studio |
 | `MR` | P11 S2 + S6 Parakeet routing, and the LFM3-Audio engine (old L2b) | `models.py`, `runner.py`, `services.py`, `variants.py`, `live.py`, `openai_api.py`, `mcp_tools.py`, `workers.py`, `db.py`, `jobs.py`, `lfm3_audio.py` | `test_parakeet_routing.py`, LFM3 tests with a fake LM Studio replaying L1b's request shape |

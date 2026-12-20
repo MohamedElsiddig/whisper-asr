@@ -14,7 +14,7 @@ Launch at login writes its own `~/.config/autostart/whisper-dictate-gtk4.desktop
 The floating pill needs gtk4-layer-shell preloaded before libwayland: when /usr/lib/libgtk4-layer-shell.so exists
 the launcher re-runs itself with LD_PRELOAD set (so the autostart entry, a .desktop file and a hand start all get
 it); without it the app uses notifications and the tray icon. Global shortcuts go through the GlobalShortcuts portal
-when it is there (docs/LINUX-GTK4-HANDOFF.md).
+when it is there (docs/plans/LINUX-GTK4-HANDOFF.md).
 """
 import os
 import sys

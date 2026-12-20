@@ -1,5 +1,9 @@
 # P3.8 plan — vocabulary, quiet speech, search, link import, Clean up
 
+> **Purpose:** Plan for vocabulary, quiet speech, search, link import and clean-up. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 Status: **active** (owner said continue, 23 Oct). Design first: every stage gets a mockup and an
 owner yes/no before code. Change numbers 33–41 in `design/whisper-ui/decisions.md`.
 

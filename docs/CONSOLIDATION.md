@@ -1,5 +1,9 @@
 # Consolidation: product console + homelab worker
 
+> **Purpose:** How the homelab CUDA worker was merged into this repository, and the decisions behind it. · **Audience:** developers, agents · **Status:** historical (merge record; still the reference for `worker/cuda/` provenance)
+
+Read it before changing the CUDA worker, its ports or its dashboard.
+
 **Owner request (2026-10-22):** update the notes so the other codebase can be absorbed into one project.
 **Updated:** 2026-10-22 (second pass — the homelab worker's own UI is now *built and running*, which
 changes §1, §2 and §6 of the first version).

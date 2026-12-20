@@ -1,5 +1,9 @@
 # P6 Cloud transcription (Groq and OpenAI): plan
 
+> **Purpose:** Plan for cloud transcription through Groq and OpenAI. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 Status: **approved 2026-11-06** (owner: "go with all recommended", so 1A–9A in §10). Building on the Mac: P6-1 + P6-4 first. Mac LOCK: `docs/HANDOFF.md` "Who works on what", 6 Nov.
 Sources: the HANDOFF "P3.6 adapter spec" (official docs fetched 2026-10-22), plus the code read for this plan. Every provider number below is marked **(verify)**. Re-fetch the docs at build time.
 

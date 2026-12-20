@@ -1,4 +1,4 @@
-"""P10 MW3: the Wyoming network switch, pure logic (design #56b, docs/WYOMING-PLAN.md §3.5/§5, owner 29 Oct "all
+"""P10 MW3: the Wyoming network switch, pure logic (design #56b, docs/plans/WYOMING-PLAN.md §3.5/§5, owner 29 Oct "all
 settings from the UI"). No I/O here: the API (wyoming_api.py) and the host helper side (host.py) feed it what they
 read, so every rule is unit-testable.
 

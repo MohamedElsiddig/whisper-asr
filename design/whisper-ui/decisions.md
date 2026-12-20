@@ -98,7 +98,7 @@ Not approved by this document. Answers are recorded one change at a time.
 Design only; nothing built (`web/`, `app/`, `worker/` untouched; containers not restarted). Sheet
 `mockups/p38-quiet.html`, spec `mockups/p38-quiet.md`, prototype `changes/34-quiet-boost.js` injected into the real
 console, captures `review-out/p38-quiet/` (2560×1440 and 390×844, 2×, light + dark; sheets composed at 5120 desktop
-/ native 2× for crops, never downscaled). S2 of `docs/P38-PLAN.md`. **The finished job is sample data** — the app has
+/ native 2× for crops, never downscaled). S2 of `docs/plans/P38-PLAN.md`. **The finished job is sample data** — the app has
 no jobs and no real recording was transcribed (meeting content stays out of the repo); the markup is the shipped
 `JobCard` markup on the real page.
 
@@ -121,7 +121,7 @@ Open questions for the owner (recommendations in the spec §11): (1) show `Loud 
 
 Design only; nothing built. Sheet `mockups/p38-vocabulary.html`, spec `mockups/p38-vocabulary.md`,
 prototype `changes/33-text-tab-vocabulary.js` injected into the real console, captures
-`review-out/p38-vocabulary/` (2560×1440 and 390×844, 2×, light + dark). S1 of `docs/P38-PLAN.md`;
+`review-out/p38-vocabulary/` (2560×1440 and 390×844, 2×, light + dark). S1 of `docs/plans/P38-PLAN.md`;
 design change numbers 34–41 follow in later stages. **Every term shown is sample data** — the
 vocabulary backend does not exist yet.
 
@@ -161,7 +161,7 @@ Not approved by this document. Answers are recorded one change at a time.
 Design only; nothing built (`web/`, `app/`, `worker/` untouched; containers not restarted). Sheet
 `mockups/p38-search.html`, spec `mockups/p38-search.md`, prototype `changes/35-search.js` injected into the real
 console, captures `review-out/p38-search/` (2560×1440 and 390×844, 2×, light + dark; detail crops keep their native
-2×, sheets composed at 5120 desktop / 1600 phone, never downscaled). S3 of `docs/P38-PLAN.md`.
+2×, sheets composed at 5120 desktop / 1600 phone, never downscaled). S3 of `docs/plans/P38-PLAN.md`.
 **Every result in every image is sample data** — the app has no jobs and no real recording was transcribed
 (meeting content stays out of the repo); the shell, page, tokens and classes are the real ones.
 
@@ -188,7 +188,7 @@ Design only; nothing built (`web/`, `app/`, `worker/` untouched; containers not 
 `mockups/p38-import.html`, spec `mockups/p38-import.md`, prototype `changes/36-import.js` injected into the real
 console, captures `review-out/p38-import/` (2560×1440 and 390×844, 2×, light + dark; desktop comparisons stacked at
 their native 2× width — 3860 px for the card, 2360 px for a History row — never downscaled; full-page desktop shots
-are 5120×2880). S4 of `docs/P38-PLAN.md`. **Every title, duration, size and error is sample data** — no link was
+are 5120×2880). S4 of `docs/plans/P38-PLAN.md`. **Every title, duration, size and error is sample data** — no link was
 fetched (the capture script makes no network call), and the owner's real transcript is blurred or cropped out of every
 image.
 
@@ -251,7 +251,7 @@ allow switch + confirm per action (**recommended**, D3) or confirm only; (10) `C
 Design only; nothing built. Sheet `mockups/p38-editing.html`, spec `mockups/p38-editing.md`,
 prototypes `changes/39-edit-line.js` and `changes/40-suggestions.js` injected into the real console,
 captures `review-out/p38-editing/` (2560×1440 and 390×844, 2×, light + dark; sheets composed at
-5120 / 1600, never downscaled). S6 of `docs/P38-PLAN.md`; change numbers continue after #38.
+5120 / 1600, never downscaled). S6 of `docs/plans/P38-PLAN.md`; change numbers continue after #38.
 **Every transcript line and every term in every image is sample data** — the real recording's text stays
 out of the repo (`tools/pre-edit-sample.js` swaps in sample lines with the real classes).
 
@@ -293,7 +293,7 @@ Design only; nothing built (`web/`, `app/`, `worker/` untouched; containers not 
 downloaded). Sheet `mockups/p38-semantic.html`, spec `mockups/p38-semantic.md`, prototype
 `changes/41-semantic.js` injected **on top of the approved `35-search.js`**, captures
 `review-out/p38-semantic/` (2560×1440 and 390×844, 2×, light + dark; sheets composed at 5120 desktop / 1600 phone,
-never downscaled). S7 of `docs/P38-PLAN.md`.
+never downscaled). S7 of `docs/plans/P38-PLAN.md`.
 
 **Baseline:** the approved-but-unbuilt #35 search page. CURRENT = #35 word search for the same query and sample
 data; NEW = #41 on top, so only the meaning layer differs. **Every result and every index number is sample data**
@@ -309,7 +309,7 @@ transcribed for this review.
 | 41e | **Option B, not recommended — the index as a card in System → Wording** (`41e-options-*.png`, right): `Local index` card with the same switch, one status line and `Rebuild` / `Delete`, landing in a half-width grid column next to the two dashed *Next stage* cards. Rejected because the mode and its index belong together (turning the switch on with no index must be recoverable in one click) and Wording is “how words are written”. Drawn so the owner can choose. | **approved (alternative)** | |
 
 Not approved here: a semantic index on the worker/GPU (S7 runs on the **CPU in the app container**, per
-`docs/P38-PLAN.md`); semantic search on the API (`/v1` stays word-free, like vocabulary, D5); re-ranking controls;
+`docs/plans/P38-PLAN.md`); semantic search on the API (`/v1` stays word-free, like vocabulary, D5); re-ranking controls;
 a similarity percentage on a hit.
 
 ### Measured (real console, 2×)
@@ -618,8 +618,8 @@ Recommended order: 56m (decides where 56a lands) → 56a → 56b → 56c → 56d
 Design only, 2026-10-29: nothing built, committed or written to the live app (captures abort every non-GET request). Spec
 `mockups/p57-english-engines.md`, sheet `mockups/p57-english-engines.html`, prototype `changes/57-english-engines.js`, captures
 `review-out/p57-english-engines/` (2560×1440 + 390×844, 2×, light + dark). Parakeet / LFM3 rows, states and model values are
-**[sample]**; transcript lines masked; laptop rows drawn on the Mac page. Behaviour is fixed by `docs/PARAKEET-PLAN.md` §10 and
-`docs/WYOMING-PLAN.md` §12; the HA engine picker is **56e** (approved) and is only referenced.
+**[sample]**; transcript lines masked; laptop rows drawn on the Mac page. Behaviour is fixed by `docs/plans/PARAKEET-PLAN.md` §10 and
+`docs/plans/WYOMING-PLAN.md` §12; the HA engine picker is **56e** (approved) and is only referenced.
 
 | # | Change | Effort | Decision | Owner's note |
 |---|---|---|---|---|
@@ -653,7 +653,7 @@ password in Settings → Retry" works without re-recording; the take's language,
 Design only, 2026-10-29: nothing built or committed; captures are read-only (non-GET aborted). Spec
 `mockups/p58-dictation-cleanup.md`, sheet `mockups/p58-dictation-cleanup.html`, icons `mockups/p58-icons/`, prototypes
 `changes/58e-gpu-sharing.js` + `changes/58f-dictation-cleanup-line.js`, captures `review-out/p58-dictation-cleanup/`
-(`tools/p58-review.cjs`). Behaviour, keys and defaults follow `docs/GPU-SHARING-PLAN.md` §3–§4 (CLEANUP default off,
+(`tools/p58-review.cjs`). Behaviour, keys and defaults follow `docs/plans/GPU-SHARING-PLAN.md` §3–§4 (CLEANUP default off,
 CLEANUP_STYLE light, CLEANUP_TIMEOUT_SEC 15). Sizes, memory, swaps, transcripts and laptop rows are **[sample]**.
 
 | # | Change | Effort | Decision | Owner's note |
@@ -735,7 +735,7 @@ Recommended order: 59a → 59d → 59b → 59c → 59e → 59f. Linux parity (Ri
 
 **Owner, 30 Oct — every model the system uses must be downloadable by the system itself; never rely on a file that happens to exist.** Using LM Studio's LFM3 file is only for the L1c spike. When LFM3-Audio (or any model) becomes a product feature — a Wyoming engine, TTS voice, L13 worker text model, Paradee — a new or rebuilt Linux/Mac worker or host must be able to fetch it from System → Workers & models: official source, pinned revision, hash check, progress, "present" state, remove. Reusing an existing local copy (e.g. LM Studio's) is an optional shortcut, never a requirement.
 
-**Owner, 30 Oct — standing rule: feature parity between the Mac app (Swift) and the Linux app (GTK).** Everything added to one dictation app is added to the other (clean-up, Retry, guards, single key, model picker, Settings behaviour, pill/menu states …), except what a platform can't do (e.g. Fn on most PC laptops). Tracked in `docs/DICTATION-PARITY.md`; shared logic tested through `dictate/testdata/` vectors; GTK UI changes get their own mockups (designed on the Mac, owner-approved) before the laptop builds them.
+**Owner, 30 Oct — standing rule: feature parity between the Mac app (Swift) and the Linux app (GTK).** Everything added to one dictation app is added to the other (clean-up, Retry, guards, single key, model picker, Settings behaviour, pill/menu states …), except what a platform can't do (e.g. Fn on most PC laptops). Tracked in `docs/plans/DICTATION-PARITY.md`; shared logic tested through `dictate/testdata/` vectors; GTK UI changes get their own mockups (designed on the Mac, owner-approved) before the laptop builds them.
 
 **Owner, 30 Oct — #60 TTS reuses the #56 Home Assistant settings:** one Connections card, the same Network access switch/address,
 the same port range (10310–10319), the same allowlist, the same HA copy block and Last requests. The TTS listener is another row type
@@ -871,7 +871,7 @@ CURRENT = the deployed built form/rows; the LFM3 row, DR-1 preset and listeners 
 
 Recommended order: 65a → 65b → 65c → 65e (65d confirm only). Open: (1) greyed vs hidden LFM3 card on the Mac; (2) Arabic → English returns to Paradee; (3) 65e yes/no.
 
-**#65f — Supertonic as the Arabic engine fits #65/#60b (owner Q3 A, 31 Oct).** Supertonic stage S3 (`docs/ARABIC-TTS-EVAL.md` §7) is wording and data inside the approved #65/#60b forms, no new mockup; before/after captures are the stage report's `review-out/supertonic-s3/` (`tools/supertonic-s3-review.cjs`, read-only against :8010, NEW = the web/ bundle with the §7 API stubbed). Arabic has exactly one engine, **Supertonic 3** (CPU, inside the Paradee companion), **Female only** (`ar_female`): the read-only Arabic line reads `Supertonic 3 · this machine's processor · 401 MB` (was `LFM3-Audio · Arabic · <worker>'s GPU · about 3.3 GB`), the #65c not-downloaded hint names Supertonic 3, and one voice shows `Default voice · the only voice for now`. Arabic is **no longer greyed on the Mac** (the "runs on the Linux GPU worker" branch is gone). **LFM3-Audio is English-only** (its Arabic voices are gone from every picker and its Voices row; tag `English only`); its #65a English card is unchanged until it is retired in S5. Rows: `voice: Female · CPU`; Voices row `supertonic-3 · Supertonic 3 · Arabic only · 401 MB · this machine's processor · about 1 s a sentence · no GPU memory`; the group's sub-line `Paradee (English) and Supertonic 3 (Arabic) run inside the app on this machine's processor`.
+**#65f — Supertonic as the Arabic engine fits #65/#60b (owner Q3 A, 31 Oct).** Supertonic stage S3 (`docs/plans/ARABIC-TTS-EVAL.md` §7) is wording and data inside the approved #65/#60b forms, no new mockup; before/after captures are the stage report's `review-out/supertonic-s3/` (`tools/supertonic-s3-review.cjs`, read-only against :8010, NEW = the web/ bundle with the §7 API stubbed). Arabic has exactly one engine, **Supertonic 3** (CPU, inside the Paradee companion), **Female only** (`ar_female`): the read-only Arabic line reads `Supertonic 3 · this machine's processor · 401 MB` (was `LFM3-Audio · Arabic · <worker>'s GPU · about 3.3 GB`), the #65c not-downloaded hint names Supertonic 3, and one voice shows `Default voice · the only voice for now`. Arabic is **no longer greyed on the Mac** (the "runs on the Linux GPU worker" branch is gone). **LFM3-Audio is English-only** (its Arabic voices are gone from every picker and its Voices row; tag `English only`); its #65a English card is unchanged until it is retired in S5. Rows: `voice: Female · CPU`; Voices row `supertonic-3 · Supertonic 3 · Arabic only · 401 MB · this machine's processor · about 1 s a sentence · no GPU memory`; the group's sub-line `Paradee (English) and Supertonic 3 (Arabic) run inside the app on this machine's processor`.
 | 64q | **Proxy card build deviations** (owner, 30 Oct, "as recommended"): (1) Edit on the Allowed row — yes, Allow any via the confirm; (2) LM Studio's model list loads on Test, not on open — yes; (3) choosing Always use runs a local Test — yes; (4) red "any address" strip + Limit to Home Assistant (must really limit) — yes; (5) Mac note under Allowed — **dropped** (duplicate of Network access); (6) source warning without the provider name — yes for now. | S | **approved 2026-10-30** | Owner: "as recommended". |
 
 ## #66 — The LM Studio proxy serves as LM Studio (native API, embeddings, stored responses) — **approved 2026-10-31** (owner: "yes approved for the design"; 66d = A, 66e = A, the recommendations)
@@ -899,7 +899,7 @@ Recommended order: 66b → 66c → 66a → 66f. Answer 66d and 66e first, becaus
 **Show hidden lines on every transcript — owner, 2 Nov:** "Skip the design and go for implementation for this one." Extends change 27b (today only on calls whose mic had no speech) to every finished transcript: a quiet `Hidden lines: N (show)` / `(hide)` control in the transcript toolbar when the job has hidden lines; shown lines are mixed back in by time, dimmed and tagged with why they were hidden (filler, echo, …); off by default and per job. No mockup (owner waived it for this item only).
 
 ## #67 — P6 Cloud transcription (Groq + OpenAI): plan decisions — **owner, 6 Nov: "go with all recommended"**
-Plan: `docs/CLOUD-PLAN.md`. Mockups (67a–e, the §6 list) still need the owner's yes/no before any web build.
+Plan: `docs/plans/CLOUD-PLAN.md`. Mockups (67a–e, the §6 list) still need the owner's yes/no before any web build.
 1A new worker kind `cloud` + `provider` (a worker is a row in the list: no new container) · 2A a cloud worker can only be
 "default for new transcriptions" (upload/record/link); This Mac stays the system default for Live, dictation, HA, MCP,
 `/v1` · 3A own key per cloud worker + optional one-click "use my saved OpenAI key" copied server-side · 4A on failure
@@ -1042,7 +1042,7 @@ behaviour rows are the *Transcription defaults* tile on Storage & access (71-8) 
 Bug seen during the audit (not a design change): Worker → Host reads `this Mac · · 0 GB unified` while the worker is offline (`System.tsx` L64).
 
 ## #72 — Dictation history (P8.1 item 1) — 9 Nov — **all approved by the owner (72-1 = B, 72-2, 72-3, 72-4); ready to build**
-Plan `docs/P8.1-PLAN.md` → Item 1 (owner answers 9 Nov: history on by default + *Keep dictation history* switch; existing
+Plan `docs/plans/P8.1-PLAN.md` → Item 1 (owner answers 9 Nov: history on by default + *Keep dictation history* switch; existing
 retention; no cap; hidden from MCP; Mac *Recent dictations ›* last 5, click copies; old `api` jobs untouched; web placement = this
 review). Spec `mockups/p72-dictation-history.md`, prototype `changes/72-dictation-history.js`, Mac facsimile `mockups/p72-mac-menu.html`,
 captures `review-out/p72/` (`tools/p72-review.cjs`, `tools/p72-mac-shot.cjs`, sample `tools/p72-sample.cjs`). Base = the current web
@@ -1056,7 +1056,7 @@ source (#71 built) in a `VITE_MOCK=1` Vite in Docker; read-only; the 8 dictation
 | 72-4 | **Mac menu**: *Last transcript* + quote replaced by **Recent Dictations ›** (after *Copy Last Transcript*, which stays): 5 rows (time · one line · app), failed row disabled with a red `Failed`, `Open Dictation History…`; click copies (never pastes), pill `Copied · Mail 13:21`; loading / empty / off / unreachable states. | S · medium | awaiting | **approved** (owner, 9 Nov: "yes approved") |
 
 ## #73 — Tone per app (P8.1 item 2) — 10 Nov — **all approved by the owner 10 Nov (73-1 = A, 73-2..73-5; one Save; "Has a rule" kept; Tone per app link replaces Wording on the Clean up row; Mac pop-up)**
-Plan `docs/P8.1-PLAN.md` → Item 2 (owner, 10 Nov: "approve for all"; console placement decided here). Spec `mockups/p73-tone-per-app.md`,
+Plan `docs/plans/P8.1-PLAN.md` → Item 2 (owner, 10 Nov: "approve for all"; console placement decided here). Spec `mockups/p73-tone-per-app.md`,
 prototype `changes/73-tone-per-app.js`, captures `review-out/p73/` (`tools/p73-review.cjs`, `tools/p73-mac.cjs`). Base = the current web
 source (#71 layout d + #72 Dictation page, built and live) in a `VITE_MOCK=1` Vite in Docker; read-only; takes, apps, counts and rules are
 **[sample]**. Mac CURRENT = the installed app's own render (`--render-p58`), NEW = that render with only the Style row and header chip redrawn.
@@ -1073,7 +1073,7 @@ Design only: nothing built or committed. Recommended order: 73-1 → 73-2 → 73
 Open questions: (1) 73-1 A or B? (2) Save model: one explicit Save for the card (proposed) or save each change at once like the Dictionary? (3) *Recent apps* list: show apps that already have a rule (proposed, marked *Has a rule*) or hide them? (4) Dictation card link: *Tone per app* replaces *Wording* on the Clean up row (proposed) or both links? (5) Mac: is a pop-up OK in place of the segmented Style control (six choices don't fit)?
 
 ## #74 — Edit by voice (P8.1 item 3) — 10 Nov — **all approved by the owner 10 Nov (74-1 = A, 74-2..74-4; open questions as proposed: compact Original/Result buttons in the 300 pt pill, timeout + ⌘C fallback in dictate.conf only, Mode filter "All modes", edit colour = text-model purple)**
-Plan `docs/P8.1-PLAN.md` → Item 3 (owner, 10 Nov: "all recommend"; web placement = this review). Spec `mockups/p74-edit-by-voice.md`,
+Plan `docs/plans/P8.1-PLAN.md` → Item 3 (owner, 10 Nov: "all recommend"; web placement = this review). Spec `mockups/p74-edit-by-voice.md`,
 prototype `changes/74-edit-by-voice.js`, captures `review-out/p74/` (`tools/p74-review.cjs`, `tools/p74-mac.cjs`, sample `tools/p74-sample.cjs`).
 Base = the current web source (#71 layout d + #72 Dictation page + #73 Tone per app, built and live) in a `VITE_MOCK=1` Vite in Docker; read-only;
 the 9 takes (6 edits), apps and texts are **[sample]**. CURRENT on the Dictation page = today's build given the same takes (an edit falls back to a
@@ -1093,7 +1093,7 @@ pill for edits only? (3) Edit timeout (default 30 s) and the ⌘C fallback switc
 Bug seen while capturing (not a design change): the Dictation page's filter **Clear** button is unstyled (`styles.css` scopes `.sfilt .clr` to `#p-history`).
 
 ## #75 — Assistant key (P8.1 item 4) — 10 Nov — **all approved by the owner 10 Nov (75-1 A, 75-2, 75-3 A, 75-4 A, 75-5; open questions as the designer proposed)**
-Plan `docs/P8.1-PLAN.md` → Item 4 (owner, 10 Nov: all recommended except **A2 = the assistant uses the configured Text model incl. Cloud**, with the
+Plan `docs/plans/P8.1-PLAN.md` → Item 4 (owner, 10 Nov: all recommended except **A2 = the assistant uses the configured Text model incl. Cloud**, with the
 existing cloud privacy note; layout = this review, A10). Spec `mockups/p75-assistant.md`, prototype `changes/75-assistant.js`, captures `review-out/p75/`
 (`tools/p75-review.cjs`, `tools/p75-mac.cjs`, `tools/p75-maclib.cjs`, sample `tools/p75-sample.cjs`). Base = the current web source (#71 d + #72 + #73
 live; #74 edit rows + Edit selection card row from the working tree) in a `VITE_MOCK=1` Vite in Docker; read-only; the 7 assistant entries, answers,
@@ -1115,7 +1115,7 @@ or only Esc / click away? (6) Label *Ask assistant* (proposed, a verb like the o
 opened entry needs (`steps.assistant.understood`, the client's report) — backend to confirm.
 
 ## #76 — Streaming dictation preview (P8.1 item 5) — 10 Nov — **all approved by the owner 10 Nov (76-1 A two-line pill, 76-2, 76-3; open questions as proposed: words stay dimmed while the final pass runs, switch in Settings only (no menu checkmark), Dictation page shows the preview only as a Steps line)**
-Plan `docs/P8.1-PLAN.md` → Item 5 (owner Option A + all recommended, 10 Nov; pill style = this review, S10). Spec `mockups/p76-streaming.md`, prototype
+Plan `docs/plans/P8.1-PLAN.md` → Item 5 (owner Option A + all recommended, 10 Nov; pill style = this review, S10). Spec `mockups/p76-streaming.md`, prototype
 `changes/76-streaming.js` (76-3), captures `review-out/p76/` (`tools/p76-review.cjs`, `tools/p76-mac.cjs`). Same base and rules as #75; drawn on today's
 base (not on the undecided #75), so each image shows only its own change. Preview words are **[sample]**. Recommended order: 76-1 → 76-2 → 76-3.
 
@@ -1133,7 +1133,7 @@ Open questions: (1) 76-1 A, B or C? (2) At release, keep the words dimmed while 
 Owner, 10 Nov: "these consider them approved". The small UI changes of the clean-up batch need no CURRENT vs NEW review; build them following the existing patterns (#71 tiles/switches/states, #72–#76 rows): (1) Add-worker note wording — Apple Silicon "runs on this Mac's GPU" / Intel "not supported" (no "1× realtime"); (2) thinking level per task setting; (3) keys checked as you type (inline ✓/✗ in key fields); (4) far-field boost switch on Home Assistant listeners (default on); (5) laptop worker Restart / Stop buttons + a warning when the app is open on the network without an access password. The frontend agent still self-checks screenshots (light/dark, 2560 + 390) before the owner tests.
 
 ## #77 — Whisper Dictate against a remote server (P8.1 item 6) — 10 Nov — **all 13 approved by the owner 11 Nov** (77-1 A as "Pair Whisper Dictate" — works for the Linux app too; 77-2 chip "Paired", no Rotate; 77-3 B; 77-4 A; 77-5; 77-6 A Server page after General; 77-7 B; 77-8; 77-9 B; 77-10; 77-11 with "runs on this Mac" as a link; 77-12; 77-13). Open questions resolved: hide Rotate on paired rows; the two additive backend fields (ApiKey.paired, TlsInfo) are fine; "devices" wording instead of "Macs".
-Plan `docs/P8.1-PLAN.md` → "Item 6 — plan" (owner answers 10 Nov: all recommended; UI options W1–W5 / M1–M6 = this review). Spec + build checklist
+Plan `docs/plans/P8.1-PLAN.md` → "Item 6 — plan" (owner answers 10 Nov: all recommended; UI options W1–W5 / M1–M6 = this review). Spec + build checklist
 `mockups/p77-remote-server.md`, prototype `changes/77-remote-server.js` (console 77-1..77-5), captures `review-out/p77/` (`tools/p77-review.cjs` console,
 `tools/p77-mac.cjs` Mac, sample `tools/p77-sample.cjs`). Console base = the current web source (#71 d + #72–#76) in a `VITE_MOCK=1` Vite in Docker, read-only,
 2560×1440 + 390×844, 2×, light + dark (0 px overflow). Mac CURRENT = the installed app's renders (`--render-ui` 55a/55b/55d, `--render-p58` 58a General / Clean up);
@@ -1162,7 +1162,7 @@ Open questions: (1) 77-1 A, B or C? (2) 77-3 A or B? (3) 77-4 A or B? (4) 77-6 A
 (9) First run: offer "Whisper ASR runs on this Mac" as a link (proposed) or a second big choice?
 
 ## #80 — P5 Meet and Teams (calls, calendars, attendees, action items) — 11 Nov — **all 15 approved by the owner 11 Nov** (80-10 B Meeting box; 80-15 button names the real host; others as recommended)
-Plan `docs/P5-MEETINGS-PLAN.md` (owner answers 10 Nov: 1–5, 7, 10–12 as recommended; 6 = cloud allowed with the cloud note; 8 = public **and**
+Plan `docs/plans/P5-MEETINGS-PLAN.md` (owner answers 10 Nov: 1–5, 7, 10–12 as recommended; 6 = cloud allowed with the cloud note; 8 = public **and**
 home-network ICS links, home-network only for links the owner adds; 9 = attendee emails kept locally; 13 = Live transcription during a mini-app
 call recording is in P5). Consent = P9's one-time notice (#79; its wording wins). Spec + build checklist `mockups/p80-meetings.md`, prototype
 `changes/80-meetings.js` (console 80-7..80-15), captures `review-out/p80/` (`tools/p80-review.cjs` console, `tools/p80-mac.cjs` Mac, sample
@@ -1199,7 +1199,7 @@ Open questions: (1) 80-1 A, B or C? (2) 80-2 A or B? (3) 80-3 A or B? (4) 80-6 A
 them; failed uploads get their own item) — OK? (10) Cross-meeting “open action items” view: wait for P9 Notes (proposed) or a History filter now?
 
 ## #78 — P4 Speakers — 11 Nov — **all 15 approved by the owner 11 Nov** (78-1 C bubbles; 78-7 A; 78-11 C own People page; others as drawn)
-Plan `docs/P4-SPEAKERS-PLAN.md` (owner answers 10 Nov: all 12 recommendations; People & voices placement = this review, all three drawn).
+Plan `docs/plans/P4-SPEAKERS-PLAN.md` (owner answers 10 Nov: all 12 recommendations; People & voices placement = this review, all three drawn).
 Spec + build checklist `mockups/p78-speakers.md`, prototype `changes/78-speakers.js`, captures `review-out/p78/` (`tools/p78-review.cjs`,
 sample `tools/p78-sample.cjs`). Base = the current web source (#71 d + #72–#77 built) in a `VITE_MOCK=1` Vite in Docker (`p78-mockvite`, :5178),
 read-only; 2560×1440 + 390×844, 2×, light + dark. Names, lines, scores, voices and Home Assistant requests are **[sample]** (an invented
@@ -1232,7 +1232,7 @@ label for that recording only? (4) 78-11 A, B or C — with B, a one-click "Add 
 (8) Show the match as "86% match" (proposed) or only "Recognised"?
 
 ## #79 — P9 Notes & Collaboration — 11 Nov — **all approved by the owner 11 Nov** (79-1M A+B mix; 79-2 A; 79-3 A; 79-5 A; 79-6 A; 79-8 A; 79-13 A; 79-16 chat added)
-Plan `docs/P9-NOTES-PLAN.md` (owner, 10 Nov: "agreed on all" — auto note per finished console recording, notes without audio, note page = transcript page + two tabs (both shown), 20 versions, cloud note enough, summary in the recording's language + English switch, Share = export, email Copy / mail app / Gmail, one Inbox note from the Mac, consent wording approved here). Spec + build checklist `mockups/p79-notes.md`, prototype `changes/79-notes.js` (console 79-1..79-12), captures `review-out/p79/` (`tools/p79-review.cjs` console, `tools/p79-mac.cjs` Mac, `tools/p79-probe.cjs`). Console base = the current web source (#71 d + #72–#77 built) in a `VITE_MOCK=1` Vite in Docker (`p79-mockvite`, :5179), read-only, 2560×1440 + 390×844, 2×, light + dark (0 px page overflow). Mac CURRENT = the installed app's `--render-p75` renders + a `StatusMenu.swift` facsimile; NEW = only the named part drawn. Every note, name, text, summary, question, email and Arabic line is **[sample]**. 79-3/5/6/7 are drawn on 79-2 A, 79-9 and 79-16b on 79-1M (labelled BASE on both sides); transcript lines (79-1Mb, 79-2, 79-3, 79-7, 79-16a) on 78-1 C bubbles on both sides; 79-4 in today's Summary tab. Design only: nothing built or committed.
+Plan `docs/plans/P9-NOTES-PLAN.md` (owner, 10 Nov: "agreed on all" — auto note per finished console recording, notes without audio, note page = transcript page + two tabs (both shown), 20 versions, cloud note enough, summary in the recording's language + English switch, Share = export, email Copy / mail app / Gmail, one Inbox note from the Mac, consent wording approved here). Spec + build checklist `mockups/p79-notes.md`, prototype `changes/79-notes.js` (console 79-1..79-12), captures `review-out/p79/` (`tools/p79-review.cjs` console, `tools/p79-mac.cjs` Mac, `tools/p79-probe.cjs`). Console base = the current web source (#71 d + #72–#77 built) in a `VITE_MOCK=1` Vite in Docker (`p79-mockvite`, :5179), read-only, 2560×1440 + 390×844, 2×, light + dark (0 px page overflow). Mac CURRENT = the installed app's `--render-p75` renders + a `StatusMenu.swift` facsimile; NEW = only the named part drawn. Every note, name, text, summary, question, email and Arabic line is **[sample]**. 79-3/5/6/7 are drawn on 79-2 A, 79-9 and 79-16b on 79-1M (labelled BASE on both sides); transcript lines (79-1Mb, 79-2, 79-3, 79-7, 79-16a) on 78-1 C bubbles on both sides; 79-4 in today's Summary tab. Design only: nothing built or committed.
 Recommended order: 79-2 → 79-1 → 79-4 → 79-3 → 79-5 → 79-8 → 79-10 → 79-12 → 79-6 → 79-7 → 79-9 → 79-11 → 79-13 → 79-15 → 79-14.
 
 | # | Change | Effort · impact | Decision | Owner's note |
@@ -1293,7 +1293,7 @@ Owner, 13 Nov: "I did not even know which is which" (Text model vs Documents); "
 
 **#81 owner decisions (13 Nov, "agreed, do as you recommend"):** 81-1 **A** (keys stay on Text & documents in their own "Cloud" group; Storage & access unchanged) · 81-2 **approved** ("Cloud AI" tile / "Cloud AI providers" card; radio "For docs") · 81-3 **approved** · 81-4 **approved**, including the Mac/Linux dictation messages ("pick one in Settings → Wording" → "System → Text model"; Mac tests + testdata updated, app reinstalled). Developer docstrings: only user-visible text changes.
 
-**P9 build questions (owner, 13 Nov; docs/P9-BUILD-PLAN.md "Open questions"):** Q1 **keep both** summaries (recording language + English, one run each, switching back is free) · Q2 `#/note/{id}` for a note without a recording (same page, no job header) **approved** · Q3 **A61 resume recording IN this build** (owner chose this over "later") → needs a #82 mockup + owner yes before its stage is built; the other stages don't wait for it · Q4 50 chats per note and 50 for the workspace, oldest dropped **approved** · Q5 "Write summary" on a recording without a note creates the note in Meetings first **approved** · Q6 **one real local-model run** (LM Studio, free, no cloud) of summary + chat before the owner test **approved** · Q7 Mac "Add Last Dictation to Notes" always enabled, a 404 shows the "older server" pill **approved**.
+**P9 build questions (owner, 13 Nov; docs/plans/P9-BUILD-PLAN.md "Open questions"):** Q1 **keep both** summaries (recording language + English, one run each, switching back is free) · Q2 `#/note/{id}` for a note without a recording (same page, no job header) **approved** · Q3 **A61 resume recording IN this build** (owner chose this over "later") → needs a #82 mockup + owner yes before its stage is built; the other stages don't wait for it · Q4 50 chats per note and 50 for the workspace, oldest dropped **approved** · Q5 "Write summary" on a recording without a note creates the note in Meetings first **approved** · Q6 **one real local-model run** (LM Studio, free, no cloud) of summary + chat before the owner test **approved** · Q7 Mac "Add Last Dictation to Notes" always enabled, a 404 shows the "older server" pill **approved**.
 
 ## #82 — Resume a recording into the same note (A61, P9 stage S8) — approved 13 Nov (all nine; builds in P9 S8)
 Owner, 13 Nov (P9 build Q3): A61 is in the P9 build and needs a design first. Spec + build checklist `mockups/p82-resume-recording-spec.md`, prototype `changes/82-resume.js` (injected after `changes/79-notes.js`), mockup `mockups/p82-resume-recording.html`, captures `review-out/p82/` (`tools/p82-review.cjs`). P9 is not built: CURRENT = the approved #79 note page drawn on the VITE_MOCK preview (78-1 C bubbles); 2560×1440 + 390×844, 2×, light + dark. All note data **[sample]**. Left out: Mac/Linux mini app (P5), a note picker on Transcribe, merging speakers across parts, reordering parts, per-part summaries. Recommended order: 82-3 → 82-1 → 82-2 → 82-4 → 82-5 → 82-8 → 82-6 → 82-7 → 82-9.
@@ -1316,7 +1316,7 @@ Open questions: (1) 82-3 A or B? (2) 82-2: next upload / link also into the note
 
 **79-13 modified (owner, 13 Nov, during M1):** the Mac pill after "Add Last Dictation to Notes" keeps an **[Undo]** button next to [Open] ("Added to Notes · Inbox · Personal [Undo] [Open]", 8 s; removes the entry if the note wasn't edited), like the 79-15 assistant card.
 
-## #84 Auto-drafted My notes from the owner's own voice (owner, 16 Nov) — plan docs/P9-AUTO-NOTES-PLAN.md
+## #84 Auto-drafted My notes from the owner's own voice (owner, 16 Nov) — plan docs/plans/P9-AUTO-NOTES-PLAN.md
 - Scope: owner chose **all three** — a "Draft from what I said" button on an empty My notes, an automatic draft after each recording, and the owner's to-dos as checkboxes.
 - 84-Q1 Automatic draft: **on by default** (switch in Settings → Notes). Local model; cloud only while Cloud allowed is on.
 - 84-Q2 My notes already has the owner's text (or part 2): **append "My to-dos" / "مهامي" at the end** (forced version, Undo works); the "What I said" section only goes into an empty note. Never rewrite the owner's text.
@@ -1345,7 +1345,7 @@ Spec + build checklist `mockups/p84-auto-draft-spec.md`, prototype `changes/84-a
 - **80-16 Web recorder: link to the calendar event happening now — option A (recommended)** approved: a strip above Record in the "Goes into note" style (event title, time, platform · calendar · invited, **Link**; linked → *Linked to …* + ✕ Unlink; overlapping events → *2 events now* · Link ▾; starts within 5 min → *starts in 4 min*; also under the timer while recording; no event → nothing). Never links on its own; a recovered recording does not keep a link it never confirmed (proposal defaults). Images `p80-16-*`, `p80-16R-*`, `p80-16S-*` (branch `p80-16-design`).
 - Accepted deviations from the #80 images (QA + review): native speaker select, "(not in the file)", no "Remove the file", no action count in the empty state, "+ Add <name>" adds directly, Calendars card shows ICS rows only until S8/S9.
 
-## #92 UI — P9.2 Connectors + note templates — mockups 16 Nov — **approved 17 Nov (92-1, 92-2, 92-3) on the review board, no notes or pins** (plan docs/P9.2-CONNECTORS-PLAN.md)
+## #92 UI — P9.2 Connectors + note templates — mockups 16 Nov — **approved 17 Nov (92-1, 92-2, 92-3) on the review board, no notes or pins** (plan docs/plans/P9.2-CONNECTORS-PLAN.md)
 Owner direction 16 Nov (recommended answers, may change later): Slack incoming webhook first, then GitHub issues, Linear built the same way; built-in templates 1:1 · Standup · Interview · Meeting, editable in Settings → Notes; the #84 auto-draft wins, a template is only applied when clicked on an empty note. Spec + build checklist `mockups/p92-connectors-spec.md`, prototype `changes/92-connectors.js`, captures `review-out/p92/` (`tools/p92-review.cjs`, `NOTE=<note-id>` optional; 2560×1440 + 390×844, 2×, light + dark; read-only). CURRENT = the live app; note text, connector names, repos, hints, results and issue numbers are **[sample]**, URLs are fakes. The approved #84-1 strip and #84-3 row are drawn on both sides where the live app can't show them (no recording / not deployed). Recommended order: 92-3 → 92-1 → 92-2 (templates need no backend).
 
 | # | Change | Effort · impact | Status | Owner |
@@ -1460,6 +1460,6 @@ CURRENT = the live web console (read-only GETs; transcript text, titles and name
 
 Spec: mockups/p12w-spec.md · mockups/p12w.html.
 
-**Owner, 20 Nov — P12 direction changed: full native console.** Overrides Q16 = 2b (19 Nov). The Mac console is built fully native (SwiftUI), as the owner's Q16 note said ("native thing first, then the Tauri app"); Tauri comes after. The web view in Whisper Dictate (live since 19 Nov, 0d0a963) stays only until the native console replaces it. The old native History is restorable from 120cf38; the approved p12d designs apply. The p12w Calendars rows and Teams/Meet row stay in the web console; the offline banner and call-audio note only show inside the window and go at the switch. Plan: docs/P12-DESKTOP-PLAN.md (native, ≈127 agent-days). Owner test A retired.
+**Owner, 20 Nov — P12 direction changed: full native console.** Overrides Q16 = 2b (19 Nov). The Mac console is built fully native (SwiftUI), as the owner's Q16 note said ("native thing first, then the Tauri app"); Tauri comes after. The web view in Whisper Dictate (live since 19 Nov, 0d0a963) stays only until the native console replaces it. The old native History is restorable from 120cf38; the approved p12d designs apply. The p12w Calendars rows and Teams/Meet row stay in the web console; the offline banner and call-audio note only show inside the window and go at the switch. Plan: docs/plans/P12-DESKTOP-PLAN.md (native, ≈127 agent-days). Owner test A retired.
 **Owner, 20 Nov (native plan Q20–Q25, "do recommend"):** switch to native at N3 after the MVP (window, History, transcript page, saved copies, ≈17 days); not-yet-native screens show the p12d-01 placeholder opening the browser; native saved copies in the MVP; delete the window-only web code at the switch; go all the way incl. admin System (≈127 days); Linux = L1 sign-in page only, Tauri gives Linux a console later.
-**Owner, 8 Dec — desktop app postponed.** P12 is on hold: no N4+ native stages, no Tauri work (plan docs/TAURI-PLAN.md and its questions page stay unanswered). What is live stays live (native console MVP, Whisper Dictate 0.3.0). Test A′ optional until P12 resumes. Next: Cohere Transcribe 2 trial.
+**Owner, 8 Dec — desktop app postponed.** P12 is on hold: no N4+ native stages, no Tauri work (plan docs/plans/TAURI-PLAN.md and its questions page stay unanswered). What is live stays live (native console MVP, Whisper Dictate 0.3.0). Test A′ optional until P12 resumes. Next: Cohere Transcribe 2 trial.

@@ -1,4 +1,4 @@
-"""P6-3: the job path and the routing rules for a cloud worker (docs/CLOUD-PLAN.md sections 3.5, 3.8, 4, 7).
+"""P6-3: the job path and the routing rules for a cloud worker (docs/plans/CLOUD-PLAN.md sections 3.5, 3.8, 4, 7).
 Fakes only: FakeGroq / FakeOpenAI over one httpx.MockTransport router, the conftest FakeWorker as "This Mac". No
 network, fake keys. The cloud row is an `openai_compatible` row on a known cloud host (`is_cloud` treats it as cloud),
 so these tests do not depend on how the worker store spells kind `cloud`."""

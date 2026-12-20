@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """P10 S0b (L1b) route discovery: which LM Studio endpoint actually hears an audio clip.
 
-Stage: `docs/LAPTOP-GUIDE.md` §L1b (WYOMING-PLAN S0b). This file is the spike's LM Studio
+Stage: `docs/plans/LAPTOP-GUIDE.md` §L1b (WYOMING-PLAN S0b). This file is the spike's LM Studio
 transport as well as its discovery driver: `load_sweep.py` and `measure.py` import
 `call_attempt`, `classify`, `load_model` and `unload_model` from here, so there is exactly one
 place that knows the audio request shapes.

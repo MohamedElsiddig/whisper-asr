@@ -1,6 +1,6 @@
 # #80 — P5 Meet and Teams (calls, calendars, attendees, action items) — spec + build checklist
 
-Design only: no `web/`, `app/` or `dictate/` change; nothing built or committed. Plan: `docs/P5-MEETINGS-PLAN.md` (owner
+Design only: no `web/`, `app/` or `dictate/` change; nothing built or committed. Plan: `docs/plans/P5-MEETINGS-PLAN.md` (owner
 answers 10 Nov: 1–5, 7, 10–12 as recommended; **6 cloud allowed** with the cloud note; **8 public and home-network ICS
 links** (home-network only for links the owner adds); **9 attendee emails kept locally**; **10** attendees from the matched
 event; **11** assignee = attendee / Me / Unassigned + optional due; **13 Live transcription during a mini-app call recording

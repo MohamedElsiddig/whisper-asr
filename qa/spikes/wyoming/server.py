@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """P10 S0a (L3): minimal Wyoming STT server for the spike — throwaway, never merged.
 
-Stage: `docs/LAPTOP-GUIDE.md` §L3 (`docs/WYOMING-PLAN.md` §2, §3.5, §5.1, §9 S0a). Two listeners,
+Stage: `docs/plans/LAPTOP-GUIDE.md` §L3 (`docs/plans/WYOMING-PLAN.md` §2, §3.5, §5.1, §9 S0a). Two listeners,
 10310 `en` and 10312 `ar`, capped framing, `info` advertising exactly the listener's language, and
 collected PCM forwarded as a WAV to the live CUDA worker (`POST /v1/audio/transcriptions`,
 `model=large-v3`, `language=<listener>`, `Authorization: Bearer $WORKER_TOKEN`).

@@ -4,7 +4,7 @@ KDE Plasma 6 only (owner, 11 Nov). It sits beside the GTK 3 app (`dictate/linux/
 `dictate_core.py`, `paste_portal.py` and `dictate_evdev.py` unchanged. Pure modules (no Gtk import) are unit-tested in
 Docker; the `ui` package is the only place that imports Gtk 4 / Adw.
 
-P8.2 part 2 (after both laptop spikes passed, docs/LINUX-GTK4-HANDOFF.md): the pill on gtk4-layer-shell
+P8.2 part 2 (after both laptop spikes passed, docs/plans/LINUX-GTK4-HANDOFF.md): the pill on gtk4-layer-shell
 (`pill.py`, `ui/pill_view.py`) and global shortcuts through org.freedesktop.portal.GlobalShortcuts
 (`shortcuts_portal.py`).
 """

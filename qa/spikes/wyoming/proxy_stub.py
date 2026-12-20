@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """P10 S0a (L3): `:10320` logging stub for Home Assistant's Local LLMs plugin — throwaway.
 
-Stage: `docs/LAPTOP-GUIDE.md` §L3, `docs/WYOMING-PLAN.md` §12 (owner, 29 Oct: the optional LM Studio
+Stage: `docs/plans/LAPTOP-GUIDE.md` §L3, `docs/plans/WYOMING-PLAN.md` §12 (owner, 29 Oct: the optional LM Studio
 conversation proxy defaults to port **10320**). This is **not** the proxy: it answers two paths and
 records what any client asks for, so that once the owner points the plugin at it the proxy's surface
 is built from evidence instead of guesses.

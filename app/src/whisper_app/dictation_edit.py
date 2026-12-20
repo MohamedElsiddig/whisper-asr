@@ -5,7 +5,7 @@ The client reads the selected text, records a spoken instruction, transcribes it
 shorter, longer, grammar, bullets, translate, cleanup) or to the free operation, runs the **local** text model with a
 locked prompt, and checks the answer with per-operation guards. It only ever returns text: nothing is run, opened or
 fetched, and a request that is not a way to rewrite the text is refused (`422 not_an_edit`).
-Contract: docs/API-CONTRACT.md "P8.1 — Edit by voice", plan docs/P8.1-PLAN.md "Item 3".
+Contract: docs/API-CONTRACT.md "P8.1 — Edit by voice", plan docs/plans/P8.1-PLAN.md "Item 3".
 
   200 {text, edited: true,  op, target, model, engine, sec, gpu, tone}
   200 {text: <the input>, edited: false, reason, op, ...}        a guard refused the answer: change nothing

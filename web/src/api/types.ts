@@ -1427,7 +1427,7 @@ export interface DictateInfo {
   /** Who holds the chords now. G2-S1 adds `"app"` on the Mac (the app registers its own Carbon hot keys). */
   chords_owned?: "listener" | "kde" | "app" | "none";
   /**
-   * G2-S1 (docs/P8-MAC-PLAN.md, ASSUMED until the installer lands): the Mac app's own permissions.json, published
+   * G2-S1 (docs/plans/P8-MAC-PLAN.md, ASSUMED until the installer lands): the Mac app's own permissions.json, published
    * only while its `pid` is the running app; null on Linux and while the app is not running.
    */
   permissions?: DictatePermissions | null;
@@ -2343,7 +2343,7 @@ export interface AskAgainResult {
   reply: AssistantReply | null;
 }
 
-// ---- P8.1 item 6 (#77): Whisper Dictate against a remote server. docs/P8.1-PLAN.md "Item 6 — plan" §3.
+// ---- P8.1 item 6 (#77): Whisper Dictate against a remote server. docs/plans/P8.1-PLAN.md "Item 6 — plan" §3.
 /** The certificate's public-key pin: `spki_sha256` = `sha256/<base64>`; `short` = the 8 × 4 hex groups people compare. */
 export interface PairingTls {
   spki_sha256: string;

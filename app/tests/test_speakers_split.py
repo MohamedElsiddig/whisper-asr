@@ -1,4 +1,4 @@
-"""P4 overlap split (docs/P4-OVERLAP-SPLIT-PLAN.md, S1): a line is cut where the speaker changes. Fake engine, no model."""
+"""P4 overlap split (docs/plans/P4-OVERLAP-SPLIT-PLAN.md, S1): a line is cut where the speaker changes. Fake engine, no model."""
 import copy
 
 from speaker_fakes import FakeEngine

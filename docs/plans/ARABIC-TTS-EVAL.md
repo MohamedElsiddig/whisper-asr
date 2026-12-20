@@ -1,5 +1,9 @@
 # Arabic text-to-speech: replacement evaluation (research only)
 
+> **Purpose:** Evaluation of Arabic text-to-speech engines that led to Supertonic 3. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 **Status:** proposed. Research only, 31 Oct 2026, done by the architect agent. No app code is written. **Update (31 Oct):** the owner
 approved the downloads, and the listening-test samples are generated into a scratch volume only (§5). The blind round has not been held yet.
 **Why:** owner, 31 Oct: *"the LFM3 model for Arabic is not good."* Arabic stays parked only until a clearly better

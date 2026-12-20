@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """P10 S0b (L1b) load sweep: what `lfm3-audio-2b` costs on the 8 GB card at two contexts.
 
-Stage: `docs/LAPTOP-GUIDE.md` §L1b. The owner saw ~3.3 GB at 20k context in the LM Studio UI; this
+Stage: `docs/plans/LAPTOP-GUIDE.md` §L1b. The owner saw ~3.3 GB at 20k context in the LM Studio UI; this
 sweep says which load option that number actually came from, by loading the model with every
 documented knob and reading `nvidia-smi` after each load.
 

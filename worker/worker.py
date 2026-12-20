@@ -3,7 +3,7 @@
 
 Run with:  ~/whisper-env/bin/python worker/worker.py
 Stdlib + mlx + mlx_whisper + numpy only. Binds 127.0.0.1 and requires X-Worker-Token.
-#50 S2 (docs/WORKER-MAC-PAIRING-PLAN.md): a second listener (default 0.0.0.0:9002) exists only while at least one
+#50 S2 (docs/plans/WORKER-MAC-PAIRING-PLAN.md): a second listener (default 0.0.0.0:9002) exists only while at least one
 remote app is paired (worker/paired_tokens.py, `paired-apps.json`, picked up within 5 s, no restart). It accepts the
 paired apps' tokens only (never WORKER_TOKEN); the primary listener accepts WORKER_TOKEN only (never a paired token).
 A paired app may transcribe/detect/download/unload/generate text; /config, /text/context and /shutdown answer 403

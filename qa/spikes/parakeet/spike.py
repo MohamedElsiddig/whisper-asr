@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """P11 S0-L Parakeet spike: measure Parakeet v2 (onnx-asr) on this image's execution providers.
 
-Stage: `docs/LAPTOP-GUIDE.md` §L1, plan `docs/PARAKEET-PLAN.md` §2.3-2.5, §3.3, §8 (S0-L).
+Stage: `docs/plans/LAPTOP-GUIDE.md` §L1, plan `docs/plans/PARAKEET-PLAN.md` §2.3-2.5, §3.3, §8 (S0-L).
 
 Contract:
 

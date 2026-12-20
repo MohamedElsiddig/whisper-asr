@@ -1,4 +1,4 @@
-// Whisper Dictate (macOS) — P8.1 item 4, the assistant key (docs/P8.1-PLAN.md "Item 4", API-CONTRACT "P8.1 — Assistant
+// Whisper Dictate (macOS) — P8.1 item 4, the assistant key (docs/plans/P8.1-PLAN.md "Item 4", API-CONTRACT "P8.1 — Assistant
 // key", design #75 approved 10 Nov): press ⌃⌥A, ask about your recordings. The command is transcribed with
 // `X-Dictation-Mode: assistant`, sent to `POST /v1/assistant`, a `202 running` task is polled every second, confirm /
 // choose cards are answered with single-use tokens, and the answer is SHOWN (Copy / Open / Read aloud) — never pasted.

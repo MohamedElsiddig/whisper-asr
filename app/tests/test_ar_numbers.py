@@ -12,7 +12,7 @@ SENTENCES = {s["id"]: s for s in json.loads(
     (Path(__file__).resolve().parents[2] / "qa" / "spikes" / "arabic-tts" / "sentences.json").read_text())["msa"]} \
     if (Path(__file__).resolve().parents[2] / "qa" / "spikes" / "arabic-tts" / "sentences.json").exists() else {}
 
-# The approved plain texts (docs/ARABIC-TTS-EVAL.md 3a), inlined so the golden tests also run inside the app image.
+# The approved plain texts (docs/plans/ARABIC-TTS-EVAL.md 3a), inlined so the golden tests also run inside the app image.
 S01 = "الطقس اليوم مشمس، ودرجة الحرارة الآن ثلاث وعشرون درجة مئوية."
 S04 = "تم ضبط مؤقت لمدة خمس عشرة دقيقة."
 S05W = "الساعة الآن السابعة وخمس وأربعون دقيقة مساءً، ولديك موعد عند الساعة التاسعة."

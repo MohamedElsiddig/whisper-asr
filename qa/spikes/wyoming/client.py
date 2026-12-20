@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """P10 S0a (L3): reference `wyoming` client — describe → info, then transcribe one WAV.
 
-Stage: `docs/LAPTOP-GUIDE.md` §L3. Uses the real library (`wyoming.client.AsyncTcpClient`,
+Stage: `docs/plans/LAPTOP-GUIDE.md` §L3. Uses the real library (`wyoming.client.AsyncTcpClient`,
 `wyoming==1.10.2`) so the spike proves HA's side of the wire, not our own reader.
 
 The output is one JSON object and **never the transcript text**: `chars` is its length, `secs` is

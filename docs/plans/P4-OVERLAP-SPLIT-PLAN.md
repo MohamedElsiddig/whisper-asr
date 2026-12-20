@@ -1,5 +1,9 @@
 # P4 follow-up: two people in one line (overlap split) — plan (architect, 16 Nov)
 
+> **Purpose:** Plan for splitting a transcript line where the speaker changes. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 **Problem.** Whisper emits one segment when someone cuts in; `speakers.align()` gives a line the speaker with the most
 overlap, so the interrupter's words go to the wrong person (owner, 13 Nov, P4 test step 5).
 **Fix.** After alignment, cut such a line into real segment rows at the diarization turn boundary, one speaker per row.

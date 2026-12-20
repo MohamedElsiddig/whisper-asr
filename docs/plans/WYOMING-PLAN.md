@@ -1,5 +1,9 @@
 # Wyoming protocol for Home Assistant: plan
 
+> **Purpose:** Plan for the Wyoming protocol for Home Assistant. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 Status: **plan only** (architect, 2026-10-29). Nothing is built, and nothing is decided until the owner answers
 section 12. Proposed phase **P10 Home Assistant (Wyoming)**. Design change **#56**: #55 is already taken by the Mac
 dictation probe (`design/whisper-ui/tools/p55-probe.cjs`).

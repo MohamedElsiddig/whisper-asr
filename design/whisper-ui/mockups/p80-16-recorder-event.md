@@ -1,6 +1,6 @@
 # #80-16 — Web recorder: "Link to a calendar event" (P5)
 
-Plan `docs/P5-MEETINGS-PLAN.md` §8 Console ("Web recorder: 'Link to a calendar event' when an event is happening now").
+Plan `docs/plans/P5-MEETINGS-PLAN.md` §8 Console ("Web recorder: 'Link to a calendar event' when an event is happening now").
 Backend built: `GET /api/calendar/now?margin_min=5` → `{items: CalendarEvent[]}`; upload `POST /api/jobs` with
 `source=meeting` + `meeting={event:{…}}`. Prototype `changes/80-16-recorder-event.js`, captures
 `tools/p80-16-review.cjs` → `review-out/p80/p80-16*`. Data is **[sample]**. **Option A approved (owner, 16 Nov)** and built (`web/src/components/EventLink.tsx`); a recovered take does not keep the link (open question 2: rely on 80-10 B).

@@ -1,4 +1,4 @@
-"""P4 S2 (docs/P4-WORD-TIMES-PLAN.md): word times from the worker to the stored line to split_line. Fake workers only."""
+"""P4 S2 (docs/plans/P4-WORD-TIMES-PLAN.md): word times from the worker to the stored line to split_line. Fake workers only."""
 import copy
 import json
 

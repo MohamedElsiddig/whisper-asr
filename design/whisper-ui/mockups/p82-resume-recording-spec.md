@@ -1,9 +1,9 @@
 # #82 — Resume a recording into the same note (A61, P9 stage S8) — spec + build checklist
 
 Owner, 13 Nov (P9 build Q3): A61 is **in** the P9 build, but was never drawn in #79. Design only: no `web/`, `app/` or
-`dictate/` change; nothing built or committed. Sources: `docs/P9-NOTES-PLAN.md` §3.1 (`note_sources` link table with
+`dictate/` change; nothing built or committed. Sources: `docs/plans/P9-NOTES-PLAN.md` §3.1 (`note_sources` link table with
 `position`, "v1: one; A61: several"), §3.3 ("several jobs = one transcript with `--- recording 2 (<date>) ---` separators,
-job id kept for citations"), stage S8; `docs/P9-BUILD-PLAN.md`; decisions #79 (79-1M, 79-2 A, 79-3 A, 79-4, 79-8 A, 79-10,
+job id kept for citations"), stage S8; `docs/plans/P9-BUILD-PLAN.md`; decisions #79 (79-1M, 79-2 A, 79-3 A, 79-4, 79-8 A, 79-10,
 79-16 approved 11 Nov).
 
 Prototype `changes/82-resume.js` (injected after `changes/79-notes.js`), captures `review-out/p82/` (`tools/p82-review.cjs`),

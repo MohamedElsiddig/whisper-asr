@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed the OWNER-TEST COPY of the app for the #84 auto-notes test page (docs/p84/p84-auto-notes-test-checklist.html).
+"""Seed the OWNER-TEST COPY of the app for the #84 auto-notes test page (docs/plans/p84/p84-auto-notes-test-checklist.html).
 
 One item per step, titled `TEST sN · <what to do>`, made through the app's real API (uploads, speakers, notes).
 GUARDED: refuses unless OWNERTEST_SEED=1 and --url is exactly http://127.0.0.1:9300 (never the live app on 9000).

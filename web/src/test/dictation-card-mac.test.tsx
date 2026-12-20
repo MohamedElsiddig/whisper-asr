@@ -1,5 +1,5 @@
 /**
- * G2-S2 (#55e + #58f): the Dictation card on macOS, against the G2-S1 contract in docs/P8-MAC-PLAN.md (the Mac
+ * G2-S2 (#55e + #58f): the Dictation card on macOS, against the G2-S1 contract in docs/plans/P8-MAC-PLAN.md (the Mac
  * installer API is being built in parallel, so `/api/dictate` is a fake here), plus the read-only Clean up row on both
  * platforms. No network: `api.*` is mocked.
  */

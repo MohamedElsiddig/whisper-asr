@@ -1,6 +1,6 @@
 # L1b — P10 S0b: LFM3-Audio spike
 
-Stage: `docs/LAPTOP-GUIDE.md` §L1b (WYOMING-PLAN S0b). Throwaway spike scripts; **nothing here is
+Stage: `docs/plans/LAPTOP-GUIDE.md` §L1b (WYOMING-PLAN S0b). Throwaway spike scripts; **nothing here is
 deployed**, and nothing outside `qa/spikes/lfm3/` is touched. `qa/` is gitignored, so this
 directory is force-added at commit time.
 

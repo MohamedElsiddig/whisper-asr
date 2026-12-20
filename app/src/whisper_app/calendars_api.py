@@ -1,4 +1,4 @@
-"""P5 S3: /api/calendars and /api/calendar/events|now (docs/P5-MEETINGS-PLAN.md §7.5); P12 S3: device-held accounts,
+"""P5 S3: /api/calendars and /api/calendar/events|now (docs/plans/P5-MEETINGS-PLAN.md §7.5); P12 S3: device-held accounts,
 `oauth/config|start|finish` and `PUT /calendars/{id}/events` (docs/API-CONTRACT.md "P12")."""
 import json
 import sqlite3

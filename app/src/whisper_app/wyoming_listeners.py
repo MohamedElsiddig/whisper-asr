@@ -1,4 +1,4 @@
-"""Wyoming listeners managed by the app (P10 MW2, docs/WYOMING-PLAN.md §3.3–3.6, §5, §6).
+"""Wyoming listeners managed by the app (P10 MW2, docs/plans/WYOMING-PLAN.md §3.3–3.6, §5, §6).
 
 ListenerStore   the `wyoming_listeners` table: rows, validation (ListenerInvalid -> 422 with `code` + `field`), CRUD.
 WyomingManager  starts/stops one ListenerServer per enabled row. One asyncio.Lock serialises every change; one

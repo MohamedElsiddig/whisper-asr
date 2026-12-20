@@ -1,4 +1,4 @@
-"""P5 S3: ICS calendars (docs/P5-MEETINGS-PLAN.md §4, §6.1, §7.5).
+"""P5 S3: ICS calendars (docs/plans/P5-MEETINGS-PLAN.md §4, §6.1, §7.5).
 
 An ICS link is a secret address: stored in `calendar_accounts.secret`, never returned (only a masked `account_hint`),
 never logged and never put in an error. Events are cached for now - 1 day .. now + 2 days, expanded (recurrence,
@@ -225,7 +225,7 @@ def _event(c, self_email: str | None) -> dict:
 
 # ------------------------------------------------------------------------------------------------ shapes
 def public_event(row: dict) -> dict:
-    """The CalendarEvent of docs/P5-MEETINGS-PLAN.md §7.1 (+ `all_day`)."""
+    """The CalendarEvent of docs/plans/P5-MEETINGS-PLAN.md §7.1 (+ `all_day`)."""
     return {"account_id": row["account_id"], "uid": row["uid"], "starts_at": row["starts_at"],
             "ends_at": row["ends_at"], "title": row["title"], "platform": row["platform"],
             "has_conference": bool(row["conference_url"]), "all_day": bool(row["all_day"]),

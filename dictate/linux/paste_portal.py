@@ -1,6 +1,6 @@
 """KDE Wayland paste through the Remote Desktop portal — the app's paste backend.
 
-`docs/KDE-WAYLAND-PASTE-PLAN.md` §1.3 (the D-Bus contract), §2 (the S0 spike) and §3 (S1–S4) are the
+`docs/plans/KDE-WAYLAND-PASTE-PLAN.md` §1.3 (the D-Bus contract), §2 (the S0 spike) and §3 (S1–S4) are the
 spec for this file.
 
 Three rules this module is built on:

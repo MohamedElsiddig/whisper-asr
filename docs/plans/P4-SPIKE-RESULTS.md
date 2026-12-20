@@ -1,5 +1,9 @@
 # P4 S0 spike results (C1 sherpa-onnx, Mac Docker CPU)
 
+> **Purpose:** Spike results for speaker diarisation with sherpa-onnx. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 Status: **partial, 12 Nov 2026.** C1 measured on the Mac. C2 (pyannote), laptop runs, fingerprint EER, Whisper-based
 numbers (WDER, straddling) and echo are **not done** (see "Still open"). No audio, transcript text or speaker names are
 in this file. Code: `qa/spikes/speakers/` (Dockerfile, `fetch_models.py`, `run.py`, `report.py`, `synth.py`, `sweep.sh`,

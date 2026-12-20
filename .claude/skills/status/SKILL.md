@@ -27,7 +27,7 @@ The owner asks for this often, on both machines. Gather real facts first, then a
      - Whisper Dictate: `pgrep -fl WhisperDictate`
      - its log: `tail -3 ~/.local/state/whisper-asr/dictate.log`
    - On the laptop: the CUDA worker container, its `/health` with the token (never print the token), the dictation app.
-5. **Plan position:** the phase order and statuses in `docs/whisper-asr-checklist.md` (plan table + "Order" line). For the laptop, also check the current stage in `docs/LAPTOP-GUIDE.md`.
+5. **Plan position:** the phase order and statuses in `docs/whisper-asr-checklist.md` (plan table + "Order" line). For the laptop, also check the current stage in `docs/plans/LAPTOP-GUIDE.md`.
 
 ## 2. Answer in exactly this shape
 

@@ -9,7 +9,7 @@ Spec: `p44-textmodel.md`. Prototype: `../changes/44-textmodel-vram.js`. Captures
 1:1, never downscaled). **The 12 GB, 24 GB Mac and 4 GB cards in the state sheets are simulated; cells 1–9 and
 13 show this machine's live worker (RTX 4070 Laptop, 8.0 GB VRAM, Whisper large-v3-turbo 1.5 GB).**
 
-Supersedes **D1 = A** (`docs/P38-PLAN.md`: built-in text model on the Mac only). That rule is why the card
+Supersedes **D1 = A** (`docs/plans/P38-PLAN.md`: built-in text model on the Mac only). That rule is why the card
 today shows `Built-in runs on the Mac` on every CUDA machine, including this one.
 
 ## Approved 2026-10-24 — #44a–e

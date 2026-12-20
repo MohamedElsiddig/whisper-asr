@@ -1,5 +1,9 @@
 # Linux GTK app — P8.1 items 1–5: handoff to LAPTOP-B (written on the Mac, 11 Nov)
 
+> **Purpose:** Handoff notes for the dictation extras in the GTK 3 Linux app. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 Owner plan, 11 Nov: the Mac writes the Linux code and its unit tests; **LAPTOP-B pulls it, runs it on KDE Plasma
 Wayland, tests it and fixes desktop-specific issues.** Nothing here was run on a real KDE session — every
 desktop-dependent piece is small, isolated and listed below with how to check it.

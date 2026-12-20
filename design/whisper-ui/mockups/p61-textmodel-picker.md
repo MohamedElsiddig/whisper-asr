@@ -94,7 +94,7 @@ More Options in Wording…
   with an answer enum like `GpuPolicyAnswer` (`saved(state)`, `wrongPassword`, `refused(String)`, `failed`).
 - Revert the pop-up to the server's state after any refusal; refresh the header chip from the PUT answer.
 - Shared test vectors in `dictate/testdata/` (menu building from GET + models payloads, PUT bodies per source, cloud
-  disabled, refusal mapping) so the GTK app (`dictate/linux`) passes the same cases; update `docs/DICTATION-PARITY.md`.
+  disabled, refusal mapping) so the GTK app (`dictate/linux`) passes the same cases; update `docs/plans/DICTATION-PARITY.md`.
 - Tests: FakeApp `PUT /api/textmodel` (200 / 401 / 409 / 500 / timeout), probe slow / LM Studio down, cloud saved,
   no model, long id truncation, 840 × 480 render (`--render-p58` gets the new states).
 - 61c: forward `size_bytes` in `_models_from_payload` (null-safe), test with the fake LM Studio.

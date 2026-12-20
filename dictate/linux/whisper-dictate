@@ -7924,7 +7924,7 @@ class DictateApp(Gtk.Application):
 
 # --------------------------------------------------------------------------- main
 def portal_test(restore: bool = False, paste: bool = True) -> int:
-    """`--portal-test`: the S0 KDE portal spike (§2 of docs/KDE-WAYLAND-PASTE-PLAN.md).
+    """`--portal-test`: the S0 KDE portal spike (§2 of docs/plans/KDE-WAYLAND-PASTE-PLAN.md).
 
     Owner-run only — it opens a real consent dialog. `paste_portal` is imported lazily so an older
     install without the module still runs the app itself.

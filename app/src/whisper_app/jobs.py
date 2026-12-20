@@ -354,7 +354,7 @@ class JobStore:
             "vocab_skipped": r["vocab_skipped"] if "vocab_skipped" in r.keys() else None,
             "model_parts": (json.loads(r["model_parts"]) if "model_parts" in r.keys() and r["model_parts"] else None),
             "parent_id": r["parent_id"],
-            # P6 cloud: null / false on a job that ran locally (docs/CLOUD-PLAN.md 3.8)
+            # P6 cloud: null / false on a job that ran locally (docs/plans/CLOUD-PLAN.md 3.8)
             "cloud_provider": r["cloud_provider"] if "cloud_provider" in r.keys() else None,
             "cloud_model": r["cloud_model"] if "cloud_model" in r.keys() else None,
             "cloud_sent_sec": r["cloud_sent_sec"] if "cloud_sent_sec" in r.keys() else None,

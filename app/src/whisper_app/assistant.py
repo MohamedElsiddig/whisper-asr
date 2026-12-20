@@ -1,4 +1,4 @@
-"""P8.1 item 4: the assistant (docs/API-CONTRACT.md "P8.1 — Assistant key", plan docs/P8.1-PLAN.md "Item 4").
+"""P8.1 item 4: the assistant (docs/API-CONTRACT.md "P8.1 — Assistant key", plan docs/plans/P8.1-PLAN.md "Item 4").
 
 A spoken command becomes one intent (`assistant_intents`: patterns first, then the configured Text model filling a
 fixed schema) and runs only through services the app already has: jobs, search, translate, documents, TTS voices,

@@ -1,6 +1,10 @@
 # P9 build plan — Notes & Collaboration (stages)
 
-> Architect, 13 Nov. Splits the **approved** P9 scope into shippable stages. Sources: `docs/P9-NOTES-PLAN.md` (owner
+> **Purpose:** Build stages for notes and collaboration. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
+> Architect, 13 Nov. Splits the **approved** P9 scope into shippable stages. Sources: `docs/plans/P9-NOTES-PLAN.md` (owner
 > "agreed on all", 10 Nov), `design/whisper-ui/decisions.md` #79 (all approved 11 Nov: 79-1M, 79-2 A, 79-3 A, 79-4,
 > 79-5 A, 79-6 A, 79-7, 79-8 A, 79-9 … 79-15, **79-16 chat**), spec `design/whisper-ui/mockups/p79-notes.md`.
 > Owner decisions override the plan; where they differ this file follows the decision and says so.

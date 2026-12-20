@@ -196,7 +196,7 @@ class Notes:
         self._voices: dict[str, tuple] = {}     # (signature, owner_voice) per note (see _voice)
         self.ai = None                          # set by NotesAi (B2a): the summary state and detail
         with db.locked():
-            db.conn.executescript(SCHEMA)       # additive and idempotent (docs/P9-BUILD-PLAN.md "Schema")
+            db.conn.executescript(SCHEMA)       # additive and idempotent (docs/plans/P9-BUILD-PLAN.md "Schema")
             for table, col, ddl in (("notes", "ai_draft", "INTEGER NOT NULL DEFAULT 0"), ("note_versions", "label", "TEXT")):
                 if col not in {r["name"] for r in db.conn.execute(f"PRAGMA table_info({table})")}:   # a DB from before B1
                     db.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")

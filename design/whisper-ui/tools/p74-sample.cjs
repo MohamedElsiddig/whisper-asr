@@ -1,5 +1,5 @@
 /**
- * #74 Edit by voice — [sample] dictation entries in the contract's shape (docs/P8.1-PLAN.md §3–§4, "History"):
+ * #74 Edit by voice — [sample] dictation entries in the contract's shape (docs/plans/P8.1-PLAN.md §3–§4, "History"):
  * mode `edit`, `text.instruction` / `text.original` / `text.edited`, `steps.edit`, `delivered: "edited"`.
  * Every text, app and time is invented for the review; nothing comes from the owner's machine.
  */

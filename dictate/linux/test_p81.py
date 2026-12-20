@@ -6,7 +6,7 @@
 The pure rules are checked against the shared vectors in dictate/testdata/ (the Mac suite reads the same files), and
 the engine against a small fake app on 127.0.0.1 (`RouteApp`) — no display, no microphone, no real app, no network.
 Every test runs in its own HOME/XDG sandbox with a fake `pw-record`. The desktop pieces (KWin script, wl-paste,
-xprop, the GTK pill and card) are tested only as far as their pure parts go; docs/LINUX-P8.1-HANDOFF.md has the
+xprop, the GTK pill and card) are tested only as far as their pure parts go; docs/plans/LINUX-P8.1-HANDOFF.md has the
 LAPTOP-B checklist for the rest.
 """
 import contextlib

@@ -80,7 +80,7 @@ class IngestError(Exception):
         self.code = code            # a machine-readable reason where a client needs one (e.g. model_not_installed)
 
 
-# P6 (docs/CLOUD-PLAN.md section 4): the only job sources that may run on a cloud worker (the owner picks it, or it is
+# P6 (docs/plans/CLOUD-PLAN.md section 4): the only job sources that may run on a cloud worker (the owner picks it, or it is
 # the "default for new transcriptions"). Live, dictation, Home Assistant, MCP and /v1 are always local.
 CLOUD_SOURCES = frozenset({"upload", "record", "link", "meeting"})   # P5: a meeting follows normal routing (owner 10 Nov)
 

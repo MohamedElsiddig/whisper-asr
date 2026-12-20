@@ -2,7 +2,7 @@
 
 **Status:** proposed 2026-10-29, nothing built. `web/`, `app/`, `worker/`, `dictate/`, `docs/` untouched; captures are
 read-only (non-GET aborted, provider models/test stubbed, `/Users/<name>` masked, no job ids needed).
-Behaviour, keys and defaults follow **`docs/GPU-SHARING-PLAN.md` §3–§4 and §6** (architect, 29 Oct); where this spec and
+Behaviour, keys and defaults follow **`docs/plans/GPU-SHARING-PLAN.md` §3–§4 and §6** (architect, 29 Oct); where this spec and
 the plan differ, the plan wins until the owner decides.
 
 Files:

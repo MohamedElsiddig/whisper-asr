@@ -1,6 +1,6 @@
 # #77 — Whisper Dictate against a remote server (P8.1 item 6) — spec + build checklist
 
-Design only: no `web/`, `app/` or `dictate/` change; nothing built or committed. Plan: `docs/P8.1-PLAN.md` → "Item 6 — plan"
+Design only: no `web/`, `app/` or `dictate/` change; nothing built or committed. Plan: `docs/plans/P8.1-PLAN.md` → "Item 6 — plan"
 (owner answers 10 Nov, **all recommended**: 1 pairing code first, key fallback, password local/older only · 2 Keychain for
 remote servers only · 3 scope `v1` · 4 read-only text model / GPU policy with a key · 5 pin the certificate key (SPKI),
 `make tls FORCE=1` keeps it, `ROTATE_KEY=1` changes it · 6 plain-http rules + "Send anyway" · 7 signed zip by hand ·

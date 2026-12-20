@@ -1,4 +1,4 @@
-"""Text-to-speech core (P10 stage MT, docs/WYOMING-PLAN.md, decisions #60, 60a-60d): the engine interface, the
+"""Text-to-speech core (P10 stage MT, docs/plans/WYOMING-PLAN.md, decisions #60, 60a-60d): the engine interface, the
 part splitter, voice resolution and the WAV wrapper shared by the Wyoming TTS listener, the console's sample and
 `/v1/audio/speech`.
 

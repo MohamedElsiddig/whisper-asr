@@ -1,5 +1,9 @@
 # Smart GPU sharing (shared base) + Clean up for dictation (P8) — plan
 
+> **Purpose:** Plan for GPU sharing between Whisper and text models, and dictation clean-up. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 Status: **GS-0 (Mac part), GS-1 and GS-3 built 2026-10-29** (backend-dev; not committed, not deployed — QA and
 review next). The worker `/health` fields of GS-2 are built on both workers (the CUDA side is verified on the laptop
 later); the speech hook `for_speech` on `/v1/audio/*` is **not** built yet. GS-0 results: section 11. Owner decisions

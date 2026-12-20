@@ -1,5 +1,9 @@
 # Third-party models
 
+> **Purpose:** Sources, checksums and licences of the third-party models bundled in the app image. · **Audience:** users, developers · **Status:** current
+
+All bundled models are speaker models run with sherpa-onnx; nothing is downloaded at runtime.
+
 The app image bakes these speaker models ("who spoke") so a running container never downloads any. Each file is
 checked against a pinned sha256 in `app/Dockerfile`. They run with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
 (Apache-2.0). This file is copied into the image at `/models/speakers/THIRD_PARTY_MODELS.md`.

@@ -1,6 +1,6 @@
 # Whisper Dictate for macOS — G1-S0 spike (throwaway)
 
-Proves the toolchain for `docs/P8-MAC-PLAN.md` G1: Command Line Tools only (swiftc 6.4), no Xcode, no SwiftPM
+Proves the toolchain for `docs/plans/P8-MAC-PLAN.md` G1: Command Line Tools only (swiftc 6.4), no Xcode, no SwiftPM
 packages, nothing installed. Replaced by `dictate/mac/Sources/…` in G1-S1+.
 
 ```sh

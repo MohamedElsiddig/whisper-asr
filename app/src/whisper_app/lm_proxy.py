@@ -1,5 +1,5 @@
 """P10 MP: the LM Studio conversation proxy (docs/API-CONTRACT.md "LM Studio conversation proxy (P10 MP)",
-docs/WYOMING-PLAN.md §12, decisions 56n/56n3/56n4).
+docs/plans/WYOMING-PLAN.md §12, decisions 56n/56n3/56n4).
 
 Home Assistant's Local LLMs plugin talks to LM Studio through this small HTTP listener (default :10320) inside the
 app container instead of reaching LM Studio's own :1234. It reuses the System → Text & documents LM Studio address and its one

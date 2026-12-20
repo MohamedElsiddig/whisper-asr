@@ -1,7 +1,7 @@
 #!/bin/sh
 # P10 S0b (L1b): cut the LFM3-Audio spike's measurement WAVs.
 #
-# Stage: docs/LAPTOP-GUIDE.md §L1b (WYOMING-PLAN S0b). ffmpeg/ffprobe only; everything is
+# Stage: docs/plans/LAPTOP-GUIDE.md §L1b (WYOMING-PLAN S0b). ffmpeg/ffprobe only; everything is
 # 16 kHz mono s16le PCM, the format the app and the worker hand LM Studio.
 #
 #   docker run --rm --network none \

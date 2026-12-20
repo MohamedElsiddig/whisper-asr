@@ -9,7 +9,7 @@ later short term never jumps the queue), a term is never cut mid-word, and the d
 silent.
 
 The Arabic lead-in (`rules.prepare_prompt`) is decided on the language and the **user's** prompt alone,
-so Arabic vocabulary terms cannot suppress it for a Latin prompt (docs/P38-PLAN.md, "Key risks").
+so Arabic vocabulary terms cannot suppress it for a Latin prompt (docs/plans/P38-PLAN.md, "Key risks").
 
 Final console/MCP jobs and Live sessions get the vocabulary; `/v1` and `/openai/v1` keep their own
 prompt (owner decision D5, `jobs.vocabulary = 0`).
@@ -37,7 +37,7 @@ from .fillers import is_filler_text
 from .ids import now_iso, parse_iso, ulid
 from .rules import prepare_prompt
 
-BUDGET_CHARS = 550          # ~223 Whisper tokens; see docs/P38-PLAN.md, "Key risks"
+BUDGET_CHARS = 550          # ~223 Whisper tokens; see docs/plans/P38-PLAN.md, "Key risks"
 MAX_TERM = 80
 MAX_NOTE = 500
 MAX_IMPORT_CHARS = 20000    # a paste of a few hundred lines

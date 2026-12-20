@@ -1,6 +1,6 @@
 /**
  * Change 58e (proposed) — System → Wording, Text model card: the "Unload Whisper while cleaning up" switch becomes the
- * shared GPU sharing control (docs/GPU-SHARING-PLAN.md §3, §6.1): Off · Smart · Always swap, the memory-domain line,
+ * shared GPU sharing control (docs/plans/GPU-SHARING-PLAN.md §3, §6.1): Off · Smart · Always swap, the memory-domain line,
  * "Models we may unload" (dropdown of LM Studio models, empty by default), "Loaded in LM Studio now" + Unload /
  * Force unload (reused from approved 56d4) and a compact "Recent GPU swaps" list (#56i wording).
  * Review only: injected on the real page by tools/p58-review.cjs, not imported by the app.

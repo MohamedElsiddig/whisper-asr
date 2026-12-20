@@ -1,7 +1,7 @@
 # #57 English fast engines (Parakeet v2 + LFM3-Audio): spec, proposed
 
-Design only, 2026-10-29. Nothing is built, committed or written to the live app. Sources: `docs/PARAKEET-PLAN.md`
-(§4 behaviour, §7 screens, §10 "all 16 approved" + the 29 Oct notes) and `docs/WYOMING-PLAN.md` (§4 LFM3-Audio, §12).
+Design only, 2026-10-29. Nothing is built, committed or written to the live app. Sources: `docs/plans/PARAKEET-PLAN.md`
+(§4 behaviour, §7 screens, §10 "all 16 approved" + the 29 Oct notes) and `docs/plans/WYOMING-PLAN.md` (§4 LFM3-Audio, §12).
 Owner decisions override this spec.
 
 - **Sheet:** `mockups/p57-english-engines.html`, self-contained (real `styles.css`, fonts and icon sprite embedded; the

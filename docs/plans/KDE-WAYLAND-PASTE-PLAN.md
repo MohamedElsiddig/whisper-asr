@@ -1,5 +1,9 @@
 # KDE Wayland paste — plan (P8 close-out)
 
+> **Purpose:** Plan for pasting dictation into native KDE Wayland windows. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 > Status: **plan only**, nothing implemented. Owner decisions D1–D8 are final.
 > Produced with `architect` on 2026-10-26; condensed from its full report. The spike (§2) is the gate.
 

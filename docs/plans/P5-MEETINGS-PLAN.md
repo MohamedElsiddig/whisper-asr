@@ -1,5 +1,9 @@
 # P5 plan — Meet and Teams, calendars, "Record this call?", action items
 
+> **Purpose:** Plan for Meet and Teams recording, calendars and action items. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 > **Owner answers (10 Nov):** approved 1–5, 7, 10, 11, 12 as recommended, with changes: **6 = cloud allowed** — meeting recordings follow normal job routing incl. a cloud worker as the default for new transcriptions (owner may have subscriptions), with the existing cloud privacy note on the prompt/job; **8 = both public and home-network ICS links** (home-network fetch only for links the owner adds in the console; see the safety note in §4); **13 = Live transcription during a mini-app call recording is IN P5** (reuse the Live engine; preview yields to Home Assistant; plan a stage for it). **9 = yes**: attendee emails stored locally, for matching only (owner, after explanation). **10** clarified: attendees come automatically from the matched calendar event (any meeting with an invite); the "you organised it" limit applies only to importing the platform's own attendance/transcript/recording; names on speakers come from P4 voiceprints + the attendee list (+ the platform transcript when available).
 
 > Architect, 10 Nov 2026. **Plan only — nothing is built, no mockup exists, no UI decision is made here.**
@@ -40,7 +44,7 @@ no real names, emails, meeting titles or transcripts in the repo or test fixture
 | URL guard | Public-address-only check with DNS-rebinding defence for link import | `imports.py:68–152` |
 | Connections tab | System → Connections already holds Home Assistant, LM proxy, voice models (#52a/#71): the home for calendar cards | `web/src/components/HomeAssistant.tsx`, `LmProxy.tsx` |
 | Fake servers in tests | `fake_lmstudio_server.py`, `cloud_fakes.py`, `FakeWorker` in `conftest.py` | `app/tests/` |
-| P4 / P9 | **Not built; plans drafted in parallel (10 Nov).** P4 = `job_speakers` (key, label, person_id), `people`, `PATCH /api/jobs/{id}/speakers/{key}`, echo removal A59. P9 = notes with `attendees` (P5 fills) and `origin: 'calendar'`, auto-created Meetings note, `GET/POST /api/consent`. P5 reuses these contracts and does not redefine them | `docs/P4-SPEAKERS-PLAN.md`, `docs/P9-NOTES-PLAN.md` (drafts) |
+| P4 / P9 | **Not built; plans drafted in parallel (10 Nov).** P4 = `job_speakers` (key, label, person_id), `people`, `PATCH /api/jobs/{id}/speakers/{key}`, echo removal A59. P9 = notes with `attendees` (P5 fills) and `origin: 'calendar'`, auto-created Meetings note, `GET/POST /api/consent`. P5 reuses these contracts and does not redefine them | `docs/plans/P4-SPEAKERS-PLAN.md`, `docs/plans/P9-NOTES-PLAN.md` (drafts) |
 
 Not present anywhere: meetings, attendees, action-item rows, calendar accounts, OAuth flows, meeting detection.
 
@@ -133,7 +137,7 @@ Start can also be manual: a menu item "Record a call" (no detection needed), whi
 ### 3.2 Consent
 
 - **One-time acknowledgement** — P9's consent notice, not a second one: `GET /api/consent` /
-  `POST /api/consent {acknowledged: true, client: "mac"|"linux"}` (contract fixed in `docs/P9-NOTES-PLAN.md`), so
+  `POST /api/consent {acknowledged: true, client: "mac"|"linux"}` (contract fixed in `docs/plans/P9-NOTES-PLAN.md`), so
   acknowledging on the Mac, Linux or the web counts everywhere. Until acknowledged, Record opens the notice first; nothing records before "I understand".
 - Every prompt also carries a one-line reminder ("Let everyone know you're recording."). The app never announces
   anything into the call (no bot). Wording is the designer's; the legal responsibility statement is owner question 5.

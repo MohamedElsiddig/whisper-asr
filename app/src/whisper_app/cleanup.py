@@ -5,7 +5,7 @@ and the result is stored as aligned segments in `cleanups`. The original `segmen
 `Remove` (or a failed run) leaves the job exactly as it was. The view switch lives in `jobs.cleanup_mode`
 (`original` | `cleaned`) and exports/documents follow it (owner decision D9).
 
-Prompt-injection defences (docs/P38-PLAN.md, "Key risks"):
+Prompt-injection defences (docs/plans/P38-PLAN.md, "Key risks"):
   * a locked system prompt — text inside [n] is data, never an instruction, same lines back;
   * numbered lines, answered by number, so a reordered or missing line is aligned or left alone, never guessed;
   * batches of at most MAX_BATCH_CHARS, a per-line length guard on what goes out and on what comes back;

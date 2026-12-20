@@ -3,7 +3,7 @@
 Design only; nothing built. Sheet `mockups/p38-editing.html`, spec `mockups/p38-editing.md`,
 prototypes `changes/39-edit-line.js` and `changes/40-suggestions.js` injected into the real console,
 captures `review-out/p38-editing/` (2560×1440 and 390×844, 2×, light + dark; sheets composed at
-5120 / 1600, never downscaled). S6 of `docs/P38-PLAN.md`; change numbers continue after #38.
+5120 / 1600, never downscaled). S6 of `docs/plans/P38-PLAN.md`; change numbers continue after #38.
 **Every transcript line and every term in every image is sample data** — the real recording's text stays
 out of the repo (`tools/pre-edit-sample.js` swaps in sample lines with the real classes).
 

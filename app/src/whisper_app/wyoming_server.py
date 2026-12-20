@@ -1,4 +1,4 @@
-"""Wyoming STT listeners (P10 S1, docs/WYOMING-PLAN.md §2–3): one TCP port per listener, served in the app process.
+"""Wyoming STT listeners (P10 S1, docs/plans/WYOMING-PLAN.md §2–3): one TCP port per listener, served in the app process.
 
 A connection is checked against the listener's allowlist before a byte is read (denied -> closed with nothing
 written), then capped (per listener and across listeners) and closed after `idle_sec` without an event, or when a

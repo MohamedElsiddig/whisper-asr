@@ -1,7 +1,11 @@
 # Owner setup — Microsoft Entra app + Google Cloud project (P12 sign-in)
 
+> **Purpose:** Steps to register the Microsoft Entra and Google Cloud apps for calendar sign-in. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 For the owner. About 15 minutes per provider. Needed before **P12 S8** (first real sign-in from the Mac app) and
-**L1** (the laptop's Linux app); see `docs/P12-DESKTOP-PLAN.md` §5. Calendar links (ICS) and Apple Calendar need none
+**L1** (the laptop's Linux app); see `docs/plans/P12-DESKTOP-PLAN.md` §5. Calendar links (ICS) and Apple Calendar need none
 of it.
 
 **How sign-in works now (owner answers 18 Nov):** you sign in **from the desktop app only** (Whisper Dictate on the

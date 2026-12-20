@@ -1,5 +1,9 @@
 # P8 Mac parity plan (architect, 2026-10-29)
 
+> **Purpose:** Plan for macOS dictation parity with Linux. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 Plan only. Nothing here is built. Owner said "start the swift app and fill all missing features": make this Mac do
 what the Linux laptop does. Reference behaviour is `dictate/linux/*` (core: `dictate_core.py`), the host side is
 `worker/host-helper.sh` + `worker/dictate-install.sh`, the API is `/api/dictate` (`app/src/whisper_app/dictate_api.py`,

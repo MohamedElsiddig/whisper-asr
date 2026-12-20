@@ -1,6 +1,6 @@
 # P11 S0-L — Parakeet spike image (throwaway; never deployed, never published).
 #
-# Stage: docs/LAPTOP-GUIDE.md §L1, plan docs/PARAKEET-PLAN.md §2.3-2.5, §3.3 "Image-size rules".
+# Stage: docs/plans/LAPTOP-GUIDE.md §L1, plan docs/plans/PARAKEET-PLAN.md §2.3-2.5, §3.3 "Image-size rules".
 # Build target: the CUDA worker image, unchanged, so the measurement is against the real base.
 #
 # Three explicit targets — always build with `--target`, and measure cpu/gpu only:

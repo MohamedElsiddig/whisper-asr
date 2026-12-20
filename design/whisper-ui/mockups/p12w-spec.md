@@ -1,6 +1,6 @@
 # p12w — P12 S6 design gate: the web console inside Whisper Dictate (proposal, pending owner)
 
-Plan `docs/P12-DESKTOP-PLAN.md` (19 Nov) §3.2–§3.7 and the S6 row. Owner answers Q16–Q19 (19 Nov) and the approved
+Plan `docs/plans/P12-DESKTOP-PLAN.md` (19 Nov) §3.2–§3.7 and the S6 row. Owner answers Q16–Q19 (19 Nov) and the approved
 p12d items (02, 06/06s, 07) are final. Mockup `p12w.html` (self-contained, `?theme=light|dark`); captures
 `tools/p12w-shot.cjs current|new|compare` → `review-out/p12w/` (git-ignored). All NEW data is **[sample]**
 (Alex Example, Sam Sample, Riley Test, Jordan Demo, owner@example.com, alex@example.com, Alex's Mac, app.local,

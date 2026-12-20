@@ -123,4 +123,4 @@ Recommended order: 66b → 66c → 66a → 66f, with choices 66d and 66e answere
   - `lm-proxy*.test.tsx` pin the old "Passed through" copy and "Load and unload"; update them;
   - add a disclosure open/close test and a 390 px overflow test;
   - the route-table rows come from the API, not from constants.
-- **Backend and docs (not UI):** L7 in `docs/HANDOFF.md` / `docs/LAPTOP-GUIDE.md` expects `POST /api/v1/chat → 404`; that becomes "forwarded" (see HANDOFF).
+- **Backend and docs (not UI):** L7 in `docs/HANDOFF.md` / `docs/plans/LAPTOP-GUIDE.md` expects `POST /api/v1/chat → 404`; that becomes "forwarded" (see HANDOFF).

@@ -5699,7 +5699,7 @@ def bubble_palette(background, foreground):
 
 
 # --------------------------------------------------------------------------- P5 S10 calls
-# The Linux half of "Record this call?" (docs/P5-MEETINGS-PLAN.md §2, §3; the Mac's Meeting.swift, CallParts.swift,
+# The Linux half of "Record this call?" (docs/plans/P5-MEETINGS-PLAN.md §2, §3; the Mac's Meeting.swift, CallParts.swift,
 # CallRecorder.swift). Pure parts (the machine, the allowlist, the store) are driven by dictate/testdata/meeting.json.
 @dataclasses.dataclass(frozen=True)
 class MeetingApp:

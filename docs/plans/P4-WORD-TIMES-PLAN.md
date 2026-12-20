@@ -1,5 +1,9 @@
 # P4 overlap split S2: word timestamps (plan, architect, 16 Nov)
 
+> **Purpose:** Plan for word timestamps used by the overlap split. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 **Why.** S1 (`p4-split-fix`, proportional text cut) scored 6/10 on the listen check (target 8/10): at a turn change
 Whisper's segment text runs 1.5–3 s ahead of the audio, so a time fraction of the text lands on the wrong word.
 **Fix.** Ask the engines for word times, keep them per stored line, and let `split_line` cut at the word gap nearest

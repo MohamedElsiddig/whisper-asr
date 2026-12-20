@@ -1,8 +1,12 @@
 # Parakeet v2 as a selectable transcription model: plan
 
+> **Purpose:** Plan for Parakeet v2 as a selectable transcription model. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 Status: **plan only** (architect, 2026-10-29). Nothing is built, installed or downloaded. Nothing is decided until the
 owner answers section 10. Proposed design change **#57** (#56 is Wyoming) and phase **P11 Parakeet**. Its Wyoming
-part plugs into P10 (`docs/WYOMING-PLAN.md`).
+part plugs into P10 (`docs/plans/WYOMING-PLAN.md`).
 
 Owner request (29 Oct): *"can we add Parakeet v2 STT as well for the model list?"* The owner's Home Assistant English
 pipeline already uses Parakeet through `wyoming-onnx-asr`.
@@ -400,7 +404,7 @@ Parakeet has no initial prompt. Neither runtime exposes NeMo's context biasing.
 | `web/src/test/parakeet.test.tsx` (new) | every UI state in section 7 |
 | `qa/stt_compare.py` | shared with P10 10.4: + Parakeet, WER/latency/VRAM |
 | `design/whisper-ui/changes/57-*`, `decisions.md` | design #57 |
-| `docs/API-CONTRACT.md`, `README.md`, `docs/HANDOFF.md`, `docs/whisper-asr-checklist.md`, `docs/WYOMING-PLAN.md` | contract, licences, state, a P11 row, the engine option |
+| `docs/API-CONTRACT.md`, `README.md`, `docs/HANDOFF.md`, `docs/whisper-asr-checklist.md`, `docs/plans/WYOMING-PLAN.md` | contract, licences, state, a P11 row, the engine option |
 
 ---
 
@@ -548,7 +552,7 @@ English" only if measured.
 
 > **Owner, 29 Oct (#56 review):** Parakeet's device is **user-selectable per listener ("Runs on: CPU / GPU")**; the S0-L result only sets the default. The CUDA worker image therefore needs **both** paths available — keep the image-size rules (§3.3): if `onnxruntime-gpu` is needed for the GPU choice it must reuse the base's CUDA libs; report the size of each path.
 
-> **Owner, 29 Oct (later):** P11 S2 (app routing) goes to the **laptop agent** after S1a. **LFM3-Audio is wanted and is developed in parallel** with Parakeet (laptop stages L1b/L2b in `docs/LAPTOP-GUIDE.md`); the English listener default is chosen from the Parakeet vs LFM3 vs Turbo side-by-side comparison.
+> **Owner, 29 Oct (later):** P11 S2 (app routing) goes to the **laptop agent** after S1a. **LFM3-Audio is wanted and is developed in parallel** with Parakeet (laptop stages L1b/L2b in `docs/plans/LAPTOP-GUIDE.md`); the English listener default is chosen from the Parakeet vs LFM3 vs Turbo side-by-side comparison.
 
 > **Owner, 29 Oct: all 16 approved as recommended.** Go (spikes soon, build after the Mac app #55); Mac packages in the app-owned `.worker-env/parakeet` (never `~/whisper-env`), with a librosa stand-in if needed; onnx-asr in the CUDA image; laptop CPU int8 if the spike meets ≤ 500 ms / 5 s clip and ≥ 15× on a meeting chunk, else GPU; names `parakeet-v2` / `parakeet-tdt-0.6b-v2`; non-English falls back to Whisper Large-v3; English bar 0.8 on auto; Dictionary not applied and said so; Live only with English; no word timestamps stored yet; Wyoming English listener = Parakeet (CPU) + Turbo fallback, LFM3 optional — confirmed after the side-by-side comparison; opt-in, defaults unchanged; dictation documents the English fast path; +0.6–1.0 GB image accepted; licence credit (CC-BY-4.0) on the row, README and Wyoming info.
 

@@ -1,5 +1,5 @@
 /**
- * #72 Dictation history — [sample] dictation entries, shaped like docs/P8.1-PLAN.md §3 `Dictation`.
+ * #72 Dictation history — [sample] dictation entries, shaped like docs/plans/P8.1-PLAN.md §3 `Dictation`.
  * Every text, app name and time is invented for the review; nothing comes from the owner's machine.
  * Times are relative to "now" so they sit among the VITE_MOCK preview's own sample recordings.
  */

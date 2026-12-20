@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pre-flight guard for the P10 S0b (L1b) LFM3-Audio spike: one JSON line, exit 0 or 4.
 
-Stage: `docs/LAPTOP-GUIDE.md` §L1b. Run it **before every phase and between phases**, and let it
+Stage: `docs/plans/LAPTOP-GUIDE.md` §L1b. Run it **before every phase and between phases**, and let it
 abort the run: this spike measures a shared box and a shared 8 GB card, so "someone else is on it"
 must stop us before we load anything rather than in the middle of a number.
 

@@ -1,4 +1,4 @@
-"""#50 S2: the native worker's second listener for paired remote apps (docs/WORKER-MAC-PAIRING-PLAN.md).
+"""#50 S2: the native worker's second listener for paired remote apps (docs/plans/WORKER-MAC-PAIRING-PLAN.md).
 
 Real servers on ephemeral loopback ports, a temp tokens file, a fake model state: no weights, no GPU work, never the
 owner's real `paired-apps.json`, and never port 9001/9002.

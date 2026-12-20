@@ -1,4 +1,44 @@
-# Handoff: Whisper ASR console (state as of 2026-10-28)
+# Handoff: Whisper ASR console
+
+> **Purpose:** Working state for whoever picks up the project next: what is live, how to deploy, and the dated work log. · **Audience:** developers, agents · **Status:** current (log below is historical)
+
+Read "Current state" first; everything after it is the dated log, newest first.
+
+## Current state (20 Dec)
+
+**Active machine:** the Linux CUDA host (`gpu-laptop`). Mac work is paused since 11 Dec; a Mac that resumes must follow "Resuming on a Mac" in the 11 Dec block below.
+
+**Live on the Linux host**
+
+- App `whisper-asr-app-1` on `:8010 → 9000`, deployed from `main` up to 350f3cd (LM Studio proxy: base64 embeddings, unload on model switch).
+- CUDA worker `whisper-asr-api` on `:9000`, bind-mounted from `worker/cuda/`. Models are managed in System → Models; Large-v3 was removed from this host on 13 Dec, so translation uses the text model.
+- Text-to-speech companion `tts-paradee`; Wyoming listeners for Home Assistant; LM Studio proxy on `10320`.
+- Linux dictation app installed with the host helper as a systemd user service.
+
+**Deploy and verify**
+
+| Step | Command |
+|---|---|
+| App | `make redeploy-app` (clean worktree of HEAD), then `make verify-live` |
+| CUDA worker | `sh worker/setup.sh gpu-restart` (never plain `docker compose` inside `worker/cuda`) |
+| Text-to-speech companion | `make tts-up` when `tts/paradee/` changed |
+| Docker Hub | push `mohamedelsiddig/whisper-asr-cuda-worker:latest` only, after a sanitised build; record the digest here |
+| Tests | `make test-all`; `make ha-test` after any Wyoming, listener, worker or proxy change |
+
+**Where things are**
+
+- Progress: the tracker `docs/whisper-asr-before-after.md` (and its published page). The old checklist is an archive.
+- Endpoints: `docs/API-CONTRACT.md`. Operations: `docs/OPERATIONS.md`. Design decisions: `design/whisper-ui/decisions.md`.
+- Plans and design history: `docs/plans/`. CUDA worker provenance: `docs/CONSOLIDATION.md`.
+
+**Open items**
+
+- LM Studio's idle-TTL eviction is not seen by the proxy's warm tracking (a retry covers it).
+- iPhone share: `IPHONE_SHORTCUT_URL` is still a placeholder until the owner sends the shortcut's iCloud link.
+- P12 desktop app on hold since 8 Dec (native plan next stage N4; Tauri questions unanswered).
+- Mac-only: #92 connectors owner test; Microsoft/Google sign-in needs the Entra/Google setup (`docs/plans/P5-OWNER-SETUP.md`).
+
+---
 
 > **Live state — read off the containers, the API and the install on 2026-10-30 at ~20:20 +04.**
 > **App** `whisper-asr-app-1` = **`38704ce6aa17`**, created **2026-10-30 21:04:00 +04**, healthy,
@@ -67,7 +107,7 @@ GitHub has everything up to ec3c630 (P4 split + word times, #84 auto-drafted not
 4. **Docker Hub:** push `mohamedelsiddig/whisper-asr-cuda-worker:latest` only (sanitised: no .env, tokens, IPs); record digest + size here.
 5. **Echo tuning (P4 follow-up, A59):** one real call without headphones on the laptop; report how much of the other side leaks into "You" (no tuning on the Mac until this lands).
 6. **Arabic dialect model + fixed language per listener:** send the plan's questions for the owner (owed by LAPTOP-B).
-7. **P5 S10 — Linux meeting detection + call recording** (`docs/P5-MEETINGS-PLAN.md` §7.9, contract `docs/API-CONTRACT.md`): **BUILT 8 Dec by LAPTOP-B (see Laptop results); owner real-call test owed.** The server side (meetings, calendars, `file_others` upload) is already live.
+7. **P5 S10 — Linux meeting detection + call recording** (`docs/plans/P5-MEETINGS-PLAN.md` §7.9, contract `docs/API-CONTRACT.md`): **BUILT 8 Dec by LAPTOP-B (see Laptop results); owner real-call test owed.** The server side (meetings, calendars, `file_others` upload) is already live.
 Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar sign-in (owner setup first), P12 desktop app (parked).
 
 ## 18 Nov — P12 S3 + S4 live (120cf38)
@@ -87,10 +127,10 @@ Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar
 
 ## 18 Nov — clean-up done; P12 desktop app started (owner)
 - Removed every agent/QA worktree (~1.1 GB) and all branches except `main` (all merged; the two QA-only branches' tests are already in main), the `whisper-asr-app-p92:test` image and the `ownertest_default` network. Only the live/kept images remain.
-- Owner (18 Nov): start P12, the native desktop app, next; the Microsoft/Google meeting integration is tested from there. architect is planning it (`docs/P12-DESKTOP-PLAN.md`).
+- Owner (18 Nov): start P12, the native desktop app, next; the Microsoft/Google meeting integration is tested from there. architect is planning it (`docs/plans/P12-DESKTOP-PLAN.md`).
 
 ## 18 Nov — owner decision: Microsoft/Google sign-in → desktop app (P12)
-- Owner (18 Nov): Teams and Google Meet integration is better from the desktop app. P5 S8 (Microsoft 365 + Teams) and S9 (Google Calendar + Meet) move into P12; `docs/P5-OWNER-SETUP.md` is kept for then. Fits OAuth too: a desktop app can use the providers' installed-app sign-in (loopback redirect), which a LAN web console can't. P5 now only lacks S10 Linux (laptop, after the owner's go). Already live and unchanged: ICS calendars, Apple Calendar, Teams/Meet transcript-file import with names, Mac call detection.
+- Owner (18 Nov): Teams and Google Meet integration is better from the desktop app. P5 S8 (Microsoft 365 + Teams) and S9 (Google Calendar + Meet) move into P12; `docs/plans/P5-OWNER-SETUP.md` is kept for then. Fits OAuth too: a desktop app can use the providers' installed-app sign-in (loopback redirect), which a LAN web console can't. P5 now only lacks S10 Linux (laptop, after the owner's go). Already live and unchanged: ICS calendars, Apple Calendar, Teams/Meet transcript-file import with names, Mac call detection.
 
 ## 18 Nov — #92 Connectors + note templates live (6a8aa79)
 - tech-lead ran it: backend-dev (Sent-log fields, GitHub label, review fixes; `slack_bot` dropped: webhooks only, egress limited to hooks.slack.com / api.linear.app / api.github.com), frontend-dev x2 (92-1 Connectors card, 92-2 Send dialog + Sent log, 92-3 template chips + Templates row), code-reviewer x2 (re-review: no Critical/Warning), qa-engineer x2 on 46787fb: pytest 5879 pass / 3 load flakes (pass alone), web 116/117 (known flaky note-summary, passes alone), tsc clean, offline browser QA 230/230 at 2560 + 390, light + dark.
@@ -117,14 +157,14 @@ Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar
   - Merge notes: `app/src/whisper_app/models.py` `supports()` and `services.py` turbo-ar/cohere checks were merged by hand. A Mac worker may now list `turbo-ar`; Cohere stays CUDA-only. README's Arabic dialects line says "CUDA or Mac worker".
 - **What was live on the old Mac:** app dc532ae, Whisper Dictate 0.3.0 (native console). It was **not** redeployed with the merged laptop code. A resuming Mac must run `make redeploy-app` + `make verify-live` on current `main` first.
 - **P12 desktop app: on hold since 8 Dec** (see the block below).
-  - Native plan: `docs/P12-DESKTOP-PLAN.md` (next stage N4).
-  - Tauri plan: `docs/TAURI-PLAN.md`; its questions page was never answered.
+  - Native plan: `docs/plans/P12-DESKTOP-PLAN.md` (next stage N4).
+  - Tauri plan: `docs/plans/TAURI-PLAN.md`; its questions page was never answered.
   - Test A′ for the native console was never run.
   - Native-console gaps: a notification opens the browser, not the window; audio downloads fully before it plays.
 - **Mac-only open items:**
   - #92 connectors owner test.
   - The echo check (no-headphones call) now runs on the laptop.
-  - Microsoft/Google sign-in needs the owner's Entra/Google setup (`docs/P5-OWNER-SETUP.md`).
+  - Microsoft/Google sign-in needs the owner's Entra/Google setup (`docs/plans/P5-OWNER-SETUP.md`).
 
 - **Old Mac uninstalled (owner, 11 Dec):** Whisper Dictate, the helper, the native worker, the app/TTS containers, images and data volume, settings, logs, Keychain items (server pin, "Whisper Dictate Local" signing identity) and the converted turbo-ar model were all removed. Only the code is kept. A resuming Mac starts from a clean install (steps below); its history starts empty.
 
@@ -145,12 +185,12 @@ Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar
 
 ## 8 Dec — P12 desktop app POSTPONED (owner)
 
-- On hold: native stages N4–N13 + L1 (docs/P12-DESKTOP-PLAN.md) and the Tauri plan (docs/TAURI-PLAN.md, questions (private progress page) unanswered). Live and kept: native console MVP (dc532ae, Whisper Dictate 0.3.0). Test A′ ((private progress page)) optional; open items when resumed: notification deep link opens the browser, audio downloads fully before play, two ui-ux choices (amber "Can't reach", search hidden offline).
+- On hold: native stages N4–N13 + L1 (docs/plans/P12-DESKTOP-PLAN.md) and the Tauri plan (docs/plans/TAURI-PLAN.md, questions (private progress page) unanswered). Live and kept: native console MVP (dc532ae, Whisper Dictate 0.3.0). Test A′ ((private progress page)) optional; open items when resumed: notification deep link opens the browser, audio downloads fully before play, two ui-ux choices (amber "Can't reach", search hidden offline).
 - Next: Cohere Transcribe 2 trial (Arabic accuracy vs Large-v3 / turbo-ar on owner recordings; Docker CPU only).
 
 ## 20 Nov — P12 direction: full native Mac console (owner), then Tauri
 
-- Owner overrode Q16 (2b): the console becomes fully native SwiftUI in Whisper Dictate; Tauri later. Plan rewritten by architect: docs/P12-DESKTOP-PLAN.md (N0–N13 + L1, ≈127 agent-days ±30 %; MVP N0–N3 ≈17). Owner answers Q20–Q25 all recommended ((private progress page); decisions.md 20 Nov).
+- Owner overrode Q16 (2b): the console becomes fully native SwiftUI in Whisper Dictate; Tauri later. Plan rewritten by architect: docs/plans/P12-DESKTOP-PLAN.md (N0–N13 + L1, ≈127 agent-days ±30 %; MVP N0–N3 ≈17). Owner answers Q20–Q25 all recommended ((private progress page); decisions.md 20 Nov).
 - Today's web view in the window stays the default until N3; native window behind a hidden defaults switch. At N3: native default, WKWebView + bridge + window-only web code (desktop.ts, offlineCache.ts, offline banner, call-audio note) deleted, Whisper Dictate 0.3.0.
 - N1 restores the native History from 120cf38 (ConsoleSections/ConsoleRows/SSEStream/RenderP12d/history.json + merges) on top of today's connect gate + LocalServer auto-start.
 - Owner test A retired (s9–s11 move to later tests; s2–s4 → test A′ after N3).
@@ -165,12 +205,12 @@ Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar
 
 - Merged 2f80f88 (S7 web console in a WKWebView in Whisper Dictate, S8 auto-start of the local app container, native History retired; review fixes 1c5f1f4, 4f53e88) and 0d0a963 (S9 offline saved copies, S11 Calendars rows, p12w-4 call-audio note, p12w-2 From Teams/Meet row with disabled actions; review fixes 19c70eb). code-reviewer on both; no Critical. Tests: web 2635, Mac test.sh all green (self-test 147), test_build 31/31.
 - Deploy: DB backup /data/app.db.bak-pre-p12s7 (ok, 117 jobs); make redeploy-app + verify-live PASS (container 3694e11ff565); Whisper Dictate 0.2.0 (202611191200) installed + restarted. Open Console… loads the console (app log shows /, assets, /api/jobs, /api/settings from the window).
-- Owner test A (window, mic, calendars note, auto-start, offline): docs/p12/p12-test-a-checklist.html.
+- Owner test A (window, mic, calendars note, auto-start, offline): docs/plans/p12/p12-test-a-checklist.html.
 - Requirement for S10/S11: clear WebKit data + saved copies on Forget server / sign-out. Bridge ops signin/sync/import still answer not_ready (S10, S12).
 
 ## 19 Nov — P12 re-plan (95f3693) + S5 spikes pass
 
-- Plan: docs/P12-DESKTOP-PLAN.md (web console in a WKWebView window in Whisper Dictate; auto-start the local app container; offline cache; Linux L1 sign-in only; ~49 agent-days). Owner 19 Nov: auto-start = app container only; cache = History + last 50 jobs (decisions.md).
+- Plan: docs/plans/P12-DESKTOP-PLAN.md (web console in a WKWebView window in Whisper Dictate; auto-start the local app container; offline cache; Linux L1 sign-in only; ~49 agent-days). Owner 19 Nov: auto-start = app container only; cache = History + last 50 jobs (decisions.md).
 - S5 spikes (branch worktree-agent-afa175f8fe1a510a3, e350b6b, spike only, not merged) — all PASS: the navigation delegate gets server-trust per connection and Basic once (answer `.forSession` → script/fetch/EventSource/audio Range/downloads all carry auth); cold offline boot from WebKit's HTTP cache with `.returnCacheDataDontLoad` works (no service worker needed); bridge must check `isMainFrame && securityOrigin == paired origin` (handler is registered in iframes too); mic via `requestMediaCapturePermissionFor` works (live console, isSecureContext true). Not tested: docker start against Kiri, IndexedDB persistence across relaunch.
 - Next: S6 design gate (ui-ux-designer → owner review board).
 
@@ -195,7 +235,7 @@ Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar
 
 ## 17 Nov — P5 Integrations + #84 old recordings live (c9f72fe)
 - Live on the Mac: c9f72fe (container 2d78b3034554, verify-live PASS; full backend 5842 passed (2 load/timing flakes, both pass alone; one real fix: calendars no longer silence httpx app-wide), web 2586, Mac dictate-test OK). DB backups /data/app.db.bak-pre-p84-past, /data/app.db.bak-pre-p5. Whisper Dictate 0.2.0 (202611170659) reinstalled + restarted (same certificate).
-- P5 built: S0/S2/S3 (meetings, attendees, action items, ICS calendars incl. home network), S5 web (Meeting box, Action items tab, History filter, Calendars card), S6 meeting-notes prompt (owner-approved), S7 transcript-file import + names, 80-16 A web recorder event link, S4 Mac call capture (process tap + aggregate device, consent, Apple Calendar, recovery). Not built: S8 Microsoft, S9 Google (owner setup + 4 questions in docs/P5-OWNER-SETUP.md), S10 Linux (LAPTOP REQUIRED). New app deps: icalendar 7.3.0, recurring-ical-events 3.8.2.
+- P5 built: S0/S2/S3 (meetings, attendees, action items, ICS calendars incl. home network), S5 web (Meeting box, Action items tab, History filter, Calendars card), S6 meeting-notes prompt (owner-approved), S7 transcript-file import + names, 80-16 A web recorder event link, S4 Mac call capture (process tap + aggregate device, consent, Apple Calendar, recovery). Not built: S8 Microsoft, S9 Google (owner setup + 4 questions in docs/plans/P5-OWNER-SETUP.md), S10 Linux (LAPTOP REQUIRED). New app deps: icalendar 7.3.0, recurring-ical-events 3.8.2.
 - Owner test pages: P5 (private progress page) (13 steps; first real call = first real process-tap run — check the System Audio Recording prompt and that both meters move), #84 (private progress page) (s1–s13).
 - #84 old recordings live: Add to notes drafts; Past recordings backfill (count = what a run queues; too-little excluded); "This is me" re-matches by stored centroids (recognise=1, never overrides manual/unlinked — unlink now writes match='manual'), auto-drafts ≤ 10.
 - Parked on branches: `p92-be` + #92 mockups (P9.2 connectors; after P5 per owner order). Laptop: the 16 Nov night list below (pull → redeploy → CUDA worker words + Docker Hub) still applies, plus P5 (no CUDA change from P5).
@@ -214,13 +254,13 @@ Known limit: on a single-channel recording with speaker detection, a hallucinate
 - **Branches waiting** (each built on p84-rc): `p4-words-fix` (P4 overlap split S1 + word timestamps S2; real listen check running — S1 alone scored 6/10, target 8/10; CUDA worker change → LAPTOP REQUIRED rebuild + Docker Hub push after merge), `p5-s2s3` (P5 S0/S2/S3 meetings + ICS calendars, QA + review x2), `p5-s5s7` and `p5-s4` (in progress), `p92-be` (P9.2 connectors backend; mockups in review-out/p92, parked until after P5 per owner order: follow-ups → P5 → P9.2). #83 rejected. "Recording deleted" wording kept. Speaker-model licence check done (THIRD_PARTY_MODELS.md).
 
 ## P9 Notes — live a62f073 (container 7a3d1919aeaa), owner-tested 16 Nov 13/13; not pushed
-Everything in docs/P9-BUILD-PLAN.md is merged and live (verify-live PASS); Whisper Dictate reinstalled (Add Last Dictation to Notes).
+Everything in docs/plans/P9-BUILD-PLAN.md is merged and live (verify-live PASS); Whisper Dictate reinstalled (Add Last Dictation to Notes).
 Owner test page (private progress page): 13/13 pass (notes, editor/versions, folders/pin/Trash, search,
 AI summary + time links, ask a note / all notes, email draft, PDF export, Record more → part 2, remove a part, Mac Add to Notes, settings).
 After the test: the English hint in an empty Arabic note sat on the right → fixed (a62f073, absolutely positioned, phone padding).
 Local LM Studio run passed (nemotron-3.5-bolt-e4b); model quality caveats only (a common noun read as a name, "from 12 to 2" → "12:00").
 **Next (owner, 16 Nov — "i want them all"):** auto-drafted My notes from the owner's own voice: a "Draft from what I said" button,
-an automatic draft after each recording (local model), and the owner's to-dos as checkboxes. Plan: docs/P9-AUTO-NOTES-PLAN.md (architect).
+an automatic draft after each recording (local model), and the owner's to-dos as checkboxes. Plan: docs/plans/P9-AUTO-NOTES-PLAN.md (architect).
 Out of P9: share links (dropped, export only), templates + connectors (P9.2). Open: "Recording deleted" wording after removing the
 last part; #83. Push of P4 + P9 waits for the owner's OK.
 
@@ -241,7 +281,7 @@ Remember voice → ✓ Remembered, chat bubbles, People + Play, second recording
 owner then saved his own voice (matches Speaker 3 at 82%). Owner is testing another new recording.
 **Open:** #83 "Maybe <name>? 61%" suggestion band 50–65% (awaiting owner yes/no) · overlapping speech per line · real echo call ·
 laptop CPU run · close-out. TitaNet-S licence check before ever publishing the APP image — first pass 13 Nov: TitaNet-S = NeMo licence (Apache-2.0) on NGC but the HF TitaNet card says CC-BY-4.0 (conflict; either allows redistribution with notice/attribution); sherpa-onnx export states no licence of its own; pyannote seg-3.0 = MIT (HF-gated). Still to read: the .nemo README, sherpa-onnx docs/LICENSE, NGC ToS. Ship a NOTICE file with the image.
-**Order now:** P4 close-out → P9 (#79 + #82 approved, plan + all build questions answered) → P5 (docs/P5-OWNER-SETUP.md, 4 open
+**Order now:** P4 close-out → P9 (#79 + #82 approved, plan + all build questions answered) → P5 (docs/plans/P5-OWNER-SETUP.md, 4 open
 questions for the owner). P6 is done and tested.
 
 ## ▶ LAPTOP: next (Mac, 16 Nov) — LAPTOP REQUIRED, P9 Notes pushed (GitHub c5dfa08)
@@ -252,7 +292,7 @@ Linux dictation change (no reinstall). **No database backup on the laptop** (own
 3. Delete any `/data/app.db.bak-*` on the laptop. Report under "## Laptop results".
 
 ## P4 Speakers — first batch MERGED + LIVE on the Mac (12 Nov, 3a215a4), owner test next; not pushed
-S0 spike done (docs/P4-SPIKE-RESULTS.md; C1 sherpa-onnx, TitaNet-S recommended, ~17–19× realtime on the Mac CPU, long files in
+S0 spike done (docs/plans/P4-SPIKE-RESULTS.md; C1 sherpa-onnx, TitaNet-S recommended, ~17–19× realtime on the Mac CPU, long files in
 ≤30-min windows; owner review sheets in qa/spikes/speakers/out/sheets/ pending). S1 backend core (engine interface + fake, schema,
 rename/merge/reassign, people/voiceprints with consent, secure_delete, retention skips pending steps, search `speaker` filter),
 S3 web (78-1 C bubbles, Speakers tab, People page, History Who spoke, A87 chip, no-engine strip), S5 call echo (echo filter,
@@ -285,15 +325,15 @@ Stop/Restart (PASS), `make ha-test` 42/42, both P8.2 spikes (layer-shell pill PA
    Revoke → the Mac pill says **"Sign-in refused"**, browser not locked out. Pair again → Unpair → key gone from the list.
    `ROTATE_KEY=1 make tls` → the Mac shows **"Certificate changed · nothing recorded"** and Start stays blocked until reviewed.
 3. **P8.2 parts 1 + 2 on KDE** (pushed 11 Nov): run `dictate/linux/whisper-dictate-gtk4` and work through the part 1 and
-   part 2 checklists in `docs/LINUX-GTK4-HANDOFF.md` — especially: typing in Kate while the answer card appears (no key may
+   part 2 checklists in `docs/plans/LINUX-GTK4-HANDOFF.md` — especially: typing in Kate while the answer card appears (no key may
    land in it), cancelling KDE's shortcut dialog (old keys keep working), a <0.25 s tap records nothing, portal restart
    during a hold stops the take.
-4. **Linux P8.1 items 1–5 on KDE** (GTK 3 app): the 26-step checklist in `docs/LINUX-P8.1-HANDOFF.md`; plus the far-field
+4. **Linux P8.1 items 1–5 on KDE** (GTK 3 app): the 26-step checklist in `docs/plans/LINUX-P8.1-HANDOFF.md`; plus the far-field
    switch with Home Assistant; fix the installer follow-ups listed under "Linux installer follow-ups" below.
 5. Report under "## Laptop results" (no real IPs/host names/keys), bugs under "## Bugs for the Mac", small pushes.
 
 ## Clean-up batch (11 Nov) — MERGED 318eb8a, owner-tested on the Mac (details below)
-Four commits, one per item (plan `docs/CLEANUP-BATCH-PLAN.md`, owner answers all 13 recommended, UI approved without mockups):
+Four commits, one per item (plan `docs/plans/CLEANUP-BATCH-PLAN.md`, owner answers all 13 recommended, UI approved without mockups):
 - **4 Restart/Stop + network warning** — Linux state from the CUDA row + `run/helper/gpu.state`; helper actions `stop_gpu` / `restart_gpu` (compose stop; stop + `up -d --force-recreate`, never down) and Mac `restart`; 409 `jobs_running` + `force` ("Stop anyway"); `app_published` in `GET /api/settings` (+ `run/helper/tls.state`), banner in Storage & access, header pill, Workers footer; Add-worker note wording (Apple Silicon / Intel).
 - **3 Far-field switch** — `GET /api/wyoming` `farfield`; global switch on the Home Assistant card; "boost off" tag in Recent.
 - **2 Keys as you type** — `lib/keys.ts` + `KeyStatus`; `POST /api/providers/check`, `POST /api/textmodel/lmstudio-token/check`; cloud STT reuses the draft test. **Left for the Mac build:** the Mac app's password-on-Return check (Swift).
@@ -306,7 +346,7 @@ Branch `worktree-agent-a1c5cfc04fe1269f1` (fixes 856f1b7 + 6eba7c3: one plain-ht
 `dictate/linux/gtk4/` + launcher `whisper-dictate-gtk4` beside the untouched GTK 3 app: Settings (7 AdwPreferencesPages,
 instant apply), History page, Welcome/pairing with SPKI pinning + keyring (item 6 on Linux), own SNI tray. Pill
 (layer-shell) and GlobalShortcuts portal are stubs waiting for the two laptop spikes. `make dictate-linux-gtk4-test`.
-Everything LAPTOP-B needs: **`docs/LINUX-GTK4-HANDOFF.md`**. Tracker not updated by this build.
+Everything LAPTOP-B needs: **`docs/plans/LINUX-GTK4-HANDOFF.md`**. Tracker not updated by this build.
 
 
 ## P8.1 Linux GTK side, items 1–5: MERGED to main (11 Nov; QA + 2 reviews), LAPTOP-B to test on KDE
@@ -314,7 +354,7 @@ Branch `worktree-agent-ab52d5c614f7abb0d`, one commit per item (not pushed, merg
 failed take kept with its id + tray Recent Dictations; tone per app (KWin script / xprop app lookup, .desktop Categories,
 browser site key); edit by voice (primary selection, verified paste, terminals copy-only); assistant key (session + answer
 card); streaming preview (two-line pill, PREVIEW key). `make dictate-linux-test`: 734 + 179 + 31 pass. Everything a KDE
-desktop must prove, the install steps and the open points are in **`docs/LINUX-P8.1-HANDOFF.md`**. Owner, 11 Nov: keep the
+desktop must prove, the install steps and the open points are in **`docs/plans/LINUX-P8.1-HANDOFF.md`**. Owner, 11 Nov: keep the
 browser-title site key on Linux; tray Recent Dictations rows stay without words. Review/QA fixes committed on the branch
 (raw category header, preview app headers, per-user runtime dir + private files, KWin sender check, `edit.via: primary` —
 server side in 9782fc1). Item 6 (pairing/TLS) on Linux comes with the GTK 4 app (P8.2 part 1).
@@ -352,7 +392,7 @@ privacy notice; key never logged; tests with fake providers only. **Owner, 9 Nov
 
 ## P8.1 Linux side — owner plan (11 Nov, "option 1")
 The Mac writes the Linux GTK code for P8.1 items 1–5 (dictate/linux, unit tests in Docker) and pushes it with
-docs/LINUX-P8.1-HANDOFF.md. **LAPTOP-B then pulls, installs, runs it on KDE/Wayland, does the required testing and fixes
+docs/plans/LINUX-P8.1-HANDOFF.md. **LAPTOP-B then pulls, installs, runs it on KDE/Wayland, does the required testing and fixes
 any desktop-specific issue it finds** (keys, KWin active window, primary selection, paste, tray/pill, live preview +
 Home Assistant timing on the CUDA worker), reporting under "Laptop results". Item 6's Linux part follows the Mac version.
 
@@ -400,12 +440,12 @@ nothing recorded" and Start is blocked until reviewed. Mac HTTPS proxy stays sto
 - **Mac (frontend-dev, now):** builds the parts that don't depend on the spikes in a new app beside the GTK 3 one
   (`dictate/linux/gtk4/`, launcher `whisper-dictate-gtk4`): Settings pages, History, Welcome/pairing (item 6 on Linux), own SNI
   tray. Pill and portal keys are stubs until the spike results land; then the Mac fills them in and LAPTOP-B tests on KDE.
-  Handoff doc: `docs/LINUX-GTK4-HANDOFF.md` (arrives with that branch). The GTK 3 app stays untouched while you test it.
+  Handoff doc: `docs/plans/LINUX-GTK4-HANDOFF.md` (arrives with that branch). The GTK 3 app stays untouched while you test it.
 - The section below still applies for design, owner answers and rules; its "LAPTOP-B owns the port" line is replaced by this split.
 
 ## LAPTOP-B: P8.2 (was "P12") — port the Linux mini app to GTK 4 + libadwaita (owner, 11 Nov) — AFTER the tests below
 **Order (owner):** first test everything the Mac pushes (LM proxy 403 fix below, the P8.1 Linux items 1–5 GTK 3 code with
-docs/LINUX-P8.1-HANDOFF.md, the clean-up batch LAPTOP checks, item 6 when pushed) and fix what fails, so the port starts
+docs/plans/LINUX-P8.1-HANDOFF.md, the clean-up batch LAPTOP checks, item 6 when pushed) and fix what fails, so the port starts
 from clean, working features. **Then** LAPTOP-B owns the GTK 4 port of `dictate/linux` (the Mac won't edit it meanwhile;
 record a LOCK line under "Who works on what").
 - **Design, approved by the owner (11 Nov):** `design/whisper-ui/mockups/p12-gtk4-mini-app.html` + `p12-gtk4-mini-app-spec.md`
@@ -450,13 +490,13 @@ Pushed as GitHub 6ba7917 (Mac commit 584b2d5). Read-only for the laptop's code: 
 ## Plan for 11 Nov (owner, 10 Nov evening)
 Goal: every remaining phase fully planned AND designed, so only code is left.
 **All plans written and ANSWERED by the owner on 10 Nov** (answers recorded at the top of each doc):
-- P8.1 item 6 — remote server for the mini app: docs/P8.1-PLAN.md "Item 6 — plan" (all recommended). Mockups **#77 already started 10 Nov** (ui-ux-designer).
-- Clean-up batch: docs/CLEANUP-BATCH-PLAN.md (all recommended; UI approved WITHOUT mockups — decisions.md "Clean-up batch"; Q13 done: Mac back on 127.0.0.1).
-  Mac as a remote worker: docs/WORKER-MAC-PAIRING-PLAN.md (recommended answers) — being built on a worktree branch (backend-dev).
-- P4 Speakers: docs/P4-SPEAKERS-PLAN.md (all recommended; spike first; owner provides recordings + accepts pyannote terms). Mockups #78.
+- P8.1 item 6 — remote server for the mini app: docs/plans/P8.1-PLAN.md "Item 6 — plan" (all recommended). Mockups **#77 already started 10 Nov** (ui-ux-designer).
+- Clean-up batch: docs/plans/CLEANUP-BATCH-PLAN.md (all recommended; UI approved WITHOUT mockups — decisions.md "Clean-up batch"; Q13 done: Mac back on 127.0.0.1).
+  Mac as a remote worker: docs/plans/WORKER-MAC-PAIRING-PLAN.md (recommended answers) — being built on a worktree branch (backend-dev).
+- P4 Speakers: docs/plans/P4-SPEAKERS-PLAN.md (all recommended; spike first; owner provides recordings + accepts pyannote terms). Mockups #78.
   **S1 backend core built 12 Nov on a worktree branch (not merged, not deployed):** schema, `speakers.py` (engine interface, alignment, queue, re-run, rename/merge/reassign, A87 suggestion storage), `people.py` (consent, voiceprints, Forget all voices), `speakers_api.py`, contract "Speakers". **No real engine yet:** `Services(speaker_engine=None)`; plug the ONNX engine (a class with `name` and `diarize(pcm, num, min_speakers, max_speakers) -> Diarization`) in after S0, and set `MIN_ENROL_SEC` / `VOICE_MATCH_THRESHOLD` (placeholders in `speakers.py`) from the spike. Until then the step never runs and `POST …/speakers/run` is 409 `no_engine`.
-- P9 Notes: docs/P9-NOTES-PLAN.md (agreed on all). Mockups #79.
-- P5 Meet and Teams: docs/P5-MEETINGS-PLAN.md (recommended + changes: cloud allowed, public AND home-network ICS, attendee emails kept locally, Live transcription during mini-app call recording IN P5). Mockups #80.
+- P9 Notes: docs/plans/P9-NOTES-PLAN.md (agreed on all). Mockups #79.
+- P5 Meet and Teams: docs/plans/P5-MEETINGS-PLAN.md (recommended + changes: cloud allowed, public AND home-network ICS, attendee emails kept locally, Live transcription during mini-app call recording IN P5). Mockups #80.
 **11 Nov — DONE: every design approved** (#77 item 6, #78 P4, #79 P9 incl. 79-16 chat, #80 P5 — see decisions.md). Only implementation remains. Was: **START THE MOCKUPS (owner: "tomorrow we start the mockups")**: show #77 (item 6) first, then run ui-ux-designer for
 #78 P4, #79 P9, #80 P5 (design-review, real-app CURRENT vs NEW, one change at a time, images checked before opening).
 After approval only implementation remains. Build order: finish P8.1 (items 4–5 in QA → owner test; item 6; Linux side after
@@ -603,8 +643,8 @@ Microsoft/Google stages.
   - **Bug for the Mac (minor, owner screenshot 11 Nov):** the owner revoked and purged the Mac's key in the console (`DELETE /api/keys/<id>` then `?purge=1`, both 200), then pressed Unpair on the Mac. `DELETE /v1/dictate/pair` → **409 `not_a_key`**. The laptop runs as an open server (no key required), so the gate passes the revoked `wak_` key as anonymous and `api_keys.unpair(None)` raises 409. The Mac then says "server couldn't be reached (HTTP 409) — revoke the key in the console too", but the key was already gone.
     - Fix: when the request carries an unknown or revoked `wak_` key, `DELETE /v1/dictate/pair` should be idempotent (204, or 410 `already_revoked`). The Mac message for that case should be "Already removed on the server", not "couldn't be reached".
     - Note: on an open server a revoked key still transcribes, so the "Sign-in refused" check needs **Require a key for /v1** switched on first.
-- **P8.2 spike 1 (gtk4-layer-shell pill): PASS.** Owner installed `gtk4-layer-shell` 1.3.0. The pill shows bottom-centre, above apps, and never takes focus. Details in `docs/LINUX-GTK4-HANDOFF.md`; `LayerShellPill` can be built. Spike 2 (portal keys) is next.
-- **P8.2 spike 2 (GlobalShortcuts portal): PASS.** Portal v2 (ConfigureShortcuts available). KDE's dialog takes the suggested Ctrl+Alt+D. Each hold gives Activated + Deactivated, so Hold to talk works without the input group. KDE's timestamps are 0, so time the hold yourself. Registry.Register needs the installed `.desktop` id. Details in `docs/LINUX-GTK4-HANDOFF.md`. Both spikes are done: the Mac can build `LayerShellPill` and flip `PortalShortcuts.available()`.
+- **P8.2 spike 1 (gtk4-layer-shell pill): PASS.** Owner installed `gtk4-layer-shell` 1.3.0. The pill shows bottom-centre, above apps, and never takes focus. Details in `docs/plans/LINUX-GTK4-HANDOFF.md`; `LayerShellPill` can be built. Spike 2 (portal keys) is next.
+- **P8.2 spike 2 (GlobalShortcuts portal): PASS.** Portal v2 (ConfigureShortcuts available). KDE's dialog takes the suggested Ctrl+Alt+D. Each hold gives Activated + Deactivated, so Hold to talk works without the input group. KDE's timestamps are 0, so time the hold yourself. Registry.Register needs the installed `.desktop` id. Details in `docs/plans/LINUX-GTK4-HANDOFF.md`. Both spikes are done: the Mac can build `LayerShellPill` and flip `PortalShortcuts.available()`.
   - Test now reads "Reached <laptop>.local" after a re-test, so the earlier app.local line was a stale list, not a bug.
   - **For the Mac:** after a `git pull` that changes `worker/host-helper.sh`, the running helper keeps the old actions. The installer or `make redeploy-app` could restart `whisper-asr-helper.service` when the script's hash changes. Or the console could show "helper out of date" instead of a bare "unknown action".
 
@@ -940,7 +980,7 @@ The checklist artifact is now **(private progress page)** (owner: "publish new p
 earlier page was not reachable from the laptop account). Republish to this URL after every stage.
 
 ### Arabic voice engine — research done, owner took every recommendation (LAPTOP-B, 31 Oct)
-`docs/ARABIC-TTS-EVAL.md`: shortlist Chatterbox Multilingual V3 (first pick, GPU ~3.5 GB, MIT), Supertonic 3 (CPU,
+`docs/plans/ARABIC-TTS-EVAL.md`: shortlist Chatterbox Multilingual V3 (first pick, GPU ~3.5 GB, MIT), Supertonic 3 (CPU,
 415 MB), OmniVoice (Sudanese/Gulf, non-commercial weights). Next: samples of the 10 sentences per engine + LFM3 baseline
 in throwaway containers, then the owner's blind A/B. Speak AR stays off until a winner is built.
 **Samples ready (31 Oct ~17:00):** 33 blind pairs + 2 dialect lines at `qa/spikes/arabic-tts/out/blind/index.html`
@@ -1141,7 +1181,7 @@ key, and the handover on **every** route that can load a model (otherwise a nati
 the owner just had fixed).
 
 **Tests/UI to update with it:** `test_lm_proxy.py` / `test_lm_proxy_api.py` assert `POST /api/v1/chat` → 404 and pin the
-`BLOCKED` list; the **L7 verification** steps in this file and `docs/LAPTOP-GUIDE.md` list "`POST /api/v1/chat` → 404"
+`BLOCKED` list; the **L7 verification** steps in this file and `docs/plans/LAPTOP-GUIDE.md` list "`POST /api/v1/chat` → 404"
 as an expected PASS — those become "forwarded", so the laptop must re-run L7 after the change (tell us and it is ~10 min);
 the 56n proxy card shows `blocked`, and its copy needs the new surface.
 
@@ -1385,7 +1425,7 @@ Settings now: `may_unload: ["*"]`, `policy: always`, proxy `handover: true`, all
 
 #### BUG-7 — second live run after a worker recreate (2026-10-30 18:25 +04, worker `2dc98b339183`)
 The owner's report ("when I talked while the model is loaded, it does not load") was **not** a GPU-sharing failure: the worker log ended in `RuntimeError: parallel_for failed: cudaErrorInvalidDevice: invalid device ordinal` — a **dead CUDA context**, so every transcription 500'd whatever the memory. Recreated the worker (fresh context) and found `gpu_share_may_unload` had become **empty** again (re-set to `["qwen3.8-4b"]`). Combined test then passed: `qwen3.8-4b` resident (5,556 MiB) → transcription through the app → **200 in 6.0 s**, log `gpu share: transcription large-v3 → freed (freed qwen3.8-4b · 3.9 GB · 0.4 s)`, GPU 4,004 MiB with large-v3 loaded.
-Added the `cudaErrorInvalidDevice` symptom + the recreate fix to `docs/LAPTOP-GUIDE.md` §7 so it is not mistaken for a VRAM problem again.
+Added the `cudaErrorInvalidDevice` symptom + the recreate fix to `docs/plans/LAPTOP-GUIDE.md` §7 so it is not mistaken for a VRAM problem again.
 **Open question for the owner:** `may_unload` reset to empty once by itself — worth checking whether the Wording card's GPU-sharing control writes an empty list when the section is opened or re-applied (a UI-side bug would silently disable the fix).
 
 
@@ -1698,7 +1738,7 @@ The owner pointed his Home Assistant's **Local LLMs** plugin (v0.4.12, "Generic 
 | peer IP, real LAN client | the Wyoming listener logged **the HA machine's real address** (`conn peer=…`, placeholder `192.168.1.60`) on `:10310`, **not** a Docker gateway — the allowlist design is valid on this Linux host (the earlier `docker-gateway` reading was only the container client on this box) |
 | cleanup | stub stopped and removed, image removed, 10300–10320 free again (0 listeners, 0 on `0.0.0.0`), app `2bd7d595cdf6` / worker `ba3e605f8d17` unchanged, GPU back at 267 MiB |
 
-For the Mac (`MP`): implement exactly `GET /v1/models` (LM Studio's list) and `POST /v1/chat/completions` (streaming + tool calls, retry-safe); the plugin never called anything else. Change `docs/WYOMING-PLAN.md` §12's "surface" line from assumption to measured if it lists more.
+For the Mac (`MP`): implement exactly `GET /v1/models` (LM Studio's list) and `POST /v1/chat/completions` (streaming + tool calls, retry-safe); the plugin never called anything else. Change `docs/plans/WYOMING-PLAN.md` §12's "surface" line from assumption to measured if it lists more.
 
 Gate: "the window opened all day … if you find anything just unload it i give you permission" (owner, 29 Oct) · Verifies: laptop build · Live before/after: app `2bd7d595cdf6` and worker `ba3e605f8d17` unchanged; GPU 266 → 267 MiB; LM Studio **0 loaded**; `:8010`/`:9000` bindings unchanged.
 
@@ -1781,7 +1821,7 @@ For the Mac: decision 4 = cuda, ORT pin onnxruntime-gpu==1.22.0 + cuFFT/cuRAND c
 
 ## MG — GS-0 (Mac), GS-1 GPU sharing base, GS-3 dictation clean-up API (2026-10-29, DEPLOYED on the Mac 19:40 +04, container a8080f38640b — QA 1388 + 2 review rounds OK; the owner's old switch was on → migrated to **Always**, same behaviour)
 
-Plan `docs/GPU-SHARING-PLAN.md` (all decisions approved as recommended; GS-0 results in its §11). Built by
+Plan `docs/plans/GPU-SHARING-PLAN.md` (all decisions approved as recommended; GS-0 results in its §11). Built by
 backend-dev; QA + review done, deployed. **LAPTOP REQUIRED:** rebuild/recreate the CUDA worker (need_mb, last_load_ms) and the real 8 GB swap check (guide L6). Native Mac worker restart pending (additive /health fields; the app estimates without them). Note: during a long meeting job or a live session Whisper is never evicted, so on the 8 GB card clean-ups then run with Whisper resident (slower; dictation may hit its timeout and paste as spoken) — accepted trade. The web card (GS-7, #58e), the
 speech hook `for_speech` on `/v1/audio/*` (GS-2) and the clients (GS-5 Mac, GS-6 Linux core) are **not** built.
 
@@ -2881,7 +2921,7 @@ session actually installed and verified, what you can build against, and what is
   **Correction (29 Oct, checked on the real Mac):** the block is published (`band:room`, `n_ctx 16384`,
   `download_supported:false`) and `worker/test_worker.py` passes on the Mac, but the built-in reports
   `supported:false` because `mlx_lm` is not installed in `~/whisper-env` — so "Built-in stays available on the Mac"
-  is not true in practice; the Mac uses LM Studio/Ollama/cloud (decision pending, `docs/P8-MAC-PLAN.md` G3).
+  is not true in practice; the Mac uses LM Studio/Ollama/cloud (decision pending, `docs/plans/P8-MAC-PLAN.md` G3).
 - **Linux-only — do not assume any of it on the Mac:** the host helper (`worker/host-helper.sh`, its systemd
   user service, `/api/dictate`), `~/.config/whisper-asr/dictate.conf`, the three `.desktop` entries and their
   `X-KDE-Shortcuts`, and the KDE portal work: the S0 spike (`whisper-dictate --portal-test [--restore]`,
@@ -3436,7 +3476,7 @@ Still open: your own test on real recordings. Hardware QA was dropped: the VRAM 
 
 **S7 semantic search built (24 Oct):** opt-in `Search by meaning` (off by default), local index on the Search page (build/stop/delete/rebuild, progress), baked multilingual MiniLM model (~240 MB, image +380 MB), CPU in the app container, hybrid results with word/meaning badges only when mixed. Live: index 20 recordings/37 chunks; “hiring new people” → 2 meaning hits in 7 ms. **Model note:** fastembed 0.9.0 does not ship multilingual-e5-small, so the baked model is `paraphrase-multilingual-MiniLM-L12-v2` (384 dims); swap via `ALLOWED_MODELS` if e5-large is wanted.
 
-**P3.8 started (owner, 23 Oct):** plan in `docs/P38-PLAN.md` — 7 stages (S1 vocabulary, S2 quiet boost, S3 word search, S4 link import, S5 clean-up + text model, S6 line editing/learning, S7 semantic search), each with a mockup (changes 33–41). Owner decisions: D1 = built-in text model **Mac only**; semantic search later/off; cloud opt-in; URL import on by default; vocabulary not injected on `/v1`; line editing in scope; quiet boost auto; clean-up manual; exports follow Original/Cleaned; new System **Wording** tab. First mockup (33: Wording tab + Vocabulary) is being produced.
+**P3.8 started (owner, 23 Oct):** plan in `docs/plans/P38-PLAN.md` — 7 stages (S1 vocabulary, S2 quiet boost, S3 word search, S4 link import, S5 clean-up + text model, S6 line editing/learning, S7 semantic search), each with a mockup (changes 33–41). Owner decisions: D1 = built-in text model **Mac only**; semantic search later/off; cloud opt-in; URL import on by default; vocabulary not injected on `/v1`; line editing in scope; quiet boost auto; clean-up manual; exports follow Original/Cleaned; new System **Wording** tab. First mockup (33: Wording tab + Vocabulary) is being produced.
 
 **S3 word search backend built (23 Oct):** standalone FTS5 `segments_fts` over every stored segment (kept and filtered), `POST /api/search` (flat hits grouped by recording, best 3 snippets by bm25, recordings newest first, language/since/include-filtered filters, cursor, `job_id` + `per_recording` for "Show N more"), `GET /api/search/status`, `POST /api/search/reindex`, re-index hooks at job completion / refilter / A/B variant use / delete + retention, non-blocking boot backfill. Arabic diacritics are stripped before indexing (unicode61 splits on combining marks); letters are not folded. Search page + `?t=` jump (change 35) are frontend work; contract in `docs/API-CONTRACT.md`. Backend 469 passed, 1 skipped, 1 known environmental failure.
 
@@ -3744,7 +3784,7 @@ on things that can work on both Mac and Linux."* So there are now three sessions
 **LAPTOP-B queue, in the owner's order** (details: "⏸ PAUSED 31 Oct" under Mac results):
 0. **MI — Unload when idle (#64n–p)** first (owner's order: voice engine ✅ → unload when idle → Arabic); see the update below.
 1. **Arabic voice engine research** — owner: not parked; **skip LFM3-Omni and every LiquidAI/LFM3 model**. Write
-   `docs/ARABIC-TTS-EVAL.md` (candidates, license, CPU vs GPU + VRAM on the 8 GB card, speed, Arabic quality evidence
+   `docs/plans/ARABIC-TTS-EVAL.md` (candidates, license, CPU vs GPU + VRAM on the 8 GB card, speed, Arabic quality evidence
    with links, diacritizer needs, how it plugs in — CPU sidecar like `tts/paradee/` or a worker child — image growth),
    a shortlist of 2–3, and a listening plan (same 10 Arabic sentences, blind A/B vs LFM3). **No weight download until
    the owner picks.** LAPTOP-A then generates the samples.
@@ -3797,11 +3837,11 @@ LAPTOP-A as the Mac does.
 - **RE-SPLIT, owner rule 29 Oct (verbatim): "whatever you can do here do it, that's the new rule; anything that
   requires the laptop agent then make it clear."** This supersedes every earlier "laptop builds …" line below and in
   the blocks further down (e.g. G2-S0's "the laptop's L6 is unblocked", "P10 build on the laptop", "P11 S2 to the
-  laptop", "laptop builds the shared web screens"). Full stage list: `docs/LAPTOP-GUIDE.md` (rewritten 29 Oct).
+  laptop", "laptop builds the shared web screens"). Full stage list: `docs/plans/LAPTOP-GUIDE.md` (rewritten 29 Oct).
   - **MAC builds (all app-side and web code, tested in Docker with fakes, plus the Mac's own LM Studio where useful):**
     `MW1` Wyoming protocol core + Whisper engine · `MW2` listeners, API, publish, History · `MW3` UI network switch app
     side **and** the helper action `wyoming_network` (both branches) + its `sh` tests · `MG` Smart GPU sharing base
-    (`docs/GPU-SHARING-PLAN.md`) and `MW4` its Wyoming use · `MP` LM Studio conversation proxy · `MR` Parakeet/LFM3
+    (`docs/plans/GPU-SHARING-PLAN.md`) and `MW4` its Wyoming use · `MP` LM Studio conversation proxy · `MR` Parakeet/LFM3
     app routing (P11 S2 + S6) and the LFM3-Audio engine module (old L2b) · `MU56` #56 Connections card + 56m tab merge +
     proxy card · `MU57` #57 screens · `MD` Linux `dictate_core.py` logic (Retry option B, clean-up client), headless ·
     P11 S1b (Mac MLX engine) and P8 Mac as before.
@@ -3859,8 +3899,8 @@ LAPTOP-A as the Mac does.
   show the settings file path with `Open folder`. Images: `review-out/p55-mac-dictate/55c-gtk-l1-rounded-{light,dark}.png`
   + `55c-gtk-crop-l1-rounded-group-*` (regenerate with `design/whisper-ui/tools/p55-settings.cjs` in Docker); spec:
   `mockups/p55-mac-dictate.md` → 55c-gtk. Verify on Plasma light + dark, reinstall, commit + push (sanitized).
-- **Plans written 29 Oct (not built, owner decisions open):** `docs/P8-MAC-PLAN.md` (Mac parity: Swift app, Mac
-  Dictation card, helper LaunchAgent, Mac text model) — Mac session. `docs/WYOMING-PLAN.md` (P10, design #56: Home
+- **Plans written 29 Oct (not built, owner decisions open):** `docs/plans/P8-MAC-PLAN.md` (Mac parity: Swift app, Mac
+  Dictation card, helper LaunchAgent, Mac text model) — Mac session. `docs/plans/WYOMING-PLAN.md` (P10, design #56: Home
   Assistant Wyoming listeners — English :10300 LFM3-Audio with Turbo fallback, Arabic :10302 **Large-v3**, owner
   confirmed) — recommended to run on the **laptop's** app (Docker Desktop on the Mac hides the caller IP); its S0b LFM3
   spike needs the laptop's LM Studio.
@@ -3878,7 +3918,7 @@ LAPTOP-A as the Mac does.
 ## Owner changes 29 Oct (evening) — read before L6/L10 and before touching dictate/linux
 - **Dictation clean-up moves into P8** (was P8.1): after transcription the text model cleans the text before paste.
   The **Smart GPU sharing (auto-unload) logic is built by the Mac session as the shared app-side base** (`MG`: one
-  module + API in `app/src/whisper_app/`, plan in `docs/GPU-SHARING-PLAN.md`). **Under the re-split the Mac also builds
+  module + API in `app/src/whisper_app/`, plan in `docs/plans/GPU-SHARING-PLAN.md`). **Under the re-split the Mac also builds
   Smart for Wyoming on top of it (`MW4`)**; the laptop only verifies it live on the 8 GB card (guide L6: real swap
   cost, never unloading while LM Studio generates). There is one base, never a second one.
 - **Linux dictation: Retry uses the current APP_URL/PASSWORD** (owner option B, same as the Mac): re-read
@@ -3978,7 +4018,7 @@ Rollback: `git checkout <previous sha>`, `docker compose up -d --build app`, `do
   password, `dictate.sh` on the desktop, a live local clean-up via LM Studio, run `worker/test_dictate_install.sh`
   natively (the 14 container failures should not appear). Then build the GTK screens per "For the laptop (30 Oct):
   GTK parity" (58c page, #62, #61b) + the 4 capture defects.
-(The Mac adds `RV-<n>` entries here, newest first, format in `docs/LAPTOP-GUIDE.md` section 5.)
+(The Mac adds `RV-<n>` entries here, newest first, format in `docs/plans/LAPTOP-GUIDE.md` section 5.)
 
 ### RV-1 — MW1 + MW2 → laptop L4 — **verified** (2026-10-30, commit <pending: fill in after QA + review + push>)
 What: Wyoming listeners managed by the app (`/api/wyoming`), published by `deploy/compose.wyoming.yml`, History for
@@ -4103,7 +4143,7 @@ Root cause (Mac, 30 Oct): GPU sharing decides only for a *shared* memory domain,
 Seen: `grep -rn large_v3_required` → no match; the real code is `model_not_installed` (body: "Translating into English needs large-v3 (large-v3-turbo can't translate), and it isn't downloaded on …").
 Expected: HANDOFF/plan wording should name `model_not_installed`.
 Blocks: nothing (documentation accuracy).
-(The laptop adds `BUG-<n>` entries here, newest first, format in `docs/LAPTOP-GUIDE.md` section 5. None yet.)
+(The laptop adds `BUG-<n>` entries here, newest first, format in `docs/plans/LAPTOP-GUIDE.md` section 5. None yet.)
 
 > **NEVER force-push (owner rule; incident 29 Oct ~19:50).** A laptop force-push that rewrote its own L1b commits to
 > drop a `.pyc` erased the Mac's GPU-sharing commit (70fa2f2) from GitHub; the Mac restored it as 59a2219. To fix
@@ -4141,7 +4181,7 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
   - Run on This Mac is an atomic retry of a queued cloud job onto a local worker.
   - A piece cache means a resume is never billed twice.
   - Screens #67a1–67e, all 15 approved.
-  - Plan: `docs/CLOUD-PLAN.md`. Contract: `docs/API-CONTRACT.md` (cloud sections).
+  - Plan: `docs/plans/CLOUD-PLAN.md`. Contract: `docs/API-CONTRACT.md` (cloud sections).
 - **P11 S1b:**
   - `make setup-parakeet` installs a hashed, wheel-only add-on in `.worker-env/parakeet`.
   - Weights come from LM Studio's `mlx-community/parakeet-tdt-0.6b-v2`.
@@ -4205,7 +4245,7 @@ LAPTOP-B (see "Who works on what" → LAPTOP-B), except the Mac's native-worker 
    LM Studio path (clean-up, translate, dictation, proxy) frees an idle LFM3 (DR-3 covers the proxy); then the
    frontend (#64n–p), QA, review, commit, deploy; laptop RV (worker --force-recreate, set timers).
 2. **Arabic voice engine (owner, 31 Oct): NOT parked; skip LFM3-Omni and every LiquidAI/LFM3 model.** Research a
-   clearly better Arabic engine → `docs/ARABIC-TTS-EVAL.md` (candidates, license, CPU/GPU + VRAM on 8 GB, speed,
+   clearly better Arabic engine → `docs/plans/ARABIC-TTS-EVAL.md` (candidates, license, CPU/GPU + VRAM on 8 GB, speed,
    Arabic quality evidence, diacritizer needs, how it plugs in, image growth) → shortlist 2–3 → laptop generates the
    same 10 Arabic sentences per engine → owner blind A/B vs LFM3. No download before the owner picks. (Research had
    just started when paused — nothing written yet.)
@@ -4224,7 +4264,7 @@ later the Arabic blind listening test.
 
 ### Owner, 31 Oct — Arabic voice: not parked, LFM3-Omni skipped
 "We won't park the Arabic for now till the Mac agent finds a better one; skip the LFM3-Omni." The Mac researches a
-clearly better Arabic engine (no LiquidAI/LFM3 models) → `docs/ARABIC-TTS-EVAL.md`; nothing is downloaded until
+clearly better Arabic engine (no LiquidAI/LFM3 models) → `docs/plans/ARABIC-TTS-EVAL.md`; nothing is downloaded until
 the owner picks from a shortlist + listening test.
 
 ### Owner — Home Assistant on our app (30 Oct, owner-verified)
@@ -4284,7 +4324,7 @@ the owner picks from a shortlist + listening test.
   mid-sentence) + tests.
   **Owner, 30 Oct:** keep LFM3's **30 min** default ("it makes sense"), settable; **Smart unload must free it** when
   something else needs the room.
-- **Audio8-TTS-Realistic-0.6b — DROPPED (owner, 30 Oct)** after the architect's evaluation (`docs/AUDIO8-PLAN.md`: 2.57 GB, weak
+- **Audio8-TTS-Realistic-0.6b — DROPPED (owner, 30 Oct)** after the architect's evaluation (`docs/plans/AUDIO8-PLAN.md`: 2.57 GB, weak
   Arabic on paper, no streaming, +~5 GB worker image). Don't reintroduce it.
 - **No TTS model is ever downloaded by default (owner rule, 30 Oct)** — LFM3 included; only an explicit download
   starts one (true today). Lock it with a test in the DR-1 stage.
@@ -4544,7 +4584,7 @@ the owner picks from a shortlist + listening test.
   LAPTOP L4 (live listeners) waits for MW2.
 
 ### For the laptop (30 Oct): GTK parity — what to build, in order (owner rule: Linux gets every Mac dictation feature)
-Source of truth: `docs/DICTATION-PARITY.md` (verified gap table) + approved designs. **Before building, capture real
+Source of truth: `docs/plans/DICTATION-PARITY.md` (verified gap table) + approved designs. **Before building, capture real
 CURRENT screenshots** of the GTK Shortcuts, Recording, Connection, Paste pages, the tray and the pill (owner, #62).
 1. **Wait for GS-6** (the Mac is writing the Linux core in `dictate_core.py`: clean-up, Retry B, echo guard, refused
    shortcuts, clipboard restore, installer shortcuts.json merge) — it will be posted as "Ready for laptop verification".
@@ -4577,7 +4617,7 @@ Verify on KDE: dbusmenu key column, live timer in an open tray menu, Right Super
 ### For the laptop (29 Oct, 23:59 +04): L12 single-key shortcut, L1c LFM3 spike, translate redeploy coming
 - **L12 (new, owner):** single-key dictation shortcut on Linux (lone Right Ctrl/Alt/Super, Fn if the kernel sees it).
   **Start step 1 now** (read-only key probe on the real laptop); build after the #59 mockup is approved. Full steps:
-  `docs/LAPTOP-GUIDE.md` → L12.
+  `docs/plans/LAPTOP-GUIDE.md` → L12.
 - **L1c:** LFM3-Audio on llama.cpp (full precision only) — ready, needs a GPU window from the owner.
 - **Coming:** a server change for translate (text model first, Large-v3 backup) is in QA on the Mac; when it is
   pushed, redeploy the laptop app (`docker compose up -d --build app`) and verify ⌃⌥T / Meta+Alt+T pastes English.
@@ -4629,7 +4669,7 @@ pidfile = lock, app sees it online. Tests: launcher 27, rehearsal 56, installer 
 host-helper 94, make test 1194. `worker/host-helper.sh` is pushed. (Superseded 29 Oct evening: the `wyoming_network` helper action is now **Mac-built**, `MW3`; the laptop only verifies it.) Linux paths unchanged. Rollback:
 `sh scripts/install-helper-service.sh --remove && sh worker/host-helper.sh start`.
 
-- **LAPTOP SESSION: START WITH `docs/LAPTOP-GUIDE.md` (owner, 29 Oct; re-split the same evening).** Your work is
+- **LAPTOP SESSION: START WITH `docs/plans/LAPTOP-GUIDE.md` (owner, 29 Oct; re-split the same evening).** Your work is
   only what needs the laptop, in this order: **L1** Parakeet spike → **L1b** LFM3-Audio spike → **L3** Wyoming spike
   (real LAN peer IP, free ports, swap cost, HA plugin endpoints) → **L2** CUDA Parakeet engine (`worker/cuda/`, image
   build + recreate). After that, **L4–L10 are short verification stages** of Mac-built features, each started by a
@@ -4643,7 +4683,7 @@ host-helper 94, make test 1194. `worker/host-helper.sh` is pushed. (Superseded 2
   below stay as reference for L1–L3.
 - **For the laptop (Linux) session — next tasks, owner-assigned 29 Oct (start when the owner says so; L1, L1b, L3, L2
   per the guide):**
-  1. **P11 Parakeet v2 — S0-L spike, then S1a CUDA engine.** Plan: `docs/PARAKEET-PLAN.md` (owner approved all 16
+  1. **P11 Parakeet v2 — S0-L spike, then S1a CUDA engine.** Plan: `docs/plans/PARAKEET-PLAN.md` (owner approved all 16
      decisions, section 10). S0-L (S): a throwaway image `FROM whisper-asr-api:local` + `onnx-asr==0.12.0` +
      `onnxruntime-gpu`, **build only**, run as `docker run --rm --gpus all --name parakeet-spike` with **no published
      port** and its own scratch model dir, **only while the live worker is idle** — never `docker compose up` in
@@ -4657,7 +4697,7 @@ host-helper 94, make test 1194. `worker/host-helper.sh` is pushed. (Superseded 2
      rebuild + `--force-recreate` the real worker and one live `/v1` call. Pipeline: backend-dev → qa-engineer →
      code-reviewer. The Mac half (S0-M) already passed: parakeet-mlx 0.5.3, 5 s clip 48 ms, 60 s 0.39 s, 10-min file
      4.3 s, 1.2 GB resident — the Mac session owns S1b.
-  2. **P10 Wyoming / Home Assistant — S0a spike** (`docs/WYOMING-PLAN.md`, all decisions approved; section 12 also has
+  2. **P10 Wyoming / Home Assistant — S0a spike** (`docs/plans/WYOMING-PLAN.md`, all decisions approved; section 12 also has
      the owner's additions: per-listener **"Share the GPU with LM Studio" = Smart by default**, and an optional small
      **LM Studio conversation proxy** with its own port/key and a model choice). S0a: HA-compatible describe/info + one
      transcript on two ports (10310/10312 during the migration), check that the caller address of the Pi arrives as

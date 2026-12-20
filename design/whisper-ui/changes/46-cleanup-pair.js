@@ -132,7 +132,7 @@
 
   /* ---------------------------------------------------------------- sample data */
   // [start, end, original, cleaned] — the cleaned line only fixes names, terms, capitalisation and
-  // punctuation, never the meaning (docs/P38-PLAN.md). Sample data.
+  // punctuation, never the meaning (docs/plans/P38-PLAN.md). Sample data.
   const LINES = [
     [0.0, 5.2, "Okay, so, um — this is the Q3 planning session for the Kimam platform.", "Okay, so, um — this is the Q3 planning session for the Qimam Platform."],
     [5.6, 11.4, "Nawaf is going to walk us through the budget for the new dashboard migration.", "Nawaf Al-Harbi is going to walk us through the budget for the new dashboard migration."],

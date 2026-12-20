@@ -1,6 +1,6 @@
 # #84 My notes drafted from what you said — spec (designer, 16 Nov)
 
-Plan: `docs/P9-AUTO-NOTES-PLAN.md` (+ "Owner answers", which win). Prototype `changes/84-auto-draft.js` (injected into the
+Plan: `docs/plans/P9-AUTO-NOTES-PLAN.md` (+ "Owner answers", which win). Prototype `changes/84-auto-draft.js` (injected into the
 live console), captures `review-out/p84/` (`tools/p84-review.cjs`, 2560×1440 + 390×844, 2×, light + dark). CURRENT is
 the live app (empty notes are real); drafted / owner text, speaker numbers and % are **[sample]**. Model name = the live
 text model setting. No new component: `.spstrip` (+ `.bad`), `.btn sm`, `.spin`, the notes editor, the Notes tile `.kv`

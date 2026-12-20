@@ -1,8 +1,96 @@
-# API contract (frontend ⇄ backend)
+# API reference
 
-Both build agents implement exactly this. All JSON, UTF-8. Times are ISO-8601 UTC strings; durations are seconds (float).
+> **Purpose:** Every HTTP endpoint the app, workers and clients expose, with request/response shapes and errors. · **Audience:** developers, agents · **Status:** current
+
+The single source of truth for the console API, the OpenAI-compatible API, MCP, the worker protocol and the companion services.
+
+## Overview
+
+All bodies are JSON in UTF-8 unless a section says otherwise. Times are ISO-8601 UTC strings; durations are seconds (float).
+
+### Base URLs
+
+| Surface | Base URL (defaults) | Section |
+|---|---|---|
+| Console API | `http://localhost:9000/api` (host port `APP_HOST_PORT`) | [Endpoints](#endpoints-api) |
+| OpenAI-compatible | `/v1` (OpenAI layout) and `/openai/v1` (Groq layout) on the app | [OpenAI- and Groq-compatible](#openai--and-groq-compatible-v1-and-openaiv1) |
+| MCP | `/mcp` on the app (Streamable HTTP); stdio via `docker exec` | [MCP](#mcp-mcp-streamable-http-and-stdio-via-docker-exec) |
+| MLX worker (macOS) | `http://127.0.0.1:9001` | [Worker](#worker-native-1270019001-header-x-worker-token-on-every-route) |
+| CUDA worker (Linux) | port `9000` on the GPU host | [Model-managing workers](#model-managing-workers) |
+| LM Studio proxy | port `10320` (`LM_PROXY_PORT`) | [LM Studio conversation proxy](#lm-studio-conversation-proxy) |
+| Home Assistant (Wyoming) listeners | one port each, from `WYOMING_PORTS` (default `10310-10319`) | [Home Assistant (Wyoming) listeners](#home-assistant-wyoming-listeners) |
+
+### Access control
+
+- **Access password** (optional). Once set, every route needs it: HTTP Basic (any username) or `Authorization: Bearer <password>`. `GET`/`HEAD /v1/models` and loopback clients are exempt (`AUTH_TRUST_LOOPBACK=0` removes the loopback exemption). See [Authentication](#authentication).
+- **Per-client API keys** (`wak_<id>_<secret>`), scoped to `v1`, `mcp`, `lm_proxy` and/or `upload`. No key opens the console `/api` except `upload` on `POST /api/jobs`. See [API keys per client](#api-keys-per-client).
+- **Workers** require the `X-Worker-Token` header on every route. See [Worker auth](#worker-auth-x-worker-token).
+- Console writes that change state refuse cross-site browser requests (`403`, `check_origin`) where a section says so.
+
+### Error format
+
+- `/api/*`: `{"error": string, "detail": ...}` with the HTTP status; some routes add a `code` (for example `{error, detail, code}` or `{code, message, retryable}`), as documented in their section.
+- `/v1` and `/openai/v1`: the OpenAI shape `{"error": {"message", "type", "param", "code"}}`.
+- `401` and `429` (failed-password lockout) use the same two shapes.
+
+## Contents
+
+- [Types](#types)
+- [Authentication](#authentication)
+- [API keys per client](#api-keys-per-client)
+- [HTTPS (optional secure context)](#https-optional-secure-context)
+- [Endpoints (`/api`)](#endpoints-api)
+- [OpenAI- and Groq-compatible (`/v1` and `/openai/v1`)](#openai--and-groq-compatible-v1-and-openaiv1)
+- [MCP (`/mcp` Streamable HTTP, and stdio via `docker exec`)](#mcp-mcp-streamable-http-and-stdio-via-docker-exec)
+- [Worker (native, `127.0.0.1:9001`, header `X-Worker-Token` on every route)](#worker-native-1270019001-header-x-worker-token-on-every-route)
+- [Watchdog (native workers)](#watchdog-native-workers)
+- [Filler filter](#filler-filter)
+- [Document-generation providers](#document-generation-providers)
+- [Document prompts](#document-prompts)
+- [MCP documents written by the client](#mcp-documents-written-by-the-client)
+- [Workers](#workers)
+- [Model detection and download](#model-detection-and-download)
+- [Model-managing workers](#model-managing-workers)
+- [Parakeet (CUDA worker)](#parakeet-cuda-worker)
+- [Parakeet routing](#parakeet-routing)
+- [Arabic-dialect Whisper Turbo and fixed listener languages](#arabic-dialect-whisper-turbo-and-fixed-listener-languages)
+- [Language detection](#language-detection)
+- [Call recording, two channels](#call-recording-two-channels)
+- [Live transcription](#live-transcription)
+- [Local model choice, A/B compare, fresh-Mac setup](#local-model-choice-ab-compare-fresh-mac-setup)
+- [This machine: host helper and no speech on mic](#this-machine-host-helper-and-no-speech-on-mic)
+- [Vocabulary](#vocabulary)
+- [Quiet / whispered speech boost](#quiet--whispered-speech-boost)
+- [Word search](#word-search)
+- [Search by meaning](#search-by-meaning)
+- [Link import](#link-import)
+- [Text model and Clean up](#text-model-and-clean-up)
+- [Line editing and suggestions](#line-editing-and-suggestions)
+- [Translate with](#translate-with)
+- [Dictation translation](#dictation-translation)
+- [GPU sharing](#gpu-sharing)
+- [Home Assistant (Wyoming) listeners](#home-assistant-wyoming-listeners)
+- [LM Studio conversation proxy](#lm-studio-conversation-proxy)
+- [Text-to-speech](#text-to-speech)
+- [Clear all history](#clear-all-history)
+- [Dictation setup](#dictation-setup)
+- [Remote worker setup](#remote-worker-setup)
+- [Cloud transcription: jobs, settings and routing](#cloud-transcription-jobs-settings-and-routing)
+- [Dictation history](#dictation-history)
+- [Tone per app](#tone-per-app)
+- [Edit by voice](#edit-by-voice)
+- [Assistant key](#assistant-key)
+- [Streaming preview](#streaming-preview)
+- [Remote server for Whisper Dictate](#remote-server-for-whisper-dictate)
+- [Speakers](#speakers)
+- [Notes and collaboration](#notes-and-collaboration)
+- [Meetings, calendars and action items](#meetings-calendars-and-action-items)
+- [Connectors and templates](#connectors-and-templates)
+- [Native desktop console and Microsoft/Google sign-in](#native-desktop-console-and-microsoftgoogle-sign-in)
 
 ## Types
+
+Shared TypeScript shapes used by the console API (`Job`, `JobDetail`, `Segment`, `Health`, `Settings` and related types).
 
 ```ts
 type JobStatus = "fetching" | "queued" | "running" | "done" | "failed" | "cancelled";
@@ -153,7 +241,7 @@ interface Settings {
 // Retention never touches files in the owner's folders (~/Downloads/whisper-asr copies are the owner's).
 ```
 
-## Authentication (optional access password, added 2026-10-23)
+## Authentication
 
 The app is open (today's behaviour) until an access password is set. Once set, **every** route needs it:
 the web UI and its static files, `/docs`, `/openapi.json`, all of `/api` (including the `/api/events` SSE
@@ -199,7 +287,7 @@ ignored). An invalid `APP_PASSWORD` (after stripping, shorter than 8 or longer t
 reset-password` clears it for lockout recovery. The worker ports (native 9001, CUDA 9000) are **not**
 covered.
 
-## API keys per client (built 2026-11-08; card = System -> Storage & access, built next)
+## API keys per client
 
 Each app gets its own revocable key instead of sharing one `API_KEY`. Code: `app/src/whisper_app/api_keys.py`
 (service), `api_keys_api.py` (`/api/keys`), the gate in `auth.py`.
@@ -293,7 +381,7 @@ keys card with scope `lm_proxy` are separate rows; the Recent requests ring hold
 
 **LM Studio proxy: busy.** At most `LM_PROXY_MAX_CONCURRENT` (default 4) generations run at once. A generation over that waits in a FIFO queue (up to 16 waiting) for a slot for up to `LM_PROXY_QUEUE_SEC` (default 120, 1-3600; shown as `limits.queue_sec` in `/api/lm-proxy`), so a slow turn (GPU handover, a model reload) makes later ones wait instead of failing. Only a full queue (at once) or a wait that ran out answers `429 busy` with `Retry-After: 1`. A caller that disconnects while queued leaves the queue and takes no slot. A request naming a model other than the one in flight (chat, completions, responses, embeddings) also waits, in the same FIFO and under the same `queue_sec` / `429 busy`, until that model's requests finish, because LM Studio evicts the running model and fails its requests when another is requested; the same model stays concurrent up to the cap, and a request without `model` counts as one more key (it never overlaps a named model). Model load/unload routes are not gated. When the gate switches to another model, and the GPU handover is on, the proxy first unloads the previous model's LM Studio instances (the protected list is kept; a client that alternates models, e.g. chat and embeddings, pays a model reload on every switch), because LM Studio otherwise fails to allocate the new model's buffers; if a load still fails with an allocate / `error loading model` message, it unloads every other loaded model and re-sends once. `POST /v1/embeddings` with `encoding_format: "base64"` (which LM Studio ignores) is answered with each `data[i].embedding` re-encoded as base64 little-endian float32 (answer buffered up to 32 MB; other formats and non-2xx pass through unchanged). A model not yet loaded (no 2xx answer since another model last ran) is let through one request at a time until one answers 2xx, then runs concurrently. A generation answered by LM Studio with its bare HTML `Internal Server Error` page, or a 400/500 naming a model load race (`Model is unloaded`, `Operation canceled`, `server is shutting down`, `Failed to load model`), before anything reached the caller is re-sent once after 1 s (never when the request has `tools` or `integrations`). Reads (`/v1/models`) are never capped.
 
-## HTTPS (optional secure context, added 2026-10-23)
+## HTTPS (optional secure context)
 
 Browsers only allow the microphone (`getUserMedia`) and the call recorder in a **secure context**
 (`https://` or `localhost`), so `http://<lan-ip>:8010` cannot record from a phone. An optional nginx proxy
@@ -325,6 +413,8 @@ serves the *same* app over TLS; the plain HTTP service is untouched.
 
 ## Endpoints (`/api`)
 
+The console REST API: jobs, exports, documents, health, stats, settings and the event stream.
+
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | POST | `/api/jobs` | multipart: `file`, `language` (default: the `default_language` setting, `auto` out of the box), `prompt`, `source` (`upload`/`record`), `task` (`transcribe` default / `translate` = Whisper's translate task, any language → English, P8). Streamed to disk; audio ogg/wav/m4a/mp3/flac/webm/aac/opus, video mp4/mov/mkv/m4v (audio track only) | `Job` (201). 413 if > max_upload_mb (default 5120 = 5 GB; early on Content-Length), 415 bad type or not decodable, 422 unknown `task`, 507 if `/data` free space < size × 1.5 |
@@ -347,6 +437,9 @@ serves the *same* app over TLS; the plain HTTP service is untouched.
 Errors on `/api/*`: `{ "error": string, "detail": ... }` with the HTTP status.
 
 ### SSE events (`/api/events`)
+
+Server-sent events that keep the console up to date without polling.
+
 - `event: job` → `data: Job` on every state/progress change (progress ticks at most once per second; includes `chunks_done`/`chunks_total`).
 - `event: segments` → `data: { job_id, segments: Segment[], chunks_done, chunks_total }` after **each finished chunk**; `segments` is the full list so far (replace, don't append). Also sent after a refilter and after a **saved line edit** (`{ job_id, segments }`, the full kept list) — see "Line editing".
 - `event: job_deleted` → `data: { id }` when a job is deleted (DELETE or transcript retention).
@@ -369,7 +462,7 @@ Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq la
   1. Whisper **transcribes** the take in the spoken language — an ordinary transcription job (requested model or `final_model`, Turbo included; Arabic lead-in as usual).
   2. Detected **English** → that text is the answer; note `"already English"` (no text model, no Large-v3) — **unless** the text is positive evidence of Arabic (BUG-1, laptop 30 Oct: Turbo and Large-v3 both detected a short Arabic clip as `en` p=1.00 and wrote Latin transliteration): mostly Arabic script, or Arabizi with at least one **strong** mark — a strong word (*ana, bidi, yalla, habibi, inshallah, bukra, tastati, mish*; Sudanese/Gulf *shinu, zol, dayir, kwayis, lissa, hassa, gaed, jaa, shlonak, zain, abi/abgha, agdar, baachir, wesh, keef, halak, halla, alheen* …), a `2/3/5/7/9` letter inside a word of ≥ 4 letters (*ma3a, sa3idni*; never *b2b, w3c, p2p, mp3, w3schools*) or a lower-case `al-/el-/il-` prefix — with the total (weak words *wa, fi, la, ma, al, min, mesh, bait…* count half) beating the distinct English function words (never *a, an, in, i*). **Trade-off (round 3):** a capitalised word that does not start a sentence is a proper noun and counts for nothing, so an ambiguous name ("Call Ana", "Play Habibi", "Souq Waqif", "Ali Al-Amin") is taken as English — a cheap pass-through — at the cost of missing an Arabizi take that Whisper capitalised mid-sentence. A terse English command ("Open Spotify") stays a pass-through. A distrusted take goes to step 3; if the text model hands the Latin text back unchanged **and** the evidence was weak (≤ 1 strong word, no digit letter, no `al-` prefix) it is `"already English"` after all, otherwise the echo is refused; its Large-v3 backup runs with the source fixed to **`ar`** (auto-detect would say `en` again).
   3. Then **Translate with** (13 Dec; `translate_engine`, below) decides — and never falls back to the other engine (no silent swap). **`text`** (default): the saved **System → Text & documents text model** — or `translate_source`/`translate_model` when set — translates the transcript: the `/v1/text/translate` prompt (target `en`, vocabulary line) inside `gpu_share.for_text(task="translate")` — the #54 residency and GPU sharing exactly as clean-up. **A cloud source only when Translate with = Cloud and the cloud is allowed** (else D3: dictation never leaves the machine). Deadline: **30 s + 0.05 s per transcript character, at most 90 s**; on a timeout the call is cancelled and its scope closes (our LM Studio instance is unloaded). Note `"transcribed, then translated by <model>"`.
-  4. Text engine and the text model off / not ready / cloud not allowed → **`409 no_text_model`**; an error, crash, the deadline, or an answer the guards refuse (empty or preamble only, the source echoed back, the dictionary echoed, more than half the words not Latin-script or more than half Arabic-script — names may stay in Arabic — or more than 4× + 80 characters longer) → **`502 text_model_failed`**, both `Couldn't translate — <reason>`; the take's row is removed and the client keeps its audio (a dictation entry keeps its first take as the transcript instead). **`whisper`** engine: no text-model call; **Whisper Large-v3** translates the same audio in a hidden child job (`parent_id` = the take, source `translate`, the take's own `created_at` so it runs next, language fixed to the detected ar/en — `ar` for a step-2 `en` take that didn't read as English). Its answer must pass the language guard too; when the filler/hallucination filters left nothing of it (a short take whose whole translation is "Thank you."), the filtered text is the answer, and an empty answer is `200` with empty text — never a `502`. Note `"translated by Whisper large-v3"`. `model` still names the *speech* model (a client sending `large-v3-turbo`/`whisper-1` works under both engines); `cohere*` is accepted under `text` and is `400 task_unsupported` under `whisper`. BUG-2 (laptop, 30 Oct): when LM Studio **refuses to load the model for memory**, the app releases Whisper on the worker (GPU sharing Smart/Always; never Off or worker `none`; never while it transcribes) and tries the load once more (docs/GPU-SHARING-PLAN.md §3.1); a load that still fails names the reason: `"the text model couldn't load: <LM Studio's reason>"`.
+  4. Text engine and the text model off / not ready / cloud not allowed → **`409 no_text_model`**; an error, crash, the deadline, or an answer the guards refuse (empty or preamble only, the source echoed back, the dictionary echoed, more than half the words not Latin-script or more than half Arabic-script — names may stay in Arabic — or more than 4× + 80 characters longer) → **`502 text_model_failed`**, both `Couldn't translate — <reason>`; the take's row is removed and the client keeps its audio (a dictation entry keeps its first take as the transcript instead). **`whisper`** engine: no text-model call; **Whisper Large-v3** translates the same audio in a hidden child job (`parent_id` = the take, source `translate`, the take's own `created_at` so it runs next, language fixed to the detected ar/en — `ar` for a step-2 `en` take that didn't read as English). Its answer must pass the language guard too; when the filler/hallucination filters left nothing of it (a short take whose whole translation is "Thank you."), the filtered text is the answer, and an empty answer is `200` with empty text — never a `502`. Note `"translated by Whisper large-v3"`. `model` still names the *speech* model (a client sending `large-v3-turbo`/`whisper-1` works under both engines); `cohere*` is accepted under `text` and is `400 task_unsupported` under `whisper`. BUG-2 (laptop, 30 Oct): when LM Studio **refuses to load the model for memory**, the app releases Whisper on the worker (GPU sharing Smart/Always; never Off or worker `none`; never while it transcribes) and tries the load once more (docs/plans/GPU-SHARING-PLAN.md §3.1); a load that still fails names the reason: `"the text model couldn't load: <LM Studio's reason>"`.
   - **History:** one take = one row. The take's job ends as `task: "translate"`; its segments are the English that was pasted (the text-model answer is one segment over the take), `JobDetail.source_text` keeps the transcript as spoken, `model_note` says which path served it, and `model` is the model that produced the English text (Large-v3 for the backup). The child is removed once its result is copied. A failed translation removes the take's row and any child (a dictation entry — `keep` — keeps the first take as its transcript) — the client keeps its audio for Retry: any error below (the transcription failing, cancelled or timing out included), or the request going away at any step (transcribing, the text model, the backup). With audio retention 0 the take's audio is held until the flow ends, then removed; the hourly retention sweep skips a held take, and auto clean-up (`cleanup_auto`) never runs on one (its English replaces the segments; a cleaned copy made meanwhile is dropped with them). After an app restart mid-flow the hidden child is removed at boot before the queue starts (it never runs for nobody) and the hold is released; the take stays in History as its transcript.
   - **Timeouts:** the server waits up to `SYNC_TIMEOUT_SEC` (12 h, the same as transcriptions) for each step; the dictation clients give up after **180 s**, which the text-model budget (≤ 90 s) plus a short take's Large-v3 backup is sized to fit. This route does not poll for a client disconnect, so a flow whose client gave up at 180 s normally runs to its end on the server (kept as a translated row when it succeeds); it is dropped as "the request going away" only when the handler is actually cancelled.
   - **Answer:** `json` → `{text, served_by_note}`; `verbose_json` → `{task:"translate", …, served_by_note}`; `text`/`srt`/`vtt` carry only the text. No transcript or translation is logged (reasons, languages and lengths only).
@@ -383,7 +476,10 @@ Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq la
   non-JSON bodies, 5xx and failures stay 500; busy 503, timeouts 504.
 - `GET …/models` → `{object:"list", data:[{id:"large-v3-turbo", object:"model", owned_by:"local"}]}`.
 
-### Use with Hermes Agent / Groq clients (API page snippet)
+### Use with Hermes Agent and Groq clients
+
+Configuration for clients that speak the Groq or OpenAI speech-to-text API.
+
 ```bash
 # Hermes Agent (NousResearch) speech-to-text via its Groq path
 GROQ_BASE_URL=http://localhost:9000/openai/v1
@@ -403,7 +499,10 @@ Tools: `transcribe(path, language="auto", prompt="")`, `get_transcript(job_id, f
 
 The stdio server (`python -m whisper_app.mcp_stdio`) exposes the same tools and forwards every call to `/mcp`, so the app stays the only queue owner. Logs go to stderr.
 
-### Connection snippets (API page)
+### Connection snippets
+
+Ready-made MCP client configurations.
+
 - **Claude Desktop** (`claude_desktop_config.json`), nothing installed on the Mac:
   ```json
   {"mcpServers": {"whisper-asr": {"command": "/usr/local/bin/docker",
@@ -420,14 +519,20 @@ Backend-neutral: the planned `cuda`/`cpu` Docker workers implement the same cont
 - `POST /detect`, `POST /download`, `POST /download/cancel`: see "Language detection" and "Model detection and download".
 - `POST /shutdown` → 202, then the process exits at once (watchdog restart; `worker/supervisor.sh` starts a new one). `/health` also returns `pid` and `started_at`.
 
-## Watchdog (native workers, 2026-10-22)
+## Watchdog (native workers)
+
+How native workers are supervised and restarted.
+
 - `make up` runs the worker under `worker/supervisor.sh` (`sh` + `curl` only; no launchd). It restarts the worker whenever it exits, and kills it after 3 failed
   `/health` checks in a row (10 s apart, only once it has answered once).
 - The app restarts a native worker when a call runs past its timeout (**1.5× chunk audio + 2 min**; `/detect` 120 s), or when `/health` fails 3 times in a row during a job.
   It sends `POST /shutdown`, requeues the job (it resumes from its last finished chunk; `next_ready` may move it to another ready worker) and logs the reason.
 - Each new worker process (a `pid`/`started_at` change) is recorded; `Health.worker.restarts_today` / `last_restart_at` / `restart_note` cover the default worker.
 
-## Filler filter (2026-10-22)
+## Filler filter
+
+Removal of Whisper hallucinations such as subtitle credits.
+
 - A blocklist of Whisper credit/subtitle hallucinations, kept in one file (`app/src/whisper_app/fillers.py`), e.g. "ترجمة نانسي قنقر", "اشتركوا في القناة", "Subtitles by …",
   "Amara.org", "Thanks for watching".
 - A segment is dropped only if it matches **and** is ≤ 6 words **and** ends within the last 3 s of its chunk, or lies over a low-RMS stretch.
@@ -440,7 +545,10 @@ Backend-neutral: the planned `cuda`/`cpu` Docker workers implement the same cont
   - **Credit-like outros**: "Thanks for watching", "Please subscribe" and the like. The full rule applies.
   - "Okay.", "Yes." and "No." are never on the list.
 
-### Call recordings (decision 21)
+### Call recordings
+
+Extra filtering rules for two-channel call recordings.
+
 - **Call rule** (`Settings.filler_call_rule`, default on, `CALL_SPAN_SEC = 20`): on `channels=2` jobs, any segment of ≤ 6 words spanning ≥ 20 s is dropped,
   blocklist or not, per channel.
 - **Mic gate:** on the You (L) channel only its voiced islands are sent to the worker. Quiet runs of ≥ 3 s below an adaptive noise floor are skipped:
@@ -451,7 +559,7 @@ Backend-neutral: the planned `cuda`/`cpu` Docker workers implement the same cont
   It uses the stored audio for RMS when that is still available. 404 unknown job; 409 if not done.
 - **Legacy (superseded by MI, 2026-10-31 — see "Idle unload per kind" under Model-managing workers):** `POST /config {idle_unload_min}` → sets the idle-unload window (0..1440; 0 = unload after every job); returns `/health`. The app pushes the DB setting on start, on change and whenever the worker reports a different value. The key stays accepted as an alias of `whisper_idle_unload_min` (no `"never"`).
 
-## Document-generation providers (added 2026-10-21, owner request; UI = design change 10, pending approval)
+## Document-generation providers
 
 Keys are added at runtime from the UI. There's no restart, and `.env` is optional (a key in `.env` seeds the provider on first boot).
 Keys are stored in the DB inside the `whisper-data` volume and are **never returned in full**: only `key_hint` (last 4 chars).
@@ -509,7 +617,7 @@ Implementation: `anthropic` → official `anthropic` SDK (as specified earlier: 
 `fallbacks:"default"`, cached system prompt). `openai` / `opencode_zen` / `opencode_go` / `openai_compatible` → official `openai` Python SDK, Chat Completions,
 `base_url` set for opencode_zen/opencode_go/custom (both OpenCode kinds read `OPENCODE_API_KEY` from .env as seed; separate keys allowed), streaming. All providers share the same frozen instructions and templates and the same HTML sanitising.
 
-## Document prompts (added 2026-10-21, decisions 10b/10c)
+## Document prompts
 
 System prompt per document = **task instructions** (editable, stored in the DB, last 5 versions kept) + **locked suffix**
 (output format incl. the type line, the parting protocol for translations, and the template; always appended, read-only).
@@ -543,14 +651,16 @@ Behaviour of the default prompts:
   "part k of n, covering MM:SS–MM:SS; continue section numbering from N; …" plus the previous part's last section. They are
   joined and rendered once. Document A is always one call with the whole transcript.
 
-## MCP: documents written by the MCP client (added 2026-10-21, owner approved)
+## MCP documents written by the client
 
 This lets Claude Desktop or Claude Code write the SRS and translation on the owner's own subscription, with no API key in the app.
 - `get_document_instructions(kind: "srs" | "translation")` → `{ instructions: str, template_html: str, rules: str, type_step?: str, parts?: {threshold_min, part_min, rule} }`. `instructions` is the current (possibly edited) task text plus the locked suffix, exactly what the in-app providers use; `rules` is the skill's writing rules. `type_step` (srs) explains the classification comment; `parts` (translation) explains writing long recordings in parts and saving the joined HTML once.
 - `save_document(job_id, kind: "srs" | "translation", html: str, title?: str)` → `{ files: [{format:"html"|"pdf", name, host_path}] }`. Sanitise the input (strip scripts, event handlers and external loads), insert it into the template when the client sent only a body, render the PDF with chromium, and write both to `/data/docs/<job>/` and `OUTPUT_DIR` (`~/Downloads/whisper-asr/`). Attach the files to `Job.documents` with `provider_label: "MCP client"`. For `srs` the `<!-- type: -->` comment is parsed the same way (sets `doc_type` and the file names); saving again replaces that kind's files.
 - `transcribe` and `get_transcript` descriptions should mention that the client can follow up with `get_document_instructions` → write → `save_document`.
 
-## Workers (design change 11, approved 2026-10-21)
+## Workers
+
+Workers are the machines that transcribe; the app keeps a list and routes each job to one of them.
 
 ```ts
 type WorkerKind = "native" | "openai_compatible" | "cloud";   // P6: cloud = Groq / OpenAI STT
@@ -585,7 +695,7 @@ interface Routing { fallback: "wait" | "next_ready" }   // default next_ready
 | POST | `/api/workers/{id}/models/{model_id}/unload` | — | the worker's own `{ok, unloaded, was_loaded, freed_mb, models}`; 200 also when it was not resident, 404 unknown id, 409 busy (or the worker has no per-model unload, e.g. native) |
 | DELETE | `/api/workers/{id}/models/{model_id}` | — | the worker's own `{ok, removed, freed_mb, freed_bytes, models}`; 409 `busy` / `model_loaded` / `downloading` (or the worker has no such route: native, or a plain OpenAI-compatible server), 404 `model_not_found`, 500 the volume refused the unlink |
 
-**Cloud workers (P6-2, docs/CLOUD-PLAN.md).** `POST/PATCH /api/workers` and `POST /api/workers/test` with `kind: "cloud"` take
+**Cloud workers (P6-2, docs/plans/CLOUD-PLAN.md).** `POST/PATCH /api/workers` and `POST /api/workers/test` with `kind: "cloud"` take
 `provider` (`groq` | `openai`; 422 otherwise), `model` (required; in the catalogue, or free text, and then the answer carries
 `warning`), `token` (required on create) and optionally `key_from_provider: "<Documents provider id>"`, which copies the saved
 OpenAI key server-side (only for `provider: "openai"` and a saved provider of kind `openai`, else 422; the key never reaches the
@@ -626,7 +736,10 @@ the worker is offline, model_missing or auth_failed (`next_ready`). With `wait` 
 - Health gains `workers_ready: number`. The top pill uses the default worker's status. `Health.worker` also carries `suggested` and `download` (below).
 - The documents' machine label is the worker's: "Whisper large-v3-turbo · Apple M5 Max (MLX)", or "<model> · <device or name> (OpenAI-compatible)".
 
-## Model detection and download (change 11)
+## Model detection and download
+
+How the app detects installed models on a worker and downloads missing ones.
+
 - The native worker `/health` already has `model_present`, `model_id`, `model_path`. It adds `suggested: {model_id, size_bytes, reason}`
   (Mac: `mlx-community/whisper-large-v3-turbo`, "Apple M5 Max, 36 GB unified") and `download: {status: "idle"|"running"|"done"|"failed", bytes, total, error}`.
 - Native worker `POST /download {model_id}` downloads into `~/.lmstudio/models/<model_id>`, with `huggingface_hub` from the existing `~/whisper-env`, so nothing is installed.
@@ -636,7 +749,7 @@ the worker is offline, model_missing or auth_failed (`next_ready`). With `wait` 
 - App: `POST /api/workers/{id}/download` and `…/download/cancel` proxy them. While a download runs, SSE `health` is published every second (otherwise every 10 s).
 - `download.status`: `"idle" | "running" | "done" | "failed" | "cancelled"`.
 
-## Model-managing workers (P7 dual-model, built 2026-10-23)
+## Model-managing workers
 
 A worker **manages models** when the app chooses the model per request instead of the worker's configured one:
 
@@ -773,7 +886,7 @@ names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_r
   `WORKER_TOKEN` is set (the token, not the bind, is what protects the port) — see "Worker auth" below. The
   app-level LAN password (design change 31) is a separate, still-pending item.
 
-### Idle unload per kind (MI, #64n–p; worker half built 2026-10-31 on CUDA, app half (S2) built 2026-10-31)
+### Idle unload per kind
 
 The owner sets **Unload when idle** per worker and per *kind* of model (design #64n, option A). Owner Q1 = A (31 Oct):
 **"never" only switches the idle timer off.** When Whisper, the text model or LM Studio needs room, an idle model is
@@ -788,7 +901,7 @@ type IdleValue = number /* integer minutes 1–1440 */ | "never";
 Kinds: **`whisper`** = every speech-to-text model on the worker (Whisper **and** Parakeet, one timer); **`text`** =
 the built-in text model (llama.cpp); **`tts`** = the voice model (the LFM3-Audio `llama-server` child).
 
-#### Worker `POST /config` (CUDA worker now; the Mac native worker matches it)
+#### Worker `POST /config` (CUDA worker; the MLX worker matches it)
 
 A JSON object; every key is optional, but at least one known key must be present.
 
@@ -830,7 +943,7 @@ A JSON object; every key is optional, but at least one known key must be present
   form `{"supported": false, "reason": "not_on_this_worker"}`; `vram_mb` is an estimate (Whisper: weights + 300 MB;
   text: weights on disk). The `text` row is `runtime_missing` while mlx-lm is not in `~/whisper-env`.
 
-#### Worker `GET /health` — new `idle` block (every other key unchanged)
+#### Worker `GET /health` — `idle` block (every other key unchanged)
 
 ```jsonc
 "idle": {
@@ -873,14 +986,14 @@ A JSON object; every key is optional, but at least one known key must be present
 - The remove/in-use sentence (`DELETE /models/{id}` → `reason: "in_use"`) reads "In use — idle unload is off
   (Never), so unload it first." when whisper is `"never"`.
 
-#### Worker `POST /tts/unload?if_idle=1` (new mode of the existing route)
+#### Worker `POST /tts/unload?if_idle=1`
 
 Never waits. `200 {"ok": true, "loaded": false, "was_loaded": bool}` when the child was idle (stopped, or nothing
 to stop); `409 {"error":"speaking"}` while a sentence is being spoken (or the child is starting). It does not clear the
 child's failure history (only the owner's unload does). Without `if_idle` the route is unchanged (waits up to 5 s; the
 LM Studio proxy uses that form).
 
-#### App `GET /api/workers/{id}/idle` (S2, built 2026-10-31)
+#### App `GET /api/workers/{id}/idle`
 
 ```jsonc
 200 {"worker_id": "…", "worker_name": "…", "mode": "worker" | "legacy", "saved": bool,
@@ -909,7 +1022,7 @@ LM Studio proxy uses that form).
   but not with a health (its token rejected, its model missing) — added while building S2, the earlier text had no
   code for that case. Every error body also carries `detail` (a sentence).
 
-#### App `PUT /api/workers/{id}/idle` (S2, built 2026-10-31)
+#### App `PUT /api/workers/{id}/idle`
 
 Body `{"whisper"?: IdleValue, "text"?: IdleValue, "tts"?: IdleValue}`, at least one key.
 
@@ -948,7 +1061,7 @@ Body `{"whisper"?: IdleValue, "text"?: IdleValue, "tts"?: IdleValue}`, at least 
   worker is re-asserted by the tick; another worker whose close request failed keeps the 3-minute floor until its
   next Live session or a worker restart.
 
-#### GPU sharing and the voice model (S2, #64o)
+#### GPU sharing and the voice model
 
 The memory snapshot (`build_snapshot`) now reads `/health`'s `tts` block: a loaded voice model (`tts.loaded: true`)
 is a candidate, sized by `idle.kinds.tts.vram_mb` (else `tts.vram_mb`), and **speaking** when `tts.speaking` or
@@ -970,7 +1083,7 @@ is a candidate, sized by `idle.kinds.tts.vram_mb` (else `tts.vram_mb`), and **sp
   free"), and then there is no retry.
 - The LM Studio proxy's own stop before a chat load (DR-3, the waiting `POST /tts/unload`) is unchanged.
 
-### Worker auth (`X-Worker-Token`, #50 S0, built 2026-10-27)
+### Worker auth (`X-Worker-Token`)
 
 Every worker route in this document requires this header — the native worker always did, the CUDA worker
 (`worker/cuda/`) started enforcing it in #50 S0:
@@ -1035,7 +1148,7 @@ use it, so pasting the token in System → Workers makes them work unchanged.
   worker dashboard's own API calls, an unauthenticated Hermes config, older scripts. Clients that send the token
   in either form keep working.
 
-### Worker dashboard session (`POST /api/workers/{id}/dashboard-ticket`, built 2026-10-27)
+### Worker dashboard session (`POST /api/workers/{id}/dashboard-ticket`)
 
 Owner decision 2026-10-27 (approved option 1): the owner never copies `WORKER_TOKEN` into the worker's dashboard.
 The app already holds the token for each worker row, so it signs a **60 s, single-use ticket** and the worker
@@ -1105,7 +1218,7 @@ app's LAN address on `:8010`): the app holds the worker token, the queue, the ac
 choice, and forwards to the worker. Direct `:9000` access with the token — or with this session — is for the
 dashboard and advanced/manual use.
 
-### CUDA worker: `DELETE /models/{model_id}` — remove a model from disk (#48, worker + app passthrough built 2026-10-26)
+### CUDA worker: `DELETE /models/{model_id}` — remove a model from disk
 
 Approved design #48a–#48d (`design/whisper-ui/mockups/p48-whisper-remove.md`). The worker deletes **that model's own
 Hugging Face cache folder** and nothing else. The app passthrough (`DELETE /api/workers/{id}/models/{model_id}`) is
@@ -1167,7 +1280,7 @@ built (2026-10-26, see the workers table above); the console row is a later stag
   row — the console then keeps its plain Download state, never an estimate. `models_capable` is unchanged
   (`bool(model_info)`), so the extra keys never change capability detection.
 
-### CUDA worker: `POST /models/{model_id}/unload` — release a resident model (2026-10-26)
+### CUDA worker: `POST /models/{model_id}/unload` — release a resident model
 
 Added for the owner's Unload button (owner bug 2026-10-26: a resident clean-up model left Whisper with
 `need 3844 MB, 3564 MB free`). It only calls `CACHE.unload`: the weights stay on disk, the folder is never
@@ -1190,7 +1303,7 @@ touched, and the next job reloads the model.
   gains `evicted_for_transcription` / `evicted_for_transcription_at`, and a transcription response gains
   `evicted_text_model`; both additive.
 
-## Parakeet (P11 S1a, CUDA worker built 2026-10-29)
+## Parakeet (CUDA worker)
 
 The CUDA worker runs **two engines**: faster-whisper (every language) and **Parakeet TDT 0.6B v2** (English
 only, `engine: "parakeet"`). This section is the worker-side contract the app (P11 S2, design #57) is written
@@ -1252,13 +1365,16 @@ card still cannot take it, answers `507 {"error": "vram_insufficient", "need_mb"
 `english_only`, the settings, `vocab_skipped` on the job) is P11 S2 on the Mac side; the Mac worker's own
 Parakeet engine is S1b. The DB columns for `model_note`/`vocab_skipped` land with S2.
 
-## Parakeet routing (P11 MR, app side built 2026-11-01; UI = designs #57 / #64i–m, not built)
+## Parakeet routing
 
 The app routes English audio to Parakeet and everything else to Whisper. Additive everywhere: an app or client that
 does not know Parakeet sees the payloads it saw before. The Wyoming (Home Assistant) engine is P11 S3 (built, below);
 the console screens are S4 / S5.
 
 ### The model key
+
+The registry key and display names of the Parakeet model.
+
 - Registry key **`parakeet-v2`**, display / worker id **`parakeet-tdt-0.6b-v2`**. Accepted anywhere a model is taken
   (`model` fields, settings, compare, Live, `/v1`): `parakeet-v2`, `parakeet`, `parakeet-tdt-0.6b-v2`,
   `istupakov/parakeet-tdt-0.6b-v2-onnx`. Anything else still follows the old rules.
@@ -1272,6 +1388,9 @@ the console screens are S4 / S5.
 - `GET /api/models` / `/api/health` `models[]` do not list Parakeet yet (the console picker is S4).
 
 ### Settings (`GET/PUT /api/settings`)
+
+Settings that choose the final and Live models and the Parakeet fallback.
+
 ```ts
 final_model: "turbo" | "large-v3" | "parakeet-v2";           // default stays "turbo"
 live_model:  "turbo" | "large-v3" | "parakeet-v2" | "cohere";
@@ -1285,6 +1404,9 @@ cohere_no_prompt`); shorter chunks run on Turbo, and a worker without Cohere, /v
 Parakeet is installed (a job then answers `409 model_not_installed` when it is created).
 
 ### Routing (console jobs: upload, record, link, compare; MCP; `/v1`)
+
+Which audio goes to Parakeet and when the fallback Whisper model runs instead.
+
 - **The bar:** a chunk goes to Parakeet only when Whisper's own `language_probs["en"]`, averaged over the chunk's
   check windows (up to 3 x 30 s of the chunk, no prompt, on the fallback model), is **>= 0.8**. A worker that sends no
   probabilities means *never Parakeet* (nothing is guessed).
@@ -1299,7 +1421,10 @@ Parakeet is installed (a job then answers `409 model_not_installed` when it is c
 - Parakeet chunks send no prompt: `vocab_used` is `[]` for a job that ran entirely on Parakeet and the job reports
   `vocab_skipped: "parakeet_no_prompt"` whenever a vocabulary / prompt existed and any chunk ran on Parakeet.
 
-### Job fields (additive; new nullable columns `fallback_reason`, `vocab_skipped`, `model_parts`, idempotent migration)
+### Job fields (additive; nullable columns `fallback_reason`, `vocab_skipped`, `model_parts`, idempotent migration)
+
+Job fields added for Parakeet routing.
+
 ```ts
 fallback_reason: "not_english" | "timeout" | "unavailable" | null;
                  // Parakeet was requested and some audio ran on the fallback model; `timeout` is Home Assistant's (S3)
@@ -1314,13 +1439,19 @@ model_note: string | null;   // also set for a fallback: "parakeet-tdt-0.6b-v2 i
 `model_requested` keeps `parakeet-v2`. A re-run / retry starts with the three fields cleared.
 
 ### `/v1` and `/openai/v1`
+
+How Parakeet appears on the OpenAI-compatible routes.
+
 - `GET /v1/models` lists `large-v3-turbo`, `large-v3`, `parakeet-tdt-0.6b-v2`, `cohere-transcribe-2` and `large-v3-turbo-ar` (`owned_by: "local"`).
 - `model: "parakeet"` (or any alias above) picks Parakeet; `whisper-1` and unknown names use `final_model`.
 - `json` / `verbose_json` carry **`served_by_note`** (the job's `model_note`) when a different model served it, and
   **`fallback_reason`** (same values as the job) when Parakeet was requested and Whisper answered.
 - The model's `model` on the job is in History as before; `text` / `srt` / `vtt` carry no extras.
 
-### Fixes after live QA (1 Nov)
+### Additional routing rules
+
+Further rules for fallback chunks, Auto language and Compare with Parakeet.
+
 - A fallback chunk is decoded in **its own** language when its check strongly disagrees with the job vote (another
   language, console: ar/en only, at P >= 0.8); the job's `language` follows the audio by duration.
 - The check windows start on speech inside the chunk (no fixed start/middle/end on silence).
@@ -1330,7 +1461,10 @@ model_note: string | null;   // also set for a fallback: "parakeet-tdt-0.6b-v2 i
 - A Parakeet job's `model` / `transcribed_by` / `vocab_used` are filled after the first chunk (not up front).
 - `speech_need`: under `PARAKEET_PROVIDER=auto` a clip up to `cpu_max_audio_s` is planned at 0 MB.
 
-### Home Assistant (Wyoming) listener row and Recent (P11 S3)
+### Home Assistant (Wyoming) listener row and Recent
+
+Parakeet on Home Assistant speech-to-text listeners.
+
 - **Row:** `engine: "parakeet"` is for `type: "stt"`, `language: "en"` only, `model: "parakeet-v2"`, and
   **`fallback_model` is required**: `turbo` (default when omitted) or `large-v3`; there is no "no fallback" (422
   `bad_fallback_model`). Whisper listeners keep `fallback_model: null`. PATCH `engine` whisper <-> parakeet resets `model`
@@ -1358,6 +1492,9 @@ model_note: string | null;   // also set for a fallback: "parakeet-tdt-0.6b-v2 i
 - History (`keep_in_history`): the job's `model` is the model that answered; `transcribed_by` reads "Parakeet parakeet-tdt-0.6b-v2" or "Whisper ...".
 
 ### Errors
+
+Errors returned by Parakeet routing.
+
 | where | status | body |
 |---|---|---|
 | `POST /api/jobs/{id}/compare` / `/variants` with `parakeet-v2` on a recording that is not English (its language is known and is not `en`) | **409** | `{"error", "detail", "code": "english_only"}` |
@@ -1371,7 +1508,7 @@ row's `long_audio_s` (fallbacks: 5,450 MB above 120 s), so a long recording make
 `PARAKEET_PROVIDER=auto` (worker S1c) a clip longer than the row's `cpu_max_audio_s` runs on the card and is planned
 with `need_mb_long` too. A worker that sends none of the three keys is planned exactly as before.
 
-## Arabic-dialect Whisper Turbo and fixed listener languages (#68 S2/S3, built 2026-11-07, not deployed)
+## Arabic-dialect Whisper Turbo and fixed listener languages
 
 **Mac native worker (#68 Mac, S1 worker + S2 app, not deployed).** Owner, 19 Nov: Download on a Mac fetches the public
 checkpoint anonymously and converts it to MLX on that Mac. `worker/worker.py` lists the same row (`id large-v3-turbo-ar`,
@@ -1433,7 +1570,7 @@ Key **`turbo-ar`**, worker id `large-v3-turbo-ar`, display "Whisper Turbo · Ara
 `/v1`, MCP and the Parakeet fallback never do (422 for settings / Live; `/v1` serves the default as ever). `supports(row, "turbo-ar")` is true only for a model-managing worker
 whose model list has the row (listed, downloaded or not); a native Mac worker lists it once it runs the version that converts it (older ones never do, so it is false there).
 
-### Arabic-dialect Turbo for jobs and Compare (#68 S1, app side)
+### Arabic-dialect Turbo for jobs and Compare (app side)
 Large-v3 stays the default; nothing changes for `turbo` / `large-v3` jobs. `POST /api/jobs`, `POST /api/jobs/from-url` and
 `POST /api/jobs/{id}/compare|variants` accept `model: "turbo-ar"` (aliases `large-v3-turbo-ar`, the repo id); the same value
 is valid in `DELETE /api/jobs/{id}/variants/{model}` and `POST .../variants/{model}/use`. `/v1`, MCP (`source` is not
@@ -1469,6 +1606,9 @@ block on `. ؟ ? ! ، :` (only before whitespace, so `3.5` and `12:30` stay whol
 shorter than 0.5 s into a neighbour and keeps `end > start`. Implemented in `ar_timing.py`; the chunking (900 s) is unchanged.
 
 ### Models card (what the app proxies)
+
+Model fields the app forwards from the worker to the Models card.
+
 - `GET /api/workers` rows: `models[]` carry the worker's `languages`, `licence`, `promptable`, `converted`, `convertible`
   verbatim (with the existing `present`, `loaded`, `size_bytes`, `engine`, `need_mb`, remove fields), and each worker row gains
   **`download`**: the worker's own download state above (`status`, `model_id`, `bytes`, `total`, `error`, `phase`, `code`,
@@ -1486,6 +1626,9 @@ shorter than 0.5 s into a neighbour and keeps `end > start`. Implemented in `ar_
   `convertible: true`: Retry conversion, no red box).
 
 ### Listeners
+
+Fixed listener languages for Home Assistant listeners.
+
 - `language` of a **speech-to-text** listener is `en` | `ar`: **`auto` is a 422 `bad_language`** on create and edit (the
   same 422 shape as every listener refusal, kept for consistency). A stored `auto` row is set to its model's language once
   at start-up (`turbo-ar` or `large-v3` -> `ar`, otherwise `en`) and logged.
@@ -1550,7 +1693,7 @@ shorter than 0.5 s into a neighbour and keeps `end > start`. Implemented in `ar_
     `in_dbfs= peak_dbfs= snr_db= gain_db= denoise_db= enh_ms= enh=<reason>` (`enh=off` or `enh=error` alone when off or failed). Never audio or text.
 - `info` for a `turbo-ar` listener: model name "Whisper Turbo · Arabic dialects", languages `["ar"]`.
 
-### Worker side: `PARAKEET_PROVIDER=auto` (CUDA worker S1c, built 2026-11-01)
+### Worker side: `PARAKEET_PROVIDER=auto` (CUDA worker)
 `PARAKEET_PROVIDER` takes `cuda` | `cpu` | `auto`; the worker's compose default is now **`auto`** (`cuda` and `cpu`
 behave exactly as before). Under `auto` a transcription of the Parakeet model picks its session by the clip's length
 (read from the container header, no decode):
@@ -1579,7 +1722,10 @@ until the int8 set is downloaded.
 ### Worker rows read (additive keys, forwarded verbatim; absent on an older worker)
 `need_mb_long`, `long_audio_s`, `cpu_max_audio_s` on the Parakeet `models[]` row.
 
-## Language detection (decision 2a)
+## Language detection
+
+How the spoken language is detected when `language=auto`.
+
 - With `language=auto` (also when omitted on `/v1`, `/openai/v1` and MCP), the app detects **once per job** before chunking. It uses ~30 s starting
   just before the first speech (leading silence is skipped by RMS), **without the prompt**. Every chunk then runs with that language fixed, and the
   Arabic lead-in rule applies when the result is `ar` and the prompt is Latin-only.
@@ -1598,7 +1744,10 @@ until the int8 set is downloaded.
   (otherwise `null`) so the UI can say "Detected … · unsure".
 - `Job.language` = the detected code; `Job.language_source: "detected" | "chosen"` (UI: "Arabic (auto-detected)").
 
-## Call recording, two channels (change 14 + 14a, approved 2026-10-21)
+## Call recording, two channels
+
+How call recordings keep your microphone and the other side on separate channels.
+
 - The browser records a **stereo** webm/opus: **L = mic ("You")**, **R = system audio ("Others")**. Upload with `POST /api/jobs` and the field `channels=2`
   (plus `source=record`). A normal upload has `channels=1` (the default).
 - The backend splits L and R with ffmpeg in the container, then runs the same pipeline on each channel: detect-first language (2a), chunking, the chosen worker.
@@ -1610,7 +1759,10 @@ until the int8 set is downloaded.
   "If lines carry `You:` / `Others:`, `You` is the recording's owner and `Others` the other participants (possibly several people): attribute statements, decisions
   and action-item owners accordingly; otherwise use no speaker labels." This applies to both documents.
 
-## Live transcription (P3.5, change 23, approved 2026-10-22)
+## Live transcription
+
+Live transcription while recording.
+
 - Settings gain `live_default: false` (default) and `live_latency: "faster" | "balanced" | "accurate"` (default `balanced`; target ~3 / ~5 / ~8 s).
 - The browser keeps recording exactly as now (MediaRecorder → final upload). **In addition**, when Live is on, an AudioWorklet taps the mixed graph, resamples each channel to 16 kHz mono float32, and every step (faster 2.5 s, balanced 4 s, accurate 6 s) sends the last window (step + 2 s overlap, cut back to the nearest pause where possible) to:
   - `POST /api/live/sessions` `{channels: 1|2, language: "auto"|code, prompt, worker_id?}` → `{session_id, gain_db, quiet}`
@@ -1632,7 +1784,10 @@ until the int8 set is downloaded.
 - **Marks, backend details:** at most 500, `t` seconds ≥ 0, `note` ≤ 500 characters (whitespace collapsed to one line; empty allowed). Stored sorted by `t`; invalid → 422. `PATCH /api/jobs/{id}` `{"marks": [...]}` replaces them and returns the Job. Retry copies them. A mark goes after the segments that start at or before it. Plain txt has no marks; srt/vtt mark cues last 2 s (`⚑` alone when there is no note); MCP `get_transcript` timestamps/srt/vtt include them. Documents: `[MARK MM:SS] note` lines (just `[MARK MM:SS]` without a note); a long translation's part gets the marks from its first segment up to the next part's first segment.
 - **Prompts:** `GET /api/prompts` items gain `default_changed: bool` and `default_text` (the new default, only when `default_changed`). `default_changed` = the owner's edited text is in use and the shipped default changed since that edit was saved (hash stored with each save; edits saved before tracking count as made against the default current at first boot). `POST /api/prompts/{kind}/reset` = "Use new default".
 
-## Local model choice, A/B compare, fresh-Mac setup (P3.7, decisions 24/26, built 2026-10-22)
+## Local model choice, A/B compare, fresh-Mac setup
+
+Model keys, per-job model choice, A/B compare and first-run setup on a Mac.
+
 - **Model keys:** `turbo` (`mlx-community/whisper-large-v3-turbo`) and `large-v3` (`mlx-community/whisper-large-v3-mlx`, `weights.npz`, 3.08 GB; mlx_whisper's `load_model` reads `weights.safetensors`, else `weights.npz`). Inputs also accept the model's name (`large-v3-turbo`) or the repo id.
 - **Settings:** `final_model` and `live_model`, `turbo` | `large-v3` (default `turbo`).
 - **Jobs:** `POST /api/jobs` field `model` (none = `final_model`; unknown = 422; `409` when the target native worker reports it isn't downloaded). `Job.model` (used; for openai_compatible workers, that worker's configured model), `Job.model_requested`, `Job.model_note` (how a translation was served — e.g. "large-v3-turbo can't translate — translated with large-v3", "translated with <text model>", "already English"; null otherwise), and `Job.transcribed_by` = "Whisper large-v3 · Apple M5 Max (MLX)" (the documents' machine label). Retry keeps the model. `/v1`: `model` large-v3-turbo / large-v3 / turbo picks it, anything else (`whisper-1`) = `final_model`; `/v1/models` lists `large-v3-turbo`, `large-v3`, `parakeet-tdt-0.6b-v2`, `cohere-transcribe-2` and `large-v3-turbo-ar` (see "Parakeet routing"). MCP `transcribe(model=turbo|large-v3)`.
@@ -1664,7 +1819,10 @@ until the int8 set is downloaded.
 
   Much of the Arabic difference is spelling (e.g. Turbo "الريكوستر / الابروفر" vs Large-v3 "الـ Requestor / الـ Approver"). On NR2, Turbo's first ~30 s came out as an English translation, while Large-v3 kept Arabic ("بده access على godata"). Live window round trip (median / p90): Turbo 0.20 / 0.49 s at a 4 s step (6 s window) and 0.22 / 0.71 s at a 6 s step (8 s window). Large-v3: 0.50 / 0.62 s and 0.58 / 0.77 s.
 
-## This machine: host helper + no speech on mic (P3.7, change 27a/27b, decisions 29/30)
+## This machine: host helper and no speech on mic
+
+The host helper and the "No speech on your mic" rule for call recordings.
+
 - **Host helper (decision 29):** `worker/host-helper.sh`, a POSIX `sh` script (no Python, no installs). `make up` starts it in the background in both setup modes (pidfile `run/helper.pid`, log `run/helper/helper.log`; idempotent) and `make down` stops it. It polls `run/helper/requests/*.json` about once a second and writes:
   - `run/helper/alive`: heartbeat, epoch seconds (every poll); `run/helper/worker.state`: `running` | `stopped` (is `run/worker.pid` alive, every poll).
   - `run/helper/host.json`: the `detect` result, refreshed at helper start and after every action.
@@ -1719,7 +1877,7 @@ interface HostAction {             // GET /api/host/actions/{id}
   - In the jobs list and job detail; recomputed on every chunk, on refilter and on Use (variants); existing jobs are backfilled once by a DB migration.
   - MCP `get_transcript`: `text` and `timestamps` start with the line `[You] No speech detected on your mic (n hidden lines)`, `vtt` gets the same as a `NOTE` block, `srt` is unchanged (no comment syntax); `json` carries `mic_note` and `hidden_count`. MCP `list_jobs` items add `mic_note`.
 
-## Vocabulary (P3.8 S1, backend built 2026-10-23; UI = design change 33)
+## Vocabulary
 A saved list of names/terms, sent as the Whisper prompt with every **final job** and every **Live
 session**. `/v1` and `/openai/v1` keep the client's own prompt (decision D5). The app also **suggests**
 terms learned from the owner's saved line edits (stage 6, see "Line editing + suggestions") — a suggestion
@@ -1773,7 +1931,7 @@ interface Term { id: string; term: string; kind: VocabKind; lang: "ar" | "en" | 
 - `/v1` and `/openai/v1` jobs are stored with `jobs.vocabulary = 0` (internal; retry and A/B compare
   keep the parent's flag) and never carry the terms.
 
-## Quiet / whispered speech boost (P3.8 S2, backend built 2026-10-23; UI = design change 34)
+## Quiet / whispered speech boost
 One **uniform** gain per lane — never per word, chunk or window — applied to the PCM when the speech is
 quiet and the background is clean, so a quiet recording reaches Whisper at a usable level. The PCM is
 boosted in place on `/data`, once per job; Live applies the same gain to every window of the session.
@@ -1846,7 +2004,7 @@ interface Quiet {
   `quiet_target_rms: 0.06` (**-24.4 dBFS** — not 0.1), `quiet_max_gain_db: 18`, `quiet_min_snr_db: 12`;
   `null` is rejected, a stored garbage value falls back to the default instead of failing a job.
 
-## Word search (P3.8 S3, backend built 2026-10-23; UI = design change 35)
+## Word search
 Full-text search over **every stored transcript segment** (kept and filtered) in SQLite FTS5. Answers
 "which recording said this, and when?"; each snippet carries its segment start so the console can open
 `#/job/{id}?t=<start>`. Meaning search is a **separate mode** (`mode: "meaning"`, S7, below); without it this
@@ -1918,7 +2076,7 @@ interface Hit {
   malformed cursor, `q` over 200 characters, `limit` or `per_recording` out of range, `limit × per_recording`
   over 500, `job_id` over 64 characters.
 
-## Search by meaning (P3.8 S7, backend built 2026-10-24; UI = design change 41)
+## Search by meaning
 Semantic search over **paragraph windows**, on the **CPU inside the app container** (never on the GPU
 worker, where a second model would evict Whisper). Off by default (`search_semantic: false`), opt-in per
 server, and **nothing leaves this machine**: the text is embedded here and the vectors stay in the local
@@ -2001,7 +2159,7 @@ interface MeaningHit extends Omit<Hit, "score"> {
   (meaning search then reports `error`, word search is unaffected).
 - **Not on `/v1` or `/openai/v1`** (like vocabulary, D5): meaning search is a console feature.
 
-## Link import (P3.8 S4, backend built 2026-10-23; UI = design change 36)
+## Link import
 Transcribe a YouTube/Vimeo/SoundCloud page or a direct audio link without downloading it first. `yt-dlp`
 runs **inside the app container** (ffmpeg is already there; never on the host, never on the GPU worker),
 then the file joins the normal queue: same worker, same transcript, same History row.
@@ -2064,7 +2222,7 @@ then the file joins the normal queue: same worker, same transcript, same History
 - **Version:** `/api/health` carries `ytdlp_version` (cached once at boot; `null` when the binary is
   missing) for the dialog footer.
 
-## Text model + Clean up (P3.8 S5, backend built 2026-10-23; UI = design changes 37/38; #46 pair page + per-run model, backend 2026-10-26; #47 built-in registry, worker+app+web built 2026-10-28; #49 custom GGUF models from Hugging Face, app half built 2026-10-28)
+## Text model and Clean up
 The transcript is cleaned up by a **selectable text model** that fixes names, terms, capitalisation and
 punctuation only. A clean-up is a **second copy** (`cleanups`): the stored `segments` are never touched, so
 `Remove` or a failed run leaves the job exactly as it was (owner decision D8 = manual; D9 = exports and
@@ -2541,7 +2699,7 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   same figures as the CUDA worker). A resident model is dropped on a change so the next clean-up starts at the
   new budget; Whisper is never released (unified memory), so `evicted_whisper` is always false.
 
-### CUDA worker: built-in text model routes (#44, stage 2 built 2026-10-24, C1 context fix 2026-10-24, #47 registry + custom context 2026-10-28)
+### CUDA worker: built-in text model routes
 
 The same `POST /text/generate`, plus the lifecycle and download routes the CUDA worker owns. The **worker**
 decides the band from the card's memory (see the `text_model` block in `/health`); the app only renders it.
@@ -2691,7 +2849,7 @@ volume), never the Hugging Face cache.
   halved reply ceiling, or the worker answers 413 at a small context (at 8K a 6 000-character batch leaves
   2 348 reply tokens against the 4 024 the clean-up asks for). No client does this yet.
 
-### Custom GGUF models from Hugging Face (#49, app half built 2026-10-28)
+### Custom GGUF models from Hugging Face
 
 A custom model is a **GGUF from a public Hugging Face repo** that the worker downloads, checksum-verifies and
 stores beside the built-in ones. Once added it is an ordinary row — same `models[]` array, same
@@ -2752,7 +2910,7 @@ field for field. Nothing in this half fetches anything.
   delete with no `model` (or one over 64 characters). A malformed request is always a 422, even on a worker
   with no custom support (the capability check comes after validation).
 
-### Thinking level per task (A64, clean-up batch)
+### Thinking level per task
 
 How much a text model "thinks", set separately for six tasks: `cleanup` (transcript and dictation clean-up), `translate` (text and audio
 translation, the assistant's translate), `edit` (edit by voice), `assistant` (intent routing and ask), `summaries` (the assistant's summaries)
@@ -2776,7 +2934,7 @@ and `documents` (the requirements / translation documents; cloud providers only)
   without the field. A reply that is only reasoning still gets the existing one retry with reasoning off, whatever the level.
 - Tasks are named by the callers (`thinking_task("...")` in the app); the per-run clean-up pick (#46c) uses the `cleanup` level.
 
-### Optional LM Studio token (#56n4, built 2026-10-30)
+### Optional LM Studio token
 
 One write-only token for an LM Studio with "Require authentication" on (LM Studio → Developer → Server Settings),
 shared by Wording, Clean up, GPU sharing and the conversation proxy (P10 MP, built 2026-10-30).
@@ -2804,7 +2962,7 @@ shared by Wording, Clean up, GPU sharing and the conversation proxy (P10 MP, bui
   (LM Studio's own text is not repeated). `GET /api/gpu-share/lmstudio` answers `502 lmstudio_unreachable` with the
   same sentence. The card shows the field red and the badge `Token refused` / `Needs a token` in red.
 
-## Line editing + suggestions (P3.8 S6, backend built 2026-10-23; UI = design changes 39/40)
+## Line editing and suggestions
 One transcript line can be corrected in place. **Only a finished job's original transcript is editable**:
 timestamps, speaker and marks never move; the stored text does, so exports, Copy, documents and the word
 index see the saved line at once. A/B compare runs (`parent_id`) are evidence, not a transcript you own:
@@ -2889,7 +3047,7 @@ interface Suggestion {            // the design spec calls it a "suggestion"; th
   stay marked when it finishes, because the copy was made from the earlier text. A failed re-run keeps the
   previous copy and its `lines_edited`.
 
-## Translate with (owner, 13 Dec)
+## Translate with
 
 How speech becomes English, on `GET`/`PUT /api/textmodel` next to the Text model fields (`PUT` is partial; an invalid value is `422`):
 
@@ -2903,7 +3061,7 @@ How speech becomes English, on `GET`/`PUT /api/textmodel` next to the Text model
 - `whisper`: Large-v3's speech-translate task (the old path); `409 model_not_installed` when it isn't downloaded. No text-model call.
 - Console `POST /api/jobs task=translate`, engine `text`: the job transcribes with the normal model, then each line is translated keeping its start/end (`model_note` "transcribed by <model>, translated by <label>"; `source_text` = the transcript; an English recording is left as is, "already English"). On failure the transcript stays and `model_note` is "Couldn't translate — <reason>". Engine `whisper`: unchanged (Large-v3).
 
-## Dictation translation (P8, built 2026-10-24)
+## Dictation translation
 
 Whisper's second task, used by the P8 dictation clients (Linux/Wayland `dictate/linux/dictate.sh --translate`
 and the Mac menu-bar app): speak Arabic (or any language), get **English** text typed at the cursor. A target
@@ -2942,7 +3100,7 @@ below.
   clearing its history — try again in a moment" and offer a retry, **not** blame the worker: the worker is fine,
   the take was simply not queued.
 
-### A chosen target language (added 2026-10-24, owner request)
+### A chosen target language
 
 `POST /v1/text/translate` and `POST /openai/v1/text/translate` (one handler on both prefixes) translate a piece
 of **text** with the selected text model (System → Text model, P3.8 S5). The dictation clients transcribe first
@@ -3009,12 +3167,12 @@ same contract.
   same `gpu` block as `/v1/text/cleanup` (below). It is absent when nothing needed doing (fits, off, another
   source), so an old client sees the old body.
 
-### Dictation clean-up (GS-3, built 2026-10-29)
+### Dictation clean-up
 
 `POST /v1/text/cleanup` and `POST /openai/v1/text/cleanup` (one handler, both prefixes) clean a dictated text
 before it is pasted, with the selected **local** text model (System → Text model). The dictation clients transcribe
 first (`/audio/transcriptions`) and send the transcript here; on any failure they paste the transcript as spoken
-(owner decision 2, `Pasted as spoken — <reason>`). Plan: `docs/GPU-SHARING-PLAN.md` §4.
+(owner decision 2, `Pasted as spoken — <reason>`). Plan: `docs/plans/GPU-SHARING-PLAN.md` §4.
 
 ```jsonc
 // request — unknown fields are refused (422)
@@ -3070,10 +3228,10 @@ first (`/audio/transcriptions`) and send the transcript here; on any failure the
   Nothing is logged or stored: not the text, not the reply. (P8.1: the text and the outcome are **stored** when the
   call carries a known `X-Dictation-Id` and "Keep dictation history" is on — see "P8.1 — Dictation history".)
 
-## GPU sharing (shared base) (GS-1, built 2026-10-29; UI = design #58e, built as GS-7 2026-10-30, not deployed)
+## GPU sharing
 
 One app-side base (`gpu_share.py`) decides, from live memory numbers, whether the next text task fits next to what
-is resident, and what may be unloaded if not. Plan: `docs/GPU-SHARING-PLAN.md` §3. Behind the access password; the
+is resident, and what may be unloaded if not. Plan: `docs/plans/GPU-SHARING-PLAN.md` §3. Behind the access password; the
 two writes also refuse a cross-site browser request (`403`, `check_origin`). Opening the card reads the worker's
 `/health` and LM Studio's list once — never a model call.
 
@@ -3182,12 +3340,12 @@ two writes also refuse a cross-site browser request (`403`, `check_origin`). Ope
   `models[].last_load_ms` (the last load in this process, else `null`); the native `POST /unload` also answers
   `freed_mb` and takes `{"model": id}` to release one model.
 
-## Home Assistant (Wyoming) listeners (P10 MW2, built 2026-10-30; UI = design #56/#60, not built)
+## Home Assistant (Wyoming) listeners
 
 Listeners are stored rows (`wyoming_listeners`) served by the app process, one TCP port each (protocol: MW1,
 `wyoming_server.py`). One table holds speech-to-text (`type: "stt"`, engine `whisper` | `parakeet`, P11 S3) and text-to-speech
 (`type: "tts"`, engines `paradee` | `supertonic`; `lfm3` was retired in Supertonic S5) rows; since MT a `tts` row binds and speaks (see "Text-to-speech"
-below); a row whose engine has no factory would show `state: "error"`, `reason: "engine_unavailable"`. Plan: `docs/WYOMING-PLAN.md` §3.3–3.6, §5, §6.
+below); a row whose engine has no factory would show `state: "error"`, `reason: "engine_unavailable"`. Plan: `docs/plans/WYOMING-PLAN.md` §3.3–3.6, §5, §6.
 Behind the access password; every write also refuses a cross-site browser request (`403`, `check_origin`).
 Errors: `{error, detail, code, field?}` (`field` names the input; absent for `too_many_listeners`). Unknown body
 fields and non-boolean flags are `422` from request validation (no `code`). **Nulls:** on POST and PATCH an
@@ -3297,7 +3455,7 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   `WYOMING_BIND` / `WYOMING_PORTS` to the container; `docker-compose.yml` and the `:9000` binding are unchanged.
   The override covers `app` and `app-dev`, so `make dev` (which stops `app` first) publishes the same range.
 
-### Network access (MW3, built 2026-10-30; UI = design #56b/b2–b5, not built)
+### Network access
 
 "Let Home Assistant reach this machine" from the console (owner, 29 Oct: no `.env` editing). Two modes: `local`
 (`WYOMING_BIND=127.0.0.1`, "Only this machine") and `lan` (one IPv4 address of this machine that the host helper
@@ -3396,7 +3554,7 @@ refuse a cross-site browser request (`403`). Errors `{error, detail, code, field
 - **Known limits**: the recreate stops everything the app does for ~10 s — a document generation or link import
   the owner starts *after* the check (not a queued job: those wait) is interrupted and must be retried.
 
-## LM Studio conversation proxy (P10 MP, built 2026-10-30; UI = design #56n/#56n3, not built)
+## LM Studio conversation proxy
 
 A small HTTP listener inside the app container (`lm_proxy.py`) that Home Assistant's **Local LLMs** plugin uses
 instead of LM Studio's own `:1234`. It forwards to the **System → Text model** LM Studio Base URL with the one optional
@@ -3514,6 +3672,8 @@ caller → `write_stall`; a disconnect → `cancelled`. Each mid-stream abort al
 
 ### `/api/lm-proxy` (behind the access password; writes refuse cross-site, `check_origin` 403)
 
+Console routes that read and change the LM Studio proxy.
+
 - `GET /api/lm-proxy` → **ProxyState** `{enabled, state: off|listening|error, reason, port, bind, published,
   url_hint, upstream: {base_url (host:port, never credentials), token_set, token_applies}, allow_mcp, allow_load,
   model_mode, model, allow, allow_any, key: {set, hint (last 4), created_at}, routes: {always, switch_load, blocked, table},
@@ -3568,7 +3728,7 @@ the path, are only counted and logged at most one line per peer per minute (neve
 flood the log or push real requests out of the ring. Never a body, path, query, header value, key, token or LM Studio's error text; httpx/httpcore lines
 for the proxy's own upstream calls are dropped (context-scoped filter; the app's other clients log as before).
 
-## Text-to-speech (P10 stage MT, built 2026-10-30; UI = design #60, not built)
+## Text-to-speech
 
 English = **Paradee** v1.2 (8.46 MB, Apache-2.0, CPU) in the always-on companion container `tts-paradee`; Arabic =
 **Supertonic 3** (Supertone, OpenRAIL-M, 401 MB, CPU) in the same companion (`model: "supertonic"`, Supertonic S3, 1 Nov).
@@ -3579,6 +3739,9 @@ downloaded by the system itself (pinned revision + sha256). Audio everywhere is 
 to speak is never logged, stored or echoed**: logs, Last requests and errors carry lengths, parts, voice and timings.
 
 ### Wyoming TTS listeners (`type: "tts"`, `wyoming_tts.py`)
+
+Wyoming listeners that speak text for Home Assistant.
+
 - Same table, ports, allowlist, caps, idle and lifetime rules as speech-to-text (one `BaseListenerServer`); the
   shared connection budget counts both kinds. A row's `model` is its engine's (`paradee-8m-v1.2` |
   `supertonic-3`), its `voice` one of the engine's voices for its language (that language's default when
@@ -3722,7 +3885,7 @@ retry, else `model_missing`; `503 busy` → `busy`; text that cannot be encoded 
 lang}`. The app's `SupertonicEngine` sends `{text, voice: "F1", model: "supertonic"}` (no `speed`: the companion's 1.05)
 and, when `/health` has no `supertonic` block (an old image), neither loads nor synthesizes: `engine_unavailable`.
 
-### CUDA worker `/tts/*` (summary; full text in `worker/cuda/README.md` "Text-to-speech (stage MT)") — **not called by the app since Supertonic S5**
+### CUDA worker `/tts/*` (summary; not called by the app)
 LFM3-Audio runs in `llama-server` (llama.cpp b11960) as a child of the worker on `127.0.0.1:10480` (never
 published), started on demand; ready = its `/health` 200 within `TTS_READY_TIMEOUT_S` (60 s, else 504).
 - `GET /tts/models` → `{supported, reason, models[{id, label, size_bytes, revision, installed, checksum_checked,
@@ -3748,7 +3911,7 @@ published), started on demand; ready = its `/health` 200 within `TTS_READY_TIMEO
   stated `X-Sample-Rate` other than 24000 → `error`. The app closes the worker's stream as soon as its own caller
   stops (cancel, client gone), not when it is garbage-collected.
 
-### No download unless asked (owner rule, 30 Oct)
+### No download unless asked
 No voice model — Paradee, Supertonic 3 or any later one — is ever downloaded unless the owner asks: only
 `POST /api/tts/models/{id}/download` (app) and the worker's `POST /tts/download` start one. Startup, `GET
 /api/tts/models`, `GET /api/wyoming` (presets, `engines.tts`), creating / enabling / editing / starting a listener
@@ -3764,7 +3927,7 @@ and `worker/cuda/tests/test_tts_routes.py` `NoAutoDownloadTest`.
 wait for a request's first audio — a cold engine load; never below the 20 s; a listener's Test allows this + 15 s),
 `PARADEE_THREADS` (4, companion).
 
-## Clear all history (P8 · S1, built 2026-10-24; UI = design change 43)
+## Clear all history
 "Start over" in one action: delete every recording, transcript, generated document and both search indexes, so a
 machine can be handed on, reset after a bad import or shown empty. It is **not** retention (which deletes by age)
 and it only ever removes the app's own data. It is the one destructive call in the app, so it needs an explicit
@@ -3858,7 +4021,7 @@ confirm and a same-origin check, and it can never run over live work.
   unlinked as the link it is — its target is never followed, deleted or counted — and the app container cannot see
   the worker's files anyway.
 
-## Dictation setup (P8 · S2, built 2026-10-24; UI = design change 42i)
+## Dictation setup
 One click installs and wires up **Whisper Dictate** — the native Linux tray/pill app in `dictate/linux/` — on the
 host. The web UI runs in a container and can never write `~/.local`, `~/.config/autostart` or the KDE menu, so
 every action is a request to the **host helper** (`worker/host-helper.sh` → `worker/dictate-install.sh`), which
@@ -4183,7 +4346,7 @@ paths are validated against fixed allowlists and written from fixed templates.
 
 
 
-### macOS (P8 G2-S1, built 2026-10-30)
+### macOS
 Same endpoints and request shape; the helper's `host.json` `platform: "darwin"` switches everything below. The
 helper runs **`worker/dictate-install-mac.sh`** (same CLI as the Linux installer; the Linux script is never run on a
 Mac) and the app installed is `~/Applications/Whisper Dictate.app` (`dictate/mac/build.sh` → `dictate/mac/install.sh`).
@@ -4300,7 +4463,7 @@ app's own ShellConf rules (`export`, shlex quoting, `# comments` outside quotes,
   "action": { /* as above, with the Mac steps */ } }
 ```
 
-## Remote worker setup (#50 · S1 backend + agent, S2 wizard, both built 2026-10-28; S3 = published images)
+## Remote worker setup
 
 The console can set a worker up on **another machine** without touching it: the app prints one command and a
 one-time code, that machine runs the command (`worker/agent/install.sh`, served by this app), installs and starts
@@ -4327,6 +4490,8 @@ equal to `WORKER_TOKEN`. Neither the code nor the issued token is ever logged, a
 never contains either.
 
 ### `POST /api/workers/setup`
+
+Starts a remote worker setup and returns the command to run on the other machine.
 
 ```json
 {"target": "nvidia" | "mac", "name": "whisper-gpu (optional)"}
@@ -4378,7 +4543,9 @@ Refused **before** any command is shown, because the other machine could never c
   forwards `$http_host`, so a non-443 port (`…:8443`) survives in the command.
 - `422` unknown `target`.
 
-### `GET /api/workers/setup/{id}` — live progress (50i)
+### `GET /api/workers/setup/{id}` — live progress
+
+Polled by the console for the setup's progress.
 
 ```json
 {"id": "01J…", "target": "nvidia", "name": "whisper-gpu",
@@ -4524,7 +4691,9 @@ POSIX `sh`, `set -eu`. Flags: `--code`, `--app`, `--repo DIR`, `--port N`, `--im
   one request — it is that machine's own token, never the app's `WORKER_TOKEN`, and the app never logs it.
 - `--help` is printed from the script itself, so it also works when the script arrives on stdin (`curl … | sh`).
 
-### Not in this stage
+### Limitations
+
+Known limits of remote worker setup.
 
 - **No web UI** — S2 builds the wizard/chposer against this contract (`GET …/setup/{id}` polled every 1 s).
 - The setup store is **in memory**: restarting the app container cancels a setup that is in flight (the agent then
@@ -4533,11 +4702,16 @@ POSIX `sh`, `set -eu`. Flags: `--code`, `--app`, `--repo DIR`, `--port N`, `--im
   dies with it), so the memory cannot grow with abandoned wizard windows.
 - `deploy/nginx-tls.conf` now forwards `$http_host` (the port), which needs a `make tls` reload to take effect.
 
-## Cloud transcription: jobs, settings and routing (P6-3, built 2026-11-06; plan = docs/CLOUD-PLAN.md)
+## Cloud transcription: jobs, settings and routing
+
+Design history: [plans/CLOUD-PLAN.md](plans/CLOUD-PLAN.md).
 
 Additive. The worker side (kind `cloud`, `provider`, catalogue, test) is P6-2; this is the job path.
 
 ### Settings (`GET/PUT /api/settings`)
+
+The default worker for new uploads, recordings and link imports.
+
 ```ts
 job_default_worker: string | null;   // default null = the local default worker
 ```
@@ -4548,6 +4722,9 @@ ignores a cloud default and runs locally (it is not refused: the owner did not p
 whose key was cleared -> 409 `cloud_no_key` on every new job until fixed.
 
 ### Job fields (new nullable columns, idempotent migration; null / false for a local job)
+
+Job fields that record cloud usage.
+
 ```ts
 cloud_provider: "groq" | "openai" | null;
 cloud_model: string | null;        // the row's model, e.g. "whisper-large-v3-turbo"
@@ -4559,6 +4736,9 @@ timestamps_approx: boolean;        // true = the model gave no segment timestamp
 `model` / `transcribed_by` name the cloud model and provider. A re-run from the first chunk starts the counters again.
 
 ### Job path
+
+How a job runs on a cloud worker.
+
 - **Language:** a chosen `ar`/`en` is sent as is; Auto is sent without `language` and the provider detects per
   request. `language` on the job = the duration-weighted majority of the detected languages. No app-side detection.
 - **Audio:** the whole lane chunk is sent (call recordings send no voiced islands); a silent lane is still skipped.
@@ -4574,6 +4754,9 @@ needs its key). Without it the original's worker is kept. A cloud job's retry as
 (`model_requested`), not the provider's model name.
 
 ### Refusals (422 `{error, detail, code: "cloud_not_allowed"}` unless noted)
+
+Requests a cloud worker refuses.
+
 - A cloud `worker_id` with `model: parakeet-v2`, with `task: translate`, or from a source other than
   upload / record / link (`api`, `mcp`, `wyoming`, dictation, live): `cloud_not_allowed`.
 - A cloud worker without a key: 409 `cloud_no_key` (also on retry).
@@ -4585,7 +4768,10 @@ needs its key). Without it the original's worker is kept. A cloud job's retry as
 - **Compare** of a cloud job runs on the local default worker (a local-vs-cloud A/B); the audio is not sent again.
 - The dictation translation backup (`whisper_translate`) never runs on a cloud worker.
 
-### P6-3 additions: failure codes, resume time, last OK, model rule (2026-11-06)
+### Failure codes, resume time, last OK, model rule
+
+Error codes and fields for cloud jobs that fail or wait.
+
 ```ts
 // Job (additive; new nullable columns `error_code`, `cloud_wait_until`)
 error_code: "cloud_auth" | "cloud_no_key" | "cloud_quota" | "cloud_unavailable" | "cloud_refused" | null;
@@ -4614,7 +4800,9 @@ last_ok_at: number | null;           // epoch seconds of the last passing Test O
   console's `final_model` (which may be Parakeet) unless that was the original's request. A link job without its
   audio is fetched again and the waiting cloud job is cancelled the same way.
 
-## P8.1 — Dictation history (item 1; contract S0 2026-11-09; backend built at S1/S2 2026-11-09, web S3/S4 and Mac S5 not yet; plan = docs/P8.1-PLAN.md "Item 1")
+## Dictation history
+
+Design history: [plans/P8.1-PLAN.md](plans/P8.1-PLAN.md) "Item 1".
 
 Every dictation take is kept, even when a later step fails (translation, clean-up, paste), so it can be found, copied
 again, re-transcribed or re-cleaned. A take is **a job plus a side row**: the job (`source: "dictation"`) holds the
@@ -4657,6 +4845,8 @@ id sets client, mode, target and app; later uploads (Retry) do not change them.
 
 ### The `dictation` job source
 
+Dictation takes are stored as jobs with their own source.
+
 ```ts
 // Job (additive value)
 source: "upload" | "record" | "api" | "mcp" | "link" | "homeassistant" | "dictation";
@@ -4682,6 +4872,8 @@ open / loopback; **never exposed**) · `translated_text` · `cleaned_text` · `t
 never duplicated: it is read from the job.
 
 ### The `Dictation` shape (one shape for `/api/dictations` and `/v1/dictations`)
+
+One dictation entry, as returned by the console and client routes.
 
 ```ts
 interface Dictation {
@@ -4734,6 +4926,8 @@ interface Dictation {
   console re-transcribe does not change the status (the old text is still there).
 
 ### Capture: what each call stores (history on, id present)
+
+What each client call stores in dictation history.
 
 | Call / event | Stored |
 |---|---|
@@ -4835,6 +5029,8 @@ or `false` is `400 confirm_required`; `"yes"`, `1` or an unknown field is `422 b
 
 ### Setting: "Keep dictation history"
 
+The setting that turns dictation history on or off.
+
 ```ts
 // Settings (GET/PUT /api/settings), additive
 dictation_history: boolean;   // default true (owner answer 1). The switch lives in the Dictation tile (UI at S3/S4)
@@ -4848,6 +5044,9 @@ dictation_history: boolean;   // default true (owner answer 1). The switch lives
 - `PUT` with a non-boolean → `422`. A change bumps the `settings` topic (key `dictation_history`).
 
 ### Retention, deletes and Clear all history
+
+How retention, deletes and Clear all history treat dictation entries.
+
 - No own windows and **no count cap** (owner answers 2 and 3). The entry lives as long as its job: **transcript
   retention** (`transcript_retention_days`) deletes the job and, by cascade, the entry. **Audio retention**
   (`audio_retention_days`, default 7; `0` = removed after transcription) deletes only the audio: the entry stays,
@@ -4858,11 +5057,14 @@ dictation_history: boolean;   // default true (owner answer 1). The switch lives
 - **Privacy:** local SQLite only, never sent to a cloud provider; re-transcribe and re-clean use local workers and
   local text models only (D3). The `dictations` table is not in any export.
 
-### Live updates (#69)
+### Live updates
 New topic `dictations` (refetch `GET /api/dictations`): bumped by every entry write (create, step, report, re-run,
 delete, clear, retention cascade). The job keeps its own `job` / `segments` / `job_deleted` events.
 
-### Build notes (S1/S2, backend, 9 Nov: how the contract's gaps were closed)
+### Implementation notes
+
+Details settled during implementation.
+
 - An **empty** `X-Dictation-Id` header counts as absent. On `/audio/translations` the route wins: mode `translate`,
   target `en`, whatever `X-Dictation-Mode` / `-Target` say (the English order is what ran).
 - An id that already belongs to **another `wak_` key's** entry is not reused: the server makes its own id (returned in
@@ -4887,7 +5089,7 @@ delete, clear, retention cascade). The job keeps its own `job` / `segments` / `j
   unchanged. `GET /api/dictations` gained `total` (every entry, ignoring the filters; the console sees all). No
   `matched` (the derived `status` filter makes it a scan).
 
-### Mac task (this machine, S5 — `dictate/mac/`)
+### Client notes (macOS)
 1. **Take id:** a UUID v4 made at `listening`, kept with `keptAudio` / `keptText` / `keptRaw` and reused by Retry and
    Retry clean-up. After an upload, use the `X-Dictation-Id` **response header** (it may differ if the server
    replaced an invalid id) for every later call of the take.
@@ -4915,7 +5117,7 @@ delete, clear, retention cascade). The job keeps its own `job` / `segments` / `j
    changes the phase, no headers' effect when the server omits `X-Dictation-Id`. Add the vectors to
    `dictate/testdata/` for Linux.
 
-### Linux task (LAPTOP-B, later — only after the owner's go; `dictate/linux/dictate_core.py`)
+### Client notes (Linux)
 1. **Take id:** `uuid.uuid4()` at listening, kept across Retry and stored next to `failed.wav`
    (`~/.local/state/whisper-asr/failed.json` `{id}`, 0600) so a Retry after a restart reuses it. Use the
    `X-Dictation-Id` response header after the upload, as on the Mac.
@@ -4932,7 +5134,9 @@ delete, clear, retention cascade). The job keeps its own `job` / `segments` / `j
 5. Nothing else changes on Linux: no new settings, no new dependency.
 
 
-## P8.1 — Tone per app (item 2; contract S0 2026-11-10, owner "approve for all"; backend built at S1 2026-11-10, web S3 and Mac S4 not yet; plan = docs/P8.1-PLAN.md "Item 2")
+## Tone per app
+
+Design history: [plans/P8.1-PLAN.md](plans/P8.1-PLAN.md) "Item 2".
 
 The clean-up adapts to the app the dictation goes into. A client opts in by sending `style: "auto"`; the server
 resolves the tone from the owner's rules, the built-in app categories and a default. An explicit style is never
@@ -4944,7 +5148,10 @@ remapped: without `"auto"` every route behaves exactly as today.
 (fillers and repeated words removed, nothing else changed; works with no text model configured). Every model style
 keeps code-like text exactly (new guard `guard:code`). `auto` on `/api/dictations/{id}/*` uses the entry's app.
 
-### Headers (additive to item 1)
+### Headers (additive to Dictation history)
+
+Request headers the dictation clients send for tone per app.
+
 | Header | Value | Sent on |
 |---|---|---|
 | `X-Dictation-App-Id` / `X-Dictation-App-Name` | as item 1 | now **also** on `/text/cleanup` and `/text/translate` when `style` is `auto` |
@@ -4968,6 +5175,9 @@ reason: "tone:off", style: "off", tone}` with no model call (clients paste the i
 `engine: "rules"`, `gpu: null`. Errors are unchanged; `auto` never adds an error (an unknown app = the default tone).
 
 ### Settings — `GET/PUT /api/dictation/tones` (console; access password; writes `check_origin`)
+
+Console routes for the tone per app settings.
+
 ```ts
 type Tone = "light" | "standard" | "formal" | "casual" | "plain" | "off";
 interface ToneSettings {
@@ -4997,7 +5207,7 @@ Stored as one JSON setting `dictation_tone` (missing = the defaults above). A ch
 `steps.cleanup` and `steps.translate` gain `tone: {source, match}`; `steps.cleanup.status` gains `skipped` (a
 resolved `off`, `reason: "tone:off"`; counts as `ok`). `GET /api/dictations?q=` also matches the site key.
 
-### Mac task (this machine)
+### Client notes (macOS)
 1. `CleanupStyle` gains `casual`, `plain`, `auto` (`CLEANUP_STYLE`; an unknown value is still `light`); Settings →
    Clean up's Style picker gains them (look per the approved mockup).
 2. With `auto`: send `style: "auto"` and `X-Dictation-App-Id` / `-App-Name` (the take's `takeApp`) and
@@ -5009,7 +5219,7 @@ resolved `off`, `reason: "tone:off"`; counts as `ok`). `GET /api/dictations?q=` 
 5. Tests with `FakeApp.swift`: headers on the text calls only with `auto`, the site matcher against
    `tones.json` vectors, title never in a request or the log, the `tone:off` answer pasted silently.
 
-### Linux task (LAPTOP-B, after the owner's go)
+### Client notes (Linux)
 1. `CLEANUP_STYLE` accepts `casual`, `plain`, `auto` (shared `dictate/testdata/cleanup.json` + `tones.json`).
 2. App id where the desktop allows it, sent as `X-Dictation-App-Id` on the audio and text calls (this lifts item 1's
    "no app headers on Linux"): **X11 / XWayland target** — `xdotool getactivewindow getwindowclassname` (already a
@@ -5019,7 +5229,7 @@ resolved `off`, `reason: "tone:off"`; counts as `ok`). `GET /api/dictations?q=` 
    no app id (→ the default tone). Never a window title.
 3. No site hint on Linux (no title read). GTK Settings parity with the approved Mac picker.
 
-### Category auto-detect (10 Nov)
+### Category auto-detect
 An app that is not an owner rule or a built-in one is classed by the category it declares about itself.
 - **Header** `X-Dictation-App-Category` (optional) on `/v1|/openai/v1/text/cleanup`, `/text/translate` and the audio routes: Mac
   `LSApplicationCategoryType` (`public.app-category.developer-tools`) or the Linux `.desktop` `Categories=` string
@@ -5038,13 +5248,18 @@ An app that is not an owner rule or a built-in one is classed by the category it
 - **Linux task:** read `Categories=` from the app's `.desktop` file (matched by the app id) and send it the same way; omit when
   there is no desktop file.
 
-### Build notes (S1, 10 Nov)
+### Implementation notes
+
+Details settled during implementation.
+
 - **`tone` on answers:** `/text/cleanup` always carries it (`source: "explicit"` for an explicit style); `/text/translate` carries it only when a style was sent. A site match gives `source: "site"`, `match: "site:<key>"`; a category match gives `match: <category>`. `steps.cleanup.auto: true` is stored when the call was `auto`, so a re-clean without a style re-resolves from the entry's app with the current rules (a stored `off` is never replayed as a style).
 - **`plain`:** removes the standalone fillers `um` `uh` `erm` `hmm` (stretched spellings too) and Arabic `امم` `اه`, never `يعني`. An immediate repeat is removed only for a short English function word of at most 3 letters (`the the`, `I I`, `to to`) or when any non-Arabic word is said 3 or more times in a row (collapsed to one). Arabic-script repeats (`شوية شوية`, `خلاص خلاص`) and meaningful English repeats (`bye bye`, `had had`, `no no`) stay. A filler that ended a sentence hands its full stop to the word before it, replacing a trailing `, ; : ، ؛`. Nothing to remove, or an input of only fillers, answers the input unchanged with `cleaned: false, reason: "tone:plain-unchanged"` (an all-filler take therefore pastes the fillers; stored as `ok`, not a refusal).
 - **`guard:code`:** code-like = an inner symbol (a dot counts only when it is not abbreviation-shaped such as `e.g.` / `U.S.` / `a.m.` and not a number or price such as `3.5` / `$5.00`), inner capitals, letters mixed with digits (ordinals and times like `3rd`, `5pm` excepted), or backtick spans. Sentence punctuation, markdown stars / `_emphasis_` and wrapping or closing brackets are ignored at a token's edges. Comparison is by set (a dropped duplicate is fine); a camelCase-only token may change case (`iPhone` / `IPhone`), every symbol, digit or backtick token must be exact. A refusal pastes the input (`guard:code`).
 - **Settings:** an unreadable stored `dictation_tone` reads as the defaults and logs one line without values. `POST /api/dictation/tones/resolve` answers 422 for a non-string `app_id` or `site`.
 
-## P8.1 — Edit by voice (item 3; contract S0 2026-11-10, owner "all recommend"; backend built at S1 2026-11-10, web and Mac not yet; plan = docs/P8.1-PLAN.md "Item 3")
+## Edit by voice
+
+Design history: [plans/P8.1-PLAN.md](plans/P8.1-PLAN.md) "Item 3".
 
 The client reads the selected text, records a spoken instruction, transcribes it with
 `/v1/audio/transcriptions` (`X-Dictation-Mode: edit`), then asks `/v1/text/edit` for the rewrite. The server only
@@ -5077,7 +5292,10 @@ only (cloud → `409 no_text_model`).
 - Nothing is logged but lengths, `op` and `reason`. With a known `X-Dictation-Id` and history on, the selection,
   the result and `steps.edit` are stored on the entry (below); otherwise nothing is stored.
 
-### History (additive to "P8.1 — Dictation history")
+### History (additive to Dictation history)
+
+How edit-by-voice takes appear in dictation history.
+
 - `X-Dictation-Mode` accepts `edit` on `/audio/transcriptions`; the entry's job is the instruction.
 - `Dictation.mode` gains `edit`; `text` gains `instruction`, `original`, `edited`; `text.copy` = edited ?? original;
   `steps.edit = {status: ok|refused|failed|timeout|client-timeout, at, sec, op, target, model, engine, reason, code, tone}`;
@@ -5089,7 +5307,10 @@ only (cloud → `409 no_text_model`).
   nothing is pasted) · GS errors above · `409 mode_unsupported` (not an edit entry) · `409 original_gone`.
   `/cleanup` on an edit entry → `409 mode_unsupported`.
 
-### Built notes (S1, 2026-11-10)
+### Implementation notes
+
+Details settled during implementation.
+
 - Module `app/src/whisper_app/dictation_edit.py`; vectors for the instruction map are in `app/tests/data/edit_instructions.json`
   (the shared client copy `dictate/testdata/edit.json` is made when the Mac task starts).
 - `translate` script guard: Arabic-script targets (`ar`, `fa`, `ur`) need an Arabic share of at least 0.5, every other
@@ -5105,7 +5326,10 @@ only (cloud → `409 no_text_model`).
 - A client Retry of the instruction (same `X-Dictation-Id`) clears the stored original, result and `steps.edit`.
 - Re-transcribe of an edit entry keeps `steps.edit` and the texts; `cleanup: true` there is `409 mode_unsupported`.
 
-### Review fixes (S1, 2026-11-10)
+### Delimiters and guards
+
+How the selection is framed and which guards refuse an edit.
+
 - The selection is framed by a **random per-request delimiter** (`<<<TEXT-xxxxxxxx` … `TEXT-xxxxxxxx>>>`, 8 hex
   characters the selection does not contain), so a selection that says `TEXT>>>` cannot close it.
 - New reason `guard:overlap` (any op except translate / cleanup): the reply keeps under 30 % of the input's content
@@ -5122,7 +5346,10 @@ only (cloud → `409 no_text_model`).
 - `language` on `/text/edit` is validated and otherwise ignored (a hint kept for symmetry with `/text/cleanup`).
   Dialect-versus-MSA is enforced by the locked prompt only; no guard can tell the two apart.
 
-### Rejected rewrite and the third shortcut (S1, 2026-11-10; Mac coordination)
+### Rejected rewrite and the third shortcut
+
+What happens when a guard refuses an edit, and the third shortcut.
+
 - When a guard refuses an answer (`edited: false`, any `guard:*` reason except `guard:empty`; also a refused `cleanup`)
   the `/v1/text/edit` answer carries `rejected_text`: the model's reply with the preamble and echoed frame removed,
   capped at 20 000 characters. It is for the client's "Not changed — Copy result" only: `text` stays the original, it is
@@ -5134,7 +5361,10 @@ only (cloud → `409 no_text_model`).
   all differ (`422` with the existing clash sentence). It is sent to the helper only when given. `GET /api/dictate`
   publishes `shortcuts.edit` and `chords.edit` only when the helper reports them.
 
-### Report additions (S1, 2026-11-10; web / Mac coordination)
+### Report additions
+
+Fields added to the client's take report.
+
 - `POST /v1/dictations/{id}/report` `paste.reason` (optional, any paste status): why a result was copied instead of
   pasted: `terminal` (copy-only app) · `moved` (the app or selection changed) · `readonly` (read-only text) · `access`
   (no paste permission). Stored as `steps.paste.reason`. Unknown value → `422 bad_request`.
@@ -5148,7 +5378,7 @@ the helper's `set_shortcuts` accepts an optional `edit`, the three must not clas
 `dictate.json` publishes `shortcuts.edit`.
 Linux installer (`worker/dictate-install.sh`, 2026-11-11): in Press mode it writes the hidden KDE entries `whisper-dictate-edit.desktop` (`--edit`, `Meta+Alt+E`) and `whisper-dictate-assistant.desktop` (`--assistant`, `Meta+Alt+A`) beside Dictate / Translate, keeps a chord the owner changed in KDE's editor (else `chords.edit` / `chords.assistant` from `shortcuts.json`, else the default), leaves a chord off an entry when it equals another action's, and removes both on turn off / uninstall and in Hold mode (the listener owns those keys). Its `dictate.json` always carries `shortcuts` and `chords` with `edit` / `assistant` (`shortcuts` = what the entries carry, or the stored chord in Hold mode) and `preview: {enabled}` (`PREVIEW` in `dictate.conf`, default on). It does not publish `assistant.enabled` (the Mac does not either: the server's switch is the truth). The helper does not yet pass an `edit` / `assistant` chord from `set_shortcuts` to the installer (open).
 
-### Mac task (this machine)
+### Client notes (macOS)
 1. `TakeMode.edit`; `HotKeyCenter.editID = 4`; `ShortcutsState` reads/writes `chords.edit` (resolve/clash rules
    for three actions); Settings → Shortcuts third row; menu item **Edit Selection by Voice**.
 2. `SelectionReader` (DictateDevices): secure check, AX selected text + editable + element, ⌘C fallback after
@@ -5161,7 +5391,7 @@ Linux installer (`worker/dictate-install.sh`, 2026-11-11): in Press mode it writ
 5. Pill states / buttons per the approved mockup (Copy original, Copy result, Retry edit).
 6. Tests with `FakeApp.swift` + a fake `SelectionReader` / `Pasteboard` / `KeyPoster`.
 
-### Linux task (LAPTOP-B, after the owner's go)
+### Client notes (Linux)
 1. Third action `edit` in `dictate_core.py` (`TakeEngine`), `chords.edit` default `Meta+Alt+E` (KDE kglobalaccel
    in Toggle, the evdev listener in Hold).
 2. Selection = the **primary selection**: Wayland `wl-paste --primary --no-newline` (KDE Plasma, wlroots and GNOME
@@ -5173,7 +5403,9 @@ Linux installer (`worker/dictate-install.sh`, 2026-11-11): in Press mode it writ
 4. Same headers, report and pill states as the Mac; shared vectors `dictate/testdata/edit.json`; GTK Settings row
    parity with the approved Mac design.
 
-## P8.1 — Assistant key (item 4; contract S0 2026-11-10, owner "all recommended except A2"; backend built at S1/S2 2026-11-10, web and Mac not yet; plan = docs/P8.1-PLAN.md "Item 4", design #75 approved)
+## Assistant key
+
+Design history: [plans/P8.1-PLAN.md](plans/P8.1-PLAN.md) "Item 4".
 
 The client records a spoken command, transcribes it with `/v1/audio/transcriptions` (`X-Dictation-Mode: assistant`,
 language `auto`, no clean-up), then sends the text to `/v1/assistant`. The server picks one intent from a fixed list and
@@ -5249,7 +5481,7 @@ Answer `AssistantReply`: `200` when `done | confirm | choose | refused | failed 
   (documents with no provider set up) carries an Open action to System → Documents.
 - Logs: intent, source, status, lengths, timings only.
 
-### History (additive to "P8.1 — Dictation history")
+### History (additive to Dictation history)
 `X-Dictation-Mode: assistant` on `/audio/transcriptions` only (ignored on `/translations`; the job is named
 `Assistant · Mac · HH:MM:SS`); `Dictation.mode` gains `assistant`; `text.command` (= spoken), `text.answer`,
 `text.copy` = answer ?? command; `links[] {path, label}`; `steps.assistant = {status: running | confirm | choose | ok |
@@ -5283,7 +5515,7 @@ speech: {en, ar}, commands: [...]}`. `shortcuts.json` `chords.assistant` (option
 `shortcuts.assistant`; the four must not clash (`422`, existing message); `GET /api/dictate` publishes `shortcuts.assistant`
 and `assistant: {enabled}`.
 
-### Mac task (this machine)
+### Client notes (macOS)
 1. `TakeMode.assistant`; `HotKeyCenter.assistantID = 5`; `Chord.defaultAssistant = "Ctrl+Alt+A"`; `ShortcutsState`
    `chords.assistant` (resolve/clash for four actions); Settings → Shortcuts fourth row; menu **Ask Assistant**; hidden
    when `assistant.enabled` is false.
@@ -5297,7 +5529,7 @@ and `assistant: {enabled}`.
    `assistant.status`.
 5. Tests with `FakeApp.swift` (canned `AssistantReply` states, a fake player); the answer text is never logged.
 
-### Linux task (LAPTOP-B, after the owner's go)
+### Client notes (Linux)
 1. Fourth action `assistant` in `dictate_core.py` (`TakeEngine`), `chords.assistant` default `Meta+Alt+A` (KDE
    kglobalaccel in Toggle, the evdev listener in Hold).
 2. The same calls, polling, confirm/choose and report as the Mac; nothing is typed or pasted.
@@ -5307,7 +5539,9 @@ and `assistant: {enabled}`.
 4. Shared vectors `dictate/testdata/assistant.json` (copied from `app/tests/data/assistant.json`) and `shortcuts.json`;
    GTK Settings row parity.
 
-## P8.1 — Streaming preview (item 5; contract S0 2026-11-10, owner "all recommended", design #76 approved; backend built at S1 2026-11-10, web and Mac not yet; plan = docs/P8.1-PLAN.md "Item 5")
+## Streaming preview
+
+Design history: [plans/P8.1-PLAN.md](plans/P8.1-PLAN.md) "Item 5".
 
 While a take is listening the client may stream its new audio to a preview session; the server answers with the
 words so far. The preview is shown in the pill only and is never pasted or stored. At release the client closes it
@@ -5363,7 +5597,7 @@ busy_skips, sec}` (history on; never any text).
 Client key `PREVIEW=on|off` in `dictate.conf` (shared Mac/Linux, default `on`); published in `dictate.json` as
 `preview: {enabled: bool}` for the console's Dictation card.
 
-### Mac task (this machine)
+### Client notes (macOS)
 1. `Recorder.samples(since:) -> (offset, [Int16])` — a copy, the take's buffer untouched.
 2. `PreviewStreamer` (DictateCore, protocol + fake): open at `listening` (not awaited), push every 0.4 s, 2 s client
    deadline per push, keep the newest `seq`; stop on the first error (busy is not one); `DELETE` at stop/cancel,
@@ -5374,7 +5608,7 @@ Client key `PREVIEW=on|off` in `dictate.conf` (shared Mac/Linux, default `on`); 
 5. Tests with `FakeApp.swift` (a fake preview server) — the final upload is byte-identical with the preview on or
    off, and any preview failure still uploads.
 
-### Linux task (LAPTOP-B, after the owner's go)
+### Client notes (Linux)
 1. Read `rec.wav` (pw-record's growing file) past the 44-byte header every 0.4 s from the last offset; same three
    calls and rules as the Mac (`dictate_core.py` `TakeEngine`, a worker thread; the GTK pill updated on the main
    loop).
@@ -5382,14 +5616,19 @@ Client key `PREVIEW=on|off` in `dictate.conf` (shared Mac/Linux, default `on`); 
 3. **LAPTOP REQUIRED** checks: CUDA worker run time, and a Home Assistant command during a preview (≤ one run of
    delay).
 
-### Built at S1 (2026-11-10) — differences and additions to the text above
+### Implementation differences
+
+Where the implementation differs from or adds to the text above.
+
 - Setting name is `dictation_live_preview` (`GET/PUT /api/settings`, default `true`, non-boolean/null 422).
 - `GET /api/dictate` also carries `preview: {master: bool, enabled: bool | null}` (`master` = the console switch, `enabled` = the app's own `PREVIEW` from `dictate.json`, null for an app without the key). Clients can read the master with `GET /v1/dictations/preview/status` → `{enabled, push_ms}`.
 - Opening an id that is open under another key → `404 preview_not_found`. At most 2 open previews per key (`409 too_many`), 4 in all. A push body is read as a stream and refused with `413 push_too_large` once it passes 5 s, even without a Content-Length. The error body is `{error: {message, type, param, code, reason?}, reason?}`. `vram` is reported as `502 worker_failed` on a second 507 (the one retry is Live's).
 - `steps.preview` `status` is `shown | unavailable | failed | paused`; a take that never showed text (silence) records `unavailable` + `reason: "no_text"`; a refused open records `unavailable` + its reason. Never any text.
 - Caps per take: buffer 305 s, 5 s per push, 900 runs, open at most 900 s, idle sweep 30 s, 4 open previews.
 
-## P8.1 — Remote server for Whisper Dictate (item 6; contract S0 2026-11-11, owner "all recommended"; backend built at S2 2026-11-11, web and Mac not yet; plan = docs/P8.1-PLAN.md "Item 6")
+## Remote server for Whisper Dictate
+
+Design history: [plans/P8.1-PLAN.md](plans/P8.1-PLAN.md) "Item 6".
 
 A dictation app on another machine signs in with a per-device `wak_` key (scope `v1`), got by a pairing code or
 pasted. Keys still never open `/api`; everything the client reads comes from `/v1`.
@@ -5416,6 +5655,9 @@ budget); `worker.online` is the last health poll.
 401/429: the existing `/v1` shapes. Clients fall back to the `/api` reads on 404/405 (an older app).
 
 ### Pairing (console creates a code; the client trades it for a key)
+
+How a dictation client is paired with this server.
+
 - `POST /api/dictate/pairings {name?}` (console; password; `check_origin`) → 201
   `{id, code, expires_at, expires_in_s: 600, app_url, plain_http, tls: {spki_sha256, short} | null, note}`.
   `app_url` = the address the page was opened at (the #50 rules: 409 for a loopback-only bind or a loopback Host).
@@ -5435,7 +5677,7 @@ budget); `worker.online` is the last health poll.
   300 per minute across all addresses. Codes: #50 alphabet, single use, 10 min, memory only; neither
   the code nor the key is ever logged.
 
-### History (additive to "P8.1 — Dictation history")
+### History (additive to Dictation history)
 An entry made with a key records `device` = the key's name at that time (nullable column; password/open = null),
 so the console can say "from Whisper Dictate — Studio Mac".
 
@@ -5445,21 +5687,24 @@ writes `run/tls/public/{server.crt,spki_sha256}`; compose mounts `./run/tls/publ
 tmpfs over `/host-run/tls`, so the `./run:/host-run:ro` mount cannot expose `server.key` to the app container either.
 Clients pin `sha256(SubjectPublicKeyInfo DER)`, base64 in config (`TLS_PIN=sha256/<b64>`), shown as 8×4 hex.
 
-### Mac task (this machine)
+### Client notes (macOS)
 `Settings → Server` (URL, Pair / key / password, certificate, Test); secret in the login Keychain
 (`local.whisper-asr.dictate.server`, account = origin), `AUTH=keychain`; `TrustStore` + SPKI pinning in
 `URLSessionTransport`; `untrustedCertificate` / `certificateChanged` errors; `GET /v1/dictate/state` with `/api`
 fallback; read-only clean-up settings when `can_change_settings` is false; stop polling on 401; plain-http rules;
 `SMAppService` login item when no helper plist; `NSLocalNetworkUsageDescription`; `make dictate-zip`.
 
-### Linux task (LAPTOP-B, after the owner's go)
+### Client notes (Linux)
 Same routes and rules: `/v1/dictate/state` with fallback; pin via `ssl` with `CERT_NONE` + compare
 `sha256(SPKI)` of `getpeercert(binary_form=True)` (stdlib DER walker, shared vectors
 `dictate/testdata/tls_pins.json`) **before** any request body is sent (handshake-only probe, then the request on
 the same verified connection); secret in Secret Service (`secret-tool`/libsecret) when available, else the 0600
 conf; skip `POST /api/dictate/listener` for a non-loopback `APP_URL`; GTK Settings → Server like the Mac.
 
-### Decided additions (owner "all recommended", 2026-11-11) — S2 backend
+### Additional routes and rules
+
+Routes and rules added for remote servers.
+
 - **`DELETE /v1/dictate/pair`** (also `/openai/v1/dictate/pair`) — self-unpair for the Mac's **Unpair** (a key can't
   call `/api/keys`). Gate: the normal `/v1` gate (it is **not** exempt). Revokes the **calling** key (a `wak_` Bearer
   key only) → `204`, `Cache-Control: no-store`; the key then answers `401`. A caller that is the console password,
@@ -5527,7 +5772,9 @@ conf; skip `POST /api/dictate/listener` for a non-loopback `APP_URL`; GTK Settin
   Unicode dash (a smart-dash en dash, minus sign...) or none as the separator. Wrong or expired is `401 bad_code`; a
   code already spent is `409 code_used`. Codes live in memory: a server restart drops them (`401 bad_code`).
 
-## Speakers (P4 stage S1, backend built 12 Nov, real engine 12 Nov; UI = design #78; plan = docs/P4-SPEAKERS-PLAN.md)
+## Speakers
+
+Design history: [plans/P4-SPEAKERS-PLAN.md](plans/P4-SPEAKERS-PLAN.md).
 
 Who spoke which line of a finished transcript. The step runs after `done` (the transcript is usable at once) in its own
 queue and never fails the job. S1 ships the whole backend behind an engine interface; **the real engine (sherpa-onnx, models baked into the image) is
@@ -5598,7 +5845,7 @@ interface Person { id: string; name: string; is_me: boolean; recognise: boolean;
 | DELETE | `/api/people/{id}/voiceprints/{vid}` | | 204; 404 |
 | POST | `/api/voices/forget` | `{confirm: true}` (only the JSON literal `true`) | `{voiceprints: n, centroids: n}`: every voiceprint **and** every per-recording fingerprint is deleted; names stay on recordings. 400 without `confirm` |
 
-**Overlap split (P4 follow-up, docs/P4-OVERLAP-SPLIT-PLAN.md):** Find speakers (automatic, Re-run) and a variant swap cut a
+**Overlap split (P4 follow-up, docs/plans/P4-OVERLAP-SPLIT-PLAN.md):** Find speakers (automatic, Re-run) and a variant swap cut a
 line in two where the diarization shows a speaker change inside it: pieces are ordinary `Segment`s (`idx` is renumbered 0..n-1, so a
 saved `idx` is only stable until the next Find speakers; `segment_edits` and vocabulary candidates are renumbered with it; the
 search index is rebuilt; a stored clean-up copy goes `stale` with reason `transcript`). A piece shorter than 1 s stays in the
@@ -5625,7 +5872,9 @@ back first. No new field in the API.
 - **Not in S1:** the real engine (ONNX, after S0), (S4 added samples, match and clips; the engine interface gained `embed(pcm) -> Embedding`, which the real engine must implement), the text-model
   part of A87 (S4b writes the suggestion with `set_suggestion`), call echo (S5), Home Assistant (S6), word timestamps (S1b).
 
-## P9 — Notes & Collaboration (contract S0 13 Nov; built at B1–B5 + S8 (A61, #82); UI = designs #79 + #82; plans = docs/P9-NOTES-PLAN.md, docs/P9-BUILD-PLAN.md)
+## Notes and collaboration
+
+Design history: [plans/P9-NOTES-PLAN.md](plans/P9-NOTES-PLAN.md), [plans/P9-BUILD-PLAN.md](plans/P9-BUILD-PLAN.md).
 
 A **note** is the owner's own text, optionally attached to one or more recordings (**parts**). Owner answers (10 and 13 Nov):
 one auto note per finished console recording (switch, no backfill); notes without audio; 20 versions; Trash 30 days; a
@@ -5639,6 +5888,8 @@ never note text, transcript, questions or answers. Nothing here is on `/v1` or M
 (scope `v1`: a `wak_` key can append and undo, never read).
 
 ### Types
+
+Shapes used by the notes routes.
 
 ```ts
 interface Folder { id: string; name: string; system: "personal"|"meetings"|"videos"|null; position: number; count: number; }
@@ -5710,6 +5961,8 @@ interface Consent { acknowledged_at: string|null; version: 1; text: { en: string
 
 ### Folders
 
+Routes for note folders.
+
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/api/notes/folders` | | `Folder[]` (seeded `personal`, `meetings`, `videos` first; `count` excludes Trash) |
@@ -5718,6 +5971,8 @@ interface Consent { acknowledged_at: string|null; version: 1; text: { en: string
 | DELETE | `/api/notes/folders/{id}` | `?move_to=<folder-id>` | 204; 409 `folder_not_empty` without `move_to`; 409 `system_folder` (the 3 seeded can be renamed, not deleted) |
 
 ### Notes
+
+Routes for notes.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
@@ -5736,7 +5991,7 @@ interface Consent { acknowledged_at: string|null; version: 1; text: { en: string
 
 **Reserved path words:** `folders`, `search`, `trash`, `chats` are never note ids (ids are ULIDs); the routes with these words match first. `cursor` values are opaque strings (the client never parses them).
 
-### Parts — notes with several recordings (A61, #82)
+### Parts — notes with several recordings
 
 A recording belongs to **one** note (`note_sources.job_id` is unique). Parts are added only by starting a job **into** a
 note (`note_id`, below) or by **Add to notes** on an existing recording (`POST /api/notes {job_id}`, a new note). There is
@@ -5765,6 +6020,8 @@ no re-attach route: a part removed from a note stays in History without a note a
 
 ### Consent
 
+Routes for recording consent.
+
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/api/consent` | | `Consent` |
@@ -5775,6 +6032,8 @@ Shown once ever, for console call audio and Live only, never dictation. "Continu
 dialog; the web only changes the line under Record (#82-8). **Not enforced server-side**: the console shows it, recording works without it. Stored as setting `recording_consent` `{acknowledged_at, version: 1}`.
 
 ### AI summary
+
+Routes for AI summaries of notes.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
@@ -5795,6 +6054,8 @@ dialog; the web only changes the line under Record (#82-8). **Not enforced serve
 - Runs under `gpu_share.for_text(task="notes-summary")`; every answer carries `cloud` / `provider`.
 
 ### Chat (saved threads)
+
+Routes for saved chat threads over notes.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
@@ -5818,6 +6079,8 @@ dialog; the web only changes the line under Record (#82-8). **Not enforced serve
 
 ### Email and export
 
+Routes for emailing and exporting notes.
+
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | POST | `/api/notes/{id}/email` | `{tone?: "formal"\|"casual", to?: string[]}` | `NoteEmail` **202**; same 409 / 413 / 422 / 429 as the summary. `to` is only what the owner typed; the model never invents recipients. `to` is only checked: the server's links (`Note.email`, PATCH) are built without it. `to` ≤ 20 entries, each ≤ 254 chars, one plain address (no CR / LF / comma / semicolon / `<>`); otherwise 422 `bad_recipient`. `mailto` / `gmail_url` are built server-side with every part percent-encoded (`to`, subject, body); `gmail_url` is always `https://mail.google.com/mail/?view=cm&fs=1&…` (fixed host) |
@@ -5828,6 +6091,8 @@ dialog; the web only changes the line under Record (#82-8). **Not enforced serve
 - The subject is one line: CR / LF are removed from it in both links.
 
 ### Mac (scope `v1`; web does not call these)
+
+Routes used by the macOS app.
 
 - Gate: from loopback (the Mac app on the same machine) the routes use the same gate as `/v1` today; from the LAN a paired `wak_` key is required even in open mode. Errors use the OpenAI-style shape like the rest of `/v1` (`{"error": {"message", "type", "code"}}`).
 - When the app is opened to the LAN (`APP_BIND=0.0.0.0`) the Docker gateway is no longer trusted as local, so the Mac app on that machine must be paired too. A bare "add to my notes" (no content) is answered `refused` / `no_content` ("What should I add to your notes?"); nothing is saved. Unknown JSON keys in the append body are ignored; a body over 1 MB is 413 `too_long`.
@@ -5846,19 +6111,25 @@ summary 60 map parts · note AI runs 2 app-wide · mailto 1 800 chars · list li
 
 ### Storage, settings, migration
 
+Database tables, settings and migration for notes.
+
 - New tables only (`note_folders`, `notes`, `note_sources` (ordered parts), `note_versions`, `note_ai` (PK `note_id, kind, lang`), `note_chats`, `note_chat_messages`, `notes_fts`); no change to `jobs` / `segments`. `CREATE … IF NOT EXISTS`, seeds `INSERT OR IGNORE`. Back up `/data/app.db` once before the first deploy (`app.db.bak-pre-p9`); rollback = the previous image.
 - Triggers (one mechanism, no hook in app code): the three delete paths are `JobStore.delete` (`jobs.py`, used by History delete and the retention sweep through `JobService.delete`) and the batch `DELETE FROM jobs` in `history.py` (Clear all). All end in `DELETE FROM jobs`, and `db.py` runs `PRAGMA foreign_keys=ON` with `ON DELETE CASCADE` children, so `note_sources` rows cascade. `AFTER DELETE ON note_sources` runs for every cascade and for Remove-from-note; its job-gone branch is `WHEN NOT EXISTS (SELECT 1 FROM jobs WHERE id = OLD.job_id)` (sets `part_deleted_at`, or when no part is left applies the last-part rule below); the Remove-from-note branch (job still exists) never sets `part_deleted_at`. Last part gone: an untouched auto note (origin `job`, empty body) is deleted, else `recording_deleted_at`. `AFTER DELETE ON notes` removes the index row. Backend test: all three paths, plus the cascade ordering of the trigger on SQLite.
 - Settings: `notes_auto_create`; `notes_auto_draft: boolean` (default **true**, owner 16 Nov; strict boolean, null is 422): after a recording's speakers step ends (or, when none will run, when the job finishes) the app drafts the note once, only if the owner's voice is found, the text model is ready (a cloud model only while Cloud allowed is on) and the note has no draft row yet (a re-run or a later part never re-drafts; refusals are silent). `note_ai` gains kind `draft` (lang `''`); `notes` gains `ai_draft INTEGER NOT NULL DEFAULT 0` and `note_versions` gains `label TEXT` (both added in place on an older database; inert on rollback). Clear all history keeps notes unless `include_notes` is true (then notes, non-seeded folders, versions, AI rows, chats, index).
 - Past recordings (owner 16 Nov): `POST /api/notes` with a `job_id` runs the same one auto-draft attempt as a new recording (the response already carries `draft`). When the owner marks This is me (`PATCH /api/people/{id}` `is_me: true`) or saves a voice for that person (`POST /people/{id}/voiceprints`, `/voiceprints/sample`), the past speakers are re-matched by fingerprint in the background and the newly matched recordings get their note and draft, the draft only with `notes_auto_draft` on and for at most 10 recordings per click (newest first, `skipped_by_reason.over_cap`; the backfill POST, uncapped, does the rest). A queued draft that finds the 2 runs busy for 10 minutes is dropped.
 - `PastDrafts` = `{ notes_created: number; matched: number; queued: number; skipped_by_reason: { [reason: string]: number } }`; reasons: `already_drafted` · `already_queued` · `note_in_trash` · `removed_from_note` · `auto_create_off` · `no_text_model` · `cloud_off` · `no_owner_voice_<reason>` (`no_me` \| `not_diarized` \| `not_matched` \| `too_little`) · `no_owner_voice` (preview only).
 
-## P5 — Meetings, calendars, action items (contract S0 16 Nov; S2/S3/S7 backend built 16 Nov, web S5 and Mac S4 not yet; plan = docs/P5-MEETINGS-PLAN.md, design #80)
+## Meetings, calendars and action items
+
+Design history: [plans/P5-MEETINGS-PLAN.md](plans/P5-MEETINGS-PLAN.md).
 
 Owner answers (10 Nov) applied: meeting jobs follow **normal routing, cloud included** (no `meeting_cloud_allowed` setting); ICS accounts are `internet` or `home` (LAN addresses only for links the owner adds as home-network); attendee emails are stored locally for matching and **documents and exports show names only**; consent is P9's `GET/POST /api/consent` (no P5 setting); calendar poll is a constant 15 min (no setting). All routes are behind the access password; every write also passes the cross-site check (`check_origin`, 403). Errors use `{error, detail, code}`. Placeholders only below: `owner@example.com`, `https://calendar.example.com/…`, `Alex Example`.
 
 Built now: upload additions, meetings, attendees, action items (S2), calendars (S3) and transcript-file names (S7). **Planned, not built:** Microsoft and Google OAuth (S8, S9), remote meetings (S8, S9).
 
 ### Types
+
+Shapes used by the meetings routes.
 
 ```ts
 type Platform = "meet" | "teams" | "zoom" | "webex" | "facetime" | "other";
@@ -5888,6 +6159,8 @@ meeting: { id: string; title: string | null; platform: Platform | null; attendee
 
 ### Upload (`POST /api/jobs`, additive)
 
+Upload fields added for meetings.
+
 | Field | Value | Rule |
 |---|---|---|
 | `source` | `meeting` (new) | joins History's `source` filter; meeting jobs run like `record` (cloud workers allowed, Auto language limited to Arabic or English) |
@@ -5899,6 +6172,8 @@ meeting: { id: string; title: string | null; platform: Platform | null; attendee
 
 ### Meetings and attendees
 
+Routes for meetings and their attendees.
+
 - `GET /api/jobs/{id}/meeting` → `Meeting` (404 `meeting_not_found` when the job has none).
 - `PUT /api/jobs/{id}/meeting` `{title?, platform?, event?: {account_id, uid, starts_at}}` → `Meeting`. Creates the meeting when the job has none. `title` / `platform` edit it and set `match: "manual"`; `event` links a cached calendar event (copies title, times and attendees, keeps manual attendees; 404 `event_not_found`, 409 `calendar_unavailable` when calendars are not available).
 - `DELETE /api/jobs/{id}/meeting` → 204: unlinks (attendees removed; the job's action items stay, assignees cleared).
@@ -5906,6 +6181,8 @@ meeting: { id: string; title: string | null; platform: Platform | null; attendee
 - 404 `job_not_found`, `meeting_not_found`, `attendee_not_found`; 422 `invalid` (body-shape errors are the usual 422 `{error, detail}`).
 
 ### Action items
+
+Routes for action items.
 
 - `GET /api/jobs/{id}/action-items` → `{items: ActionItem[]}` · `POST` `{text, assignee_id?, due?, t_sec?}` → 201 `ActionItem` (`assignee_id` must be an attendee of the job's meeting, else 422).
 - `PATCH /api/action-items/{id}` `{text?, assignee_id?, status?, due?, t_sec?, position?}` → `ActionItem` (`status: "done"` sets `done_at`; `assignee_id: null` unassigns) · `DELETE` → 204.
@@ -5917,7 +6194,9 @@ meeting: { id: string; title: string | null; platform: Platform | null; attendee
 
 `export.txt` (plain and timestamped) gains a text header when the job has a meeting or action items: title, date, attendee **names** (never emails) and the action items (text, assignee, status, due). `export.json` gains `meeting: {title, starts_at, platform, attendees: string[], action_items: [{text, assignee, status, due}]} | null` (replacing the summary). srt and vtt are unchanged. Document prompts (S6, pending owner approval): for a job with a meeting the document user message gains a `Meeting: <title> · <date time> · Attendees: <names> (silent: <names>)` line (names only) and, for Document A, an `<action_items>` block of the stored items; jobs without a meeting are byte-identical.
 
-### Calendars (S3)
+### Calendars
+
+Routes for calendar accounts.
 
 - `GET /api/calendars` → `{accounts: CalendarAccount[]}` · `DELETE /api/calendars/{id}` (removes the secret and the cache) · `POST /api/calendars/{id}/sync` → 202.
 - `POST /api/calendars` `{kind: "ics", label?, url, network?: "internet"|"home"}` → 201. `network` defaults to `internet` (public addresses only, checked on every hop and poll; **DNS rebinding between that check and the connection is accepted**: the name is resolved once for the check and again to connect; 5 MB, 20 s). `home` allows private LAN addresses for that link only; loopback, link-local (169.254, cloud metadata), multicast and unspecified addresses are refused in both modes. The first fetch validates the link: 422 `invalid_url`, `not_ics` (also a feed using `FREQ=SECONDLY` or `MINUTELY` rules), `private_address`, `unreachable`, `duplicate` (that link is already added). The URL is a secret: stored, shown only as `account_hint` (token masked).
@@ -5925,7 +6204,7 @@ meeting: { id: string; title: string | null; platform: Platform | null; attendee
 - `GET /api/calendar/events?from&to` → `{items: CalendarEvent[]}` · `GET /api/calendar/now?margin_min=5` → `{items: CalendarEvent[]}` (in progress or starting within the margin, `margin_min` 0–60; all-day events are left out; used by the mini apps and the web recorder).
 - Matching at upload (above) and on demand: plan §4.3 (`auto`, `suggested` with `candidates`, or none). A sync keeps at most 2000 expanded events per account; an event without a start time is skipped, not a failed sync. When one meeting is in two calendars (same `uid` and start) it counts once when matching.
 
-### Transcript file and names (S7)
+### Transcript file and names
 
 Teams `.vtt` / `.docx` and Meet `.txt` / `.docx` give real names and times; only names and times are used (the Whisper text stays the transcript). **The parsers were written from memory of the exports and are not checked against real files**: relative clock times only (`0:00:05`, `00:00:05.000`), headers `0:00:05 Name`, `Name 0:00:05`, `[0:00:05] Name: text`, or a time line then `Name: text`; Teams VTT needs `<v Name>` tags. Absolute clock stamps are not read. All three routes are behind the password; the two POSTs also pass `check_origin` (403).
 
@@ -5949,9 +6228,11 @@ interface NameRow { speaker_key: string; label: string;      // label = the name
 
 ### Planned, not built
 
-**Superseded by P12 (18 Nov), never built:** `POST /api/calendars/microsoft/start` (device code), `GET /api/calendars/flows/{flow_id}`, `POST /api/calendars/google/start`, `GET …/google/callback`, `POST …/google/paste` — replaced by the desktop sign-in in "P12 — native desktop console + Microsoft/Google sign-in" below. Still planned (server mode only since P12): `GET /api/meetings/remote`, `POST /api/jobs/{id}/meeting/import`, `POST /api/meetings/import-recording` (S8, S9). Shapes: docs/P5-MEETINGS-PLAN.md §7.3, §7.5, §7.6.
+**Superseded by P12 (18 Nov), never built:** `POST /api/calendars/microsoft/start` (device code), `GET /api/calendars/flows/{flow_id}`, `POST /api/calendars/google/start`, `GET …/google/callback`, `POST …/google/paste` — replaced by the desktop sign-in in "P12 — native desktop console + Microsoft/Google sign-in" below. Still planned (server mode only since P12): `GET /api/meetings/remote`, `POST /api/jobs/{id}/meeting/import`, `POST /api/meetings/import-recording` (S8, S9). Shapes: docs/plans/P5-MEETINGS-PLAN.md §7.3, §7.5, §7.6.
 
-## P9.2 — Connectors and templates (B1 + B2, 16 Nov; plan = docs/P9.2-CONNECTORS-PLAN.md; owner direction 16 Nov: Slack webhook first, GitHub issues with a repo allowlist, Linear; templates never auto-inserted)
+## Connectors and templates
+
+Design history: [plans/P9.2-CONNECTORS-PLAN.md](plans/P9.2-CONNECTORS-PLAN.md).
 
 All routes are under `/api`: behind the access password, **never** opened by a `wak_` key (scopes are `v1`/`mcp`/`lm_proxy` only), and every write refuses a cross-site browser request (`403 cross_origin`, as Notes). Errors use the Notes shape `{error, detail, code}`. Responses are `no-store`.
 
@@ -5983,14 +6264,20 @@ interface Connector { id: string; kind: ConnectorKind; label: string;          /
 
 ### Note templates (a setting)
 
+Templates for new notes, stored as a setting.
+
 - `GET /api/settings` returns, and `PUT /api/settings` replaces as a whole, `note_templates: {id, name, body}[]`. Seeded with four built-ins (ids `one-on-one` "1:1", `standup` "Standup", `interview` "Interview", `meeting` "Meeting"; English headings, the client may localise built-ins by id). Limits: at most 20, `id` `[A-Za-z0-9_-]{1,60}` and unique, `name` 1 to 60 and not blank, `body` at most 5 000; `null` and any other shape are 422. An empty list is allowed (the owner deleted them all; built-ins are not re-seeded).
 - **Never inserted by the server.** A new note's body stays `''`; choosing a template is an ordinary client `PATCH /notes/{id}` of `body` (versioned, Undo as #84), so #84's empty-body rules and the untouched-note delete trigger are unchanged.
 
-## P12 — native desktop console + Microsoft/Google sign-in (contract S0 18 Nov; server side built in S3, 18 Nov; plan = docs/P12-DESKTOP-PLAN.md §5, owner answers Q1–Q15 in `design/whisper-ui/decisions.md`)
+## Native desktop console and Microsoft/Google sign-in
+
+Design history: [plans/P12-DESKTOP-PLAN.md](plans/P12-DESKTOP-PLAN.md) §5.
 
 The Mac (SwiftUI, inside Whisper Dictate) and Linux (GTK 4) consoles use the **same `/api` routes as the web console**; P12 adds only the calendar sign-in routes below. Microsoft and Google sign-in happen **only in the desktop app** (system browser, loopback redirect, authorization code + PKCE S256, public client); no device code, no paste. Each account is held **on this device** (default: tokens in the Mac Keychain / Linux Secret Service, the desktop app syncs and pushes) or **on the server** (tokens in `calendar_accounts`, `Calendars.run_forever` syncs). Switching = Disconnect, then sign in again in the other mode. All routes are behind the access password (a `wak_` key never opens `/api`); writes pass `check_origin` (403). New errors carry a machine `code`, returned like `LinkError.payload()` (a custom `JSONResponse` `{error, detail, message, code, retryable}`; the global `HTTPException` handler only gives `{error, detail}`), never echoing a token, code or URL query. Existing 404s stay as they are (`DELETE` / `sync` on an unknown id: `{error: "calendar not found", detail: …}`, no `code`). Placeholders only: `owner@example.com`, `<client-id>`.
 
 ### Native clients
+
+How the native desktop clients connect.
 
 - **Auth:** HTTP Basic with the console password, asked once and kept in the Keychain (`Credentials.swift`) / Secret Service (`keyring_store.py`); a remote server uses the existing pairing and pinned certificate. 401 → the password sheet; 429 → wait `Retry-After`. The `wak_` key from pairing stays for `/v1` only.
 - **No `Origin` header:** native requests send none, so `check_origin` lets writes through (as curl). Do not add one.
@@ -5998,6 +6285,8 @@ The Mac (SwiftUI, inside Whisper Dictate) and Linux (GTK 4) consoles use the **s
 - **Version check (P12-G1, decided S3):** read `GET /api/health` → `app.api` at connect. A client built for API level N: `app.api` greater than N → *Server is newer — update the app*; missing or lower than N → the server is older (*update the server*). `app.api` is an integer constant next to `__version__` (`API_LEVEL`, now `1`), bumped only when an `/api` change breaks native clients; `app.version` is for display only.
 
 ### Types (additive)
+
+Shape changes for calendar accounts held on a device.
 
 ```ts
 interface CalendarAccount {            // P5 shape, additive
@@ -6021,6 +6310,8 @@ interface DeviceEvent {                // one pushed event = one `calendar_event
 
 ### Routes
 
+Routes for device-held calendar accounts.
+
 | Method | Path | Body | Returns / errors |
 |---|---|---|---|
 | GET | `/api/calendars/oauth/config` | | `{microsoft: {client_id, tenant} \| null, google: {client_id, client_secret} \| null}` from `.env` (`MS_CLIENT_ID`, `MS_TENANT` default `common`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`; `null` when unset). `Cache-Control: no-store`. Behind the access password like the rest of `/api`, so in open mode (no password) or from a trusted loopback caller anyone who can reach `/api` reads it. Acceptable: Google's Desktop secret is not confidential by Google's rule and Microsoft has none; the owner should set a password. Never `wak_`; never logged |
@@ -6033,12 +6324,16 @@ interface DeviceEvent {                // one pushed event = one `calendar_event
 
 ### Sync rules
 
+How server and device share calendar sync.
+
 - `Calendars.sync` **skips `held = "device"`** rows. Server rows dispatch on `kind`: `ics` as today, `microsoft` Graph `GET /me/calendarView` (primary), `google` `events.list calendars/primary singleEvents=true`; same window (now − 1 d … now + 2 d), same 15 min, refresh the access token before expiry. Test-only `OAUTH_MS_BASE`, `OAUTH_GOOGLE_BASE`, `GRAPH_BASE`, `GOOGLE_API_BASE`, `MEET_BASE` point at the fakes.
 - **Refresh failure:** `invalid_grant` → `status: "reauth"`, *Sign in again*; no more refresh attempts for that row until `oauth/finish` (server) or the desktop signs in again (device). Other failures (network, 5xx, 429) → `status: "error"`, the next try waits 15 → 30 → 60 min (doubling, capped), back to 15 after a success. The desktop app follows the same rules for its own pushes.
 - **Device rows:** the desktop app syncs every 15 min, on wake and on *Sync now*, then `PUT …/events`. No push for 45 min → `status: "waiting"`, shown *Waiting for <device> — the app is closed or asleep*; cached events stay until they leave the window, matching still uses them. A device-side `reauth` is shown in the desktop app only (the server sees `waiting`).
 - **Teams / Meet import:** server rows use P5 §7.6 (`GET /api/meetings/remote`, `POST /api/jobs/{id}/meeting/import`, `POST /api/meetings/import-recording`, still planned). Device rows use the existing routes: transcript → `POST /api/jobs/{id}/meeting/transcript-file` (Teams `.vtt` as received; Meet transcript entries written by the app as the Meet `.txt` format the parser reads), recording → `POST /api/jobs` (`source=meeting`), attendance → see gap P12-G3. Personal Microsoft and Google accounts: calendar only.
 
-### As built in S3 (server side)
+### Server-side implementation notes
+
+Details of the server-side implementation.
 
 - Columns on `calendar_accounts` (additive, added on boot): `held`, `device`, `scopes`, plus the server-row back-off state `fails`, `retry_at`. Stored `status` for a device row is `syncing` until the first push, then `ok`; `waiting` is computed on read.
 - The poll skips a backed-off row until `retry_at`; *Sync now* (`POST …/sync`) does not wait, but does not clear `reauth` either (only `oauth/finish` does).
@@ -6046,7 +6341,7 @@ interface DeviceEvent {                // one pushed event = one `calendar_event
 - Google `account_hint` comes from `events.list` `summary` only; the `userinfo.email` fallback is not built (see S8 check). `MEET_BASE` arrives with the Meet import, not in S3.
 - Test-only base URLs are the settings `OAUTH_MS_BASE`, `OAUTH_GOOGLE_BASE` (token endpoints), `GRAPH_BASE`, `GOOGLE_API_BASE`.
 
-### What each native screen reads (native; stages in `docs/P12-DESKTOP-PLAN.md` §8)
+### What each native screen reads
 
 Existing routes only; field lists are what the Swift `Codable` mirrors. Behaviour vectors: `dictate/testdata/console/*.json`. Anything a group lists as *later* opens the web console (↗) until its stage.
 
@@ -6061,7 +6356,7 @@ Existing routes only; field lists are what the Swift `Codable` mirrors. Behaviou
 
 **Saved copies (native, N3, plan §5.3):** client-only, no API change. The app keeps the raw JSON of the first `GET /api/jobs` page and of the 50 most recently opened `GET /api/jobs/{id}` answers on the Mac, shows them read-only only after `ConsoleError.unreachable` (never on 401, a pin stop or an HTTP status), drops an entry on `job_deleted` or a 404, and the whole folder on a server change.
 
-### The desktop window (S7, 19 Nov; web app side = frontend-dev) — retired at N3
+### The desktop window (retired)
 
 **Retired at N3 (cutover):** the native console becomes the window; the `WKWebView`, `window.whisperDesktop`, the `whisper` bridge (never filled in past `not_ready`) and the window-only web code are deleted then. Until N3 it stays as below.
 
@@ -6073,7 +6368,9 @@ Whisper Dictate (Mac) shows the web console in a `WKWebView` (default persistent
 - **Window behaviour the page can rely on.** Links to another origin and `target=_blank` open in the default browser; responses with `Content-Disposition: attachment` are saved to `~/Downloads` (unique name, revealed in Finder); the microphone is granted to the main frame of the app origin only (camera and screen are denied, so `getDisplayMedia` is not available); HTTP Basic is answered once per session for the app origin from the Keychain, and a refused password returns to the app's own password sheet (the page never sees a login prompt).
 - **Offline.** If the server is down and the owner picks *Show Saved Copies*, the page is loaded with `returnCacheDataDontLoad`: `index.html` (`no-cache`) and `/assets/*` (`immutable`) must stay cacheable. Every fetch then fails with a network `TypeError`, which is what S9 turns into saved copies.
 
-### Open gaps (not designed here; decide in the named stage)
+### Open gaps
+
+Questions not yet designed.
 
 | # | Gap | Stage |
 |---|---|---|

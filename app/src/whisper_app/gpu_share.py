@@ -1,4 +1,4 @@
-"""Smart GPU sharing (docs/GPU-SHARING-PLAN.md §3): one base that decides, from live memory numbers, whether the
+"""Smart GPU sharing (docs/plans/GPU-SHARING-PLAN.md §3): one base that decides, from live memory numbers, whether the
 next task fits next to what is already resident — and if not, what may be unloaded to make room.
 
 A **memory domain** is one physical memory pool holding a worker's Whisper and an LM Studio server's models (the

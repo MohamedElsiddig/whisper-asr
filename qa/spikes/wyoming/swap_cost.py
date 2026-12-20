@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """P10 S0a (L3): Smart-swap cost on the 8 GB card — host-side, stdlib only.
 
-Stage: `docs/LAPTOP-GUIDE.md` §L3 item 5 / `docs/WYOMING-PLAN.md` §12 (Smart GPU sharing). Large-v3
+Stage: `docs/plans/LAPTOP-GUIDE.md` §L3 item 5 / `docs/plans/WYOMING-PLAN.md` §12 (Smart GPU sharing). Large-v3
 and `qwen3.8-4b` do not fit together on the 8 GB card, so an Arabic Home Assistant command pays for
 a swap on every turn. This measures that swap **both ways**, against the owner's 1.2–2 s command
 budget:

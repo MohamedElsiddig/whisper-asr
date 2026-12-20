@@ -1,6 +1,6 @@
 # #79 — Notes & Collaboration (P9) — spec + build checklist
 
-Design only: no `web/`, `app/` or `dictate/` change; nothing built or committed. Plan: `docs/P9-NOTES-PLAN.md` (owner, 10 Nov:
+Design only: no `web/`, `app/` or `dictate/` change; nothing built or committed. Plan: `docs/plans/P9-NOTES-PLAN.md` (owner, 10 Nov:
 **"agreed on all"** — 1 auto note per finished console recording (Settings switch, no backfill) · 2 notes without audio · 3 note
 page = the transcript page + two tabs, designer shows both · 4 last 20 versions · 5 the cloud note is enough · 6 summary in the
 recording's language + English switch · 7 notes survive recording deletion · 8 Share = export HTML/PDF/Markdown · 9 email Copy /

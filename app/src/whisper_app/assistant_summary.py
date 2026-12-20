@@ -1,4 +1,4 @@
-"""P8.1 item 4: the assistant's summary of one recording (docs/P8.1-PLAN.md "Item 4" §4.3).
+"""P8.1 item 4: the assistant's summary of one recording (docs/plans/P8.1-PLAN.md "Item 4" §4.3).
 
 A transcript that fits one model call is summarised at once; a longer one is cut at the largest pause near every
 `CHUNK_CHARS`, each part gets a short summary (map) and one last call combines them (reduce). The transcript is data in

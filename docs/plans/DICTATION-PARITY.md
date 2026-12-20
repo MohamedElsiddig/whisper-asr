@@ -1,5 +1,9 @@
 # Dictation parity — Mac (Swift) vs Linux (GTK)
 
+> **Purpose:** Feature comparison of the macOS and Linux dictation apps. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 Owner standing rule, 30 Oct (`design/whisper-ui/decisions.md`, last entries): both dictation apps have the same features,
 except what a platform can't do. This table is the tracker. **Verified in the code on 2026-10-30**: Mac = the committed
 tree at `37b3e37` (`git show HEAD:dictate/mac/...`; the uncommitted #59 single-key work is "in progress", not counted);

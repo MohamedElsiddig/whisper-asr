@@ -1,7 +1,7 @@
 /**
  * P8.1 item 6 (#77, owner-approved 11 Nov): Whisper Dictate against a remote server — pure helpers for the console
  * parts (77-1 pairing panel, 77-2 paired key rows, 77-3 remote Dictation card, 77-4 device on entries, 77-5 HTTPS).
- * Contract: docs/P8.1-PLAN.md "Item 6 — plan" §3. Wording is device-generic ("another computer", "device"): the same
+ * Contract: docs/plans/P8.1-PLAN.md "Item 6 — plan" §3. Wording is device-generic ("another computer", "device"): the same
  * code pairs the Mac and the Linux Whisper Dictate (owner, 11 Nov).
  */
 import { ApiError, AuthRequiredError } from "../api/client";

@@ -1,6 +1,10 @@
 # P12 — Tauri vs the native plan: cost comparison
 
-> Architect, 18 Nov 2026. **Comparison only — nothing is decided, built or committed.** Base: `docs/P12-DESKTOP-PLAN.md`
+> **Purpose:** Cost comparison of a Tauri desktop app versus the native plan. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
+> Architect, 18 Nov 2026. **Comparison only — nothing is decided, built or committed.** Base: `docs/plans/P12-DESKTOP-PLAN.md`
 > (native plan, ≈ 210 agent-days) and `design/whisper-ui/decisions.md` → "P12 desktop app — owner answers", "P12
 > follow-ups", "P12 MVP 1 design (p12d)". Placeholders only: `192.168.1.50`, `gpu-laptop`, `app.local`, `/Users/you`.
 > Effort = agent-days including design gate and QA + review (~35 %); ± range per row. Calendar time assumes 3–4 agents,

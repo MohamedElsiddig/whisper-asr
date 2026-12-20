@@ -146,7 +146,7 @@ const PLAN_LABELS: Record<string, string> = {
   stop: "Stop",
   settings: "Settings",
 };
-/** G2-S1's Mac step lists (docs/P8-MAC-PLAN.md → G2 contract), until the helper reports its own. */
+/** G2-S1's Mac step lists (docs/plans/P8-MAC-PLAN.md → G2 contract), until the helper reports its own. */
 const MAC_PLAN_STEPS: Record<"enable" | "turn_off" | "uninstall", string[]> = {
   enable: ["toolchain", "build", "app", "shortcuts", "autostart", "start", "permission"],
   turn_off: ["stop", "shortcuts", "autostart"],

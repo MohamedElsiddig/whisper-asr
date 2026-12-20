@@ -1,4 +1,4 @@
-"""Arabic numbers to words for text-to-speech (Supertonic stage S1, docs/ARABIC-TTS-EVAL.md section 7).
+"""Arabic numbers to words for text-to-speech (Supertonic stage S1, docs/plans/ARABIC-TTS-EVAL.md section 7).
 
 `normalize(text)` rewrites the digits in an Arabic text into formal MSA words before the text is split and spoken:
 cardinals with gender agreement, 24-hour times as 12-hour plus the period word, dates, money (the noun follows the

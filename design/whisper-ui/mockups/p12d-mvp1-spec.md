@@ -1,6 +1,6 @@
 # p12d — P12 MVP 1 native console: short spec (proposal, pending owner)
 
-Plan: `docs/P12-DESKTOP-PLAN.md` §3–§5 (G0–G4). Owner answers Q1–Q15 in `decisions.md` are final. Mockup
+Plan: `docs/plans/P12-DESKTOP-PLAN.md` §3–§5 (G0–G4). Owner answers Q1–Q15 in `decisions.md` are final. Mockup
 `p12d-mvp1.html` (self-contained, `?theme=light|dark`, one `.frame` per item), captures `tools/p12d-shot.cjs`
 → `review-out/p12d/`. All data is **[sample]**. Wording is the web console's (`web/src`) unless marked **NEW**.
 

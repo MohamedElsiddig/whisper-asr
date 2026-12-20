@@ -1,4 +1,4 @@
-// Whisper Dictate (macOS) — P5 S4: the call prompt/recording state machine (docs/P5-MEETINGS-PLAN.md §2.3, §3.1).
+// Whisper Dictate (macOS) — P5 S4: the call prompt/recording state machine (docs/plans/P5-MEETINGS-PLAN.md §2.3, §3.1).
 // Pure: no clock, no audio, no network. The app feeds it events (a 1 s tick, the 2 s mic-user poll, levels, the
 // owner's answers, upload results) with `now` in epoch seconds, and performs the effects it returns.
 // Vectors: dictate/testdata/meeting.json (the Linux app will run the same ones).

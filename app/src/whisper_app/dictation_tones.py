@@ -1,4 +1,4 @@
-"""P8.1 item 2: tone per app (docs/API-CONTRACT.md "P8.1 — Tone per app", plan docs/P8.1-PLAN.md "Item 2").
+"""P8.1 item 2: tone per app (docs/API-CONTRACT.md "P8.1 — Tone per app", plan docs/plans/P8.1-PLAN.md "Item 2").
 
 A dictation client sends `style: "auto"` with the frontmost app; the server picks the clean-up tone here. This module
 is pure data plus the settings row: the built-in app catalogue, the settings shape and its validation, the stored

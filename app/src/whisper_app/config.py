@@ -93,7 +93,7 @@ class Settings(BaseSettings):
     tls_public_dir: str = "/tls-public"
     app_tls_port: int = 8443
 
-    # P10 MW2: Wyoming listeners for Home Assistant (docs/WYOMING-PLAN.md §3.5, §6.1). WYOMING_BIND / WYOMING_PORTS
+    # P10 MW2: Wyoming listeners for Home Assistant (docs/plans/WYOMING-PLAN.md §3.5, §6.1). WYOMING_BIND / WYOMING_PORTS
     # are what deploy/compose.wyoming.yml publishes; the override also hands the same values (shell first, then .env)
     # to the container through `environment`, so the app always sees what compose published. The app reads them to
     # validate ports, show the bind and apply the refuse rule. WYOMING_PORTS is parsed by

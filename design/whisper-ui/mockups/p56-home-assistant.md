@@ -1,7 +1,7 @@
 # #56 Home Assistant (Wyoming): spec, proposed
 
-Design only, 2026-10-29. Nothing is built, committed or written to the live app. The source plans are `docs/WYOMING-PLAN.md`
-(section 8 lists the screens; section 12 records "all 17 approved") and `docs/PARAKEET-PLAN.md` section 10 (the English listener is
+Design only, 2026-10-29. Nothing is built, committed or written to the live app. The source plans are `docs/plans/WYOMING-PLAN.md`
+(section 8 lists the screens; section 12 records "all 17 approved") and `docs/plans/PARAKEET-PLAN.md` section 10 (the English listener is
 Parakeet v2 on the laptop CPU with a Turbo fallback, and LFM3-Audio is optional).
 
 - **Sheet:** `mockups/p56-home-assistant.html`. It is self-contained (the real `styles.css` and fonts are embedded) and has a light/dark toggle.

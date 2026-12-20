@@ -1,4 +1,4 @@
-// Whisper Dictate (macOS) — P8.1 item 3, edit by voice (docs/P8.1-PLAN.md "Item 3", API-CONTRACT "P8.1 — Edit by
+// Whisper Dictate (macOS) — P8.1 item 3, edit by voice (docs/plans/P8.1-PLAN.md "Item 3", API-CONTRACT "P8.1 — Edit by
 // voice", design #74): select text, press ⌃⌥E, say how to change it. The selection is read at the press (Accessibility,
 // else a ⌘C that puts the owner's clipboard back at once), the instruction is transcribed (`X-Dictation-Mode: edit`),
 // `POST /v1/text/edit` rewrites it, and a good answer is pasted over the selection — only when the same app is in

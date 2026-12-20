@@ -1,6 +1,6 @@
 # L3 — P10 S0a: Wyoming spike
 
-Stage: `docs/LAPTOP-GUIDE.md` §L3 (`docs/WYOMING-PLAN.md` §2, §3.5, §5.1, §9 S0a). Throwaway spike
+Stage: `docs/plans/LAPTOP-GUIDE.md` §L3 (`docs/plans/WYOMING-PLAN.md` §2, §3.5, §5.1, §9 S0a). Throwaway spike
 scripts; **nothing here is deployed**, nothing outside `qa/spikes/wyoming/` is touched, and the spike
 is never merged. The real protocol core is Mac-built (`MW1`); this image only proves the wire, the
 caps, and what only the laptop can measure (peer address, range publish on one address, free ports,

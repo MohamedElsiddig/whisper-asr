@@ -1,5 +1,9 @@
 # P12 plan — a native Mac console (SwiftUI) inside Whisper Dictate + Microsoft / Google sign-in
 
+> **Purpose:** Plan for the native macOS console and Microsoft/Google calendar sign-in. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 > Architect, **re-planned 20 Nov 2026** for the owner's new direction (`design/whisper-ui/decisions.md`, the last line
 > of "P12 web-view screens (p12w)"): **the Mac console is built fully native (SwiftUI) inside Whisper Dictate, Tauri
 > after.** This overrides Q16 = 2b (19 Nov). The web view in the window (live since 2f80f88 + 0d0a963) stays only until
@@ -12,7 +16,7 @@
 > catches up in batches · Q13 rare admin screens native last, browser until then** (both live again) · Q17 auto-start
 > = the app container only · Q18 offline copies (History + last 50, no audio) · **Q19 Linux = L1 sign-in only** (not
 > changed on 20 Nov; a Linux console comes with Tauri, question 6).
-> Costing basis: the 18 Nov native plan (git `86baf9c:docs/P12-DESKTOP-PLAN.md`) and `docs/P12-TAURI-VS-NATIVE.md` §4.1
+> Costing basis: the 18 Nov native plan (git `86baf9c:docs/plans/P12-DESKTOP-PLAN.md`) and `docs/plans/P12-TAURI-VS-NATIVE.md` §4.1
 > (≈ 187 remaining, of which the Linux console ≈ 77). Placeholders only: `192.168.1.50`, `gpu-laptop`, `app.local`,
 > `/Users/you`, `owner@example.com`.
 
@@ -205,7 +209,7 @@ Every build stage: implementer → **qa-engineer** → **code-reviewer** → fix
 | **N5** | Calendars page + Mac sign-in (device + server mode) + device sync + push, reconcile, vectors (was S10) | backend-dev + frontend-dev | p12d-06/06s | — | 7 |
 | **N6** | Teams / Meet import: server P5 §7.6 routes + P12-G3 + fakes; Mac device import; From Teams / Meet row (was S12) | backend-dev (server + Swift) + frontend-dev | p12d-05 | — | 7 |
 | **N7** | G4 Transcribe: upload / link panels, options popover, Record split button on the native recorders, Mark, live words, progress | frontend-dev + backend-dev | p12d-08/08s | — | 6 |
-| **N8** | Owner setup (Entra, Google project, ids in `.env`, `docs/P5-OWNER-SETUP.md`) → QA with fakes → **owner test B** (real Microsoft + Google, both modes, one Teams + one Meet import) | qa-engineer → owner | — | **B** | 1 + owner |
+| **N8** | Owner setup (Entra, Google project, ids in `.env`, `docs/plans/P5-OWNER-SETUP.md`) → QA with fakes → **owner test B** (real Microsoft + Google, both modes, one Teams + one Meet import) | qa-engineer → owner | — | **B** | 1 + owner |
 | **L1** | Linux sign-in + sync page (§5.5), GTK 4 Docker tests → **LAPTOP-B tests (LAPTOP REQUIRED)** | backend-dev (Python GTK) → laptop | p12d-07, p12w-6a | **C** (laptop) | 5 |
 | **N9** | Design gate MVP 2 (§7) | ui-ux-designer → owner board | **Yes** | Board | 4 |
 | **N10** | Build MVP 2: G5 Notes, G7 Dictation + People, G8a System basics | frontend-dev + backend-dev | N9 | **D** | 17 |
@@ -237,7 +241,7 @@ goes at cutover (≈ 7 days of S7/S9/S11) is sunk and not in 127. A stop after M
 
 ## 9. Owner test A (on hold) → what still applies
 
-`docs/p12/p12-test-a-checklist.html`, 14 steps, written for the web-view window.
+`docs/plans/p12/p12-test-a-checklist.html`, 14 steps, written for the web-view window.
 
 | Steps | Verdict |
 |---|---|

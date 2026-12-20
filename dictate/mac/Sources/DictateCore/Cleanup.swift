@@ -1,4 +1,4 @@
-// Whisper Dictate (macOS) — P8 GS-5: dictation clean-up (docs/GPU-SHARING-PLAN.md §4.4, design #58, owner decisions
+// Whisper Dictate (macOS) — P8 GS-5: dictation clean-up (docs/plans/GPU-SHARING-PLAN.md §4.4, design #58, owner decisions
 // 29 Oct: CLEANUP off by default, Light, 15 s; on any clean-up failure the transcript is pasted AS SPOKEN and the pill
 // says why; Retry clean-up copies the cleaned text, never pastes twice). The three shared dictate.conf keys, the
 // client's own dictionary-echo guard (always on, even with clean-up off) and `POST /v1/text/cleanup`. The same

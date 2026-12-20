@@ -1,6 +1,6 @@
 # #92 Connectors + note templates — spec (designer, 16 Nov)
 
-Plan: `docs/P9.2-CONNECTORS-PLAN.md`. Owner direction 16 Nov (recommended answers, may change): Slack **incoming webhook**
+Plan: `docs/plans/P9.2-CONNECTORS-PLAN.md`. Owner direction 16 Nov (recommended answers, may change): Slack **incoming webhook**
 first, then GitHub issues, Linear built the same way; templates = built-ins **1:1 · Standup · Interview · Meeting**,
 editable in Settings → Notes; the #84 auto-draft wins, a template is only applied when clicked on an empty note.
 

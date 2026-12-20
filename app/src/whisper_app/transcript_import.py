@@ -1,5 +1,5 @@
 """P5 S7: a Teams / Meet transcript file (.vtt, .docx, .txt) gives real names and times; they are lined up with the
-recording and proposed as P4 speaker names (docs/P5-MEETINGS-PLAN.md 5 M0, 6.3). Only names and times are used: the
+recording and proposed as P4 speaker names (docs/plans/P5-MEETINGS-PLAN.md 5 M0, 6.3). Only names and times are used: the
 Whisper text stays the transcript. The formats are written from memory of the Teams / Meet exports and are not checked
 against real files (shortcut: relative clock times only, no absolute "10:02:15" stamps; upgrade when a real file needs it).
 """

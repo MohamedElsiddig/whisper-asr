@@ -1,6 +1,6 @@
 # #76 — Streaming dictation preview (P8.1 item 5) — spec
 
-Design only: no `web/`, `app/` or `dictate/` change. Plan: `docs/P8.1-PLAN.md` → Item 5 (owner Option A: the live words show
+Design only: no `web/`, `app/` or `dictate/` change. Plan: `docs/plans/P8.1-PLAN.md` → Item 5 (owner Option A: the live words show
 **in the pill only**; the document changes once, at release, exactly as today). Owner answers 10 Nov, all recommended: S1 the
 preview uses the same model as the final (Turbo); S2 in Auto, no words before the first language check; S3 the translate key
 previews the **source**; S4 the edit key previews the **instruction**; S5 preview on by default on the Mac with a

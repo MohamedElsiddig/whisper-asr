@@ -1,4 +1,4 @@
-"""Wyoming protocol framing (P10 S1, docs/WYOMING-PLAN.md §2, §3.2): a small, capped reader and writer.
+"""Wyoming protocol framing (P10 S1, docs/plans/WYOMING-PLAN.md §2, §3.2): a small, capped reader and writer.
 
 An event on the wire is a JSON header line, an optional `data_length` block of JSON (merged over the header's
 `data`), then an optional `payload_length` block of raw bytes (PCM audio). The `wyoming` library reads both blocks

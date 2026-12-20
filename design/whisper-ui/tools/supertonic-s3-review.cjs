@@ -3,7 +3,7 @@
  * READ-ONLY against the live app (APP_PORT=8010): p52-lib's guard aborts every non-GET request.
  *   CURRENT = the deployed app with its own live data (LFM3-Audio speaks Arabic on the GPU).
  *   NEW     = the uncommitted web/ bundle (review-out/supertonic-s3/_dist) with the live GETs reshaped to the S3 API
- *             (§7 of docs/ARABIC-TTS-EVAL.md): `supertonic-3` row (ar, CPU, 401 MB, ar_female only), LFM3-Audio
+ *             (§7 of docs/plans/ARABIC-TTS-EVAL.md): `supertonic-3` row (ar, CPU, 401 MB, ar_female only), LFM3-Audio
  *             English-only, `engines.tts.supertonic`, Speak AR migrated to supertonic.
  * Both sides: private IPv4s in the JSON become 192.168.1.60 (sanitised), /home/<user> becomes /home/you.
  *   APP_PORT=8010 tools/run.sh supertonic-s3-review.cjs

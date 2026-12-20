@@ -1,5 +1,9 @@
 # #50 — a Mac as a remote worker (pairing plan)
 
+> **Purpose:** Plan for pairing a Mac as a remote worker. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 Status: **PLAN** (architect, 10 Nov). Nothing built. Owner-approved direction (10 Nov) items (1)–(4) below; the
 numbered owner questions at the end are still open.
 

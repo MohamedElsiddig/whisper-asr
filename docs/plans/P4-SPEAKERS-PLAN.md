@@ -1,5 +1,9 @@
 # P4 — Speakers (plan)
 
+> **Purpose:** Plan for speaker labels and voice recognition. · **Audience:** developers · **Status:** historical (design record)
+
+Kept as design history; current behaviour is documented in [API-CONTRACT.md](../API-CONTRACT.md) and [OPERATIONS.md](../OPERATIONS.md).
+
 > **Owner answers (10 Nov): approved — all 12 recommendations** (1 owner provides the spike recordings; 2 model downloads approved, pyannote terms accepted once by the owner; 3 CPU in the app container, GPU only if the spike fails on CPU; 4 auto on uploads/recordings/links > 1 min, off for API/dictation/HA; 5 opt-in voiceprints with consent + per-recording fingerprints + Forget all voices; 6 split Others on calls, owner side only when "several people on one mic"; 7 hide echo lines first; 8 HA own-reply echo evaluated on the laptop first; 9 HA who-is-speaking in Recent then LM proxy hint, never security; 10 word timestamps decided after the spike; 11 People & voices placement — designer shows all three; 12 Clear all history keeps voices, separate Forget all voices). Design number: #78.
 
 Status: **PLAN** (architect, 10 Nov). Nothing built, no mockup drawn, no model downloaded. The owner agreed (10 Nov):
@@ -139,7 +143,7 @@ collides with the live app or worker.
   and the Mac either runs it on its CPU (slower) or gets an MLX/torch-MPS path in `worker.py` (owner question 3).
 - Segments straddle turns on more than 10% of a meeting's words → add word timestamps to both workers (S1b).
 
-S0 output: `docs/P4-SPIKE-RESULTS.md` (tables, chosen models, thresholds, review-sheet outcomes, sizes). No
+S0 output: `docs/plans/P4-SPIKE-RESULTS.md` (tables, chosen models, thresholds, review-sheet outcomes, sizes). No
 recording names, no transcript text.
 
 ---
@@ -423,7 +427,7 @@ the owner) → README → Docker cleanup. tech-lead coordinates S1–S5.
 
 | Stage | What | Agents | Machine | Estimate |
 |---|---|---|---|---|
-| **S0 Spike** | §3: spike image, fixtures (synthetic built in Docker), candidate runs, review sheets, `docs/P4-SPIKE-RESULTS.md`, recommendation | backend-dev (harness), qa-engineer (runs, review sheets), architect (decision write-up) | Mac (CPU runs); **LAPTOP REQUIRED** (laptop CPU and RTX 4070 runs, Assist captures for §5) | 3–4 d + owner review of sheets |
+| **S0 Spike** | §3: spike image, fixtures (synthetic built in Docker), candidate runs, review sheets, `docs/plans/P4-SPIKE-RESULTS.md`, recommendation | backend-dev (harness), qa-engineer (runs, review sheets), architect (decision write-up) | Mac (CPU runs); **LAPTOP REQUIRED** (laptop CPU and RTX 4070 runs, Assist captures for §5) | 3–4 d + owner review of sheets |
 | S0b Owner decisions | Answers to §9; contract frozen | architect | — | — |
 | **S1 Backend core** | Schema, `speakers.py` (engine wrapper with a fake for tests), post-step queue, alignment, labels, rename/merge/reassign, re-run, exports/documents/MCP names, search re-index, contract text | backend-dev | Mac | 4–5 d |
 | S1b Word timestamps *(only if S0 says so)* | `word_timestamps` in `worker/worker.py` and `worker/cuda/transcribe.py`, contract field `words[]`, word-level split | backend-dev | Mac (native worker); **LAPTOP REQUIRED** (CUDA build, worker suite in the image, `--force-recreate`, **Docker Hub `:latest` push**, digest + size in HANDOFF, image sanitised) | 2–3 d |

@@ -1,7 +1,7 @@
 # #67 Cloud transcription (Groq + OpenAI): UI spec, proposed
 
 Design only, 2026-11-06 (stage P6-4). Nothing is built, committed or written to the live app. The behaviour is fixed by
-`docs/CLOUD-PLAN.md` (owner, 6 Nov: §10 = 1A–9A); this spec covers the §6 surfaces. Owner decisions in `decisions.md`
+`docs/plans/CLOUD-PLAN.md` (owner, 6 Nov: §10 = 1A–9A); this spec covers the §6 surfaces. Owner decisions in `decisions.md`
 override this spec.
 
 - **Sheets** (self-contained, real CSS + fonts, desktop 1280 + phone 390, Dark toggle):

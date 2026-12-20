@@ -2,7 +2,7 @@
 
 The dictation clients transcribe first (`/v1/audio/transcriptions`), then send the transcript here; on any failure
 they paste the transcript as spoken (owner decision 2), so this route never has to be clever about recovering.
-Contract: docs/API-CONTRACT.md "Dictation clean-up", plan docs/GPU-SHARING-PLAN.md §4.
+Contract: docs/API-CONTRACT.md "Dictation clean-up", plan docs/plans/GPU-SHARING-PLAN.md §4.
 
   200 {text, cleaned: true,  style, language, model, engine, sec, gpu}                  cleaned
   200 {text: <input>, cleaned: false, reason: "guard:<name>", style, language, model, engine, sec, gpu}

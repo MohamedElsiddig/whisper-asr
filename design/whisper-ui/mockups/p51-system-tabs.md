@@ -111,7 +111,7 @@ has one, it is the panel's accessible name, and Filter · Import · Export live 
 
 **Must change — vocabulary means Dictionary:** the tab label; `web/src/test/vocabulary.test.tsx` (`tab, name "Wording, 2"` →
 `"Dictionary, 2"`); the comment in `api/types.ts` / `store.ts` (“the Wording tab's suggestions”); the section comment in
-`Vocabulary.tsx` and `styles.css` §33; `docs/HANDOFF.md`, `docs/P38-PLAN.md`, the checklist and `README.md` where they say “Wording tab”
+`Vocabulary.tsx` and `styles.css` §33; `docs/HANDOFF.md`, `docs/plans/P38-PLAN.md`, the checklist and `README.md` where they say “Wording tab”
 for vocabulary.
 
 **Must stay Wording — text model and clean-up:** `CleanupPage.tsx` (“…download it in System → Wording”, button “Open System → Wording”,

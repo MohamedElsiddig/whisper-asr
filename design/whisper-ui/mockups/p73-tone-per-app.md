@@ -1,6 +1,6 @@
 # #73 — Tone per app (P8.1 item 2) — spec
 
-Design only: no `web/`, `app/` or `dictate/` change. Plan: `docs/P8.1-PLAN.md` → Item 2 (owner, 10 Nov: "approve for all" —
+Design only: no `web/`, `app/` or `dictate/` change. Plan: `docs/plans/P8.1-PLAN.md` → Item 2 (owner, 10 Nov: "approve for all" —
 tones Light / Standard / Formal / Casual / Plain + Off per rule; Plain = rules only, no model; browsers B (Mac site hint
 from the window title, only the site key leaves the Mac); rules edited in the console, Mac Style gets "Per app" + a link;
 "Per app" is the default for new setups, the owner's Light stays; a rule never turns clean-up on; console placement = this review).
