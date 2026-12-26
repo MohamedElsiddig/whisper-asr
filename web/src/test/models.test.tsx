@@ -8,7 +8,7 @@ import { LiveModelSeg, liveModelHint, ModelSelect, ModelsSection, SetupBanner } 
 import { ModelBanner, WorkersCard } from "../components/Workers";
 import { healthView } from "../lib/health";
 import { modelState } from "../lib/modelState";
-import { modelWorker, workerModels } from "../lib/models";
+import { compareChoices, modelWorker, workerModels } from "../lib/models";
 import { alignRows, summarize, wordDiff } from "../lib/compare";
 import { ComparePanel } from "../pages/Compare";
 import { RecorderProvider } from "../lib/RecorderContext";
@@ -661,6 +661,12 @@ describe("#93: Cohere Transcribe 2", () => {
     expect(screen.getByText("cohere-transcribe-2")).toBeInTheDocument();
     expect(screen.getByText("Cohere · Apache-2.0")).toBeInTheDocument();
     expect(workerModels(cudaHealth(), [cuda({ models: [coRow(false)] })]).at(-1)!.key).toBe("cohere");
+  });
+  it("Compare offers Cohere when listed; greyed until downloaded", () => {
+    const pick = (present: boolean) => compareChoices("turbo", workerModels(cudaHealth(), [cuda({ models: [coRow(present)] })]), { language: "ar" }).find((c) => c.key === "cohere");
+    expect(pick(true)).toEqual({ key: "cohere", why: null });
+    expect(pick(false)?.why).toBe("not downloaded");
+    expect(compareChoices("turbo", workerModels(cudaHealth(), [cuda()]), { language: "ar" }).some((c) => c.key === "cohere")).toBe(false);
   });
   it("not listed: no Cohere radio for Final or Live", () => {
     linux([]);

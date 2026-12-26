@@ -142,7 +142,7 @@ class VariantService:
     async def compare(self, job_id: str, model, pool=None) -> dict:
         r = self._row(job_id)
         try:
-            model = check_model(model, allow_ar=True)       # #68: the dialect Turbo may be a variant
+            model = check_model(model, allow_ar=True, allow_cohere=True)  # #68 / #93: dialect Turbo and Cohere may be variants
         except ModelInvalid as e:
             raise VariantError(422, str(e)) from e
         if r["status"] != "done":

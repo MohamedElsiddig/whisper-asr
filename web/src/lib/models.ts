@@ -309,7 +309,7 @@ export function compareChoices(
   // #68: offered (never greyed) only for an Arabic recording that was not a translation; the backend 409s the rest.
   const ar = turboAr && a !== TURBO_AR && turboArComparable(job);
   const arChoice: CompareChoice[] = ar ? [{ key: TURBO_AR, why: null }] : [];
-  return [...ALL_MODEL_KEYS.filter((k) => k !== a && isOffered(models, k)).map((k) => {
+  return [...[...ALL_MODEL_KEYS, COHERE].filter((k) => k !== a && isOffered(models, k)).map((k) => {
     if (isEnglishOnly(k) && job.language !== "en") {
       const lang = langName(job.language);
       return { key: k, why: lang ? `English only — this recording is ${lang}` : "English only — this recording's language isn't known" };

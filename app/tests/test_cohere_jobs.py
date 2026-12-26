@@ -1,5 +1,6 @@
 """Cohere Transcribe 2 (`cohere`): a per-job pick for file / meeting jobs only. It takes no prompt, does not translate,
 outputs no language (Turbo detects it), and is weak on clips under ~4 s. Fakes only: no worker, no network, no keys."""
+import asyncio
 import subprocess
 
 import httpx
@@ -616,3 +617,21 @@ async def test_v1_openai_prefix_worker_4xx_is_the_same_4xx(make_harness, wav):
         r = await h.client.post("/openai/v1/audio/transcriptions", files={"file": ("a.wav", f, "audio/wav")},
                                 data={"model": "cohere", "language": "en"})
     assert r.status_code == 400 and r.json()["error"]["code"] == "worker_rejected"
+
+
+async def test_compare_with_cohere_runs_and_not_downloaded_is_409(make_harness, long_wav):
+    h, stt, w = await rig(make_harness, probs={"ar": 0.98, "en": 0.02})
+    done = await h.wait_status((await post(h, long_wav, worker_id=w["id"], language="ar", model="turbo")).json()["id"])
+    r = await h.client.post(f"/api/jobs/{done['id']}/variants", json={"model": "cohere"})
+    assert r.status_code == 202, r.text
+    for _ in range(100):
+        v = [x for x in (await h.client.get(f"/api/jobs/{done['id']}/variants")).json()["variants"] if x["model"] == COHERE]
+        if v and v[0]["status"] in ("done", "failed"):
+            break
+        await asyncio.sleep(0.05)
+    assert v[0]["status"] == "done", v
+    assert co_calls(stt) and all(f.get("language") == "ar" for f in co_calls(stt))
+    h2, _, w2 = await rig(make_harness, co_present=False)
+    d2 = await h2.wait_status((await post(h2, long_wav, worker_id=w2["id"], language="ar", model="turbo")).json()["id"])
+    r = await h2.client.post(f"/api/jobs/{d2['id']}/variants", json={"model": "cohere"})
+    assert r.status_code == 409 and r.json()["code"] == "model_not_installed"
