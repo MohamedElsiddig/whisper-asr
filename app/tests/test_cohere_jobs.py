@@ -631,6 +631,10 @@ async def test_compare_with_cohere_runs_and_not_downloaded_is_409(make_harness, 
         await asyncio.sleep(0.05)
     assert v[0]["status"] == "done", v
     assert co_calls(stt) and all(f.get("language") == "ar" for f in co_calls(stt))
+    r = await h.client.post(f"/api/jobs/{done['id']}/variants/cohere/use")
+    assert r.status_code == 200, r.text
+    assert r.json()["model"] == COHERE and r.json()["previous_model"] == "turbo"
+    assert (await h.client.delete(f"/api/jobs/{done['id']}/variants/cohere")).status_code == 404   # main now, not a variant
     h2, _, w2 = await rig(make_harness, co_present=False)
     d2 = await h2.wait_status((await post(h2, long_wav, worker_id=w2["id"], language="ar", model="turbo")).json()["id"])
     r = await h2.client.post(f"/api/jobs/{d2['id']}/variants", json={"model": "cohere"})

@@ -272,7 +272,7 @@ class VariantService:
     async def use(self, job_id: str, model) -> dict:
         r = self._row(job_id)
         try:
-            model = check_model(model, allow_ar=True)       # #68: the dialect Turbo may be a variant
+            model = check_model(model, allow_ar=True, allow_cohere=True)  # #68 / #93: dialect Turbo and Cohere may be variants
         except ModelInvalid as e:
             raise VariantError(422, str(e)) from e
         if r["status"] != "done":
@@ -325,7 +325,7 @@ class VariantService:
         """Remove a variant (or cancel its run). The original transcript is never deleted (409)."""
         self._row(job_id)
         try:
-            model = check_model(model, allow_ar=True)       # #68: the dialect Turbo may be a variant
+            model = check_model(model, allow_ar=True, allow_cohere=True)  # #68 / #93: dialect Turbo and Cohere may be variants
         except ModelInvalid as e:
             raise VariantError(422, str(e)) from e
         runs = [x for x in self.runs(job_id) if x["model_req"] == model]
