@@ -126,19 +126,33 @@ def extract_body(raw: str) -> tuple[str | None, str]:
     return title, text
 
 
+_AR_HEAD = (
+    ('<html lang="en">', '<html lang="ar" dir="rtl">'),
+    ("— System Requirements</title>", "— متطلبات النظام</title>"),
+    ("— Meeting Notes</title>", "— محضر الاجتماع</title>"),
+    ('content:"System Requirements — v{{VERSION}} DRAFT"', 'content:"متطلبات النظام — الإصدار {{VERSION}} مسودة"'),
+    ('content:"Meeting Notes — v{{VERSION}} DRAFT"', 'content:"محضر الاجتماع — الإصدار {{VERSION}} مسودة"'),
+    ('content:"Page " counter(page) " of "', 'content:"صفحة " counter(page) " من "'),
+    ("@top-right{", "@top-left{"),
+)
+
+
 def wrap(kind: str, body_html: str, *, title: str, date: datetime, version: str = "0.1",
-         doc_type: str = "srs") -> str:
+         doc_type: str = "srs", lang: str = "en") -> str:
     """Insert a sanitised body into the template's <head> (CSS, @page header/footer)."""
     tpl = TEMPLATES[kind]
     head = tpl[: tpl.index("<body>")]
     if kind == "srs" and doc_type in ("notes", "mixed"):
         head = head.replace("— System Requirements</title>", "— Meeting Notes</title>")
         head = head.replace('content:"System Requirements — v', 'content:"Meeting Notes — v')
+    if lang == "ar":            # right-to-left, with the strings the template itself prints in Arabic
+        for old, new in _AR_HEAD:
+            head = head.replace(old, new)
     esc = lambda s: html.escape(s, quote=False)
     css_safe = lambda s: re.sub(r'["\\\n<>]', "", s)
     date_short = date.strftime("%-d %b %Y")
     head = head.replace("<title>{{SYSTEM_NAME}}", "<title>" + esc(title))
-    head = head.replace("v{{VERSION}}", "v" + css_safe(version))
+    head = head.replace("v{{VERSION}}", "v" + css_safe(version)).replace("{{VERSION}}", css_safe(version))
     head = head.replace("— {{DATE_SHORT}}</title>", "— " + esc(date_short) + "</title>")
     head = head.replace('"Transcript — {{DATE_SHORT}}"', '"Transcript — ' + css_safe(date_short) + '"')
     if kind == "translation" and not re.search(r"<h1[^>]*>[^<]*Translation", body_html):
@@ -152,11 +166,13 @@ def safe_name(s: str, fallback: str) -> str:
     return s[:80] or fallback
 
 
-def file_name(kind: str, title: str | None, date: datetime, doc_type: str = "srs") -> str:
+def file_name(kind: str, title: str | None, date: datetime, doc_type: str = "srs", lang: str = "en") -> str:
+    # `_AR`: safe_name never yields `_`, so an Arabic file can never take an English file's name.
+    ar = "_AR" if lang == "ar" else ""
     if kind == "srs" and doc_type in ("notes", "mixed"):
-        return f"Meeting-Notes-{date.strftime('%Y-%m-%d')}-{safe_name(title or '', 'Meeting')[:40].strip('-')}.html"
+        return f"Meeting-Notes-{date.strftime('%Y-%m-%d')}-{safe_name(title or '', 'Meeting')[:40].strip('-')}{ar}.html"
     if kind == "srs":
-        return f"{safe_name(title or '', 'Meeting')}-System-Requirements.html"
+        return f"{safe_name(title or '', 'Meeting')}-System-Requirements{ar}.html"
     return f"Conversation-{date.strftime('%Y-%m-%d')}-EN.html"
 
 

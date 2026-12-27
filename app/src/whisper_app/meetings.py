@@ -209,12 +209,11 @@ def _cell(cells: list[str], i: int) -> str | None:
 
 def table_items(doc_html: str) -> list[dict]:
     """[{text, owner, due, t_sec}] from the first table under an "Action items" heading (columns: #, action, owner,
-    due, time ref). shortcut: the heading is matched in English only (the document prompt writes it in English), when
-    documents get a localised heading, match it too."""
+    due, time ref). The Arabic heading is the one `prompts.in_arabic` asks for."""
     p = _Tables()
     p.feed(doc_html)
     p.close()
-    rows = next((rows for h2, rows in p.tables if "action item" in h2.casefold()), [])
+    rows = next((rows for h2, rows in p.tables if "action item" in h2.casefold() or "بنود العمل" in h2), [])
     out = []
     for cells in rows:
         text = _cell(cells, 1)
@@ -552,7 +551,9 @@ class Meetings:
         if r is None:
             raise MeetingError(404, "job not found", "job_not_found")
         files = json.loads(r["docs_files"] or "[]")
-        name = next((f["name"] for f in files if f["kind"] == "srs" and f["format"] == "html"), None)
+        notes = sorted((f for f in files if f["kind"] == "srs" and f["format"] == "html"),
+                       key=lambda f: f.get("lang", "en") != "en")          # the English one when there is one
+        name = notes[0]["name"] if notes else None
         path = self.svc.docs.file_path(job_id, name) if name and r["docs_type"] in ("notes", "mixed") else None
         if path is None:
             raise MeetingError(409, "this recording has no Meeting Notes document", "no_document")

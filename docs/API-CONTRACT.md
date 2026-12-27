@@ -148,7 +148,9 @@ interface Job {
                doc_type: "srs" | "notes" | "mixed" | null;   // Document A type, parsed from <!-- type: --> (fallback srs)
                generated_at: string | null;   // ISO time the files were last written (change 13)
                files: { kind: "srs" | "translation"; format: "html" | "pdf"; name: string; url: string; host_path: string;
-                        title: string }[] };   // the document's own title, from its <!-- title: --> comment;
+                        title: string;
+                        lang: "en" | "ar" }[] };   // the document's language (files made before the field = "en")
+                                               // title: the document's own title, from its <!-- title: --> comment;
                                                // translation fallback "Conversation · <date>"; older jobs parsed from the saved HTML
 }
 interface Segment { idx: number; start: number; end: number; text: string;
@@ -427,7 +429,7 @@ The console REST API: jobs, exports, documents, health, stats, settings and the 
 | DELETE | `/api/jobs/{id}` | | 204 (deletes audio, transcript and documents) |
 | GET | `/api/jobs/{id}/audio` | Range supported | audio bytes, original content-type |
 | GET | `/api/jobs/{id}/export.{txt\|srt\|vtt\|json}` | `timestamps=1` for txt → `[MM:SS] text` lines; `cleaned=1\|0` picks the cleaned/original copy (absent = the job's stored switch, P3.8 S5) | file download (`Content-Disposition`): `<stem>_transcript.txt` (plain), `<stem>_transcript_timestamps.txt` (timestamps=1), `<stem>.srt/.vtt/.json`; cleaned: `<stem>_cleaned_…` |
-| POST | `/api/jobs/{id}/documents` | optional `{provider_id, cleaned?}` (`cleaned` = the console's view, P3.8 S5; absent = the stored switch) | `Job` (200, documents.status=running); 409 with `error` if no enabled provider has a key/model, or the job isn't done |
+| POST | `/api/jobs/{id}/documents` | optional `{provider_id, cleaned?, lang?}` (`cleaned` = the console's view, P3.8 S5; absent = the stored switch; `lang` = `"en"` default or `"ar"`, else 422) | `Job` (200, documents.status=running); 409 with `error` if no enabled provider has a key/model, or the job isn't done |
 | GET | `/api/jobs/{id}/documents/{name}` | `download=1` → attachment | the generated html/pdf (served with a strict CSP) |
 | GET | `/api/health` | | `Health` |
 | GET | `/api/stats` | | `Stats` |
@@ -613,6 +615,13 @@ no enabled provider has a key (or the chosen one has no key/model). `GET …/mod
 `POST /api/providers` needs only `kind`: `model` defaults to `claude-opus-5-5` for anthropic and may be empty for the others until picked; `api_key` is optional. `Job.documents` gains `provider_label` and `model`. MCP `generate_documents(job_id, provider?)` takes a provider
 label or id.
 
+**Document language** (`lang: "en" | "ar"`, default `"en"`; anything else 422). `"ar"` writes only Document A (kind `srs`,
+any `doc_type`) in Modern Standard Arabic (names and technical terms as spoken); no translation document. The HTML is
+`<html lang="ar" dir="rtl">` (so is the PDF) and file names end `_AR.html` / `_AR.pdf`. It sits beside the English files:
+a run replaces only the files of its own language and kind. Every entry in `Job.documents.files` carries `lang`. The
+system prompt is the same one with its output-language instruction changed (also when the owner edited it). MCP
+`generate_documents` / `save_document` write English. "Extract action items" reads the English notes, else the Arabic ones.
+
 Implementation: `anthropic` → official `anthropic` SDK (as specified earlier: claude-opus-5-5, streaming, adaptive thinking,
 `fallbacks:"default"`, cached system prompt). `openai` / `opencode_zen` / `opencode_go` / `openai_compatible` → official `openai` Python SDK, Chat Completions,
 `base_url` set for opencode_zen/opencode_go/custom (both OpenCode kinds read `OPENCODE_API_KEY` from .env as seed; separate keys allowed), streaming. All providers share the same frozen instructions and templates and the same HTML sanitising.
@@ -638,7 +647,7 @@ interface DocPromptVersion { n: number; text: string; created_at: string; is_cur
 | POST | `/api/prompts/{kind}/versions/{n}/restore` | | `DocPrompt` (404 if n is not kept) |
 
 Behaviour of the default prompts:
-- Any source language; **documents are always English**. The user message carries `Language detected: <name> (<code>)` and
+- Any source language; **documents are English** unless the request says `lang: "ar"` (see "Document language"). The user message carries `Language detected: <name> (<code>)` and
   `Transcribed by: <worker label>` (e.g. "Whisper large-v3-turbo · Apple M5 Max (MLX)", stored per job at transcription time).
 - **Document A** classifies first and writes `<!-- type: srs|notes|mixed -->` after the title comment: `srs` → SRS (sections 1–9),
   `notes` → Meeting Notes, `mixed` → Meeting Notes + Software requirements. Files: `<System-Name>-System-Requirements.{html,pdf}` or
@@ -6086,6 +6095,7 @@ Routes for emailing and exporting notes.
 | POST | `/api/notes/{id}/email` | `{tone?: "formal"\|"casual", to?: string[]}` | `NoteEmail` **202**; same 409 / 413 / 422 / 429 as the summary. `to` is only what the owner typed; the model never invents recipients. `to` is only checked: the server's links (`Note.email`, PATCH) are built without it. `to` ≤ 20 entries, each ≤ 254 chars, one plain address (no CR / LF / comma / semicolon / `<>`); otherwise 422 `bad_recipient`. `mailto` / `gmail_url` are built server-side with every part percent-encoded (`to`, subject, body); `gmail_url` is always `https://mail.google.com/mail/?view=cm&fs=1&…` (fixed host) |
 | PATCH | `/api/notes/{id}/email` | `{subject?, body?}` | `NoteEmail` (the owner's edits; `mailto` / `gmail_url` rebuilt, null over 1 800 chars) |
 | POST | `/api/notes/{id}/export` | `{format: "html"\|"pdf"\|"md", parts: ("notes"\|"summary"\|"transcript"\|"timestamps")[], save_copy?: bool}` | the file (`Content-Disposition`); `save_copy` also writes under `OUTPUT_DIR` only. Never audio. 502 `pdf_failed` leaves html / md working; 422 `no_part` on an empty `parts`. File name `<title slug>-<YYYY-MM-DD>.<ext>`: control characters, `/ \ : * ? " < > |` removed, ≤ 100 chars; `Content-Disposition: attachment; filename="<ascii>"; filename*=UTF-8''<percent-encoded>` (never raw user text in the header); `X-Content-Type-Options: nosniff`; html is escaped, self-contained and makes no network request; pdf renders offline; output > 25 MB → 413 `too_long` |
+| | | | An Arabic `summary` (`summary_lang: "auto"` and the stored summary is mostly Arabic) gets Arabic fixed headings (the console's words, all formats) and the html / pdf is `lang="ar" dir="rtl"` |
 
 - `to` is session-only: it is checked and used for that answer's links, never stored (PATCH has no `to`). Clients may build the `mailto` / Gmail links themselves from what is on screen with the same rules (every part percent-encoded, the fixed Gmail host, none over 1 800 chars); the console does (F5).
 - The subject is one line: CR / LF are removed from it in both links.

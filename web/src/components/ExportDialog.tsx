@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api/client";
 import type { Note, NoteExportBody } from "../api/types";
+import { saveBlob } from "../lib/download";
 import { fmtDate, plural } from "../lib/format";
 import { Icon } from "./Icons";
 import { notesError } from "./NoteBar";
@@ -43,13 +44,7 @@ export function ExportDialog({ note, onClose }: { note: Note; onClose: () => voi
     try {
       const { blob, filename } = await api.exportNote(note.id, { format: fmt, parts, ...(save ? { save_copy: true } : {}) });
       const name = filename ?? `${note.title}.${fmt}`;
-      // the app's download pattern (History's CSV): a blob URL on a throwaway <a download>
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      saveBlob(blob, name);
       setSt({ k: "done", name, saved: save });
     } catch (e) {
       const code = codeOf(e) ?? "";

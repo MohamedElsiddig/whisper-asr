@@ -236,6 +236,26 @@ LOCKED_SUFFIX = {
 }
 
 
+# The notes/requirements document in Arabic (`lang: "ar"`). Appended last so it also wins over an owner-edited prompt.
+_ARABIC = """\
+## Output language: Arabic (overrides every instruction above about the output language)
+Write the whole document, including the title comment, in Modern Standard Arabic, whatever the source \
+language. Keep proper nouns, product names and technical terms as spoken (English terms in Latin script are \
+fine). Translate every fixed template string: headings, table headers, metabar labels, the callout, the \
+subtitle, the running head and the foot. Use these words: "متطلبات النظام — الإصدار 0.1 مسودة" \
+(System Requirements — v0.1 DRAFT), "محضر الاجتماع — الإصدار 0.1 مسودة" (Meeting Notes — v0.1 DRAFT), \
+"مسودة للمراجعة" (Draft for review), "الإصدار:", "الحالة:", "المصدر:", "التاريخ:", and the heading \
+"بنود العمل" for Action items. Keep the HTML elements, class names, IDs (FR-01, NFR-01, D-1), M/S \
+priorities and the `<!-- type: ... -->` values exactly as described.
+"""
+
+
+def in_arabic(system: str) -> str:
+    """The same system prompt with only its output-language instructions changed to Arabic."""
+    system = system.replace("write every document in English", "write every document in Arabic")
+    return system.replace("\n- Write in English. ", "\n- Write in Arabic. ").rstrip() + "\n\n" + _ARABIC
+
+
 def system_prompt(kind: str, task: str | None = None) -> str:
     """Full system prompt: the (possibly edited) task instructions + the locked suffix."""
     return (task if task is not None else DEFAULT_TASK[kind]).rstrip() + "\n\n" + LOCKED_SUFFIX[kind]

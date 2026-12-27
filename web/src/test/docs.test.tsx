@@ -63,7 +63,29 @@ describe("documents panel (change 13)", () => {
     // change 18: Regenerate lives in the toolbar (docs exist → "Regenerate · <default>"), not in the panel
     expect(document.querySelector(".docs.v2 .dhead .btn")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Regenerate · OpenCode Go" }));
-    await waitFor(() => expect(spy).toHaveBeenCalledWith("j", "p1"));
+    await waitFor(() => expect(spy).toHaveBeenCalledWith("j", "p1", "en"));
+  });
+  it("Document language: العربية sends lang ar and the running line drops the English translation", async () => {
+    const p: Provider = { id: "p1", kind: "opencode_go", label: "OpenCode Go", base_url: null, model: "m", has_key: true, key_hint: null, is_default: true, enabled: true, last_test: null };
+    act(() => setStateForTests({ providers: [p] }));
+    const spy = vi.spyOn(api, "documents").mockResolvedValue(job({ status: "running" }));
+    const { rerender } = render(<ExportBar job={job({})} view={null} onView={() => {}} />);
+    const sw = screen.getByRole("group", { name: "Document language" });
+    expect(within(sw).getByRole("button", { name: "English" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(sw).getByRole("button", { name: "العربية" }));
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate · OpenCode Go" }));
+    await waitFor(() => expect(spy).toHaveBeenCalledWith("j", "p1", "ar"));
+    rerender(<ExportBar job={job({ status: "running" })} view={null} onView={() => {}} />);
+    expect(screen.getByText("Generating Arabic documents…")).toBeInTheDocument();
+  });
+  it("lists both languages' documents with AR / EN tags (old files without lang count as EN)", () => {
+    const ar = [F("srs", "html", "Notes-AR.html"), F("srs", "pdf", "Notes-AR.pdf")].map((f) => ({ ...f, lang: "ar" as const }));
+    const g = groupDocs([...ar, ...real]);
+    expect(g.map((x) => `${x.kind}:${x.lang}`)).toEqual(["srs:en", "translation:en", "srs:ar"]);
+    render(<DocumentsPanel job={job({ files: [...ar, ...real] })} localError={null} />);
+    const cards = Array.from(document.querySelectorAll(".dcard"));
+    expect(cards.map((c) => c.querySelector(".nt-chip")?.textContent)).toEqual(["EN", "EN", "AR"]);
+    expect(within(cards[2] as HTMLElement).getByRole("link", { name: /PDF/ })).toHaveAttribute("download", "Notes-AR.pdf");
   });
 });
 

@@ -107,7 +107,7 @@ describe("Generate documents", () => {
     const spy = vi.spyOn(api, "documents").mockResolvedValue({ ...job, documents: { status: "running", error: null, files: [] } });
     render(<ExportBar job={job} view={null} onView={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Generate · Claude" }));
-    await waitFor(() => expect(spy).toHaveBeenCalledWith("j1", "p1"));
+    await waitFor(() => expect(spy).toHaveBeenCalledWith("j1", "p1", "en"));
     fireEvent.click(screen.getByRole("button", { name: "Choose provider" }));
     expect(screen.getByRole("menuitem", { name: /OpenCode Zen/ })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Manage providers…" })).toHaveAttribute("href", "#/system?tab=docs");

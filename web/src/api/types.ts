@@ -13,6 +13,8 @@ export interface DocFile {
   copy_error?: string;
   /** Change 13: the document's own title (from its title comment). */
   title?: string | null;
+  /** The run's document language; absent on older data = "en". */
+  lang?: "en" | "ar";
 }
 
 /**
@@ -2618,6 +2620,8 @@ export interface NoteExportBody {
   format: "html" | "pdf" | "md";
   parts: ("notes" | "summary" | "transcript" | "timestamps")[];
   save_copy?: boolean;
+  /** Which stored summary: the note's own ("auto") or the English one. */
+  summary_lang?: "auto" | "en";
 }
 export interface Consent {
   acknowledged_at: string | null;

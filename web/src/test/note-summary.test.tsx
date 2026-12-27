@@ -4,6 +4,7 @@
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
 import type { Health, JobDetail, Note, NotePart, NoteSummary as Summary, Settings } from "../api/types";
 import { NoteSummary } from "../components/NoteSummary";
@@ -274,6 +275,33 @@ describe("Arabic + the language switch (Q1)", () => {
     fireEvent.click(within(screen.getByRole("group", { name: "Summary language" })).getByRole("button", { name: "العربية" }));
     expect(await screen.findByText("[sample] اجتماع أسبوعي")).toBeInTheDocument();
     expect(calls(f, "/api/notes/n1/summary", "POST")).toHaveLength(0);
+  });
+
+  it("Copy ▾ → Download PDF exports the summary in the language shown; a failure shows inline with Try again", async () => {
+    stub((u) => (u.startsWith("/api/notes/n1/summary") ? json(done()) : undefined));
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const exp = vi.spyOn(api, "exportNote")
+      .mockRejectedValueOnce(new ApiError(422, "pdf", null, { code: "pdf_failed" }))
+      .mockResolvedValue({ blob: new Blob(["%PDF"]), filename: "Standup-summary.pdf" });
+    render(<NoteSummary note={note({ lang: "ar" })} />);
+    fireEvent.click(within(await screen.findByRole("group", { name: "Summary language" })).getByRole("button", { name: "English" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Copy$/, expanded: false }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Download PDF" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't make the PDF");
+    expect(exp).toHaveBeenCalledWith("n1", { format: "pdf", parts: ["summary"], summary_lang: "en" });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    exp.mockRestore();
+    click.mockRestore();
+  });
+
+  it("Download PDF is disabled while the summary is not ready (failed run, previous one kept)", async () => {
+    stub((u) => (u.startsWith("/api/notes/n1/summary") ? json(done({ status: "failed", error: { code: "bad_summary", detail: "" } })) : undefined));
+    render(<NoteSummary note={note()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Copy$/, expanded: false }));
+    expect(await screen.findByRole("menuitem", { name: "Download PDF" })).toBeDisabled();
   });
 
   it("an English note has no switch", async () => {

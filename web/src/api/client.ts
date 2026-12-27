@@ -274,8 +274,8 @@ export const api = {
   remove: (id: string) => req<void>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
   // Without provider_id the backend uses the default document provider. Change 38: documents follow the
   // job's stored `cleanup_mode` (PATCH /api/jobs/{id}), not a flag on this call (D9).
-  documents: (id: string, providerId?: string) =>
-    req<Job>(`/api/jobs/${encodeURIComponent(id)}/documents`, providerId ? json("POST", { provider_id: providerId }) : { method: "POST" }),
+  documents: (id: string, providerId?: string, lang: "en" | "ar" = "en") =>
+    req<Job>(`/api/jobs/${encodeURIComponent(id)}/documents`, json("POST", { ...(providerId ? { provider_id: providerId } : {}), lang })),
   providers: () => req<Provider[]>("/api/providers"),
   /**
    * `api.workers()` lists them; MI · #64n: `api.workers.idle.get/put(id)` reads and sets Unload when idle per kind

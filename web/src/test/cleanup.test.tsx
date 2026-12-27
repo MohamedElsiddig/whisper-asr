@@ -301,7 +301,7 @@ describe("change 38: Clean up transcript", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cleaned" }));
     await waitFor(() => expect(calls(f, "PATCH", "/api/jobs/j1")).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "Generate documents" }));
-    await waitFor(() => expect(spy).toHaveBeenCalledWith("j1", undefined));
+    await waitFor(() => expect(spy).toHaveBeenCalledWith("j1", undefined, "en"));
   });
 
   it("reopens on Original and puts the stored switch back so documents agree with the screen", async () => {

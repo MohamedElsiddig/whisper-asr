@@ -8,7 +8,7 @@ A self-hosted transcription console for meetings, calls and voice notes. Speech 
 - **Recording:** microphone and call audio (Slack, Meet, Teams) on separate You / Others channels; recordings survive reloads and crashes.
 - **Live transcript:** text a few seconds behind the speaker, with marks and optional English subtitles.
 - **Speakers:** who-spoke labels that remember voices across recordings.
-- **Notes and documents:** AI summaries, Q&A over your notes, meeting notes or requirement specs and translations as HTML/PDF, using a local model (LM Studio, Ollama) or a cloud provider you allow.
+- **Notes and documents:** AI summaries, Q&A over your notes, meeting notes or requirement specs (English or Arabic) and translations as HTML/PDF, summaries as PDF, using a local model (LM Studio, Ollama) or a cloud provider you allow.
 - **Search:** by word or by meaning across all transcripts.
 - **Dictation:** desktop apps for Linux (GTK) and macOS that type what you say at the cursor.
 - **Integrations:** OpenAI/Groq-compatible API, MCP server, Home Assistant voice (Wyoming), and an LM Studio proxy.

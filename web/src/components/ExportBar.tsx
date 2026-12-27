@@ -224,8 +224,10 @@ export function docLabel(kind: DocFile["kind"], docType?: string | null): string
   return "System requirements";
 }
 
+type DocLang = NonNullable<DocFile["lang"]>;
 interface DocGroup {
   kind: DocFile["kind"];
+  lang: DocLang;
   html?: DocFile;
   pdf?: DocFile;
   title: string;
@@ -234,16 +236,19 @@ interface DocGroup {
 export function groupDocs(files: DocFile[]): DocGroup[] {
   const by = new Map<string, DocGroup>();
   for (const f of files) {
-    const g = by.get(f.kind) ?? { kind: f.kind, title: "", file: f.name };
+    const lang = f.lang ?? "en";
+    const k = `${f.kind}:${lang}`;
+    const g = by.get(k) ?? { kind: f.kind, lang, title: "", file: f.name };
     g[f.format] = f;
     if (f.title && !g.title) g.title = f.title;
     if (f.format === "html") g.file = f.name;
-    by.set(f.kind, g);
+    by.set(k, g);
   }
-  const order = { srs: 0, translation: 1 } as Record<string, number>;
+  const order = { srs: 0, translation: 1, en: 0, ar: 2 } as Record<string, number>;
+  const rank = (g: DocGroup) => (order[g.lang] ?? 9) + (order[g.kind] ?? 9);
   return [...by.values()]
     .map((g) => ({ ...g, title: g.title || prettyDocName(g.file) }))
-    .sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9));
+    .sort((a, b) => rank(a) - rank(b));
 }
 
 const TRANSLATE_PATH = "M4 5h8M8 3v2m2.5 0C9.6 9 7.6 11.6 5 13m2-4c1 1.8 2.6 3.2 4.5 4M13 21l4-10 4 10m-6.8-3.5h5.6";
@@ -259,7 +264,7 @@ function DocCard({ g, docType }: { g: DocGroup; docType?: string | null }) {
     <div className={`dcard ${tr ? "tr" : "rq"}`}>
       <div className="dico" aria-hidden="true">{tr ? <Svg d={TRANSLATE_PATH} size={18} /> : <Icon name="doc" size={18} />}</div>
       <div className="dtxt">
-        <div className="dlab">{label}</div>
+        <div className="dlab">{label} <span className="nt-chip" lang={g.lang} title={g.lang === "ar" ? "Arabic" : "English"}>{g.lang.toUpperCase()}</span></div>
         <div className="dtit" title={g.file}>{g.title}</div>
       </div>
       <div className="dact">
@@ -279,7 +284,7 @@ function DocCard({ g, docType }: { g: DocGroup; docType?: string | null }) {
 }
 
 /** Change 18: the toolbar owns Generate/Regenerate; this panel only shows the documents and their state. */
-export function DocumentsPanel({ job, localError }: { job: JobDetail; localError: string | null }) {
+export function DocumentsPanel({ job, localError, lang = "en" }: { job: JobDetail; localError: string | null; lang?: DocLang }) {
   const d = job.documents;
   useNow(30000); // keep "2 min ago" fresh
   const by = [d?.provider_label, d?.model].filter(Boolean).join(" · ");
@@ -298,7 +303,7 @@ export function DocumentsPanel({ job, localError }: { job: JobDetail; localError
     return (
       <div className="docs v2" aria-live="polite">
         <div className="dhead">
-          <div className="dstat"><span className="spin" aria-hidden="true" /><b>Generating documents + English translation…</b> <span className="muted">{via ? `${via} · ` : ""}HTML and PDF, about a minute</span></div>
+          <div className="dstat"><span className="spin" aria-hidden="true" /><b>{lang === "ar" ? "Generating Arabic documents…" : "Generating documents…"}</b> <span className="muted">{via ? `${via} · ` : ""}HTML and PDF, about a minute</span></div>
         </div>
       </div>
     );
@@ -310,7 +315,7 @@ export function DocumentsPanel({ job, localError }: { job: JobDetail; localError
   const which = failed.length && failed.length < d.files.length ? ` (${failed.map((f) => f.name).join(", ")})` : "";
   const filesBlock = (
     <>
-      {groups.length > 0 && <div className="dgrid">{groups.map((g) => <DocCard key={g.kind} g={g} docType={d.doc_type} />)}</div>}
+      {groups.length > 0 && <div className="dgrid">{groups.map((g) => <DocCard key={`${g.kind}:${g.lang}`} g={g} docType={d.doc_type} />)}</div>}
       {failed.length > 0 && (
         <div className="dsaved dwarn" role="alert">
           <span className="sdot bad" aria-hidden="true" />
@@ -494,6 +499,7 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
   const marks = job.marks ?? [];
   const [localErr, setLocalErr] = useState<string | null>(null);
   const [posting, setPosting] = useState(false);
+  const [docLang, setDocLang] = useState<DocLang>("en");
   const [copied, setCopied] = useState<string | null>(null);
   const done = job.status === "done";
   // Change 39: the card passes the segments it is showing (a saved line edit is in Copy immediately,
@@ -525,7 +531,7 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
     setLocalErr(null);
     setPosting(true);
     try {
-      upsertJob(await api.documents(job.id, p?.id));
+      upsertJob(await api.documents(job.id, p?.id, docLang));
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) setLocalErr(e.message || "No document provider has an API key yet.");
       else setLocalErr(e instanceof Error ? e.message : String(e));
@@ -677,6 +683,10 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
             <span className="tlab" aria-hidden="true">
               Documents{cleanedMode && <span className="clchip">· cleaned{stale ? " · out of date" : ""}</span>}
             </span>
+            <span className="seg sm" role="group" aria-label="Document language" title="Document language">
+              <button type="button" aria-pressed={docLang === "ar"} lang="ar" disabled={posting || docsRunning} onClick={() => setDocLang("ar")}>العربية</button>
+              <button type="button" aria-pressed={docLang === "en"} disabled={posting || docsRunning} onClick={() => setDocLang("en")}>English</button>
+            </span>
             <GenerateSplit disabled={!done || segs.length === 0} busy={posting || docsRunning} onGenerate={generate} regenerate={hasDocs} whyId={noSpeech ? whyId : undefined} />
           </span>
         </div>
@@ -686,7 +696,7 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
         <CleanupRisk text={cleanupRisk(cleanup?.cleanup ?? null)} />
       </div>
       {cleanup?.note && <CleanupNoteBar note={cleanup.note} onAction={cleanup.act} pairHref={hrefFor.jobTab(job.id, "cleanup")} />}
-      <DocumentsPanel job={job} localError={localErr} />
+      <DocumentsPanel job={job} localError={localErr} lang={docLang} />
     </>
   );
 }

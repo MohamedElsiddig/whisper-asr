@@ -153,7 +153,7 @@ class LocalBackend(Backend):
         if d["status"] != "done":
             raise ToolError(f"document generation failed: {d['error']}")
         return {"status": d["status"], "provider": d["provider_label"], "model": d["model"],
-                "files": [{k: f[k] for k in ("kind", "format", "name", "host_path", "copy_error") if k in f} for f in d["files"]]}
+                "files": [{k: f[k] for k in ("kind", "format", "lang", "name", "host_path", "copy_error") if k in f} for f in d["files"]]}
 
     async def _health(self, *, ctx) -> dict:
         await self.svc.health.refresh()

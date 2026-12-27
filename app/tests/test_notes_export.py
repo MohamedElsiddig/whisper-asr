@@ -354,3 +354,21 @@ def test_a_failed_copy_write_leaves_no_partial_file(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         notes_export.save_copy(str(tmp_path), "n.md", b"data")
     assert os.listdir(tmp_path) == []
+
+
+async def test_arabic_summary_has_arabic_headings_right_to_left(h, wav):
+    model(h, dict(GOOD, purpose="اجتماع لمناقشة الميزانية", subjects=["الميزانية"], outcomes=["اعتماد الخطة"],
+                  next_steps=[{"text": "إرسال الأرقام", "owner": None, "ref": None}],
+                  discussion=[{"text": "مناقشة الأرقام", "ref": None}]))
+    nid, jid = await note_for(h, wav, [{"start": 0.0, "end": 5.0, "text": "نناقش الميزانية اليوم ونعتمد الخطة"}])
+    h.svc.store.update(jid, language_detected="ar")
+    await write(h, nid)
+    md = (await export(h, nid, parts=["summary", "transcript"])).text
+    for head in ("## ملخّص بالذكاء الاصطناعي", "### المواضيع الرئيسية", "### النتائج والقرارات",
+                 "### الخطوات التالية", "### النقاش", "## النص المفرّغ"):
+        assert head in md
+    assert "Subjects" not in md and "AI summary" not in md
+    page = (await export(h, nid, fmt="html", parts=["summary"])).text
+    assert '<html lang="ar" dir="rtl">' in page and "<h2>ملخّص بالذكاء الاصطناعي</h2>" in page
+    other = (await export(h, nid, fmt="html", parts=["transcript"])).text      # no summary: as before
+    assert '<html lang="en">' in other and "<h2>Transcript</h2>" in other

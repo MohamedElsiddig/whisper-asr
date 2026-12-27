@@ -317,7 +317,7 @@ class JobStore:
         if queue_info is None and r["status"] == "queued":
             queue_info = self._queue_info()
         pos, q_eta = (queue_info or {}).get(r["id"], (None, None))
-        files = json.loads(r["docs_files"] or "[]")
+        files = [{"lang": "en", **f} for f in json.loads(r["docs_files"] or "[]")]   # older files are English
         return {
             "id": r["id"], "filename": r["filename"], "source": r["source"], "size_bytes": r["size_bytes"],
             "audio_sec": r["audio_sec"], "language_req": r["language_req"], "language": r["language_detected"],

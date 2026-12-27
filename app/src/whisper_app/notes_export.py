@@ -15,6 +15,7 @@ from typing import Literal
 from fastapi import APIRouter, Request, Response
 from pydantic import StrictBool
 
+from .dictation_cleanup import arabic_share
 from .docs_gen.render import PdfError, html_to_pdf, wrap
 from .exports import _who, content_disposition, ts_short
 from .notes import NoteError
@@ -43,6 +44,19 @@ def file_stem(title: str) -> str:
     return s.strip(" .") or "note"
 
 
+# The same Arabic words as the console's summary headings (web/src/components/NoteSummary.tsx HEAD).
+_AR_SUMMARY = "ملخّص بالذكاء الاصطناعي"
+_AR = {"AI summary": _AR_SUMMARY, "Subjects": "المواضيع الرئيسية", "Outcomes": "النتائج والقرارات",
+       "Next steps": "الخطوات التالية", "Discussion": "النقاش", "Your notes": "ملاحظاتك", "Transcript": "النص المفرّغ",
+       "Part": "الجزء"}
+
+
+def _is_arabic(d: dict) -> bool:
+    """A summary is stored without its language; one written in Arabic is mostly Arabic letters (notes_ai `_finish`)."""
+    return arabic_share(" ".join([d["purpose"], *d["subjects"], *d["outcomes"],
+                                  *(i["text"] for i in d["next_steps"] + d["discussion"])])) >= 0.5
+
+
 def _summary_blocks(d: dict, stamps: bool, nums: dict[str, int]) -> list[Block]:
     def at(i: dict) -> str:                       # `[00:05]`, or `[P2 00:05]` in a note with several parts
         if not stamps or i.get("t") is None:
@@ -61,11 +75,11 @@ def _summary_blocks(d: dict, stamps: bool, nums: dict[str, int]) -> list[Block]:
     return out
 
 
-def _transcript_blocks(store, parts: list[dict], stamps: bool) -> list[Block]:
+def _transcript_blocks(store, parts: list[dict], stamps: bool, ar: bool = False) -> list[Block]:
     out: list[Block] = []
     for p in parts:
         if len(parts) > 1:
-            out.append(("h3", f"Part {p['n']} · {p['created_at'][:10]}"))
+            out.append(("h3", f"{_AR['Part'] if ar else 'Part'} {p['n']} · {p['created_at'][:10]}"))
         for s in store.segments(p["id"]):
             if s["text"].strip():
                 out.append(("p", (f"[{ts_short(s['start'])}] " if stamps else "") + _who(s) + s["text"].strip()))
@@ -83,11 +97,14 @@ def sections(notes, store, note_id: str, wanted: list[str], summary_lang: str = 
     if d and d["status"] == "done" and (
             blocks := _summary_blocks(d, "timestamps" in wanted, {p["id"]: p["n"] for p in parts})):
         out.append(("AI summary", blocks))
+    ar = summary_lang == "auto" and any(h == "AI summary" for h, _ in out) and _is_arabic(d)
     if "transcript" in wanted:       # store.segments leaves out the filtered (echo / hallucination) lines
-        if blocks := _transcript_blocks(store, parts, "timestamps" in wanted):
+        if blocks := _transcript_blocks(store, parts, "timestamps" in wanted, ar):
             out.append(("Transcript", blocks))
     if not out:
         raise NoteError(422, "no_part", "none of the chosen parts has anything to export")
+    if ar:                                          # the fixed headings; `to_html` turns the page right-to-left
+        out = [(_AR[h], [(k, _AR.get(v, v) if k == "h3" else v) for k, v in blocks]) for h, blocks in out]
     return " ".join(row["title"].split()) or "Untitled note", out
 
 
@@ -171,7 +188,8 @@ def to_html(title: str, secs, when: datetime) -> str:
                          else "<ul>" + "".join(f'<li dir="auto">{e(i)}</li>' for i in v) + "</ul>" if kind == "ul"
                          else md_to_html(v) if kind == "md"
                          else f'<p dir="auto">{e(v)}</p>')
-    doc = wrap("srs", "\n".join(parts), title=title, date=when, doc_type="notes")
+    lang = "ar" if any(head == _AR_SUMMARY for head, _ in secs) else "en"
+    doc = wrap("srs", "\n".join(parts), title=title, date=when, doc_type="notes", lang=lang)
     return doc.replace("<head>", "<head>" + _CSP, 1).replace("</head>", _STYLE + "</head>", 1)
 
 

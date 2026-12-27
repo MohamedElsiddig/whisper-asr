@@ -3,6 +3,7 @@ import { api, ApiError } from "../api/client";
 import { useChange } from "../api/changes";
 import type { Note, NoteFlag, NoteSummary as Summary, StaleReason, SummaryRef, TextModelState } from "../api/types";
 import { copyText } from "../lib/clipboard";
+import { saveBlob } from "../lib/download";
 import { fmtChip, fmtDate, fmtTimeHM, plural } from "../lib/format";
 import { hrefFor } from "../lib/router";
 import { CloudIcon } from "./Cloud";
@@ -123,6 +124,7 @@ export function NoteSummary({ note, noteId, jobId, onCreated }: { note: Note | n
   const [tm, setTm] = useState<TextModelState | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [emailing, setEmailing] = useState(false);
+  const [pdf, setPdf] = useState<{ busy: boolean; err: string | null; key: string } | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
   // Only the newest request may set the summary: a late answer for another language or an older run is dropped.
@@ -207,6 +209,18 @@ export function NoteSummary({ note, noteId, jobId, onCreated }: { note: Note | n
     await load();
     setBusy(false);
   };
+  const downloadPdf = async () => {
+    if (!id) return;
+    setPdf({ busy: true, err: null, key });
+    try {
+      const { blob, filename } = await api.exportNote(id, { format: "pdf", parts: ["summary"], summary_lang: lang });
+      saveBlob(blob, filename ?? `${note?.title || "AI summary"}.pdf`);
+      setPdf(null);
+    } catch (e) {
+      setPdf({ busy: false, key, err: codeOf(e) === "pdf_failed" ? "Couldn't make the PDF — the PDF tool didn't start." : notesError(e) });
+    }
+  };
+  const pdfErr = pdf?.key === key ? pdf.err : null;
   const copy = async (what: string, text: string) => {
     setCopied((await copyText(text)) ? what : null);
     clearTimeout(copyTimer.current);
@@ -322,13 +336,15 @@ export function NoteSummary({ note, noteId, jobId, onCreated }: { note: Note | n
         <span className="end" dir="ltr" ref={m.wrap}>
           {langSwitch}
           <button ref={m.toggle} type="button" className="btn sm" aria-haspopup="menu" aria-expanded={m.open} onClick={() => m.setOpen((o) => !o)}>
-            <Icon name="copy" />{copied === "all" ? "Copied" : "Copy"}<Icon name="chev" />
+            {pdf?.busy ? <span className="spin" aria-hidden="true" /> : <Icon name="copy" />}{pdf?.busy ? "Making the PDF…" : copied === "all" ? "Copied" : "Copy"}<Icon name="chev" />
           </button>
+          <span className="sr" aria-live="polite">{pdf?.busy ? "Making the PDF…" : ""}</span>
           {m.open && (
             <PortalMenu anchor={m.toggle} onClose={() => m.setOpen(false)} width={200}>
               <div className="menu pmenu" role="menu" ref={m.menu} onKeyDown={m.onMenuKey} aria-label="Copy the summary">
                 <button type="button" role="menuitem" onClick={() => { m.setOpen(false); void copy("all", all(false)); }}>Copy all</button>
                 <button type="button" role="menuitem" onClick={() => { m.setOpen(false); void copy("all", all(true)); }}>Copy as Markdown</button>
+                <button type="button" role="menuitem" disabled={s.status !== "done" || !!pdf?.busy} onClick={() => { m.setOpen(false); void downloadPdf(); }}>Download PDF</button>
               </div>
             </PortalMenu>
           )}
@@ -338,6 +354,12 @@ export function NoteSummary({ note, noteId, jobId, onCreated }: { note: Note | n
       </div>
       {emailing && note && <EmailDialog note={note} onClose={() => setEmailing(false)} />}
       {strip}
+      {pdfErr && (
+        <div className="spstrip bad" role="alert" dir="ltr">
+          <Icon name="alert" /><span>{pdfErr}</span>
+          <button type="button" className="btn sm" onClick={() => void downloadPdf()}>Try again</button>
+        </div>
+      )}
       {failed ? (
         <div className="spstrip bad" role="alert" dir="ltr">
           <Icon name="alert" /><span><b>{failLine(failed)}</b> The previous summary below is kept.</span>

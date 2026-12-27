@@ -4,13 +4,13 @@
 
 Read "Current state" first; everything after it is the dated log, newest first.
 
-## Current state (20 Dec)
+## Current state (27 Dec)
 
 **Active machine:** the Linux CUDA host (`gpu-laptop`). Mac work is paused since 11 Dec; a Mac that resumes must follow "Resuming on a Mac" in the 11 Dec block below.
 
 **Live on the Linux host**
 
-- App `whisper-asr-app-1` on `:8010 → 9000`, deployed from `main` up to 350f3cd (LM Studio proxy: base64 embeddings, unload on model switch).
+- App `whisper-asr-app-1` on `:8010 → 9000`, deployed from `main` (latest: Compare offers Cohere; AI summary Download PDF; Arabic notes/requirements documents via `lang: "ar"`, RTL HTML/PDF, no translation doc).
 - CUDA worker `whisper-asr-api` on `:9000`, bind-mounted from `worker/cuda/`. Models are managed in System → Models; Large-v3 was removed from this host on 13 Dec, so translation uses the text model.
 - Text-to-speech companion `tts-paradee`; Wyoming listeners for Home Assistant; LM Studio proxy on `10320`.
 - Linux dictation app installed with the host helper as a systemd user service.
@@ -33,6 +33,7 @@ Read "Current state" first; everything after it is the dated log, newest first.
 
 **Open items**
 
+- Arabic documents/summary PDF: built 27 Dec, owner test owed (only fake-provider tests so far). Pre-existing app test failures: test_notes (3), test_qa_bug8_proxy (4), test_mcp (1), test_p5_calendars now_margin (time-dependent).
 - LM Studio's idle-TTL eviction is not seen by the proxy's warm tracking (a retry covers it).
 - iPhone share: `IPHONE_SHORTCUT_URL` is still a placeholder until the owner sends the shortcut's iCloud link.
 - P12 desktop app on hold since 8 Dec (native plan next stage N4; Tauri questions unanswered).

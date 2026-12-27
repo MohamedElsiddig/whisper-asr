@@ -20,7 +20,7 @@ import re
 
 from .parts import last_section, part_note, plan_parts
 from .prompt_store import PromptStore
-from .prompts import KINDS, user_message
+from .prompts import KINDS, in_arabic, user_message
 from .render import PdfError, extract_body, extract_type, file_name, html_to_pdf, safe_name, sanitize, wrap
 
 log = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ MAX_CLIENT_HTML = 2 * 1024 * 1024
 
 
 DEFAULT_MACHINE = "Whisper large-v3-turbo"
-_HEAD_SUFFIX = re.compile(r"\s+—\s+(System Requirements|Meeting Notes)\s*$")
+_HEAD_SUFFIX = re.compile(r"\s+—\s+(System Requirements|Meeting Notes|متطلبات النظام|محضر الاجتماع)\s*$")
 
 
 def title_from_html(path: str, kind: str, r) -> str:
@@ -167,7 +167,7 @@ class DocumentService:
         return [m for m in marks if lo <= m["t"] < hi]
 
     # --- generation through a provider ---
-    def start(self, job_id: str, provider_ref: str | None, cleaned: bool | None = None) -> dict:
+    def start(self, job_id: str, provider_ref: str | None, cleaned: bool | None = None, lang: str = "en") -> dict:
         """`cleaned`: the console's current view (P3.8 S5). None = follow the job's stored switch; the API passes
         the client's view explicitly so a page that reopened on Original cannot send cleaned text."""
         r = self._done_job(job_id)
@@ -179,7 +179,7 @@ class DocumentService:
         self.store.update(job_id, docs_status="running", docs_error=None, docs_provider_label=p["label"],
                           docs_model=p["model"])
         self.publish(job_id)
-        task = asyncio.create_task(self._run(job_id, dict(p), cleaned))
+        task = asyncio.create_task(self._run(job_id, dict(p), cleaned, lang))
         self.tasks[job_id] = task
         task.add_done_callback(lambda _t: self.tasks.pop(job_id, None))
         return self.store.public(job_id)
@@ -195,16 +195,18 @@ class DocumentService:
         level = self.thinking_level() if self.thinking_level is not None else "auto"
         return {} if level == "auto" else {"effort": level}
 
-    async def _one(self, job_id: str, p: dict, kind: str, cleaned: bool | None = None) -> None:
+    async def _one(self, job_id: str, p: dict, kind: str, cleaned: bool | None = None, lang: str = "en") -> None:
         r = self.store.row(job_id)
         system = self.prompts.system(kind)   # same text for every call (and part) of this run
+        if lang == "ar":
+            system = in_arabic(system)
         segs = self._segments(r, cleaned)    # cleaned text while Cleaned is active (P3.8 S5, D9)
         plan = plan_parts(segs, r["audio_sec"]) if kind == "translation" else [(0, len(segs))]
         if len(plan) == 1:
             text = await self.clients.generate(p, system,
                                                self.user_message(r, kind, segs, cleaned=cleaned),
                                                session=f"wa-{job_id}-{kind}", **self._effort())
-            await self.save(job_id, kind, text)
+            await self.save(job_id, kind, text, lang=lang)
             return
         # Long translation: sequential parts (each continues the previous numbering), joined, rendered once.
         title, bodies, next_no, prev = None, [], 1, None
@@ -225,10 +227,12 @@ class DocumentService:
         joined = (f"<!-- title: {title} -->\n" if title else "") + "\n".join(bodies)
         await self.save(job_id, kind, joined)
 
-    async def _run(self, job_id: str, p: dict, cleaned: bool | None = None) -> None:
+    async def _run(self, job_id: str, p: dict, cleaned: bool | None = None, lang: str = "en") -> None:
         try:
             # Two focused calls (one per document), run concurrently.
-            await asyncio.gather(*(self._one(job_id, p, k, cleaned) for k in KINDS))
+            # Arabic: only the notes/requirements document (an English translation would be pointless).
+            kinds = ("srs",) if lang == "ar" else KINDS
+            await asyncio.gather(*(self._one(job_id, p, k, cleaned, lang) for k in kinds))
         except (ProviderError, PdfError, DocsConflict, ValueError) as e:
             self._finish(job_id, "failed", str(e))
         except asyncio.CancelledError:
@@ -247,7 +251,8 @@ class DocumentService:
         self.publish(job_id)
 
     # --- shared save path (providers and MCP save_document) ---
-    async def save(self, job_id: str, kind: str, raw_html: str, title: str | None = None) -> list[dict]:
+    async def save(self, job_id: str, kind: str, raw_html: str, title: str | None = None,
+                   lang: str = "en") -> list[dict]:
         if kind not in KINDS:
             raise ValueError("kind must be 'srs' or 'translation'")
         if not isinstance(raw_html, str) or not raw_html.strip():
@@ -269,8 +274,8 @@ class DocumentService:
         if not clean.strip():
             raise ValueError("the document is empty after sanitising")
         date = self._date(r)
-        doc = wrap(kind, clean, title=title, date=date, doc_type=doc_type or "srs")
-        name = file_name(kind, title, date, doc_type or "srs")
+        doc = wrap(kind, clean, title=title, date=date, doc_type=doc_type or "srs", lang=lang)
+        name = file_name(kind, title, date, doc_type or "srs", lang)
         out_dir = self.docs_dir(job_id)
         os.makedirs(out_dir, exist_ok=True)
         html_path = os.path.join(out_dir, name)
@@ -283,15 +288,20 @@ class DocumentService:
                  self._publish_file(r, kind, "pdf", pdf_name, pdf_path)]
         for f in files:
             f["title"] = title                    # the document's own title (Documents panel, change 13)
+            f["lang"] = lang
         # Read-modify-write without awaiting in between: safe on the single event loop.
         current = json.loads(self.store.row(job_id)["docs_files"] or "[]")
-        for old in [f for f in current if f["kind"] == kind and f["name"] not in (name, pdf_name)]:
+        same = [f for f in current if f["kind"] == kind and f.get("lang", "en") == lang]
+        for old in [f for f in same if f["name"] not in (name, pdf_name)]:
             try:
                 os.remove(os.path.join(out_dir, old["name"]))
             except FileNotFoundError:
                 pass
-        current = [f for f in current if f["kind"] != kind] + files
-        extra = {"docs_type": doc_type} if doc_type else {}
+        current = [f for f in current if f not in same] + files
+        # docs_type drives action-item extraction and the English labels: an Arabic run sets it only when no
+        # English requirements/notes doc exists, so the two languages never disagree on it
+        has_en = any(f["kind"] == "srs" and f.get("lang", "en") == "en" for f in current)
+        extra = {"docs_type": doc_type} if doc_type and (lang == "en" or not has_en) else {}
         self.store.update(job_id, docs_files=json.dumps(current, ensure_ascii=False), docs_at=now_iso(), **extra)
         log.info("saved %s for %s: %s", kind, job_id, name)
         return files

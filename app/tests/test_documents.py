@@ -662,3 +662,54 @@ async def test_doc_titles_generated_at_and_backfill(make_harness, wav):
     assert titles[("srs", "pdf")] == "Data Access Request & Governance Tool"
     assert titles[("translation", "html")].startswith("Conversation · ")
     assert all("title" in f for f in json.loads(h.svc.store.row(job["id"])["docs_files"]))
+
+
+# ------------------------------------------------------------------ Arabic notes/requirements document
+AR_BODY = """<!-- title: نظام طلبات البيانات -->
+<!-- type: notes -->
+<div class="runhead">محضر الاجتماع — الإصدار 0.1 مسودة</div>
+<h1>نظام طلبات البيانات</h1>
+<h2>5. بنود العمل</h2><div class="table-wrap"><table><tr><th>#</th><th>الإجراء</th></tr>
+<tr><td>1</td><td>إرسال الأرقام عبر GoDaddy</td></tr></table></div>"""
+
+
+async def test_arabic_document_beside_the_english_ones(make_harness, wav):
+    fake = FakeAnthropic(lambda kw: message(AR_BODY) if "Output language: Arabic" in kw["system"][0]["text"]
+                         else good_response(kw))
+    h = await make_harness(provider_clients=ProviderClients(anthropic_factory=fake.factory))
+    await add_provider(h, kind="anthropic", api_key="sk-ant-test-a1b2")
+    job = await done_job(h, wav)
+    url = f"/api/jobs/{job['id']}/documents"
+    assert (await h.client.post(url, json={"lang": "fr"})).status_code == 422 and not fake.stream_calls
+
+    await h.client.post(url)
+    english = (await wait_docs(h, job["id"]))["documents"]["files"]
+    assert len(english) == 4 and {f["lang"] for f in english} == {"en"}
+    en_type = h.svc.store.row(job["id"])["docs_type"]
+    fake.stream_calls.clear()
+
+    for _ in range(2):                                        # a second Arabic run replaces only the Arabic files
+        await h.client.post(url, json={"lang": "ar"})
+        d = (await wait_docs(h, job["id"]))["documents"]
+        assert d["status"] == "done", d
+    assert len(fake.stream_calls) == 2                        # one call per run: no translation document
+    assert h.svc.store.row(job["id"])["docs_type"] == en_type != "notes"   # the Arabic "notes" never overrides English
+    system = fake.stream_calls[0]["system"][0]["text"]
+    assert "## Task: Document A" in system and "Write in Arabic." in system
+    assert "every document in English" not in system and "Write in English" not in system
+
+    ar = [f for f in d["files"] if f["lang"] == "ar"]
+    assert [f for f in d["files"] if f["lang"] == "en"] == english
+    assert sorted(f["format"] for f in ar) == ["html", "pdf"] and all(f["kind"] == "srs" for f in ar)
+    assert all(f["name"].endswith(("_AR.html", "_AR.pdf")) for f in ar)
+    page = (await h.client.get(next(f["url"] for f in ar if f["format"] == "html"))).text
+    assert '<html lang="ar" dir="rtl">' in page and 'content:"محضر الاجتماع — الإصدار 0.1 مسودة"' in page
+    assert 'content:"صفحة " counter(page) " من "' in page and "{{VERSION}}" not in page.split("<body>")[0]
+    pdf = (await h.client.get(next(f["url"] for f in ar if f["format"] == "pdf"))).content
+    assert pdf.startswith(b"%PDF") and b"Arabic" in pdf
+
+    # files stored before the field existed are English
+    old = [{k: v for k, v in f.items() if k != "lang"} for f in english]
+    h.svc.store.update(job["id"], docs_files=json.dumps(old))
+    j = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    assert {f["lang"] for f in j["documents"]["files"]} == {"en"}

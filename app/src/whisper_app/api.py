@@ -198,6 +198,7 @@ class DocumentsRequest(BaseModel):
     # P3.8 S5: the console passes its current view, so a reload that reopens on Original cannot generate
     # documents from the cleaned copy (absent = follow the job's stored cleanup_mode).
     cleaned: bool | None = None
+    lang: Literal["en", "ar"] = "en"     # "ar": the notes/requirements document only, in Arabic
 
 
 class ProviderCreate(BaseModel):
@@ -510,7 +511,7 @@ def build_router() -> APIRouter:
         svc = _svc(request)
         try:
             job = svc.docs.start(job_id, body.provider_id if body else None,
-                                 cleaned=body.cleaned if body else None)
+                                 cleaned=body.cleaned if body else None, lang=body.lang if body else "en")
         except DocsNotFound:
             raise HTTPException(404, "job not found")
         except DocsConflict as e:

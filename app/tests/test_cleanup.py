@@ -455,7 +455,7 @@ async def test_documents_route_passes_the_view(h, wav, monkeypatch):
     job = await finished_job(h, wav)
     calls = []
 
-    def start(job_id, provider_ref=None, cleaned=None):
+    def start(job_id, provider_ref=None, cleaned=None, lang="en"):
         calls.append({"job_id": job_id, "provider_ref": provider_ref, "cleaned": cleaned})
         return {"id": job_id}
 
