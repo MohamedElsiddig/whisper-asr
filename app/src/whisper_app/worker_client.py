@@ -192,8 +192,8 @@ def align_s16(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
 MODEL_REMOVE_FIELDS = ("disk_mb", "can_remove", "remove_blocked_reason", "remove_reason")
 # GS-2: what a model needs resident and how long its last load took (GPU sharing's numbers), verbatim
 MODEL_GPU_FIELDS = ("need_mb", "need_mb_estimated", "last_load_ms",
-                    # P11: the Parakeet row's engine/provider and its audio-dependent figures (additive, verbatim)
-                    "engine", "provider", "need_mb_long", "long_audio_s", "cpu_max_audio_s",
+                    # the row's engine (additive, verbatim)
+                    "engine",
                     # #68: the dialect Turbo's row — its languages, licence, `promptable` (false: no word list),
                     # `converted` (made on the worker) and `convertible` (a verified download waits to be converted)
                     "languages", "licence", "promptable", "converted", "convertible")
@@ -760,7 +760,7 @@ class OpenAICompatWorker:
         out.update(await self._system_info(fresh=fresh))
         # Model management is our own dialect, not "any server with a `models` array": only our CUDA worker also
         # reports `models_root` (or `max_loaded`). Without that marker a plain server keeps its configured model,
-        # is never sent `large-v3-turbo`/`large-v3` per job, and is never posted to /download.
+        # is never sent `large-v3-turbo` per job, and is never posted to /download.
         if not out.get("models_root") and out.get("max_loaded") is None:
             for key in ("model_info", "loaded_models", "download", "idle_unload_min", "max_loaded", "text_model",
                         "tts", "idle"):

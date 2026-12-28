@@ -21,7 +21,8 @@ from .dictation_cleanup import AUTO, CLOUD_REFUSED, NO_MODEL_MESSAGE, STYLES, Cl
 from .dictations import DictationError, cap_text, scrub
 from .ids import now_iso
 from .jobs import TASK_TRANSCRIBE
-from .models import TURBO_AR, ModelInvalid, check_model, job_default, turbo_ar_translate_message
+from .models import (COHERE, COHERE_MIN_SEC, DEFAULT_MODEL, TURBO_AR, ModelInvalid, check_model, job_default, retired,
+                     supports, turbo_ar_translate_message, worker_id_for)
 from .services import IngestError
 from .translate import TranslateRequest, translate
 from .workers import is_cloud
@@ -122,11 +123,31 @@ async def reedit(svc, entry_id: str, instruction: str | None) -> dict:
 
 
 # ---------------------------------------------------------------- re-transcribe
+async def _default_model(svc, entry_id: str, worker_id: str | None) -> str:
+    """No model picked (or a retired one named): Cohere when the take is long enough for it and the target worker has
+    it, else Turbo (owner 28 Dec). A missing entry or job answers Turbo; the caller reports it."""
+    r = svc.dictations.row(entry_id)
+    job = svc.store.row(r["job_id"]) if r is not None else None
+    if job is None or (job["audio_sec"] is not None and job["audio_sec"] < COHERE_MIN_SEC):
+        return DEFAULT_MODEL
+    row = svc.pool.target(worker_id or job["worker_req"])
+    if row is None:
+        return DEFAULT_MODEL
+    await svc.pool.probe(row)
+    row = svc.workers.row(row["id"]) or row
+    if supports(row, COHERE) and await svc.pool.model_installed(row, worker_id_for(row, COHERE)) is not False:
+        return COHERE
+    return DEFAULT_MODEL
+
+
 async def retranscribe(svc, entry_id: str, *, model: str | None, language: str | None, worker_id: str | None,
                        do_cleanup: bool, style: str | None) -> dict:
     """Start a re-transcribe; returns the entry (`steps.retranscribe.status: running`). The run finishes in the
     background (`_finish`)."""
     d = svc.dictations
+    picked = bool(model) and not retired(model)
+    # before the is_running check: nothing may await between that check and marking the entry running
+    default = None if picked else await _default_model(svc, entry_id, worker_id)
     r = d.row(entry_id)
     if r is None:
         raise DictationError(404, "not_found", "dictation not found")
@@ -148,7 +169,8 @@ async def retranscribe(svc, entry_id: str, *, model: str | None, language: str |
     if do_cleanup:
         _text_model_ready(svc)
     try:
-        chosen = check_model(model or job["model_req"], job_default(svc.runtime_settings()["final_model"]), allow_ar=True)
+        chosen = default or check_model(model, job_default(svc.runtime_settings()["final_model"]), allow_ar=True,
+                                        allow_cohere=True)
     except ModelInvalid as e:
         raise DictationError(422, "bad_model", str(e)) from e
     if r["mode"] == "translate" and chosen == TURBO_AR:
@@ -162,7 +184,7 @@ async def retranscribe(svc, entry_id: str, *, model: str | None, language: str |
         # the new job is a plain transcription whatever the old job's task became (a translate entry is
         # re-transcribed first and translated after); Retry's own checks run for the chosen model
         new = await svc.retry(job["id"], language=language, worker_id=worker_id, model=chosen,
-                              task=TASK_TRANSCRIBE)
+                              task=TASK_TRANSCRIBE, explicit=picked)
     except BaseException as e:
         d.set_steps(entry_id, retranscribe=steps.get("retranscribe"))       # nothing started: back to what it was
         if isinstance(e, IngestError):
@@ -246,7 +268,7 @@ async def _translate(svc, entry, job: dict, steps: dict) -> str | None:
     the English, its transcript kept as `source_text`). Another target: the translate prompt on the transcript."""
     target = entry["target"] or "en"
     if target == "en":
-        await translate_audio(svc, job, WAIT_SEC)       # TranslateFailed: the caller removes the new job
+        await translate_audio(svc, job)                 # TranslateFailed: the caller removes the new job
         refreshed = svc.store.public(job["id"])
         steps["translate"] = {"status": "ok", "at": now_iso()}
         note = (refreshed or {}).get("model_note")

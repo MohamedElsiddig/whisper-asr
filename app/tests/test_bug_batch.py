@@ -267,11 +267,14 @@ async def test_progress_resets_the_507_wait(h, wav, monkeypatch):
 
 
 async def test_the_gpu_note_names_the_jobs_real_model(h, wav, monkeypatch):
-    """QA S2: a Large-v3 job's note says large-v3, not the default Turbo."""
+    """QA S2: the note names the job's own model, not the default Turbo."""
+    h.worker.ar_listed = True
+    h.worker.installed.add("large-v3-turbo-ar")
+    h.svc.pool.forget_probe(h.svc.workers.default()["id"])  # a probe cached before ar_listed hides turbo-ar
     monkeypatch.setattr("whisper_app.runner.VRAM_REQUEUE_MAX_SEC", 0.0)
     h.worker.transcribe_507 = 10_000
-    done = await h.wait_status((await h.upload(wav, language="ar", model="large-v3"))["id"])
-    assert done["status"] == "failed" and "for large-v3:" in done["error"]
+    done = await h.wait_status((await h.upload(wav, language="ar", model="turbo-ar"))["id"])
+    assert done["status"] == "failed" and "for Whisper Turbo · Arabic dialects:" in done["error"]
 
 
 async def test_the_507_body_reaches_worker_vram_insufficient():

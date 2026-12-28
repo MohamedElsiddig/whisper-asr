@@ -265,13 +265,13 @@ async def test_arabic_listener_prompt_matches_live_no_lead_in_for_terms_only(wh,
     """As Live/jobs (vocabulary.plan): the lead-in is decided on the user's prompt alone; a listener has none, so
     Latin-only terms go without it."""
     wh.svc.vocabulary.store.create("GoDaddy")
-    srv = await listen(whisper(wh), cfg={"language": "ar", "model": "large-v3"})
+    srv = await listen(whisper(wh), cfg={"language": "ar", "model": "turbo"})
     ev = await one_request(srv.port, tone(1.0), language="ar")
     assert ev.data["language"] == "ar"
     call = wh.worker.calls[-1]
     assert call["language"] == "ar" and call["prompt"] == "Names and terms: GoDaddy"
     assert ARABIC_LEAD_IN not in call["prompt"]
-    assert call["model"] == "mlx-community/whisper-large-v3-mlx"
+    assert call["model"] == "mlx-community/whisper-large-v3-turbo"
 
 
 async def test_auto_listener_uses_the_hint_else_no_language_and_no_prompt(wh, listen):

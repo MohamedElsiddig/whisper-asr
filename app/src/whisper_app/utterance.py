@@ -9,9 +9,7 @@ push it into translating).
 One deadline (`timeout_sec`) covers the whole request: the temp file, the worker choice (probe + gate) and the
 call. The temp file is removed even when the request is cancelled mid-write (listener stopped).
 
-Engines share one small interface (`Engine.transcribe(EngineRequest) -> EngineResult`). `ParakeetEngine` (P11 S3)
-wraps the Whisper one: Turbo answers a language-free first pass (the language check), English goes to Parakeet,
-anything else keeps Turbo's text; see its docstring.
+Engines share one small interface (`Engine.transcribe(EngineRequest) -> EngineResult`).
 
 Before its one worker call the engine asks `gpu_share.prepare_speech` to make room (BUG-7): a Home Assistant
 chat model the listener's worker cannot fit next to is freed first, exactly as on the job and Live paths.
@@ -32,7 +30,7 @@ from .audio import SAMPLE_RATE
 from .channels import span_silent
 from .fillers import apply_filters, is_filler_text, normalise
 from .ids import ulid
-from .models import (COHERE, PARAKEET, PROMPTABLE, TURBO_AR, TURBO_AR_FALLBACK, WORKER_IDS, check_fallback, models_capable, supports,
+from .models import (COHERE, PROMPTABLE, TURBO_AR, TURBO_AR_FALLBACK, WORKER_IDS, models_capable, supports,
                      worker_id_for)
 from .rules import clean_segments
 from .vocabulary import BUDGET_CHARS, build_prompt
@@ -96,10 +94,9 @@ class AudioFormat:
 class EngineRequest:
     pcm: np.ndarray                  # 16 kHz mono float32
     language: str | None             # "en" / "ar", None = Whisper decides
-    model: str = "turbo"             # model key: "turbo" | "large-v3"
+    model: str = "turbo"             # model key: "turbo" | "cohere" | "turbo-ar"
     worker_id: str | None = None     # None = the default worker
     vocabulary: bool = True
-    fallback_model: str | None = None   # Parakeet listeners: "turbo" | "large-v3" (None = Turbo)
     # #70 far-field: `pcm` may be the enhanced audio. `raw_rms` = the RAW audio's 1-s RMS (the filler rules stay
     # calibrated on it); `speech` = farfield's verdict, which replaces the -44 dBFS pre-gate (None = the old gate).
     raw_rms: np.ndarray | None = None
@@ -119,11 +116,9 @@ class EngineResult:
     audio_sec: float = 0.0
     latency_ms: int = 0
     silent: bool = False
-    # P11 S3 (Parakeet routing); None / absent for a plain Whisper listener
-    model_requested: str | None = None   # what the listener asked for ("parakeet-v2"); `model` answered
-    fallback_reason: str | None = None   # "not_english" | "timeout" | "unavailable" when the fallback answered
+    model_requested: str | None = None   # what the listener asked for, when `model` answered instead (#68)
+    fallback_reason: str | None = None   # "not_downloaded" when the fallback answered
     language_probability: float | None = None
-    p_en: float | None = None            # the worker's P(en) for a language-free pass
     dropped: str | None = None           # #70: "no_speech" when Whisper's own no-speech check removed segments
 
 
@@ -237,8 +232,7 @@ class WhisperEngine:
         self.timeout_sec = timeout_sec
         self.gpu_share = gpu_share       # BUG-7: the speech-side GPU decision (None in tests that do not need it)
 
-    async def transcribe(self, req: EngineRequest, *, timeout_sec: float | None = None) -> EngineResult:
-        """`timeout_sec` overrides the engine's deadline for this one call (Parakeet routing shares one budget)."""
+    async def transcribe(self, req: EngineRequest) -> EngineResult:
         t0 = time.monotonic()
         pcm = np.asarray(req.pcm, dtype=np.float32)[:MAX_UTTERANCE_SEC * SAMPLE_RATE]
         dur = len(pcm) / SAMPLE_RATE
@@ -251,7 +245,7 @@ class WhisperEngine:
         run, fallback_reason = req, None          # #68: what really runs (the dialect Turbo may not be downloaded yet)
         write = asyncio.ensure_future(asyncio.to_thread(self._write, path, pcm))
         try:
-            async with asyncio.timeout(self.timeout_sec if timeout_sec is None else timeout_sec):
+            async with asyncio.timeout(self.timeout_sec):
                 try:
                     await asyncio.shield(write)      # a cancel here leaves the thread writing: see _cleanup
                 except OSError as e:                 # disk full, tmp dir gone, ...: callers only see EngineError
@@ -260,7 +254,7 @@ class WhisperEngine:
                 try:
                     run, fallback_reason = await self._resolve_turbo_ar(row, req)
                     if run is not req:
-                        prompt = self._prompt(run)         # Large-v3 answering takes the Dictionary again
+                        prompt = self._prompt(run)         # Turbo answering takes the Dictionary again
                     # BUG-7: a voice command is a third transcription path — the same speech-side decision
                     # before this worker loads the model (Home Assistant keeps its chat model resident).
                     await self._make_room(row, run, dur)
@@ -272,33 +266,27 @@ class WhisperEngine:
         finally:
             self._cleanup(write, path)
         raw_segs, dropped = list(out.get("segments") or []), None
-        if req.boost_db >= HALLUC_MIN_BOOST_DB and run.model != PARAKEET:
+        if req.boost_db >= HALLUC_MIN_BOOST_DB:
             kept = [x for x in raw_segs if not hallucinated(x)]
             dropped = "no_speech" if len(kept) < len(raw_segs) else None
             raw_segs = kept
-        text = self._text(raw_segs, dur, rms, tidy=req.model == PARAKEET)
+        text = self._text(raw_segs, dur, rms)
         echo = bool(text) and is_prompt_echo(text, prompt)
         if echo:
             text = ""
         language = req.language or (out.get("language") if isinstance(out.get("language"), str) else None)
         prob = out.get("language_probability")
-        probs = out.get("language_probs") if isinstance(out.get("language_probs"), dict) else {}
-        p_en = probs.get("en")
-        if p_en is None and language == "en" and isinstance(prob, (int, float)) and not isinstance(prob, bool):
-            p_en = prob                                  # a worker that sends only the top language's probability
         return EngineResult(text=text, language=language, model=run.model, worker_id=row["id"],
                             worker_name=row["name"], fallback_from=fallback_from, audio_sec=round(dur, 3),
                             latency_ms=self._ms(t0), silent=echo or (dropped is not None and not text),
                             model_requested=req.model if fallback_reason else None, fallback_reason=fallback_reason,
                             dropped=dropped,
                             language_probability=float(prob) if isinstance(prob, (int, float))
-                            and not isinstance(prob, bool) else None,
-                            p_en=float(p_en) if isinstance(p_en, (int, float)) and not isinstance(p_en, bool)
-                            else None)
+                            and not isinstance(prob, bool) else None)
 
     async def _resolve_turbo_ar(self, row, req: EngineRequest) -> tuple[EngineRequest, str | None]:
         """#68 (68b4 A): a listener on the dialect Turbo whose model is not downloaded on this worker is answered by
-        Large-v3 (`fallback_reason: "not_downloaded"`) instead of `engine_unavailable`. Only when the worker lists the row
+        Turbo (`fallback_reason: "not_downloaded"`) instead of `engine_unavailable`. Only when the worker lists the row
         (it can run it once downloaded); a worker that never can keeps refusing in `_call`. An unknown answer (offline,
         no list) tries the dialect Turbo."""
         if req.model != TURBO_AR or not supports(row, TURBO_AR):
@@ -311,7 +299,7 @@ class WhisperEngine:
         """(ready, reason, fallback_ready) for the listener card: is the dialect Turbo usable on this listener's
         worker? Reason `offline`, `not_supported` (a plain server, a cloud worker), `addon_missing`
         (a model-managing worker that does not list the row: a worker from before #68), `not_downloaded` (listed,
-        not on disk: Large-v3 answers meanwhile). `fallback_ready` is false only when Large-v3 is known not installed."""
+        not on disk: Turbo answers meanwhile). `fallback_ready` is false only when Turbo is known not installed."""
         row = self.pool.target(worker_id)
         if row is not None and is_cloud(row):
             row = self.pool.store.default()
@@ -388,7 +376,7 @@ class WhisperEngine:
         """No language (auto without a hint) -> no prompt. Otherwise the owner's vocabulary terms, composed as Live
         and jobs do (vocabulary.plan): the Arabic lead-in is decided on the user's prompt alone, which a listener
         does not have, so an empty prompt with Latin-only terms gets no lead-in."""
-        if not req.language or not PROMPTABLE.get(req.model, True):     # Parakeet and turbo-ar take no word list
+        if not req.language or not PROMPTABLE.get(req.model, True):     # Cohere and turbo-ar take no word list
             return ""
         terms, budget = [], BUDGET_CHARS
         if req.vocabulary and self.vocabulary is not None:
@@ -413,7 +401,7 @@ class WhisperEngine:
 
     async def _call(self, row, path: str, req: EngineRequest, prompt: str, dur: float) -> dict:
         """One worker call; the caller's deadline (`timeout_sec`) bounds it."""
-        if req.model in (PARAKEET, TURBO_AR, COHERE) and not supports(row, req.model):    # never silently run another model
+        if req.model in (TURBO_AR, COHERE) and not supports(row, req.model):    # never silently run another model
             raise EngineError("engine_unavailable")
         client = self.pool.client(row)
         model = worker_id_for(row, req.model)
@@ -443,19 +431,14 @@ class WhisperEngine:
             raise EngineError("error") from e
         return out if isinstance(out, dict) else {}
 
-    def _text(self, raw: list[dict], dur: float, rms: np.ndarray, tidy: bool = False) -> str:
-        """`tidy` (Parakeet answers only) drops a stray mid-sentence period between segments; Whisper's text is joined as is."""
+    def _text(self, raw: list[dict], dur: float, rms: np.ndarray) -> str:
         segs = clean_segments(sorted(raw, key=lambda x: float(x["start"])), max_end=dur)
         st = self.settings_fn()
         flagged = apply_filters(segs, chunk_end=None, rms=rms, stereo=False,
                                 filler_on=bool(st.get("filler_filter", True)),
                                 call_rule_on=bool(st.get("filler_call_rule", True)))
         texts = [x["text"].strip() for x in flagged if not x["filtered"] and x["text"].strip()]
-        return join_segments(texts) if tidy else " ".join(texts).strip()
-
-    def has_terms(self, req: EngineRequest) -> bool:
-        """True when this request would send the owner's Dictionary terms (listener's Dictionary on and non-empty)."""
-        return bool(req.vocabulary and self.vocabulary is not None and self.vocabulary.terms())
+        return " ".join(texts).strip()
 
     @staticmethod
     def _write(path: str, a: np.ndarray) -> None:
@@ -473,119 +456,6 @@ class WhisperEngine:
         return round((time.monotonic() - t0) * 1000)
 
 
-# ---------------------------------------------------------------- Parakeet routing (P11 S3)
-PARAKEET_TIMEOUT_SEC = 6          # Parakeet's own deadline for one command (inside the 20 s budget)
-PARAKEET_COLD_SEC = 10            # ... when the worker reports Parakeet not loaded (first command after idle)
-# Parakeet failures that leave Turbo's first-pass text as the answer; `timeout` is its own fallback_reason.
-PARAKEET_FALLBACK_CODES = ("timeout", "model_missing", "busy", "offline", "no_vram", "engine_unavailable", "error")
-
-
-class ParakeetEngine:
-    """A Home Assistant English command on Parakeet v2 with Whisper as the safety net (plan: P11 "HA command").
-
-    The listener is English only, so there is no language check (owner, 1 Nov: Turbo check + Parakeet cost p50 0.92 s
-    against 0.37 s for Turbo alone). A silent / too-short command answers empty from the first call, without a worker.
-    1. Parakeet runs directly (language en, no prompt) for min(deadline, what is left of the budget): 6 s, or
-       PARAKEET_COLD_SEC (10 s) when the worker's /health says Parakeet is not loaded (the first command after idle).
-    2. Timeout -> Whisper (the listener's fallback model) with language en and the Dictionary prompt when the listener has
-       terms, `fallback_reason` timeout. Not installed / busy / offline / 507 / any other failure -> the same with
-       `unavailable`. A Whisper failure on the fallback is the command's error.
-    3. The fallback model not installed -> Parakeet gets the rest of the budget and its failure is the command's error.
-
-    One budget (`budget_sec`) covers the whole command. The result's `model` is the model that answered and
-    `model_requested` the listener's. There is no `not_english` path and no language probability."""
-
-    def __init__(self, whisper: WhisperEngine, *, budget_sec: float = ENGINE_TIMEOUT_SEC,
-                 parakeet_sec: float = PARAKEET_TIMEOUT_SEC, cold_sec: float = PARAKEET_COLD_SEC):
-        self.whisper = whisper
-        self.budget_sec = budget_sec
-        self.parakeet_sec = parakeet_sec
-        self.cold_sec = cold_sec
-
-    async def transcribe(self, req: EngineRequest) -> EngineResult:
-        t0 = time.monotonic()
-        fb = check_fallback(req.fallback_model, "turbo")
-        pk = replace(req, model=PARAKEET, language="en", vocabulary=False)
-        pcm = np.asarray(req.pcm, dtype=np.float32)[:MAX_UTTERANCE_SEC * SAMPLE_RATE]
-        dur = len(pcm) / SAMPLE_RATE
-        if dur < MIN_UTTERANCE_SEC or _silent(req, None, dur, pcm):
-            return self._done(await self.whisper.transcribe(pk, timeout_sec=self.budget_sec), t0, None)   # no probe
-        if await self._fallback_missing(req.worker_id, fb):
-            return self._done(await self.whisper.transcribe(pk, timeout_sec=self._left(t0)), t0, None)
-        wait = min(await self._deadline(req.worker_id), self._left(t0))
-        reason = "timeout"
-        if wait > 0:
-            try:
-                return self._done(await self.whisper.transcribe(pk, timeout_sec=wait), t0, None)
-            except EngineError as e:
-                if e.code not in PARAKEET_FALLBACK_CODES:
-                    raise
-                log.info("wyoming: Parakeet did not answer (%s) - using %s", e.code, fb)
-                reason = "timeout" if e.code == "timeout" else "unavailable"
-        out = await self.whisper.transcribe(replace(req, model=fb, language="en"),
-                                            timeout_sec=max(self._left(t0), 1.0))
-        return self._done(out, t0, reason)
-
-    async def _deadline(self, worker_id: str | None) -> float:
-        """6 s, or 10 s when the worker says Parakeet is not resident (a cold load after idle)."""
-        try:
-            pool = self.whisper.pool
-            row = pool.target(worker_id)
-            probe = await pool.probe(row) if row is not None else {}
-            listed = probe.get("models") or (probe.get("health") or {}).get("models") or []
-            entry = next((m for m in listed if m.get("id") == WORKER_IDS[PARAKEET]), None)
-            return self.cold_sec if entry is not None and entry.get("loaded") is False else self.parakeet_sec
-        except Exception:                                   # noqa: BLE001 - a hint only
-            return self.parakeet_sec
-
-    async def state(self, worker_id: str | None = None, fallback: str | None = None) -> tuple[bool, str | None, bool]:
-        """(ready, reason, fallback_ready) for the listener card: is Parakeet usable on this listener's worker? Reason
-        `offline` (no answer), `not_supported` (a plain server), `addon_missing` (a CUDA or native worker whose
-        /health lists no Parakeet at all: an older worker), `model_missing` (listed, not downloaded). The fallback is
-        ready unless its model is known not to be installed. A fallback that is ready keeps the listener amber."""
-        pool = self.whisper.pool
-        row = pool.target(worker_id)
-        if row is None:
-            return False, "offline", False
-        probe = await pool.probe(row)
-        if probe.get("status") in ("offline", "auth_failed"):
-            return False, "offline", False
-        fb = check_fallback(fallback, "turbo")
-        fb_ready = await pool.model_installed(row, worker_id_for(row, fb)) is not False
-        capable = bool(probe.get("models_capable") or models_capable(row))
-        if not capable:
-            return False, "not_supported", fb_ready
-        listed = probe.get("models") or (probe.get("health") or {}).get("models") or []
-        entry = next((m for m in listed if m.get("id") == WORKER_IDS[PARAKEET]), None)
-        if entry is None:
-            return False, "addon_missing", fb_ready
-        return (True, None, fb_ready) if entry.get("present") else (False, "model_missing", fb_ready)
-
-    async def _fallback_missing(self, worker_id: str | None, fb: str) -> bool:
-        pool = self.whisper.pool
-        row = pool.target(worker_id)
-        return row is not None and await pool.model_installed(row, worker_id_for(row, fb)) is False
-
-    def _left(self, t0: float) -> float:
-        return self.budget_sec - (time.monotonic() - t0)
-
-    @staticmethod
-    def _done(res: EngineResult, t0: float, reason: str | None) -> EngineResult:
-        return replace(res, model_requested=PARAKEET, fallback_reason=reason,
-                       latency_ms=round((time.monotonic() - t0) * 1000))
-
-
-def join_segments(texts: list[str]) -> str:
-    """Segments joined with a space. Parakeet may end a segment with "." in the middle of a sentence ("Set the
-    thermostat. to 21 degrees."): a single trailing period before a segment that starts lowercase is dropped."""
-    out = ""
-    for t in texts:
-        if out and out.endswith(".") and not out.endswith("..") and t[:1].islower():
-            out = out[:-1]
-        out = f"{out} {t}" if out else t
-    return out.strip()
-
-
 _WORDS_RE = re.compile(r"[^\w]+", re.UNICODE)
 
 
@@ -601,5 +471,5 @@ def is_prompt_echo(text: str, prompt: str) -> bool:
 
 
 __all__ = ["MAX_UTTERANCE_SEC", "MIN_UTTERANCE_SEC", "ENGINE_TIMEOUT_SEC", "EngineError", "AudioFormat",
-           "EngineRequest", "EngineResult", "Engine", "to_mono16k", "WhisperEngine", "ParakeetEngine",
+           "EngineRequest", "EngineResult", "Engine", "to_mono16k", "WhisperEngine",
            "is_prompt_echo"]

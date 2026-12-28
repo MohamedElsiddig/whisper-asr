@@ -313,7 +313,7 @@ async def test_probe_diff_one_workers_event_for_a_changed_loaded_model(h, fake_w
         await h.svc.pool.probe(default, force=True)                  # and again: unchanged
         await asyncio.sleep(QUIET)
         assert len(sse.changes("workers")) == 1 and len(sse.changes("models")) == 1
-        fake_worker.installed.discard("mlx-community/whisper-large-v3-mlx")      # a model was removed
+        fake_worker.installed.discard("mlx-community/whisper-large-v3-turbo")      # a model was removed
         await h.svc.pool.probe(default, force=True)
         await sse.until(lambda: len(sse.changes("models")) == 2)
 

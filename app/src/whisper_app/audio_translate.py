@@ -3,19 +3,17 @@
 The owner found Whisper's own translate task inaccurate, so the dictation translate key (Mac and Linux, unchanged
 clients) runs in this order:
 
-1. Whisper **transcribes** the audio in the spoken language (the normal /v1 transcription job: the requested model
-   or `final_model`; Turbo is fine for transcription). A source language of `en` is ignored for a translation
+1. The audio is **transcribed** in the spoken language (the normal /v1 transcription job: the requested model
+   or `final_model`). A source language of `en` is ignored for a translation
    (auto-detect), so a client set to English still gets an Arabic take translated.
-2. Detected English -> that text is the answer ("already English"): no text model, no Large-v3 — **unless** the
+2. Detected English -> that text is the answer ("already English"): no text model — **unless** the
    text is positive evidence of Arabic (BUG-1, laptop 30 Oct: Turbo and Large-v3 both detected a 5.6 s Arabic
    clip as `en` p=1.00 and wrote Latin transliteration). `looks_english` refuses only mostly-Arabic script or
    Arabic transliteration (`transliterated`: Arabizi words such as *ana, bidi, yalla, inshallah, bukra*, `3`/`7`
    letters, `al-` prefixes) outweighing the English function words; a terse English command ("Open Spotify")
    stays a pass-through. A refused take goes to the text model; if the model hands the Latin text back unchanged
-   it is taken as English after all ("already English"), otherwise its translation is the answer. Its Large-v3
-   backup runs with the source fixed to Arabic (the app's only other language): `auto` would say `en` again.
-3. Then **Translate with** (System → Text & documents, `translate_engine`) decides, and never falls back to the other engine
-   (owner 13 Dec: no silent swap). `text` (default): the saved text model, or `translate_source`/`translate_model`,
+   it is taken as English after all ("already English"), otherwise its translation is the answer.
+3. Else the **text model** (System → Text & documents: the saved one, or `translate_source`/`translate_model`)
    translates the transcript: the `/v1/text/translate` prompt (`translate.system_prompt("en", terms)`) inside
    `gpu_share.for_text` (the #54 residency + GPU sharing, as clean-up). The deadline grows with the take:
    `budget()`. A **cloud** source is used only when Translate with = Cloud and the cloud is allowed (D3). The text
@@ -23,22 +21,18 @@ clients) runs in this order:
    echoed, not English, far too long) -> an OpenAI-style error with the reason (409 `no_text_model`, 502
    `text_model_failed`). BUG-2: when LM Studio refuses to load the model, Whisper is released on the worker
    (`gpu_share.free_whisper_after_failed_load`) and the load is tried once more.
-4. `whisper`: **Whisper Large-v3** translates the same audio in a hidden child job that runs next
-   (`Services.whisper_translate`), with no text-model call. Its answer passes the language guard (else 502). 409
-   `model_not_installed` when Large-v3 is missing, 409 `model_not_switchable` when the worker serves its own model.
 
 History: one take = one row. The take's job ends as `task: "translate"` whose segments are the English that was
-pasted, with the transcript as spoken in `source_text` and the path in `model_note`; the backup child is removed
-once its result is copied. A failed translation — the transcription failing or timing out, any backup error, or the
-request going away at any step — removes the take's row (the client keeps its audio for Retry). The take's audio is
-held past completion (audio retention 0) until the flow is over: the retention sweep skips held takes, and auto
-clean-up never runs on one (its English replaces the segments; a cleaned copy made meanwhile is dropped). After a
-restart mid-flow, `recover` removes the orphan child and releases the hold; the take stays as its transcript.
+pasted, with the transcript as spoken in `source_text` and the path in `model_note`. A failed translation — the
+transcription failing or timing out, a text-model error, or the request going away at any step — removes the take's
+row (the client keeps its audio for Retry). The take's audio is held past completion (audio retention 0) until the
+flow is over: the retention sweep skips held takes, and auto clean-up never runs on one (its English replaces the
+segments; a cleaned copy made meanwhile is dropped). After a restart mid-flow, `recover` removes a hidden child job
+left by an older version and releases the hold; the take stays as its transcript.
 
 No transcript or translated text is ever logged: only reasons, languages and lengths.
 
-The console's `/api/jobs task=translate`: engine `whisper` = the Whisper translate task on Large-v3
-(`models.for_task`); engine `text` = the job transcribes with the normal model (`jobs.translate_after`), then
+The console's `/api/jobs task=translate`: the job transcribes with the normal model (`jobs.translate_after`), then
 `translate_job` translates its lines through the text model, keeping each start/end.
 """
 import asyncio
@@ -56,7 +50,7 @@ from .translate import _engine, _model, _reason, _terms, max_tokens_for, system_
 log = logging.getLogger(__name__)
 
 # The text-model deadline: BASE (a model load + a short take) plus PER_CHAR per character of transcript, capped so
-# the worst case (a long transcription + the full budget + the Large-v3 backup) still fits the clients' 180 s.
+# the worst case (a long transcription + the full budget) still fits the clients' 180 s.
 TIMEOUT_SEC = 30.0                         # the base; also the clean-up's default deadline
 PER_CHAR_SEC = 0.05                        # ~20 characters of Arabic per second of generation, with room
 MAX_TIMEOUT_SEC = 90.0
@@ -97,7 +91,6 @@ _ARABIZI_DIGIT = re.compile(r"^(?=(?:[a-z]*\d){1}[a-z]*$)(?=.{4,}$)[a-z]*[a-z][2
 DIGIT_FALSE_FRIENDS = frozenset("b2b b2c p2p w3c mp3 mp3s w3schools h2o".split())
 _ARTICLE = re.compile(r"\b(?:al|el|il)-[a-z]")                       # al-souq, il-bait (not "Al-Amin": a name)
 _SENTENCE_END = re.compile(r"[.!?؟]$")
-FALLBACK_LANGUAGE = "ar"                   # the app's only non-English language (ASR_LANGUAGES auto = ar | en)
 _WORD = re.compile(r"\w+", re.UNICODE)
 _ARABIC = re.compile(r"[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
 
@@ -124,10 +117,6 @@ class TranslateFailed(Exception):
 
 def note_text_model(label: str) -> str:
     return f"transcribed, then translated by {label}"
-
-
-def note_whisper(model: str | None) -> str:
-    return f"translated by Whisper {DISPLAY.get(model, model or 'its own model')}"
 
 
 def budget(text: str) -> float:
@@ -208,23 +197,19 @@ def looks_english(text: str) -> bool:
     return _latin_text(text) and not transliterated(text)
 
 
-def english_guard(original: str, reply, terms, *, whisper: bool = False) -> tuple[str | None, str | None]:
-    """(the English text, None) or (None, "guard:<name>"). Pure; reuses the clean-up's preamble/echo rules.
-    `whisper=True` (the Large-v3 backup): only empty and language apply — Whisper writes no preamble, and a
-    mostly-English take may legitimately come back as it was spoken."""
-    out = (reply if isinstance(reply, str) else "").strip() if whisper else \
-        strip_preamble(reply if isinstance(reply, str) else "", original)
+def english_guard(original: str, reply, terms) -> tuple[str | None, str | None]:
+    """(the English text, None) or (None, "guard:<name>"). Pure; reuses the clean-up's preamble/echo rules."""
+    out = strip_preamble(reply if isinstance(reply, str) else "", original)
     if not out:
         return None, "guard:empty"
-    if not whisper:
-        if terms and vocabulary_echo(out, terms):
-            return None, "guard:echo"
-        if _WORD.findall(out.casefold()) == _WORD.findall(original.casefold()):
-            return None, "guard:same"                    # the source came back untranslated
+    if terms and vocabulary_echo(out, terms):
+        return None, "guard:echo"
+    if _WORD.findall(out.casefold()) == _WORD.findall(original.casefold()):
+        return None, "guard:same"                    # the source came back untranslated
     latin, arabic = _shares(out)
     if arabic > ARABIC_MAX_SHARE or latin < LATIN_MIN_SHARE:
         return None, "guard:language"
-    if not whisper and len(out) > LONG_FACTOR * len(original) + LONG_SLACK:
+    if len(out) > LONG_FACTOR * len(original) + LONG_SLACK:
         return None, "guard:length"
     return out, None
 
@@ -300,7 +285,7 @@ async def by_text_model(svc, text: str, timeout: float | None = None, lines: boo
         if load_failed(e):
             raise Unavailable(f"the text model couldn't load: {load_reason(e)}") from e
         raise Unavailable(_reason(e)) from e
-    except Exception as e:                         # never a 500, never the input in the log: Large-v3 is the backup
+    except Exception as e:                         # never a 500, never the input in the log
         raise Unavailable(f"the text model failed ({type(e).__name__})") from e
     if lines:
         return reply, label(text_models, config)
@@ -336,8 +321,8 @@ def _drop_cleanup(svc, job_id: str) -> None:
 
 
 def recover(svc) -> int:
-    """Boot: no translation flow survives a restart (its request and waiter died with the app). Its hidden Large-v3
-    child is removed before the queue starts, so it never runs for nobody, and the take's audio hold is released
+    """Boot: no translation flow survives a restart (its request and waiter died with the app). An older version's
+    hidden child is removed before the queue starts, so it never runs for nobody, and the take's audio hold is released
     (audio retention 0 removes it, as at completion). The take keeps its transcript. Returns the children removed."""
     rows = svc.db.all("SELECT id, parent_id FROM jobs WHERE source='translate' AND parent_id IS NOT NULL")
     for r in rows:
@@ -347,20 +332,17 @@ def recover(svc) -> int:
 
 
 def _drop(svc, job_id: str, keep: bool = False) -> None:
-    """A failed translation leaves no row: the take's job and any backup child go (audio included).
-    P8.1 `keep`: a dictation entry keeps the take's job as its transcript; only the hidden Large-v3 child goes."""
+    """A failed translation leaves no row: the take's job goes (audio included).
+    P8.1 `keep`: a dictation entry keeps the take's job as its transcript."""
     try:
-        if keep:
-            for child in svc.db.all("SELECT * FROM jobs WHERE parent_id=? AND source='translate'", (job_id,)):
-                svc.variants._remove_run(child)
-        else:
+        if not keep:
             svc.delete(job_id)
     except Exception as e:
         log.warning("dictation translation: could not remove job %s (%s)", job_id, type(e).__name__)
 
 
-async def translate_audio(svc, job: dict, wait_sec: float, keep: bool = False) -> tuple[dict, list[dict]]:
-    """Steps 2-4 for a finished transcription job (its audio held by the caller). Returns (the take's job, the
+async def translate_audio(svc, job: dict, keep: bool = False) -> tuple[dict, list[dict]]:
+    """Steps 2-3 for a finished transcription job (its audio held by the caller). Returns (the take's job, the
     segments to answer with) with `model_note` set; raises TranslateFailed. `keep` (P8.1): a failure leaves the
     take's job as its transcript instead of deleting it."""
     jid = job["id"]
@@ -375,14 +357,10 @@ async def translate_audio(svc, job: dict, wait_sec: float, keep: bool = False) -
             return svc.store.public(jid), segs
         log.info("dictation translation (job %s, %d chars): detected en, but the text doesn't read as English "
                  "— translating it", jid, len(text))
-    # a suspect "en" take: Large-v3 must not auto-detect "en" again (it did on the laptop) — fix the source
-    backup_language = FALLBACK_LANGUAGE if language == "en" else None
-    if svc.text_models.config()["translate_engine"] == "whisper":
-        return await _backup(svc, jid, text, wait_sec, language=backup_language, keep=keep)
     try:
         english, name = await by_text_model(svc, text)
     except Echoed:
-        if backup_language is not None and _latin_text(text) and weak_evidence(text):
+        if language == "en" and _latin_text(text) and weak_evidence(text):
             # QA-1: a take Whisper called English with little Arabizi evidence, handed back unchanged by the text
             # model, is English after all (round 3 W1: strong evidence echoed still counts as a failure)
             log.info("dictation translation (job %s): the text model kept it as it was — already English", jid)
@@ -399,7 +377,7 @@ async def translate_audio(svc, job: dict, wait_sec: float, keep: bool = False) -
 
 
 def _failed(svc, jid: str, keep: bool, e: Unavailable) -> TranslateFailed:
-    """Owner rule (13 Dec): a text-model failure is an error with its reason, never a silent switch to Large-v3."""
+    """Owner rule (13 Dec): a text-model failure is an error with its reason, never a silent switch of model."""
     log.info("dictation translation (job %s): text model not used (%s)", jid, e)
     _drop(svc, jid, keep)
     code, status = ("no_text_model", 409) if isinstance(e, NoTextModel) else ("text_model_failed", 502)
@@ -450,49 +428,3 @@ async def translate_job(svc, job_id: str) -> None:
     # translate_after stays 1 on every failure above, so Retry translates again; only a success clears it
     await _settle(svc, job_id, out, source_text=text, translate_after=0,
                   model_note=f"transcribed by {by}, translated by {name}")
-
-
-def _backup_segments(svc, child_id: str) -> list[dict]:
-    """QA-3: the Large-v3 child's English. The filler/hallucination filters ran on it as on any job; when they left
-    nothing (a short take whose whole translation is "Thank you."), the filtered segments are the answer — the
-    take was spoken and the translation is all there is."""
-    kept = svc.store.segments(child_id)
-    if kept:
-        return kept
-    every = svc.store.segments(child_id, include_filtered=True)
-    return [{k: s.get(k) for k in ("idx", "start", "end", "text", "speaker")} for s in every if (s["text"] or "").strip()]
-
-
-async def _backup(svc, jid: str, text: str, wait_sec: float, *, language: str | None = None,
-                  keep: bool = False) -> tuple[dict, list[dict]]:
-    from .services import IngestError
-    try:
-        child = await svc.whisper_translate(jid, language=language)
-    except IngestError as e:
-        _drop(svc, jid, keep)
-        raise TranslateFailed(e.status, str(e), e.code) from e
-    try:
-        done = await svc.runner.wait_terminal(child["id"], wait_sec)
-    except BaseException:
-        _drop(svc, jid, keep)                            # the request gave up: no orphan Large-v3 run, no stray row
-        raise
-    if done is None or done["status"] != "done":
-        status = done["status"] if done else "deleted"
-        error = (done or {}).get("error") or f"the Large-v3 translation {status}"
-        _drop(svc, jid, keep)                            # takes the child with it (cancelled if still running)
-        if status in ("queued", "running"):
-            raise TranslateFailed(504, f"translation still {status} after {wait_sec:g} s", "timeout")
-        raise TranslateFailed(500, error, status)
-    english_segs = _backup_segments(svc, done["id"])
-    out = to_flat_text(english_segs)
-    english, refused = english_guard(text, out, [], whisper=True)
-    if refused not in (None, "guard:empty"):       # QA-3: an empty answer is answered empty (200), never a 502
-        log.info("dictation translation (job %s): Whisper's answer refused (%s)", jid, refused)
-        _drop(svc, jid, keep)
-        raise TranslateFailed(502, "Couldn't translate — Whisper's translation isn't English", "not_english")
-    child_row = svc.store.row(done["id"])
-    result = await _settle(svc, jid, english_segs, source_text=text, model=child_row["model"],
-                           transcribed_by=child_row["transcribed_by"],
-                           model_note=note_whisper(child_row["model"]))
-    _drop(svc, done["id"])
-    return result

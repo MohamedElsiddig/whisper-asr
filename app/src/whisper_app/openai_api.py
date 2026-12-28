@@ -1,16 +1,15 @@
 """OpenAI- and Groq-compatible speech-to-text.
 
 Served at /v1 (OpenAI layout, `base_url=http://localhost:9000/v1`) and /openai/v1 (Groq layout,
-`GROQ_BASE_URL=http://localhost:9000/openai/v1`, e.g. for Hermes Agent). `model` large-v3-turbo / large-v3 picks
-that local model (`parakeet` / `parakeet-tdt-0.6b-v2`: English only, P11, Whisper answers the rest with
-`served_by_note` + `fallback_reason`); any other name ("whisper-1", ...) uses the final_model setting. Any bearer token is accepted
+`GROQ_BASE_URL=http://localhost:9000/openai/v1`, e.g. for Hermes Agent). `model` large-v3-turbo picks that local
+model; a retired name (`large-v3`, `parakeet`, ... `models.RETIRED`) runs Cohere, or Turbo with a `served_by_note`
+where Cohere can't; any other name ("whisper-1", ...) uses the final_model setting. Any bearer token is accepted
 unless a key is required (the "Require a key on /v1" switch, or the API_KEY env) — then a `v1` API key or the
 app-wide access password is needed (see api_keys.py). Uploads stream to disk.
 
 `POST …/audio/translations` (P8): speech in any language -> English. Owner, 29 Oct: Whisper transcribes, an
-English take is returned as is, anything else is translated by the System → Text & documents text model, and Whisper
-Large-v3's translate task is the backup (audio_translate.py). json / verbose_json add `served_by_note` saying
-which path served it; a worker without Large-v3 is a 409 when the backup is needed.
+English take is returned as is, anything else is translated by the System → Text & documents text model
+(audio_translate.py). json / verbose_json add `served_by_note` saying which path served it.
 """
 import json
 import logging
@@ -22,7 +21,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from .auth import request_authorized, request_key_id
 from .exports import to_flat_text, to_srt, to_vtt
 from .jobs import TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, remove_file
-from .models import (COHERE, DISPLAY, PARAKEET, TRANSLATE_MODEL, TURBO_AR, WORKER_IDS, job_default, lenient,
+from .models import (COHERE, TURBO_AR, WORKER_IDS, job_default, lenient, retired,
                      turbo_ar_translate_message)
 from . import dictations_api
 from .dictations import SOURCE as DICTATION_SOURCE, parse_take
@@ -34,8 +33,8 @@ from .audio_translate import TranslateFailed, _drop as drop_take, translate_audi
 
 log = logging.getLogger(__name__)
 MODEL_ID = "large-v3-turbo"
-# the models' own names; lenient() also takes the keys turbo / large-v3 / parakeet-v2 and Parakeet's aliases
-MODEL_NAMES = (MODEL_ID, "large-v3", DISPLAY[PARAKEET], WORKER_IDS[COHERE], WORKER_IDS[TURBO_AR])
+# the models' own names; lenient() also takes the key turbo. Retired names are aliases: accepted, never listed
+MODEL_NAMES = (MODEL_ID, WORKER_IDS[COHERE], WORKER_IDS[TURBO_AR])
 FORMATS = ("json", "text", "srt", "vtt", "verbose_json")
 SYNC_TIMEOUT_SEC = 12 * 3600
 PREFIXES = ("/v1", "/openai/v1")
@@ -137,25 +136,20 @@ async def _audio_take(request: Request, svc: Services, task: str, take, cap):
     if fmt not in FORMATS:
         remove_file(up.path)
         return oai_error(400, f"response_format must be one of {', '.join(FORMATS)}", "response_format")
-    # model: a local model name (large-v3-turbo, large-v3) picks it; anything else ("whisper-1", ...) uses the
+    # model: a local model name (large-v3-turbo) picks it; anything else ("whisper-1", ...) uses the
     # final_model setting. temperature / timestamp_granularities[] are accepted and ignored.
-    # Cohere / turbo-ar only by their explicit name (a dictation take stays on Turbo / Large-v3)
+    # Cohere / turbo-ar only by their explicit name (a dictation take stays on Turbo)
     model = lenient(f.get("model"), job_default(svc.runtime_settings()["final_model"]),
                     allow_ar=not take, allow_cohere=not take)
-    # Cohere only transcribes: under Translate with = Text model it is fine, Whisper's translate can't use it
-    if task == TASK_TRANSLATE and (model == TURBO_AR or (
-            model == COHERE and svc.text_models.config()["translate_engine"] == "whisper")):
+    if task == TASK_TRANSLATE and model == TURBO_AR:
         remove_file(up.path)
-        msg = turbo_ar_translate_message() if model == TURBO_AR else (
-            f"{DISPLAY[COHERE]} can't translate: use /v1/audio/transcriptions, or another model to translate")
-        return oai_error(400, msg, "model", "task_unsupported")
+        return oai_error(400, turbo_ar_translate_message(), "model", "task_unsupported")
+    if retired(f.get("model")):
+        model = f.get("model")        # ingest maps it itself and keeps it "not explicit" (Cohere's fallbacks)
     language = _language(f.get("language"))
     if task == TASK_TRANSLATE and language == "en":
         language = "auto"          # "translate from English" is a client default, not a fact: detect the take
     try:
-        # no dictation entry: refuse before transcribing. An entry keeps the take as its transcript, so it runs first
-        if cap is None and task == TASK_TRANSLATE and svc.text_models.config()["translate_engine"] == "whisper":
-            await svc.check_installed(TRANSLATE_MODEL, None, TASK_TRANSLATE)
         # vocabulary=False: an API client keeps its own prompt; the owner's terms are not injected (P3.8 D5).
         # A translation starts as a transcription in the spoken language (owner 29 Oct, audio_translate.py).
         job = await svc.ingest_upload(up, language=language, prompt=f.get("prompt"),
@@ -189,7 +183,7 @@ async def _audio_take(request: Request, svc: Services, task: str, take, cap):
                          else "the request went away")
     else:
         jid = job["id"]
-        svc.runner.hold_audio(jid)   # audio retention 0 must not delete the take before a Large-v3 backup
+        svc.runner.hold_audio(jid)   # held until the translation is over: the sweep and auto clean-up skip it
         settled = False
         # P8.1: a dictation entry keeps its first take as the transcript when the English step fails
         keep = cap is not None and cap.primary
@@ -201,7 +195,7 @@ async def _audio_take(request: Request, svc: Services, task: str, take, cap):
                 return failed
             if cap is not None:
                 cap.transcribed(job)
-            job, segs = await translate_audio(svc, job, SYNC_TIMEOUT_SEC, keep=keep)
+            job, segs = await translate_audio(svc, job, keep=keep)
             settled = True
             if cap is not None:
                 cap.translated(job.get("model_note"))
@@ -224,10 +218,8 @@ async def _audio_take(request: Request, svc: Services, task: str, take, cap):
         return PlainTextResponse(to_srt(segs), media_type="application/x-subrip")
     if fmt == "vtt":
         return PlainTextResponse(to_vtt(segs), media_type="text/vtt")
-    # which path served a translation (text model / already English / Large-v3), PARAKEET-PLAN §4.2's /v1 name
+    # which path served a translation, or why another model than the one named answered
     extra = {"served_by_note": job["model_note"]} if job.get("model_note") else {}
-    if job.get("fallback_reason"):                    # P11: Parakeet was asked for and Whisper answered
-        extra["fallback_reason"] = job["fallback_reason"]
     if cap is not None and cap.attached:
         extra["dictation_id"] = cap.id                # P8.1 (additive; text / srt / vtt bodies are unchanged)
     if fmt == "verbose_json":

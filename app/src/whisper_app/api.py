@@ -42,9 +42,9 @@ UPLOAD_OPENAPI = {"requestBody": {"required": True, "content": {"multipart/form-
                         "description": "mono audio for R (Others); channels=2 with a mono file (L = You)"},
         "worker_id": {"type": "string"}, "channels": {"type": "integer", "enum": [1, 2]},
         "marks": {"type": "string", "description": "JSON [{t: seconds, note: string}]"},
-        "model": {"type": "string", "enum": ["turbo", "large-v3"]},
+        "model": {"type": "string", "enum": ["turbo", "cohere", "turbo-ar"]},
         "task": {"type": "string", "enum": ["transcribe", "translate"],
-                 "description": "translate = Whisper's translate task (any language -> English); default transcribe"}
+                 "description": "translate = transcribe, then the text model translates into English; default transcribe"}
     }}}}}}
 LIVE_AUDIO_OPENAPI = {"requestBody": {"required": True, "content": {"application/octet-stream": {"schema": {
     "type": "string", "format": "binary", "description": "float32 little-endian mono 16 kHz PCM"}}}}}
@@ -57,7 +57,7 @@ def _svc(request: Request) -> Services:
 def _err(status: int, message: str, code: str | None = None) -> JSONResponse:
     body = {"error": message, "detail": message}
     if code:
-        body["code"] = code                  # a machine-readable reason (model_not_installed, english_only)
+        body["code"] = code                  # a machine-readable reason (model_not_installed)
     return JSONResponse(body, status_code=status)
 
 
@@ -101,7 +101,7 @@ class RetryBody(BaseModel):
     language: Literal["ar", "en", "auto"] | None = None
     # P6: "Run on This Mac" after a cloud failure; any enabled worker (a cloud one needs its key)
     worker_id: str | None = Field(None, max_length=100)
-    # P8.1: re-run on another model (a model key; checked like Compare: 422 bad_model, 409 english_only, ...)
+    # P8.1: re-run on another model (a model key; checked like Compare: 422 bad_model, 409 language_unsupported, ...)
     model: str | None = Field(None, max_length=100)
 
 
@@ -132,10 +132,8 @@ class SettingsPatch(BaseModel):
     speakers_auto: StrictBool | None = None                # P4: find speakers after every upload / recording / link
     speakers_min_sec: int | None = Field(None, ge=0, le=36000)   # P4: ...longer than this (default 60)
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
-    # P11 MR: `parakeet-v2` (English only) is accepted here; its aliases are not (the UI sends the key)
-    final_model: Literal["turbo", "large-v3", "parakeet-v2", "cohere"] | None = None
-    live_model: Literal["turbo", "large-v3", "parakeet-v2", "cohere"] | None = None
-    parakeet_fallback_model: Literal["large-v3", "turbo", "cohere"] | None = None   # what runs when audio is not English
+    final_model: Literal["turbo", "cohere"] | None = None
+    live_model: Literal["turbo", "cohere"] | None = None
     # P3.8 S1: send the owner's vocabulary with final jobs and Live sessions; the prompt character budget
     vocabulary_on: bool | None = None
     vocabulary_budget_chars: int | None = Field(None, ge=20, le=4000)   # 20 > the "Names and terms: " prefix
@@ -589,7 +587,7 @@ def build_router() -> APIRouter:
         if error:
             return _err(422, error)
         for k in ("model_idle_unload_min", "default_language", "filler_filter", "filler_call_rule", "echo_filter", "live_default",
-                  "live_latency", "final_model", "live_model", "parakeet_fallback_model", "vocabulary_on", "vocabulary_budget_chars",
+                  "live_latency", "final_model", "live_model", "vocabulary_on", "vocabulary_budget_chars",
                   "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db",
                   "import_enabled", "import_max_minutes", "import_max_mb",
                   "search_semantic", "search_embed_model", "wyoming_enhance", "wyoming_denoise", "dictation_history",

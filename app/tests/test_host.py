@@ -73,7 +73,7 @@ async def test_offline_helper(h, helper):
     assert info["platform"] == "unknown" and info["gpu"] is None and info["action"] is None
     assert info["mode"] == "full"
     assert info["worker"]["state"] == "ready" and info["worker"]["worker_id"]     # the fake This Mac answers
-    assert [m["key"] for m in info["models"]] == ["turbo", "large-v3"]
+    assert [m["key"] for m in info["models"]] == ["turbo"]
     r = await h.client.post("/api/host/actions", json={"action": "detect"})
     assert r.status_code == 503 and "offline" in r.json()["error"]
     helper.alive(age=6)                                                           # stale heartbeat
@@ -106,7 +106,7 @@ async def test_models_from_the_helper_scan_when_the_worker_is_down(h, helper):
     h.worker.online = False
     h.svc.pool.forget_probe(h.svc.workers.default()["id"])
     info = (await h.client.get("/api/host")).json()
-    assert {m["key"]: m["installed"] for m in info["models"]} == {"turbo": True, "large-v3": False}
+    assert {m["key"]: m["installed"] for m in info["models"]} == {"turbo": True}
     assert info["worker"]["state"] == "stopped" and info["worker"]["detail"] == "worker not running"
     helper.worker_state("running")
     info = (await h.client.get("/api/host")).json()

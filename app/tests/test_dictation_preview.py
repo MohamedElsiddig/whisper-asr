@@ -242,16 +242,12 @@ async def test_unavailable_reasons(ph, monkeypatch):
     assert (await ph.client.put("/api/settings", json={"dictation_live_preview": False})).status_code == 200
     assert await reason(await Take(ph, c).open()) == "preview_off"
     assert (await ph.client.put("/api/settings", json={"dictation_live_preview": True})).status_code == 200
-    # Parakeet reads English only: Auto and Arabic have no preview, English has
-    assert await reason(await Take(ph, c).open(model="parakeet-v2", language="auto")) == "english_only"
-    assert await reason(await Take(ph, c).open(model="parakeet-v2", language="ar")) == "english_only"
-    ph.worker.installed.add("parakeet-v2")
     # the dialect Turbo is a listener-only model
     assert await reason(await Take(ph, c).open(model="turbo-ar")) == "model"
     # a model that is not downloaded
-    ph.worker.installed.discard("mlx-community/whisper-large-v3-mlx")
+    ph.worker.installed.discard("mlx-community/whisper-large-v3-turbo")
     await ph.svc.pool.probe(ph.svc.pool.target(None), True)
-    assert await reason(await Take(ph, c, take_id=ID2).open(model="large-v3")) == "model_missing"
+    assert await reason(await Take(ph, c, take_id=ID2).open(model="turbo")) == "model_missing"
     # a cloud worker (audio never leaves for a preview)
     row = ph.svc.pool.target(None)
     monkeypatch.setattr(ph.svc.pool, "target", lambda _i: {**dict(row), "kind": "cloud", "provider": "groq"})

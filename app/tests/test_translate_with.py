@@ -1,21 +1,11 @@
-"""'Translate with' (owner, 13 Dec): `translate_engine` text|whisper (+ `translate_source`/`translate_model`).
-
-Text = the text model translates and never falls back to Large-v3; Whisper = Large-v3's translate task, no
-text-model call. Fakes only: a fake worker and a fake `generate()`; no live worker, no LLM, no provider keys."""
+"""'Translate with' (owner, 13 Dec): the text model (+ `translate_source`/`translate_model`); Whisper's translate task
+is retired (28 Dec). Fakes only: a fake worker and a fake `generate()`; no live worker, no LLM, no provider keys."""
 import asyncio
 
-import pytest
-
-from whisper_app.models import MODELS
-
-from test_cohere_jobs import rig
-from test_parakeet_routing import _use_remote, _v1
 from test_translate_model import ENGLISH, SPOKEN, _post, _seq, text_model
 
-TURBO = MODELS["turbo"]
 
-
-async def engine(h, value="whisper", **more):
+async def engine(h, value="text", **more):
     r = await h.client.put("/api/textmodel", json={"translate_engine": value, **more})
     assert r.status_code == 200, r.text
     return r.json()
@@ -32,39 +22,19 @@ async def _job_note(h, job_id, timeout=5.0):
 
 
 # ------------------------------------------------------------------ the settings
-async def test_defaults_roundtrip_and_validation(h):
-    s = (await h.client.get("/api/textmodel")).json()
-    assert (s["translate_engine"], s["translate_source"], s["translate_model"]) == ("text", "same", "")
-    s = await engine(h, "whisper", translate_source="ollama", translate_model="  qwen  ")
-    assert (s["translate_engine"], s["translate_source"], s["translate_model"]) == ("whisper", "ollama", "qwen")
-    for bad in ({"translate_engine": "gpt"}, {"translate_source": "builtin"}, {"translate_source": "x"},
-                {"translate_model": 5}):
-        r = await h.client.put("/api/textmodel", json=bad)
-        assert r.status_code == 422, bad
-    assert (await h.client.get("/api/settings")).json()["translate_engine"] == "whisper"
+async def test_whisper_is_no_longer_an_engine(h):
+    assert (await h.client.put("/api/textmodel", json={"translate_engine": "whisper"})).status_code == 422
+    for bad in ({"translate_source": "builtin"}, {"translate_model": 5}):
+        assert (await h.client.put("/api/textmodel", json=bad)).status_code == 422, bad
+
+
+async def test_a_stored_whisper_engine_reads_as_text(h):
+    h.svc.db.set_setting("translate_engine", "whisper")
+    assert (await h.client.get("/api/textmodel")).json()["translate_engine"] == "text"
+    assert (await h.client.get("/api/settings")).json()["translate_engine"] == "text"
 
 
 # ------------------------------------------------------------------ /v1/audio/translations
-@pytest.mark.parametrize("prefix", ["/v1", "/openai/v1"])
-async def test_whisper_engine_translates_on_large_v3_with_no_text_model_call(h, wav, monkeypatch, prefix):
-    calls = await text_model(h, monkeypatch)
-    await engine(h)
-    r = await _post(h, wav, prefix=prefix, model="large-v3-turbo")           # a dictation-style request
-    assert r.status_code == 200 and r.json()["served_by_note"] == "translated by Whisper large-v3"
-    assert calls == [] and "translate" in {task for _, task in _seq(h)}
-
-
-async def test_whisper_engine_without_large_v3_is_a_409_naming_the_setting(h, wav, monkeypatch):
-    calls = await text_model(h, monkeypatch)
-    await engine(h)
-    h.worker.installed = {TURBO}
-    r = await _post(h, wav, model="large-v3-turbo")
-    err = r.json()["error"]
-    assert r.status_code == 409 and err["code"] == "model_not_installed"
-    assert "System → Models" in err["message"] and "Translate with" in err["message"] and "Text & documents" in err["message"]
-    assert calls == [] and h.worker.calls == []     # refused before any transcription, no worker call
-
-
 async def test_text_engine_translates_a_dictation_request(h, wav, monkeypatch):
     calls = await text_model(h, monkeypatch)
     r = await _post(h, wav, model="large-v3-turbo")
@@ -87,17 +57,6 @@ async def test_text_engine_failure_is_a_502_with_the_reason(h, wav, monkeypatch)
     err = r.json()["error"]
     assert r.status_code == 502 and err["code"] == "text_model_failed" and "LM Studio fell over" in err["message"]
     assert all(task == "transcribe" for _, task in _seq(h))
-
-
-async def test_cohere_by_engine(make_harness, wav, monkeypatch):
-    h, stt, w = await rig(make_harness)
-    await _use_remote(h, w)
-    await text_model(h, monkeypatch)
-    r = await _v1(h, wav, "translations", model="cohere")                    # text: allowed (it only transcribes)
-    assert r.status_code == 200, r.text
-    await engine(h)
-    r = await _v1(h, wav, "translations", model="cohere")                    # whisper: Cohere can't translate
-    assert r.status_code == 400 and r.json()["error"]["code"] == "task_unsupported"
 
 
 # ------------------------------------------------------------------ translate_source / translate_model
@@ -195,14 +154,6 @@ async def test_console_translate_skips_english(h, wav, monkeypatch):
     assert (await _job_note(h, job["id"]))["model_note"] == "already English" and calls == []
 
 
-async def test_console_translate_whisper_engine_is_unchanged(h, wav, monkeypatch):
-    calls = await text_model(h, monkeypatch)
-    await engine(h)
-    job = await h.upload(wav, task="translate")
-    done = await h.wait_status(job["id"])
-    assert done["task"] == "translate" and h.worker.calls[-1]["task"] == "translate" and calls == []
-
-
 async def test_retry_of_a_translated_console_job_translates_with_the_text_model_again(h, wav, monkeypatch):
     calls = await text_model(h, monkeypatch, _numbered)
     job = await h.upload(wav, task="translate")
@@ -253,20 +204,6 @@ async def test_hooks_still_run_when_settling_the_translation_raises(h, wav, monk
             break
         await asyncio.sleep(0.05)
     assert ran == [job["id"]]
-
-
-async def test_retry_does_not_translate_after_the_engine_is_switched_to_whisper(h, wav, monkeypatch):
-    await text_model(h, monkeypatch, "sorry, I can't")
-    job = await h.upload(wav, task="translate")
-    await h.wait_status(job["id"])
-    await _job_note(h, job["id"])
-    assert h.svc.store.row(job["id"])["translate_after"] == 1
-    calls = await text_model(h, monkeypatch, _numbered)
-    await engine(h, "whisper")
-    retry = (await h.client.post(f"/api/jobs/{job['id']}/retry")).json()
-    await h.wait_status(retry["id"])
-    row = h.svc.store.row(retry["id"])
-    assert row["translate_after"] == 0 and row["task"] == "translate" and calls == []   # Large-v3 translates now
 
 
 async def test_retry_with_an_explicit_transcribe_task_is_not_translated(h, wav, monkeypatch):

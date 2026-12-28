@@ -15,10 +15,9 @@ import pytest
 
 from whisper_app.models import MODELS
 
-TURBO, LARGE = MODELS["turbo"], MODELS["large-v3"]
+TURBO = MODELS["turbo"]
 SPOKEN = "مرحبا access to GoDaddy"
 ENGLISH = "Hello, access to GoDaddy"
-FALLBACK = "translated by Whisper large-v3"   # the `whisper` engine's note
 
 
 async def _post(h, wav, prefix="/v1", route="translations", **data):
@@ -104,15 +103,19 @@ async def test_a_slow_text_model_times_out_closes_its_scope_and_is_an_error(h, w
 # ------------------------------------------------------------------ (4) served_by_note per format
 @pytest.mark.parametrize("prefix", ["/v1", "/openai/v1"])
 async def test_note_only_on_json_and_verbose_json_on_both_prefixes(h, wav, prefix):
-    """No text model in the harness -> Large-v3 backup. json/verbose_json carry the note; text/srt/vtt don't."""
-    h.whisper_engine()
+    """json/verbose_json carry the note; text/srt/vtt don't."""
+    async def generate(system, user, max_tokens=None, timeout=None):
+        return ENGLISH
+    await h.client.put("/api/textmodel", json={"source": "lmstudio", "model": "qwen-4b"})
+    h.svc.text_models.generate = generate
+    note = "transcribed, then translated by qwen-4b"
     j = (await _post(h, wav, prefix=prefix)).json()
-    assert j["served_by_note"] == FALLBACK
+    assert j["served_by_note"] == note
     v = (await _post(h, wav, prefix=prefix, response_format="verbose_json")).json()
-    assert v["served_by_note"] == FALLBACK and v["task"] == "translate"
+    assert v["served_by_note"] == note and v["task"] == "translate"
     for fmt in ("text", "srt", "vtt"):
         r = await _post(h, wav, prefix=prefix, response_format=fmt)
-        assert r.status_code == 200 and "served_by_note" not in r.text and "large-v3" not in r.text
+        assert r.status_code == 200 and "served_by_note" not in r.text and "qwen" not in r.text
 
 
 async def test_transcriptions_never_carry_a_note(h, wav):
@@ -139,8 +142,7 @@ async def test_an_unsure_detection_that_turns_out_english_is_not_sent_anywhere(h
 # ------------------------------------------------------------------ (8) what a take leaves in History
 async def test_what_history_shows_for_each_path(h, wav, monkeypatch):
     """Review W4 / QA (8), fixed: one take = one row, showing what was pasted. Text-model path: the row is a
-    'translate' job whose segments are the English, the Arabic kept in `source_text`. Backup path: still one row
-    (the Large-v3 child is hidden and removed once its result is copied)."""
+    'translate' job whose segments are the English, the Arabic kept in `source_text`."""
     async def generate(system, user, max_tokens=None, timeout=None):
         return ENGLISH
     await h.client.put("/api/textmodel", json={"source": "lmstudio", "model": "qwen-4b"})
@@ -159,14 +161,7 @@ async def test_what_history_shows_for_each_path(h, wav, monkeypatch):
     monkeypatch.setattr(h.svc.text_models, "generate", broken)
     assert (await _post(h, wav)).status_code == 502
     assert len((await h.client.get("/api/jobs")).json()["items"]) == 1
-    h.whisper_engine()                                                           # the Large-v3 engine
-    await _post(h, wav)
-    items = (await h.client.get("/api/jobs")).json()["items"]
-    assert len(items) == 2                                                       # one row per take
-    backup = items[0]
-    assert (backup["task"], backup["model"], backup["model_note"]) == ("translate", "large-v3", FALLBACK)
-    assert backup["source"] == "api" and backup["parent_id"] is None
-    assert h.svc.db.one("SELECT COUNT(*) AS n FROM jobs WHERE parent_id IS NOT NULL")["n"] == 0   # child removed
+
 
 
 # ------------------------------------------------------------------ (5) logs
@@ -211,21 +206,15 @@ async def test_cloud_text_model_is_never_used_for_dictation_translation(h, wav, 
     assert calls == []                                    # the transcript must not leave the machine
 
 
-async def test_backup_still_works_when_audio_is_kept_zero_days(h, wav):
-    h.whisper_engine()
-    r = await h.client.put("/api/settings", json={"audio_retention_days": 0})
-    assert r.status_code == 200, r.text
-    r = await _post(h, wav)                               # no text model -> backup needed
-    assert r.status_code == 200, r.text
-    assert r.json()["served_by_note"] == FALLBACK
-
-
 async def test_retention_zero_audio_goes_after_the_translation(h, wav):
-    """BUG-2 fixed: the take's audio is held through the backup, then retention 0 removes it as usual."""
-    h.whisper_engine()
+    """BUG-2 fixed: the take's audio is held through the translation, then retention 0 removes it as usual."""
+    async def generate(system, user, max_tokens=None, timeout=None):
+        return ENGLISH
+    await h.client.put("/api/textmodel", json={"source": "lmstudio", "model": "qwen-4b"})
+    h.svc.text_models.generate = generate
     await h.client.put("/api/settings", json={"audio_retention_days": 0})
     r = await _post(h, wav)
-    assert r.status_code == 200 and r.json()["served_by_note"] == FALLBACK
+    assert r.status_code == 200 and r.json()["text"] == ENGLISH
     [row] = (await h.client.get("/api/jobs")).json()["items"]
     assert row["audio_available"] is False
 

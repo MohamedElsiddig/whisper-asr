@@ -12,7 +12,7 @@ from .rules import words_json
 
 TERMINAL = ("done", "failed", "cancelled")
 # P8: what the worker is asked to do with each chunk. 'transcribe' = write down what is said (every job before
-# P8); 'translate' = Whisper's translate task, i.e. speech in any language -> English text.
+# P8); 'translate' = speech in any language -> English text (by the text model).
 TASKS = ("transcribe", "translate")
 TASK_TRANSCRIBE, TASK_TRANSLATE = TASKS
 SPEED_WINDOW = 20
@@ -97,7 +97,7 @@ class JobStore:
         `status="fetching"` (P3.8 S4): a link job that has no audio yet — the queue never picks it.
         `task` (P8): 'transcribe' (everything the console/API did before) or 'translate' (-> English).
         `audio_available` follows `audio_path`, so a fetching job cannot be played or retried as a file.
-        `created_at`: the queue order (oldest first); a dictation translation's Large-v3 backup inherits its take's,
+        `created_at`: the queue order (oldest first); a dictation translation's hidden child (old rows) inherited its take's,
         so it runs next instead of waiting behind uploads that arrived meanwhile.
         `language_source`: 'model' when Auto was turned into Arabic by the dialect Turbo (#68); else set by the runner.
         `note_id` (P9): the job's part row joins the note in this same transaction."""
@@ -345,11 +345,11 @@ class JobStore:
             if (r["channels"] or 1) == 2 and r["status"] == "done" else None,
             "echo_found": r["echo_found"] or 0 if (r["channels"] or 1) == 2 and r["status"] == "done" else None,
             "model": r["model"], "model_requested": r["model_req"], "transcribed_by": r["transcribed_by"],
-            # why `model` differs from `model_requested` (a Turbo translation runs on Large-v3); null = it doesn't
+            # why `model` differs from `model_requested` (e.g. Cohere couldn't serve it); null = it doesn't
             "model_note": r["model_note"] if "model_note" in r.keys() else None,
             # #68: true only for a job the runner split (model_note carries the timing note); an HA utterance is never split
             "timestamps_approximate": r["model_note"] == TURBO_AR_TIMING_NOTE if "model_note" in r.keys() else False,
-            # P11 MR: Parakeet routing. Null on every job that never asked for Parakeet (and on rows older than this).
+            # fallback_reason / model_parts: old rows only (retired Parakeet routing); null otherwise.
             "fallback_reason": r["fallback_reason"] if "fallback_reason" in r.keys() else None,
             "vocab_skipped": r["vocab_skipped"] if "vocab_skipped" in r.keys() else None,
             "model_parts": (json.loads(r["model_parts"]) if "model_parts" in r.keys() and r["model_parts"] else None),

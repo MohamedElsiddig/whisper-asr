@@ -17,7 +17,7 @@ from test_gpu_share import LM_URL, FakeCuda
 from test_translate_laptop_bugs import (CFG, ENGLISH, KV_ERROR, LAPTOP_LM, TRANSLIT, _post, _seq, _share,
                                         fake_generate, use_laptop_lm)
 
-TURBO, LARGE = MODELS["turbo"], MODELS["large-v3"]
+TURBO = MODELS["turbo"]
 
 
 # ------------------------------------------------------------------ BUG-1: looks_english on realistic takes
@@ -88,16 +88,6 @@ async def test_a_terse_english_take_the_text_model_echoes_stays_english_without_
     assert {(m, t) for m, t, _ in _seq(h)} == {(TURBO, "transcribe")}
 
 
-async def test_a_non_english_non_arabic_detection_is_not_forced_to_arabic(h, wav):
-    """Only a suspect `en` is forced to ar; any other detection keeps auto (services maps non ar|en to auto)."""
-    h.whisper_engine()
-    h.worker.detected = "fr"
-    h.worker.segments = [{"start": 0.0, "end": 2.9, "text": "Je voudrais aller au marché demain"}]
-    r = await _post(h, wav)
-    assert r.status_code == 200, r.text
-    assert _seq(h)[-1][:2] == (LARGE, "translate") and _seq(h)[-1][2] != "ar"
-
-
 async def test_a_client_that_forces_en_still_gets_transliteration_translated(h, wav, monkeypatch):
     calls = await fake_generate(h, monkeypatch, ENGLISH)
     h.worker.detected = "en"
@@ -114,17 +104,6 @@ async def test_a_forced_arabic_take_whose_only_segment_is_a_credit_hallucination
     r = await _post(h, wav, language="ar")
     assert r.status_code == 200, r.text
     assert r.json()["text"] == "" and _seq(h) == [(TURBO, "transcribe", "ar")]
-
-
-async def test_a_short_arabic_thanks_translated_by_large_v3_is_not_a_502(h, wav):
-    h.whisper_engine()
-    def segs(audio_sec, model):
-        text = "Thank you." if model == LARGE else "شكرا جزيلا"
-        return [{"start": 0.0, "end": 1.2, "text": text}]
-    h.worker.segments_fn = segs
-    r = await _post(h, wav)
-    assert r.status_code == 200, r.text
-    assert r.json()["text"].strip() == "Thank you."
 
 
 # ------------------------------------------------------------------ BUG-2: guards and bounds

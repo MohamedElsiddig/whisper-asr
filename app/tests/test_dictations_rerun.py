@@ -10,12 +10,21 @@ import pytest
 
 from test_dictation_cleanup import configure
 from test_dictations import ID, ID2, get_entry, jobs, say, tag
-from test_translate_model import LARGE, TURBO, text_model
+from test_translate_model import TURBO, text_model
 from test_workers_cloud import add_cloud, fakes, hw  # noqa: F401  (fixtures)
 from whisper_app.dictations import Dictations
 from whisper_app.text_models import TextModelError
 
 NEW = [{"start": 0.0, "end": 2.0, "text": "A better transcript of the take"}]
+
+
+OTHER = "large-v3-turbo-ar"             # the second model a Mac can run
+
+
+def second_model(h):
+    h.worker.ar_listed = True
+    h.worker.installed = {TURBO, OTHER}
+    h.svc.pool.forget_probe(h.svc.workers.default()["id"])
 
 
 async def rerun(h, i=ID, **body):
@@ -40,36 +49,37 @@ async def take(h, wav, i=ID, route="transcriptions", **more):
 
 # ------------------------------------------------------------------ re-transcribe: the dictate entry
 async def test_retranscribe_swaps_the_job_and_replaces_the_text(h, wav):
+    second_model(h)
     first = await take(h, wav, **{"X-Dictation-Client": "mac/0.1.0"})
     old = h.svc.store.row(first["job_id"])
     h.svc.dictations.set_steps(ID, paste={"status": "pasted", "at": "x", "via": "cmd-v"},
                                cleanup={"status": "ok", "at": "x", "style": "formal"})
     h.svc.dictations._write(ID, cleaned_text="old cleaned", delivered="cleaned")
     h.worker.segments = NEW
-    r = await rerun(h, model="large-v3")
+    r = await rerun(h, model="turbo-ar")
     assert r.status_code == 202 and r.headers["cache-control"] == "no-store"
     running = r.json()
     assert running["status"] == "running" and running["steps"]["retranscribe"]["status"] == "running"
-    assert running["steps"]["retranscribe"]["model"] == "large-v3" and running["steps"]["retranscribe"]["job_id"]
+    assert running["steps"]["retranscribe"]["model"] == "turbo-ar" and running["steps"]["retranscribe"]["job_id"]
     e = await settled(h)
     assert e["steps"]["retranscribe"]["status"] == "ok" and e["status"] == "ok"
     assert e["job_id"] != first["job_id"] and e["text"]["spoken"] == "A better transcript of the take"
-    assert e["text"]["cleaned"] is None and e["attempts"] == 1 and e["model"] == "large-v3"
+    assert e["text"]["cleaned"] is None and e["attempts"] == 1 and e["model"] == "turbo-ar"
     assert e["steps"]["transcribe"]["status"] == "ok" and "cleanup" not in e["steps"]
     # nothing is pasted: the original paste outcome and what was delivered stay as they were
     assert e["steps"]["paste"]["via"] == "cmd-v" and e["text"]["delivered"] == "cleaned"
-    assert h.worker.calls[-1]["model"] == LARGE
+    assert h.worker.calls[-1]["model"] == OTHER
     assert h.svc.store.row(first["job_id"]) is None and not os.path.exists(old["audio_path"])   # the old job and audio
     assert [j["id"] for j in await jobs(h)] == [e["job_id"]] and (await jobs(h))[0]["source"] == "dictation"
 
 
-async def test_retranscribe_defaults_follow_the_original(h, wav):
-    h.svc.db.set_setting("final_model", "large-v3")
+async def test_retranscribe_defaults_to_turbo_where_cohere_is_missing(h, wav):
     await take(h, wav)
     assert (await rerun(h)).status_code == 202
     e = await settled(h)
-    assert e["steps"]["retranscribe"]["model"] == "large-v3" and h.worker.calls[-1]["model"] == LARGE
-    assert h.svc.store.row(e["job_id"])["model_req"] == "large-v3"
+    assert e["steps"]["retranscribe"]["model"] == "turbo" and h.worker.calls[-1]["model"] == TURBO
+    assert (await rerun(h, model="large-v3")).status_code == 202          # a retired name: the same default
+    assert (await settled(h))["steps"]["retranscribe"]["model"] == "turbo"
 
 
 async def test_retranscribe_language(h, wav):
@@ -217,7 +227,6 @@ async def test_audio_gone_is_409(h, wav):
     ({"model": "gpt-9"}, 422, "bad_model"), ({"language": "fr"}, 422, "bad_language"),
     ({"nope": 1}, 422, "bad_request"), ({"cleanup": "yes"}, 422, "bad_request"), ({"style": "wild"}, 422, "bad_request"),
     ({"model": 5}, 422, "bad_request"), ({"worker_id": "missing-worker"}, 422, "unknown_worker"),
-    ({"model": "parakeet-v2", "language": "ar"}, 409, "english_only"),
     ({"model": "turbo-ar", "language": "en"}, 409, "language_unsupported"),
 ])
 async def test_retranscribe_refusals(h, wav, body, status, code):
@@ -228,10 +237,11 @@ async def test_retranscribe_refusals(h, wav, body, status, code):
 
 
 async def test_retranscribe_model_not_installed(h, wav):
+    second_model(h)
     await take(h, wav)
-    h.worker.installed = {TURBO}
+    h.worker.installed = {TURBO}           # listed, not downloaded
     h.svc.pool.forget_probe(h.svc.workers.default()["id"])
-    r = await rerun(h, model="large-v3")
+    r = await rerun(h, model="turbo-ar")
     assert r.status_code == 409 and r.json()["code"] == "model_not_installed"
 
 
@@ -317,19 +327,19 @@ async def test_boot_recovery_marks_a_running_retranscribe_failed(h, wav):
 
 # ------------------------------------------------------------------ POST /api/jobs/{id}/retry gets `model`
 async def test_job_retry_takes_a_model(h, wav):
+    second_model(h)
     job = await h.upload(wav)
     await h.wait_status(job["id"])
-    r = await h.client.post(f"/api/jobs/{job['id']}/retry", json={"model": "large-v3"})
-    assert r.status_code == 201 and r.json()["model_requested"] == "large-v3"
+    r = await h.client.post(f"/api/jobs/{job['id']}/retry", json={"model": "turbo-ar"})
+    assert r.status_code == 201 and r.json()["model_requested"] == "turbo-ar"
     new = await h.wait_status(r.json()["id"])
-    assert new["model"] == "large-v3" and h.worker.calls[-1]["model"] == LARGE
+    assert new["model"] == "turbo-ar" and h.worker.calls[-1]["model"] == OTHER
     r = await h.client.post(f"/api/jobs/{job['id']}/retry", json={})
     assert r.status_code == 201 and r.json()["model_requested"] == "turbo"          # unchanged: the original's
 
 
 @pytest.mark.parametrize("body,status,code", [
     ({"model": "gpt-9"}, 422, "bad_model"),
-    ({"model": "parakeet-v2", "language": "ar"}, 409, "english_only"),
     ({"model": "turbo-ar", "language": "en"}, 409, "language_unsupported"),
 ])
 async def test_job_retry_model_refusals(h, wav, body, status, code):
@@ -340,11 +350,12 @@ async def test_job_retry_model_refusals(h, wav, body, status, code):
 
 
 async def test_job_retry_model_not_installed(h, wav):
+    second_model(h)
     job = await h.upload(wav)
     await h.wait_status(job["id"])
-    h.worker.installed = {TURBO}
+    h.worker.installed = {TURBO}           # listed, not downloaded
     h.svc.pool.forget_probe(h.svc.workers.default()["id"])
-    r = await h.client.post(f"/api/jobs/{job['id']}/retry", json={"model": "large-v3"})
+    r = await h.client.post(f"/api/jobs/{job['id']}/retry", json={"model": "turbo-ar"})
     assert r.status_code == 409 and r.json()["code"] == "model_not_installed"
 
 
@@ -469,10 +480,11 @@ async def test_two_concurrent_retranscribes_start_one_job(h, wav):
 
 
 async def test_a_refused_start_leaves_no_running_marker(h, wav):
+    second_model(h)
     await take(h, wav)
-    h.worker.installed = {TURBO}
+    h.worker.installed = {TURBO}           # listed, not downloaded
     h.svc.pool.forget_probe(h.svc.workers.default()["id"])
-    assert (await rerun(h, model="large-v3")).status_code == 409
+    assert (await rerun(h, model="turbo-ar")).status_code == 409
     assert "retranscribe" not in (await get_entry(h))["steps"]
     assert (await rerun(h)).status_code == 202                              # not stuck as running
     await settled(h)

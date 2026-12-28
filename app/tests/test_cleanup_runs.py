@@ -57,9 +57,9 @@ def local_server(*models):
     return httpx.MockTransport(handler)
 
 
-async def finished_job(h, wav, lines):
+async def finished_job(h, wav, lines, language="en"):
     set_segments(h, lines)
-    job = await h.upload(wav, language="en")
+    job = await h.upload(wav, language=language)
     return await h.wait_status(job["id"])
 
 
@@ -597,7 +597,9 @@ async def test_showing_filtered_lines_marks_stale_and_a_rerun_clears_it(h, wav, 
 
 async def test_swapping_the_transcript_marks_the_copy_stale(h, wav, monkeypatch):
     """46g: a variant swap rewrites the segments, so the copy's lines no longer line up — banner it."""
-    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    h.worker.ar_listed = True
+    h.worker.installed.add("large-v3-turbo-ar")
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"], language="ar")
     await saved_model(h)
     monkeypatch.setattr(h.svc.text_models, "generate", text_model())
     first = await run_cleanup(h, job["id"])
@@ -607,10 +609,10 @@ async def test_swapping_the_transcript_marks_the_copy_stale(h, wav, monkeypatch)
     h.worker.segments_fn = lambda audio_sec, model: (
         [{"start": 0.0, "end": 1.5, "text": "Sami wants access"},
          {"start": 1.5, "end": 2.9, "text": "to GoDaddy now"}]
-        if model == MODELS["large-v3"] else
+        if model == "large-v3-turbo-ar" else
         [{"start": 0.0, "end": 1.5, "text": "hello GoDaddy"},
          {"start": 1.5, "end": 2.9, "text": "the budget line"}])
-    assert (await h.client.post(f"/api/jobs/{job['id']}/compare", json={"model": "large-v3"})).status_code == 202
+    assert (await h.client.post(f"/api/jobs/{job['id']}/compare", json={"model": "turbo-ar"})).status_code == 202
     deadline = asyncio.get_running_loop().time() + 10
     while True:
         v = (await h.client.get(f"/api/jobs/{job['id']}/variants")).json()
@@ -618,7 +620,7 @@ async def test_swapping_the_transcript_marks_the_copy_stale(h, wav, monkeypatch)
             break
         assert asyncio.get_running_loop().time() < deadline, v
         await asyncio.sleep(0.02)
-    r = await h.client.post(f"/api/jobs/{job['id']}/variants/large-v3/use")
+    r = await h.client.post(f"/api/jobs/{job['id']}/variants/turbo-ar/use")
     assert r.status_code == 200, r.text
 
     detail = (await h.client.get(f"/api/jobs/{job['id']}")).json()
@@ -627,7 +629,7 @@ async def test_swapping_the_transcript_marks_the_copy_stale(h, wav, monkeypatch)
     assert detail["cleanup"]["stale_reason"] == STALE_TRANSCRIPT
     assert detail["cleanup"]["copy"] == copy_before          # the old copy keeps its own attribution
     # the banner still names the Whisper model the copy was aligned to, not the job's new one
-    assert detail["model"] == "large-v3"
+    assert detail["model"] == "turbo-ar"
     assert detail["cleanup"]["copy"]["transcript_model"] == job["model"] == "turbo"
     assert detail["segments_cleaned"]                        # still there for the banner's explanation
     assert h.svc.store.row(job["id"])["cleanup_status"] == "stale"
@@ -971,15 +973,17 @@ async def test_two_runs_of_the_same_model_share_one_load_and_the_last_unloads(h,
 
 async def test_swapping_the_transcript_drops_edits_and_vocab_links_of_the_old_lines(h, wav):
     """P4 split review: segment_edits / vocab_candidates are keyed by the old lines' idx, so a swap clears them."""
-    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    h.worker.ar_listed = True
+    h.worker.installed.add("large-v3-turbo-ar")
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"], language="ar")
     jid = job["id"]
     assert (await h.client.patch(f"/api/jobs/{jid}/segments/0", json={"text": "hello Go Daddy"})).status_code == 200
     h.svc.db.execute("INSERT INTO vocab_candidates(id, term, term_key, from_term, from_key, job_id, idx, created_at,"
                      " updated_at) VALUES('c1','Sam','sam','Som','som',?,0,'x','x')", (jid,))
     h.worker.segments_fn = lambda audio_sec, model: (
-        [{"start": 0.0, "end": 1.5, "text": "Sami wants access"}] if model == MODELS["large-v3"] else
+        [{"start": 0.0, "end": 1.5, "text": "Sami wants access"}] if model == "large-v3-turbo-ar" else
         [{"start": 0.0, "end": 1.5, "text": "hello GoDaddy"}, {"start": 1.5, "end": 2.9, "text": "the budget line"}])
-    assert (await h.client.post(f"/api/jobs/{jid}/compare", json={"model": "large-v3"})).status_code == 202
+    assert (await h.client.post(f"/api/jobs/{jid}/compare", json={"model": "turbo-ar"})).status_code == 202
     deadline = asyncio.get_running_loop().time() + 10
     while True:
         v = (await h.client.get(f"/api/jobs/{jid}/variants")).json()
@@ -987,6 +991,6 @@ async def test_swapping_the_transcript_drops_edits_and_vocab_links_of_the_old_li
             break
         assert asyncio.get_running_loop().time() < deadline, v
         await asyncio.sleep(0.02)
-    assert (await h.client.post(f"/api/jobs/{jid}/variants/large-v3/use")).status_code == 200
+    assert (await h.client.post(f"/api/jobs/{jid}/variants/turbo-ar/use")).status_code == 200
     assert h.svc.db.all("SELECT 1 FROM segment_edits WHERE job_id=?", (jid,)) == []
     assert h.svc.db.all("SELECT 1 FROM vocab_candidates WHERE job_id=?", (jid,)) == []

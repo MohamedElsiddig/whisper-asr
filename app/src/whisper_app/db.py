@@ -12,6 +12,8 @@ import sqlite3
 import threading
 from typing import Any, Callable, Iterable
 
+from .models import COHERE, LANGUAGES
+
 log = logging.getLogger(__name__)
 
 SCHEMA = """
@@ -375,8 +377,7 @@ COLUMNS = [
     # P8 dictation: 'transcribe' (default, the spoken language) or 'translate' (Whisper's translate task: any
     # input language -> English). Rows from before this column are transcriptions, hence the NOT NULL default.
     ("jobs", "task", "TEXT NOT NULL DEFAULT 'transcribe'"),
-    # Owner 29 Oct (translate on Large-v3): why `model` differs from `model_req`, e.g. "large-v3-turbo can't
-    # translate — translated with large-v3" (the model_note PARAKEET-PLAN §4.2 names). NULL = no substitution.
+    # why `model` differs from `model_req` (a model_note sentence). NULL = no substitution.
     ("jobs", "model_note", "TEXT"),
     # the request named the model (1), not the Final default (0): a default Cohere clip under 4 s runs on Turbo
     ("jobs", "model_explicit", "INTEGER NOT NULL DEFAULT 0"),
@@ -385,9 +386,8 @@ COLUMNS = [
     # "Translate with" = Text model (13 Dec): a console translate job transcribes first; 1 = translate its lines
     # with the text model when it finishes (audio_translate.translate_job). Cleared when that starts.
     ("jobs", "translate_after", "INTEGER NOT NULL DEFAULT 0"),
-    # P11 MR (Parakeet routing): why some audio ran on the fallback model (not_english | timeout | unavailable),
-    # that the prompt / vocabulary was not used (parakeet_no_prompt), and what ran how much (JSON list
-    # [{model, audio_sec, chunks}]; only for a job that asked for Parakeet). NULL = nothing of the kind.
+    # Old rows only (retired Parakeet routing) for fallback_reason / model_parts: why audio ran on the fallback model
+    # and what ran how much. vocab_skipped is still written: the model took no prompt.
     ("jobs", "fallback_reason", "TEXT"),
     ("jobs", "vocab_skipped", "TEXT"),
     ("jobs", "model_parts", "TEXT"),
@@ -523,6 +523,28 @@ class Database:
                     # the first keeps the key; this one stays live but out of the casefold check.
                     log.warning("vocabulary: %r duplicates an earlier term ignoring case; it keeps no term_key",
                                 r["term"])
+        self._retire_models()
+
+    def _retire_models(self) -> None:
+        """Owner 28 Dec: Whisper Large-v3 and Parakeet are retired. Idempotent, every boot. Finished jobs keep the
+        model that really ran."""
+        self.conn.execute("UPDATE settings SET value='\"cohere\"' WHERE key IN ('final_model','live_model')"
+                          " AND value IN ('\"large-v3\"','\"parakeet-v2\"')")
+        self.conn.execute("DELETE FROM settings WHERE key='parakeet_fallback_model'")
+        langs = LANGUAGES[COHERE]
+        self.conn.execute("UPDATE wyoming_listeners SET engine='whisper', fallback_model=NULL,"
+                          # pre-#68 auto Large-v3: keep it for Arabic (_migrate_stt_auto would set turbo rows to en)
+                          " language=CASE WHEN language='auto' AND model='large-v3' THEN 'ar' ELSE language END,"
+                          f" model=CASE WHEN language IN ({','.join('?' * len(langs))}) THEN 'cohere' ELSE 'turbo' END"
+                          " WHERE type='stt' AND (engine='parakeet' OR model IN ('large-v3','parakeet-v2'))", langs)
+        self.conn.execute("UPDATE jobs SET model_req='cohere', model_explicit=0"
+                          " WHERE status IN ('queued','running') AND model_req IN ('large-v3','parakeet-v2')")
+        # no engine translates speech any more: a waiting console translation transcribes, the text model translates
+        # ... and starts over: English chunks already done must not stay in the transcript
+        translating = "status IN ('queued','running') AND task='translate' AND parent_id IS NULL"
+        self.conn.execute(f"DELETE FROM segments WHERE job_id IN (SELECT id FROM jobs WHERE {translating})")
+        self.conn.execute("UPDATE jobs SET task='transcribe', translate_after=1, chunks_done=0, progress=0,"
+                          f" segment_count=0, filtered_count=0, processing_sec=NULL WHERE {translating}")
 
     def close(self):
         with self._lock:

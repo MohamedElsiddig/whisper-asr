@@ -1,5 +1,5 @@
 """#68 S1 (app side): the Arabic-dialect Whisper Turbo (`turbo-ar`) for console jobs and Compare. Arabic only, no
-translate, no cloud, no prompt, sentence-level line timings estimated inside the model's ~30 s blocks. Large-v3 stays the
+translate, no cloud, no prompt, sentence-level line timings estimated inside the model's ~30 s blocks. Turbo stays the
 default. Fakes only (a CUDA-style STT over httpx.MockTransport): no real worker, no network, no keys."""
 import asyncio
 
@@ -9,7 +9,6 @@ import pytest
 from cloud_fakes import FakeGroq, FakeOpenAI
 from test_cloud_jobs import GROQ_URL, GROQ_KEY, router
 from test_p68_turbo_ar import AR, ArSTT
-from test_parakeet_routing import LARGE_ID
 from test_workers import add_remote
 from whisper_app import ar_timing
 from whisper_app.models import TURBO_AR, TURBO_AR_TIMING_NOTE
@@ -18,7 +17,7 @@ S = ["مرحبا بكم في هذا الاجتماع.", "سنبدأ اليوم �
 
 
 class BlockSTT(ArSTT):
-    """The dialect Turbo answers one ~30 s block holding several sentences; Large-v3 answers its usual one segment."""
+    """The dialect Turbo answers one ~30 s block holding several sentences; Turbo answers its usual one segment."""
 
     def __call__(self, request):
         resp = super().__call__(request)
@@ -152,7 +151,7 @@ async def test_other_language_codes_are_refused_by_the_existing_validation(make_
 async def test_translate_is_422_task_unsupported_never_a_silent_swap(make_harness, wav):
     h, stt, w = await rig(make_harness)
     r = await post(h, wav, worker_id=w["id"], language="auto", model="turbo-ar", task="translate")
-    assert r.status_code == 422 and r.json()["code"] == "task_unsupported" and "large-v3" in r.json()["error"]
+    assert r.status_code == 422 and r.json()["code"] == "task_unsupported" and "can't translate" in r.json()["error"]
     assert stt.seq == [] and h.svc.db.one("SELECT COUNT(*) AS n FROM jobs")["n"] == 0      # nothing was queued
 
 
@@ -162,7 +161,7 @@ async def test_a_cloud_worker_is_refused(make_harness, wav):
                                model="whisper-large-v3-turbo")["id"]
     r = await post(h, wav, worker_id=wid, language="ar", model="turbo-ar")
     assert r.status_code == 422 and r.json()["code"] == "cloud_not_allowed"
-    await h.client.put("/api/settings", json={"job_default_worker": wid})      # a cloud default stays local, as Parakeet
+    await h.client.put("/api/settings", json={"job_default_worker": wid})      # a cloud default stays local, 
     assert h.svc.check_worker(None, source="upload", model="turbo-ar") is None
 
 
@@ -173,7 +172,7 @@ async def test_a_native_mac_worker_is_422_model_unsupported(make_harness, wav):
 
 
 async def test_a_cuda_worker_without_the_row_is_422_model_unsupported(make_harness, wav):
-    from test_parakeet_routing import PkSTT
+    from test_workers import SeqSTT as PkSTT
     h = await make_harness(worker_transport=httpx.MockTransport(PkSTT()))
     w = await add_remote(h)
     r = await post(h, wav, worker_id=w["id"], language="ar", model="turbo-ar")
@@ -199,7 +198,7 @@ async def wait_variant(h, job_id, model, tries=100):
 
 async def test_compare_runs_on_an_arabic_job_with_estimated_lines_and_no_prompt(make_harness, wav):
     h, stt, w = await rig(make_harness)
-    done = await h.wait_status((await post(h, wav, worker_id=w["id"], language="ar", model="large-v3",
+    done = await h.wait_status((await post(h, wav, worker_id=w["id"], language="ar", model="turbo",
                                            prompt="words")).json()["id"])
     r = await h.client.post(f"/api/jobs/{done['id']}/variants", json={"model": "turbo-ar"})
     assert r.status_code == 202, r.text
@@ -215,15 +214,6 @@ async def test_compare_with_an_english_or_unknown_language_job_is_refused(make_h
     r = await h.client.post(f"/api/jobs/{en['id']}/variants", json={"model": "turbo-ar"})
     assert r.status_code == 409 and r.json()["code"] == "language_unsupported"
     assert AR not in [m for m, _ in stt.seq]
-
-
-async def test_compare_with_a_translation_is_refused(make_harness, wav):
-    h, stt, w = await rig(make_harness)
-    h.whisper_engine()
-    done = await h.wait_status((await post(h, wav, worker_id=w["id"], language="ar", model="large-v3",
-                                           task="translate")).json()["id"])
-    r = await h.client.post(f"/api/jobs/{done['id']}/variants", json={"model": "turbo-ar"})
-    assert r.status_code == 409 and r.json()["code"] == "task_unsupported"
 
 
 # ---------------------------------------------------------------- everything else still refuses it
@@ -245,10 +235,10 @@ async def test_final_model_and_live_still_refuse_it(make_harness, wav):
     assert h.svc.check_model("turbo-ar", "upload") == TURBO_AR
 
 
-async def test_large_v3_and_turbo_jobs_are_unchanged(make_harness, wav):
+async def test_turbo_jobs_are_unchanged(make_harness, wav):
     h, stt, w = await rig(make_harness)
     assert (await h.client.post("/api/vocabulary", json={"term": "GoDaddy"})).status_code == 201
-    for model, wid in (("large-v3", LARGE_ID), ("turbo", "large-v3-turbo")):
+    for model, wid in (("turbo", "large-v3-turbo"),):
         done = await h.wait_status((await post(h, wav, worker_id=w["id"], language="ar", model=model)).json()["id"])
         assert done["status"] == "done" and done["model"] == model
         assert done["model_note"] is None and done["vocab_skipped"] is None and done["timestamps_approximate"] is False
@@ -271,14 +261,14 @@ async def test_an_ha_turbo_ar_utterance_job_is_not_marked_approximate(make_harne
 
 async def test_using_a_turbo_ar_variant_moves_the_timing_note_with_it(make_harness, wav):
     h, stt, w = await rig(make_harness)
-    done = await h.wait_status((await post(h, wav, worker_id=w["id"], language="ar", model="large-v3")).json()["id"])
+    done = await h.wait_status((await post(h, wav, worker_id=w["id"], language="ar", model="turbo")).json()["id"])
     assert done["timestamps_approximate"] is False
     await h.client.post(f"/api/jobs/{done['id']}/variants", json={"model": "turbo-ar"})
     await wait_variant(h, done["id"], "turbo-ar")
     used = (await h.client.post(f"/api/jobs/{done['id']}/variants/turbo-ar/use")).json()
     assert used["model"] == "turbo-ar" and used["timestamps_approximate"] is True
-    back = (await h.client.post(f"/api/jobs/{done['id']}/variants/large-v3/use")).json()
-    assert back["model"] == "large-v3" and back["timestamps_approximate"] is False and back["model_note"] is None
+    back = (await h.client.post(f"/api/jobs/{done['id']}/variants/turbo/use")).json()
+    assert back["model"] == "turbo" and back["timestamps_approximate"] is False and back["model_note"] is None
 
 
 async def test_a_queued_turbo_ar_job_whose_worker_is_cloud_fails_instead_of_swapping(make_harness, wav):

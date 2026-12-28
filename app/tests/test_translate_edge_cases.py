@@ -20,7 +20,6 @@ from whisper_app.main import create_app
 from conftest import Lifespan, no_local_text_server
 from test_translate_model import ENGLISH, LABEL_NOTE, text_model
 
-FALLBACK = "translated by Whisper large-v3"
 
 
 async def _post(h, wav, **data):
@@ -60,24 +59,6 @@ async def test_plan_skip_covers_every_window(h, wav):
     windows = {"audio_retention_days": 0, "transcript_retention_days": 0, "document_retention_days": 0}
     assert job["id"] in retention.plan(h.svc.store, windows)["transcripts"]
     assert all(job["id"] not in ids for ids in retention.plan(h.svc.store, windows, skip={job["id"]}).values())
-
-
-async def test_hourly_sweep_during_the_flow_does_not_take_the_backups_audio(h, wav):
-    """The sweep fires between the transcription and the Large-v3 backup: the take is held, so no 409 audio_gone."""
-    h.whisper_engine()
-    _keep_zero_days(h.svc)
-    real, swept = h.svc.whisper_translate, []
-
-    async def sweep_first(job_id, language=None):
-        swept.append(h.svc.sweep_now())                       # what retention.run_forever calls every hour
-        return await real(job_id, language=language)
-    h.svc.whisper_translate = sweep_first
-    r = await _post(h, wav)
-    assert r.status_code == 200, r.text
-    assert r.json()["served_by_note"] == FALLBACK
-    assert swept and swept[0]["audio"] == []
-    [row] = await _jobs(h)
-    assert row["audio_available"] is False                    # released at the end: retention 0 as usual
 
 
 # ------------------------------------------------------------------ 2. auto clean-up vs a translate take

@@ -58,7 +58,7 @@ log = logging.getLogger(__name__)
 SOURCES = ("lmstudio", "ollama", "builtin", "cloud")
 LABELS = {"lmstudio": "LM Studio", "ollama": "Ollama", "builtin": "Built-in", "cloud": "Cloud"}
 LOCAL = ("lmstudio", "ollama")
-TRANSLATE_ENGINES = ("text", "whisper")
+TRANSLATE_ENGINES = ("text",)
 TRANSLATE_SOURCES = ("same", "lmstudio", "ollama", "cloud")   # no built-in: it has no per-run model pick here
 DEFAULT_BASE_URL = {"lmstudio": "http://host.docker.internal:1234/v1",
                     "ollama": "http://host.docker.internal:11434/v1"}

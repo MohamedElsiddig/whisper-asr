@@ -438,7 +438,7 @@ async def test_unsure_early_detection_is_not_fixed_or_forced(lh):
 
 # ---------------------------------------------------------------- Cohere as the Live model (owner, 11 Dec)
 from test_cohere_jobs import CO, CoSTT, co_calls, rig  # noqa: E402
-from test_parakeet_routing import TURBO_ID  # noqa: E402
+from test_workers import TURBO_ID  # noqa: E402
 from test_workers import add_remote  # noqa: E402
 import httpx  # noqa: E402
 

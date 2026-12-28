@@ -1,20 +1,19 @@
 """#70: Whisper's own no-speech check on audio the far-field step boosted (fake CUDA worker, no network).
 
 A boosted clip loses the segments Whisper itself says are probably not speech (high no_speech_prob AND low
-avg_logprob); real text is kept; an unboosted clip, a Parakeet answer and a worker that sends no scores are unchanged."""
+avg_logprob); real text is kept; an unboosted clip, a worker that sends no scores are unchanged."""
 import json
 
 import httpx
 import numpy as np
 import pytest
 
-from test_parakeet_routing import PK, PkSTT
 from test_wyoming_listeners import WORKERS  # noqa: F401
 from test_wyoming_server import one_request, text_of
-from test_workers import add_remote
+from test_workers import SeqSTT, add_remote
 from test_farfield import speech_like
 from whisper_app import utterance
-from whisper_app.utterance import EngineRequest, ParakeetEngine, WhisperEngine, hallucinated, is_interjection
+from whisper_app.utterance import EngineRequest, WhisperEngine, hallucinated, is_interjection
 from whisper_app.worker_client import _scores
 from whisper_app.wyoming_server import ListenerConfig, ListenerServer
 
@@ -24,37 +23,33 @@ HALLU = {"id": 0, "start": 0.0, "end": 1.0, "text": " Thank you.", "no_speech_pr
 REAL = {"id": 1, "start": 1.0, "end": 2.0, "text": " turn on the light", "no_speech_prob": 0.02, "avg_logprob": -0.2}
 
 
-class ScoredSTT(PkSTT):
+class ScoredSTT(SeqSTT):
     """The worker answers the segments in `segs` (with Whisper's scores) for every Whisper request."""
 
-    def __init__(self, segs, pk_segs=None, **kw):
+    def __init__(self, segs, **kw):
         super().__init__(**kw)
         self.segs = segs
-        self.pk_segs = pk_segs           # what Parakeet answers (default: PkSTT's own); scores ride along
 
     def __call__(self, request):
         resp = super().__call__(request)
         if not request.url.path.endswith("/audio/transcriptions") or resp.status_code != 200:
             return resp
-        segs = self.pk_segs if self.requests[-1].get("model") == PK else self.segs
-        if segs is None:
-            return resp
+        segs = self.segs
         body = json.loads(resp.content)
         body["segments"] = segs
         body["text"] = " ".join(s["text"] for s in segs)
         return httpx.Response(200, json=body)
 
 
-async def rig(make_harness, segs, pk_segs=None, pk_mode=None):
-    stt = ScoredSTT(segs, pk_segs=pk_segs)
-    stt.pk_mode = pk_mode
+async def rig(make_harness, segs):
+    stt = ScoredSTT(segs)
     h = await make_harness(worker_transport=httpx.MockTransport(stt))
     w = await add_remote(h)
     return h, stt, w, WhisperEngine(h.svc.pool, h.svc.runtime_settings, h.svc.vocabulary, h.svc.tmp)
 
 
 def req(w, **kw) -> EngineRequest:
-    return EngineRequest(pcm=PCM, language="en", model="large-v3", worker_id=w["id"], **kw)
+    return EngineRequest(pcm=PCM, language="en", model="turbo", worker_id=w["id"], **kw)
 
 
 def test_the_check_needs_the_worker_scores_and_a_reason_to_drop():
@@ -104,36 +99,11 @@ async def test_a_worker_without_scores_changes_nothing(make_harness):
     assert r.text == "Thank you." and r.dropped is None
 
 
-async def test_parakeet_answers_keep_todays_behaviour(make_harness):
-    """Parakeet has no such score: even a stock phrase carrying no_speech_prob 0.9 survives on a boosted clip."""
-    pk = [{"id": 0, "start": 0.0, "end": 1.0, "text": " Thank you.", "no_speech_prob": 0.9, "avg_logprob": -1.2}]
-    h, stt, w, eng = await rig(make_harness, [HALLU], pk_segs=pk)
-    r = await ParakeetEngine(eng).transcribe(
-        EngineRequest(pcm=PCM, language="en", model="parakeet-v2", worker_id=w["id"], fallback_model="turbo",
-                      boost_db=20.0))
-    assert [m for m, _ in stt.seq] == [PK]                       # Parakeet itself answered
-    assert r.model == "parakeet-v2" and r.text == "Thank you." and r.dropped is None
-
-
-async def test_a_boosted_clip_on_the_whisper_fallback_is_checked(make_harness):
-    """Parakeet cannot answer (507), the Whisper fallback does and returns the hallucination: it is dropped."""
-    h, stt, w, eng = await rig(make_harness, [HALLU], pk_mode="507")
-    r = await ParakeetEngine(eng).transcribe(
-        EngineRequest(pcm=PCM, language="en", model="parakeet-v2", worker_id=w["id"], fallback_model="turbo",
-                      boost_db=20.0))
-    assert [m for m, _ in stt.seq][0] == PK and r.fallback_reason == "unavailable" and r.model == "turbo"
-    assert r.text == "" and r.dropped == "no_speech" and r.silent is True
-    stt.seq.clear()
-    r = await ParakeetEngine(eng).transcribe(                    # the same fallback on an unboosted clip: unchanged
-        EngineRequest(pcm=PCM, language="en", model="parakeet-v2", worker_id=w["id"], fallback_model="turbo"))
-    assert r.text == "Thank you." and r.dropped is None
-
-
 async def test_the_listener_records_dropped_in_the_level_and_the_log(make_harness, caplog):
     import logging
     caplog.set_level(logging.INFO)
     h, stt, w, eng = await rig(make_harness, [HALLU])
-    cfg = ListenerConfig(id="l1", name="Assist EN", port=0, language="en", model="large-v3", worker_id=w["id"])
+    cfg = ListenerConfig(id="l1", name="Assist EN", port=0, language="en", model="turbo", worker_id=w["id"])
     srv = ListenerServer(cfg, eng, host="127.0.0.1")
     await srv.start()
     try:

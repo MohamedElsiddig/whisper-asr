@@ -83,7 +83,7 @@ COPY app/tests ./tests
 COPY worker/agent ./agent
 # #50 S3: what a Mac without a worker installs (GET /api/worker/bundle.tar.gz) — the same files, one source each.
 COPY worker/worker.py worker/paired_tokens.py worker/supervisor.sh worker/setup.sh worker/run-worker.sh \
-     worker/parakeet-requirements.txt ./worker-bundle/worker/
+     ./worker-bundle/worker/
 COPY worker/cuda/idletimers.py ./worker-bundle/worker/cuda/
 # P10 MW2: the Wyoming publish override, so the test suite can check it (not read at runtime).
 COPY deploy/compose.wyoming.yml ./deploy/compose.wyoming.yml

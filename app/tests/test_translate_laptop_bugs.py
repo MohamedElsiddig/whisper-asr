@@ -10,13 +10,13 @@ import json
 import httpx
 import pytest
 
-from whisper_app.audio_translate import looks_english, note_whisper
+from whisper_app.audio_translate import looks_english
 from whisper_app.gpu_share import GpuShare, load_failed, load_reason
 from whisper_app.models import MODELS
 
 from test_gpu_share import LM_URL, FakeCuda, Pool, Settings, Workers
 
-TURBO, LARGE = MODELS["turbo"], MODELS["large-v3"]
+TURBO = MODELS["turbo"]
 TRANSLIT = "Ana bidi aruh al souq bukra inshallah"            # what Turbo wrote for Arabic speech, labelled en
 ENGLISH = "I want to go to the market tomorrow, God willing"
 KV_ERROR = "model_load_failed: Failed to initialize the context: failed to allocate buffer for kv cache"
@@ -91,21 +91,13 @@ async def test_a_suspect_en_take_the_text_model_echoes_is_english_after_all(h, w
 
 
 async def test_a_strong_arabizi_take_the_text_model_echoes_is_an_error(h, wav, monkeypatch):
-    """Round 3 W1: strong evidence (many Arabizi words) echoed back is not English — an error (13 Dec: no
-    silent Large-v3), and the Large-v3 engine fixes the source to Arabic."""
+    """Round 3 W1: strong evidence (many Arabizi words) echoed back is not English — an error."""
     await fake_generate(h, monkeypatch, lambda user: user)
     h.worker.detected = "en"
     h.worker.segments = [{"start": 0.0, "end": 2.9, "text": TRANSLIT}]
-    h.worker.segments_fn = lambda sec, model: ([{"start": 0.0, "end": 2.9, "text": ENGLISH}]
-                                               if model == LARGE else h.worker.segments)
     r = await _post(h, wav)
     assert r.status_code == 502 and r.json()["error"]["code"] == "text_model_failed"
     assert {t for _, t, _ in _seq(h)} == {"transcribe"}
-    h.whisper_engine()
-    r = await _post(h, wav)
-    assert r.status_code == 200, r.text
-    assert r.json() == {"text": ENGLISH, "served_by_note": "translated by Whisper large-v3"}
-    assert _seq(h)[-1] == (LARGE, "translate", "ar")
 
 
 async def test_an_arabic_script_echo_is_never_already_english(h, wav, monkeypatch):
@@ -117,14 +109,6 @@ async def test_an_arabic_script_echo_is_never_already_english(h, wav, monkeypatc
     assert {t for _, t, _ in _seq(h)} == {"transcribe"}
 
 
-async def test_a_suspect_en_take_with_no_text_model_uses_large_v3_with_arabic_fixed(h, wav):
-    h.whisper_engine()
-    h.worker.detected = "en"
-    h.worker.segments = [{"start": 0.0, "end": 2.9, "text": TRANSLIT}]
-    r = await _post(h, wav)
-    assert r.status_code == 200 and _seq(h)[-1] == (LARGE, "translate", "ar")
-
-
 async def test_a_real_english_take_stays_a_cheap_pass_through(h, wav, monkeypatch):
     calls = await fake_generate(h, monkeypatch, ENGLISH)
     h.worker.detected = "en"
@@ -132,13 +116,6 @@ async def test_a_real_english_take_stays_a_cheap_pass_through(h, wav, monkeypatc
     r = await _post(h, wav)
     assert r.json() == {"text": "Please send the report to Ahmed by Friday.", "served_by_note": "already English"}
     assert calls == [] and {(m, t) for m, t, _ in _seq(h)} == {(TURBO, "transcribe")}
-
-
-async def test_an_arabic_detection_keeps_its_own_language_for_the_backup(h, wav):
-    """Only a suspect `en` take is fixed to Arabic; an `ar` take keeps the detected language (unchanged)."""
-    h.whisper_engine()
-    r = await _post(h, wav)
-    assert r.status_code == 200 and _seq(h)[-1] == (LARGE, "translate", "ar")
 
 
 # ------------------------------------------------------------------ BUG-2: free Whisper when the load is refused
@@ -233,7 +210,6 @@ def test_load_failed_and_its_reason():
     assert load_failed("CUDA out of memory") and load_reason("CUDA out of memory") == "out of GPU memory"
     assert not load_failed("LM Studio answered 500") and not load_failed("No answer from x — is LM Studio running?")
     assert len(load_reason("could not load m: " + "x" * 500)) <= 121
-    assert note_whisper("large-v3") == "translated by Whisper large-v3"
 
 
 def _share(worker, *, policy="always", workers=None, **settings):

@@ -28,20 +28,19 @@ from .history import CLEARING_MESSAGE, HistoryClear
 from .host import HostHelper
 from .assistant import Assistant
 from .calendars import Calendars, get_event
-from .dictations import Dictations
+from .dictations import SOURCE as DICTATION_SOURCE, Dictations
 from .ids import now_iso, ulid
 from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
 from .jobs import (SOURCE_HOMEASSISTANT, JobStore, MarksInvalid, TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, parse_marks,
                    remove_file)
 from .dictation_preview import PreviewManager
 from .live import LiveManager
-from .models import (_field, COHERE, cohere_languages_message, DEFAULT_FALLBACK, job_default, DEFAULT_MODEL, DISPLAY, ENGINE, LANGUAGES, PARAKEET, english_only_message,
-                     english_only_unknown_message, PARAKEET_MIN_EN_PROB, TRANSLATE_MODEL, TURBO_AR,
-                     ModelInvalid, arabic_only_message, check_fallback, check_model, for_task, models_capable, supports,
-                     translate_missing, turbo_ar_translate_message, worker_id_for)
+from .models import (_field, COHERE, cohere_languages_message, job_default, DEFAULT_MODEL, DISPLAY, LANGUAGES,
+                     TURBO_AR, ModelInvalid, arabic_only_message, check_model, models_capable, retired, supports,
+                     turbo_ar_translate_message, worker_id_for)
 from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
-from .runner import AUTO_RESTRICTED_SOURCES, JobRunner
+from .runner import JobRunner
 from .meetings import Meetings
 from .notes import BUILTIN_TEMPLATES, NoteError, Notes
 from .notes_mac import NotesMac
@@ -56,7 +55,7 @@ from .text_models import BUILTIN_NO_BLOCK, BUILTIN_OFFLINE, TextModelService
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
 from .tts_paradee import ParadeeEngine
 from .tts_supertonic import SupertonicEngine
-from .utterance import ParakeetEngine, WhisperEngine
+from .utterance import WhisperEngine
 from .voice_models import SampleCache, VoiceModels
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
 from .worker_client import (IDLE_KINDS, TranscriptionWorker, WorkerBusy, WorkerError, WorkerOffline,
@@ -173,7 +172,6 @@ class Services:
                                 prompt_fn=self.vocabulary.compose_for_job,
                                 quiet_opts=lambda: boost.options(self.runtime_settings()),
                                 default_language=lambda: self.runtime_settings()["default_language"],
-                                parakeet_fallback=lambda: self.runtime_settings()["parakeet_fallback_model"],
                                 on_complete=self._job_complete)
         self.providers = ProviderStore(self.db)
         self.providers.seed_from_env(settings)
@@ -283,7 +281,6 @@ class Services:
         # Stage MT: Paradee (English, the tts-paradee companion) , Supertonic 3 (Arabic, the same companion).
         self.whisper_engine = WhisperEngine(self.pool, self.runtime_settings, self.vocabulary, self.tmp,
                                             gpu_share=self.gpu_share)   # BUG-7: the speech-side decision too
-        self.parakeet_engine = ParakeetEngine(self.whisper_engine)   # P11 S3: Home Assistant English on Parakeet
         self.paradee = ParadeeEngine(settings.tts_paradee_url, transport=tts_transport)
         self.supertonic = SupertonicEngine(settings.tts_paradee_url, transport=tts_transport)   # same companion
         self.tts_samples = SampleCache()
@@ -294,19 +291,12 @@ class Services:
                                                worker_is_cloud=lambda wid: is_cloud(self.workers.row(wid)))
         self.wyoming = WyomingManager(self.wyoming_listeners,
                                       engines={("stt", "whisper"): lambda _cfg: self.whisper_engine,
-                                               ("stt", "parakeet"): lambda _cfg: self.parakeet_engine,
                                                ("tts", "paradee"): lambda _cfg: self.paradee,
                                                ("tts", "supertonic"): lambda _cfg: self.supertonic},
                                       net=wy_net, limits=wy_limits, on_result=self.store_utterance_job,
                                       platform=lambda: self.host.host_file().get("platform"),
                                       turbo_ar_possible=self._turbo_ar_possible,
                                       cohere_possible=self._cohere_possible, enhance_fn=self.farfield_options)
-        # #68: when a probe lists the dialect Turbo (downloaded or not), the Arabic Large-v3 listeners switch to it, once.
-        def _models_listed(wid, listed):
-            default = self.workers.default()
-            return self.wyoming.worker_models(wid, listed, default["id"] if default else None)
-
-        self.pool.models_hook = _models_listed
         self.voice_models = VoiceModels(settings.tts_models_dir, paradee=self.paradee,
                                         listeners=self.wyoming_listeners,
                                         supertonic=self.supertonic,
@@ -348,7 +338,7 @@ class Services:
 
     def _turbo_ar_possible(self) -> bool:
         """#68: the default worker lists the dialect Turbo (our CUDA worker or a Mac's native worker, both once on this
-        version; never a cloud worker): it can be downloaded there, so a new Arabic listener starts on it (Large-v3
+        version; never a cloud worker): it can be downloaded there, so a new Arabic listener starts on it (Turbo
         answers until it is)."""
         default = self.workers.default()
         if default is None or is_cloud(default):
@@ -547,8 +537,7 @@ class Services:
                 text=result.text, audio_path=path, audio_mime=EXT_MIME["wav"], model=model,
                 worker_id=result.worker_id, worker_label=result.worker_name,
                 transcribed_by=((DISPLAY[COHERE] if model == COHERE else
-                                 f"{'Parakeet' if ENGINE.get(model) == 'parakeet' else 'Whisper'} "
-                                 f"{DISPLAY.get(model, model)}") if model else None),
+                                 f"Whisper {DISPLAY.get(model, model)}") if model else None),
                 processing_sec=max(result.latency_ms, 1) / 1000, vocabulary=cfg.vocabulary,
                 created_at=rec.at.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
         except Exception as e:                              # noqa: BLE001 - never the message (may carry text)
@@ -595,7 +584,6 @@ class Services:
         seeds.update(model_idle_unload_min=s.model_idle_unload_min, default_language=lang, filler_filter=True,
                      filler_call_rule=True, echo_filter=True, live_default=False, live_latency="balanced",
                      final_model=DEFAULT_MODEL, live_model=DEFAULT_MODEL,
-                     parakeet_fallback_model=DEFAULT_FALLBACK,      # P11 MR: what runs when audio is not English
                      vocabulary_on=True, vocabulary_budget_chars=BUDGET_CHARS,
                      # P3.8 S2: quiet/whispered speech boost (design change 34, owner decision D7 = auto)
                      quiet_boost="auto", quiet_target_rms=boost.TARGET_RMS,
@@ -663,9 +651,6 @@ class Services:
                    live_latency=self.db.get_setting("live_latency", "balanced"),
                    final_model=self.db.get_setting("final_model", DEFAULT_MODEL),
                    live_model=self.db.get_setting("live_model", DEFAULT_MODEL),
-                   # P11 MR: Parakeet routing; a stored value that is not a legal fallback reads back as the default
-                   parakeet_fallback_model=self._parakeet_fallback(),
-                   parakeet_min_en_prob=PARAKEET_MIN_EN_PROB,       # read-only: the English bar
                    vocabulary_on=bool(self.db.get_setting("vocabulary_on", True)),
                    vocabulary_budget_chars=self.db.get_setting("vocabulary_budget_chars", BUDGET_CHARS),
                    # P3.8 S2 quiet boost; the values are coerced by boost.options() before use
@@ -684,7 +669,7 @@ class Services:
                    text_model_provider_id=self.db.get_setting("text_model_provider_id"),
                    text_model_cloud_allowed=bool(self.db.get_setting("text_model_cloud_allowed", False)),
                    cleanup_auto=bool(self.db.get_setting("cleanup_auto", False)),
-                   translate_engine=self.db.get_setting("translate_engine", "text"),
+                   translate_engine="text",   # the only engine; a stored "whisper" (retired) reads as this
                    translate_source=self.db.get_setting("translate_source", "same"),
                    translate_model=self.db.get_setting("translate_model", ""),
                    # #44 the built-in's saved choice (validated by TextModelService.update / the API models)
@@ -857,12 +842,6 @@ class Services:
         if self.history.deleting:
             raise IngestError(503, CLEARING_MESSAGE)
 
-    def _parakeet_fallback(self) -> str:
-        try:
-            return check_fallback(self.db.get_setting("parakeet_fallback_model", DEFAULT_FALLBACK), allow_cohere=True)
-        except ModelInvalid:
-            return DEFAULT_FALLBACK
-
     def check_model(self, model, source: str | None = None) -> str:
         """A per-job model (422 if unknown); none = the final_model setting. A console job (upload / record / link)
         may also name the Arabic-dialect Turbo (#68); /v1, MCP and the other sources may not."""
@@ -878,7 +857,7 @@ class Services:
     def check_arabic_model(model: str, language: str, task: str) -> tuple[str, str | None]:
         """#68: the dialect Turbo reads Arabic only and does not translate. Returns the language the job stores and its
         `language_source` hint: Auto becomes `ar` with source `model` (owner 8 Nov, no detection); `en` -> 422
-        `language_unsupported`; a translation -> 422 `task_unsupported` (never a silent swap to Large-v3)."""
+        `language_unsupported`; a translation -> 422 `task_unsupported` (never a silent swap)."""
         if model != TURBO_AR:
             return language, None
         if task == TASK_TRANSLATE:
@@ -889,46 +868,28 @@ class Services:
             raise IngestError(422, arabic_only_message(), "language_unsupported")
         return language, None
 
-    async def check_installed(self, model: str, worker_id: str | None, task: str = TASK_TRANSCRIBE,
-                              language: str | None = None, explicit: bool = True,
-                              source: str = "upload") -> None:
+    async def check_installed(self, model: str, worker_id: str | None, language: str | None = None,
+                              explicit: bool = True) -> None:
         """409 when the target worker says this model isn't downloaded (unknown = let it queue). Covers native
-        workers and model-managing openai_compatible workers (our CUDA worker). A translation checks the model it
-        will really run on (Large-v3 for Turbo, owner 29 Oct) and says why when that one is missing.
-        `explicit` False (Cohere came from Final): a worker without it runs Large-v3 (the runner adds the note)."""
-        run_model, note = for_task(model, task)
+        workers and model-managing openai_compatible workers (our CUDA worker).
+        `explicit` False (Cohere came from Final or a retired name): a worker without it runs Turbo (the runner
+        adds the note)."""
         row = self.pool.target(worker_id)
         if row is None or is_cloud(row):              # a cloud worker has no model list to check (P6)
             return
         await self.pool.probe(row)                    # discovers whether this worker manages models
         row = self.workers.row(row["id"]) or row
-        if run_model == COHERE and not explicit and not supports(row, COHERE):
-            run_model = model = TRANSLATE_MODEL       # shortcut: Large-v3 missing too -> its 409, no Turbo fallback
-        if run_model in (TURBO_AR, COHERE) and not supports(row, run_model):
+        if model == COHERE and not explicit and not supports(row, COHERE):
+            model = DEFAULT_MODEL
+        if model in (TURBO_AR, COHERE) and not supports(row, model):
             # #68/#93: only a worker that lists the row (the CUDA worker; a Mac's native worker for turbo-ar) has it
-            raise IngestError(422, f"{DISPLAY[run_model]} isn't available on {row['name']}: this worker doesn't offer "
+            raise IngestError(422, f"{DISPLAY[model]} isn't available on {row['name']}: this worker doesn't offer "
                                    "it; pick another worker or model", "model_unsupported")
-        if run_model == COHERE and language in (None, "auto") and await self.pool.model_installed(
+        if model == COHERE and language in (None, "auto") and await self.pool.model_installed(
                 row, worker_id_for(row, DEFAULT_MODEL)) is False:     # Cohere outputs no language: Turbo detects it
             raise IngestError(409, f"Cohere uses {DISPLAY[DEFAULT_MODEL]} to pick the language; download "
                                    f"{DISPLAY[DEFAULT_MODEL]} or set the language", "model_not_installed")
-        if run_model == PARAKEET and language not in (None, "auto", "en"):
-            # Review W2: a chosen non-English language runs on the fallback Whisper, so that one must be there too
-            # (Auto / English do not need it: Auto then runs Parakeet unchecked, with a note on the job)
-            # shortcut: short chunks (-> Turbo) and out-of-14 languages (-> Large-v3) are not pre-checked, a missing one
-            # fails the chunk at run time; pre-check them if that surprises users
-            fb = self._parakeet_fallback()
-            if fb == COHERE and source not in AUTO_RESTRICTED_SOURCES:
-                fb = job_default(fb)                  # mirrors the runner: only console jobs use the Cohere fallback
-            if fb == COHERE and not supports(row, COHERE):
-                fb = TRANSLATE_MODEL                  # mirrors the runner: no Cohere on this worker -> Large-v3
-            if await self.pool.model_installed(row, worker_id_for(row, fb)) is False:
-                raise IngestError(409, f"{DISPLAY[fb]} isn't downloaded on {row['name']} (it reads this language; "
-                                       f"{DISPLAY[PARAKEET]} is English only); download it in System → Models",
-                                  "model_not_installed")
-        if await self.pool.model_installed(row, worker_id_for(row, run_model)) is False:
-            if note or task == TASK_TRANSLATE:
-                raise IngestError(409, translate_missing(row["name"]), "model_not_installed")
+        if await self.pool.model_installed(row, worker_id_for(row, model)) is False:
             raise IngestError(409, f"{DISPLAY[model]} isn't downloaded on {row['name']}; download it in System → Models",
                               "model_not_installed")
 
@@ -936,7 +897,7 @@ class Services:
                      task: str = TASK_TRANSCRIBE, apply_default: bool = True, model_explicit: bool = True) -> str | None:
         """Validate an optional per-job worker choice (422 if unknown or disabled). With none picked, a console job
         (upload / record / link) uses the `job_default_worker` setting (P6); the other sources never do. A cloud
-        worker (audio leaves this machine) is refused for Parakeet, for a translation and for every other source,
+        worker (audio leaves this machine) is refused for a local-only model, for a translation and for every other source,
         and needs a working key (409 `cloud_no_key` / `cloud_auth`). `model_explicit` False = the request named no model
         (the console's `final_model` is then not applied to a cloud worker, which uses its own model)."""
         if not worker_id:
@@ -949,7 +910,7 @@ class Services:
 
     def _cloud_model(self, worker_id: str | None, explicit) -> str | None:
         """The model key a job gets: the request's, else `final_model` for a local worker; a cloud worker runs its
-        own model, so the job just records the default key (never `final_model`, which may be Parakeet)."""
+        own model, so the job just records the default key (never `final_model`)."""
         if not explicit and worker_id and is_cloud(self.workers.row(worker_id)):
             return DEFAULT_MODEL
         return None
@@ -959,9 +920,6 @@ class Services:
             return
         if source not in CLOUD_SOURCES:
             raise IngestError(422, f"{r['name']} is a cloud worker: {source} jobs always run on a local worker",
-                              "cloud_not_allowed")
-        if model == PARAKEET and model_explicit:
-            raise IngestError(422, f"{DISPLAY[PARAKEET]} runs locally: pick a local worker, or Whisper for the cloud",
                               "cloud_not_allowed")
         if model == TURBO_AR or (model == COHERE and model_explicit):
             raise IngestError(422, f"{DISPLAY[model]} runs locally: pick a local worker, or Whisper for the cloud",
@@ -975,15 +933,14 @@ class Services:
 
     def _job_default_worker(self, source: str, model: str | None, task: str, model_explicit: bool = True) -> str | None:
         """The `job_default_worker` setting for a console job, else None (= the local default). A stale value (the
-        worker was deleted or disabled) and a job the cloud can't take (Parakeet, translate) stay local."""
+        worker was deleted or disabled) and a job the cloud can't take (local-only model, translate) stay local."""
         wid = self.db.get_setting("job_default_worker")
         if not wid or source not in CLOUD_SOURCES:
             return None
         r = self.workers.row(wid)
         if r is None or not r["enabled"]:
             return None
-        if is_cloud(r) and ((model == PARAKEET and model_explicit) or model == TURBO_AR or (model == COHERE and model_explicit)
-                              or task == TASK_TRANSLATE):
+        if is_cloud(r) and (model == TURBO_AR or (model == COHERE and model_explicit) or task == TASK_TRANSLATE):
             return None
         self._check_cloud(r, source, model, task, model_explicit)
         return wid
@@ -1057,7 +1014,7 @@ class Services:
                             recorded_at: str | None = None) -> dict:
         """`recorded_at` (P5): when the recording started, UTC, validated by the route. `note_id` (P9 S8): the new job becomes a part of that note, checked before any audio is stored.
         `vocabulary=False` for /v1 and /openai/v1: an API client keeps its own prompt (P3.8 D5).
-        `task='translate'` for /v1/audio/translations: Whisper translates the speech to English (P8).
+        `task='translate'`: transcribe, then the text model translates into English (`translate_after`).
         P8.1: `display_name` is the job's file name when it is not the upload's (a dictation take); `failed=(error,
         code)` stores the audio as a failed job without choosing a worker (the worker is offline)."""
         try:
@@ -1066,7 +1023,8 @@ class Services:
             language, prompt = self._validate(language, prompt)
             task = self._task(task)
             translate_after = False
-            asked = bool(model)               # P6: a cloud worker with no model asked for never gets `final_model`
+            # P6: a cloud worker with no model asked for never gets `final_model`; a retired name is not a pick
+            asked = bool(model) and not retired(model)
             model = self.check_model(model, source)
             language, lang_source = self.check_arabic_model(model, language, task)     # #68
             try:
@@ -1079,9 +1037,9 @@ class Services:
             if failed is None:
                 worker_id = self.check_worker(worker_id, source=source, model=model, task=task, model_explicit=asked)
                 model = self._cloud_model(worker_id, asked) or model
-                if task == TASK_TRANSLATE and self.runtime_settings()["translate_engine"] == "text":
+                if task == TASK_TRANSLATE:
                     task, translate_after = TASK_TRANSCRIBE, True     # transcribe now, the text model translates after
-                await self.check_installed(model, worker_id, task, language, asked, source)
+                await self.check_installed(model, worker_id, language, asked)
             filename = up.filename or "recording"
             ext = pick_extension(filename, up.content_type)
             if ext is None:
@@ -1106,11 +1064,11 @@ class Services:
         and re-play behave the same as for uploads."""
         self._assert_can_ingest()              # change 43: before the copy, so no orphan file is left behind
         language, prompt = self._validate(language, prompt)
-        asked = bool(model)
+        asked = bool(model) and not retired(model)
         model = self.check_model(model)
         worker_id = self.check_worker(worker_id, source=source, model=model, model_explicit=asked)
         model = self._cloud_model(worker_id, asked) or model
-        await self.check_installed(model, worker_id, language=language, source=source)
+        await self.check_installed(model, worker_id, language, asked)
         filename = os.path.basename(real_path)
         ext = pick_extension(filename, None)
         if ext is None:
@@ -1129,7 +1087,7 @@ class Services:
             "+00:00", "Z")
         return await self._register(job_id=job_id, dest=dest, ext=ext, filename=filename, source=source,
                                     size=st.st_size, language=language, prompt=prompt, recorded_at=recorded,
-                                    worker_id=worker_id, model=model, vocabulary=vocabulary)
+                                    worker_id=worker_id, model=model, vocabulary=vocabulary, model_explicit=asked)
 
     # --- link import (P3.8 S4) ---
     async def create_link_job(self, *, url: str, language: str | None = None, prompt: str | None = None,
@@ -1142,13 +1100,14 @@ class Services:
         if not self.runtime_settings()["import_enabled"]:
             raise LinkError(403, "disabled", DISABLED_MESSAGE)
         language, prompt = self._validate(language, prompt)
-        asked = bool(model) if model_explicit is None else model_explicit      # a retry passes the original's flag
+        # a retry passes the original's flag
+        asked = (bool(model) if model_explicit is None else model_explicit) and not retired(model)
         model = self.check_model(model, "link")
         language, lang_source = self.check_arabic_model(model, language, TASK_TRANSCRIBE)     # #68
         worker_id = self.check_worker(worker_id, source="link", model=model, apply_default=apply_default,
                                       model_explicit=asked)
         model = self._cloud_model(worker_id, asked) or model
-        await self.check_installed(model, worker_id, language=language, explicit=asked, source="link")      # don't fetch 1 GB for a model that isn't there
+        await self.check_installed(model, worker_id, language, asked)      # don't fetch 1 GB for a model that isn't there
         url = await self.fetch.check_url(url)             # SSRF guard (scheme, addresses, redirects)
         return self.fetch.start(url=url, language=language, prompt=prompt, model=model, worker_id=worker_id,
                                 language_source=lang_source, note_id=note_id, model_explicit=asked)
@@ -1180,15 +1139,15 @@ class Services:
 
     @staticmethod
     def _retry_model(r) -> str | None:
-        """The model a re-run asks for: what the job really ran on, except for Parakeet — a job that asked for it and
-        was answered by the fallback (not English) must keep asking, or "Re-run as English" could never use it."""
-        if r["model_req"] == PARAKEET or r["cloud_provider"]:     # a cloud job's `model` is the provider's name
+        """The model a re-run asks for: what the job really ran on, except for a cloud job (its `model` is the
+        provider's name) and a job that asked for a retired model."""
+        if retired(r["model_req"]) or r["cloud_provider"]:
             return r["model_req"]
         return r["model"] or r["model_req"]
 
     def _retry_worker(self, r, worker_id: str | None) -> str | None:
         """The worker a re-run asks for: the one given ("Run on This Mac" after a cloud failure, P6), else the
-        original's while it still exists. Checked like a new job (a cloud worker needs its key, no Parakeet)."""
+        original's while it still exists. Checked like a new job (a cloud worker needs its key)."""
         model, task = self._retry_model(r), r["task"] or TASK_TRANSCRIBE
         if worker_id:
             return self.check_worker(worker_id, source=r["source"], model=model, task=task)
@@ -1198,37 +1157,38 @@ class Services:
         self._check_cloud(row, r["source"], model, task)
         return row["id"]
 
-    async def check_rerun(self, r, model: str, worker_id: str | None, language: str | None, task: str) -> str:
+    async def check_rerun(self, r, model: str, worker_id: str | None, language: str | None,
+                          explicit: bool = True) -> str:
         """P8.1: the Compare checks for a re-run of a job's audio on `model` (the key it returns): 422 `bad_model`,
-        409 `task_unsupported` / `language_unsupported` / `english_only` (the language is the request's, else what
-        the recording was detected as) and 409 `model_not_installed` on the target worker."""
+        409 `language_unsupported` (the language is the request's, else what
+        the recording was detected as) and 409 `model_not_installed` on the target worker. `explicit` False (a
+        default or retired name): Cohere's fallbacks apply instead of these refusals."""
+        explicit = explicit and not retired(model)
         try:
             final = self.runtime_settings()["final_model"]
-            cloud_src = r["source"] in CLOUD_SOURCES                           # a dictation take never gets Cohere
+            cloud_src = r["source"] in CLOUD_SOURCES
             model = check_model(model, final if cloud_src else job_default(final), allow_ar=True,
-                                allow_cohere=cloud_src)
+                                allow_cohere=cloud_src or r["source"] == DICTATION_SOURCE)
         except ModelInvalid as e:
             raise IngestError(422, str(e), "bad_model") from e
-        if model == TURBO_AR and task == TASK_TRANSLATE:
-            raise IngestError(409, turbo_ar_translate_message(), "task_unsupported")
         langs = LANGUAGES.get(model)
         known = language if language in ("ar", "en") else r["language_detected"]
         if langs and (known or model != COHERE) and known not in langs:     # Cohere: unknown language may run
-            if model == COHERE:
-                raise IngestError(409, cohere_languages_message(known), "language_unsupported")
-            if model == TURBO_AR:
+            if model != COHERE:
                 raise IngestError(409, arabic_only_message(), "language_unsupported")
-            raise IngestError(409, english_only_message() if known else english_only_unknown_message(), "english_only")
-        await self.check_installed(model, worker_id, task, language, source=r["source"])
+            if explicit:
+                raise IngestError(409, cohere_languages_message(known), "language_unsupported")
+        await self.check_installed(model, worker_id, language, explicit)
         return model
 
     async def retry(self, job_id: str, language: str | None = None, worker_id: str | None = None,
-                    model: str | None = None, task: str | None = None) -> dict:
+                    model: str | None = None, task: str | None = None, explicit: bool = True) -> dict:
         """A new job from the same audio. `language` ("ar" | "en" | "auto", BUG-10) overrides the original's
         language request — "Re-run as Arabic" after a wrong Auto detection; omitted = the original's.
         `worker_id` (P6) runs it on another worker: "Run on This Mac" after a cloud job failed.
         P8.1: `model` re-runs it on another model (checked like Compare); `task` ("transcribe") forces the task
-        (a dictation translate entry is re-transcribed first, then translated)."""
+        (a dictation translate entry is re-transcribed first, then translated).
+        `explicit` False: `model` is a default, not the user's pick (Cohere's fallbacks apply)."""
         self._assert_can_ingest()              # change 43: a retry creates a new job, so it waits for the clear
         if language is not None and language not in LANGS:
             raise IngestError(422, "language must be one of ar, en, auto")
@@ -1248,21 +1208,23 @@ class Services:
             replaces = True
         target = self._retry_worker(r, worker_id)
         # a console translation that failed keeps translate_after=1 (audio_translate.translate_job): Retry
-        # translates again, with whatever Translate with says now, unless the caller named a task
+        # translates again unless the caller named a task
         task = self._task(task) if task else (TASK_TRANSLATE if r["translate_after"] else r["task"] or TASK_TRANSCRIBE)
-        translate_after = self.runtime_settings()["translate_engine"] == "text" and task == TASK_TRANSLATE
+        translate_after = task == TASK_TRANSLATE
         if translate_after:
-            task = TASK_TRANSCRIBE             # Translate with = Text model: transcribe now, translate after
+            task = TASK_TRANSCRIBE             # transcribe now, the text model translates after
+        wanted = model or self._retry_model(r)
+        picked = explicit and not retired(wanted) and (bool(model) or bool(r["model_explicit"]))
         if model:
-            model = await self.check_rerun(r, model, target, language or r["language_req"], task)
-        asked_model = model or self._retry_model(r)
+            model = await self.check_rerun(r, model, target, language or r["language_req"], picked)
+        asked_model = model or (self.check_model(wanted, r["source"]) if retired(wanted) else wanted)
         if not r["audio_available"] or not r["audio_path"] or not os.path.exists(r["audio_path"]):
             # P3.8 S4: a link job that never got its audio is fetched again from its URL.
             if r["source"] == "link" and r["source_url"]:
                 made = await self.create_link_job(url=r["source_url"], language=language or r["language_req"],
                                                   prompt=r["prompt"], model=asked_model,
                                                   worker_id=target, apply_default=False,    # the original's choice
-                                                  model_explicit=bool(model) or bool(r["model_explicit"]))
+                                                  model_explicit=picked)
                 if replaces:                                # the waiting cloud job stops here too
                     self.runner.cancel(job_id)
                     self.runner.drop_pcm(job_id, r["channels"] or 1)
@@ -1287,49 +1249,10 @@ class Services:
                           channels=r["channels"] or 1, marks=self.store.marks(job_id),
                           model_req=asked_model, vocabulary=bool(r["vocabulary"]),
                           task=task, language_source=lang_source,
-                          model_explicit=bool(model) or bool(r["model_explicit"]), translate_after=translate_after)
+                          model_explicit=picked, translate_after=translate_after)
         if replaces:
             self.runner.cancel(job_id)                  # the cloud job stops waiting (its kept answers are dropped)
             self.runner.drop_pcm(job_id, r["channels"] or 1)
-        self.runner.notify()
-        return self.runner.publish(new_id)
-
-    async def whisper_translate(self, job_id: str, language: str | None = None) -> dict:
-        """The dictation translation's backup (owner 29 Oct): Whisper Large-v3 translates the audio of a finished
-        /v1 transcription job (the text model was off, cloud, failed, slow or refused). A hidden child job
-        (`parent_id`, source 'translate') on the same worker, queued at the take's own `created_at` so it runs next,
-        language fixed to what was detected. 409 `model_not_installed` when Large-v3 isn't downloaded there, 409
-        `model_not_switchable` when the worker serves its own model (a plain OpenAI-compatible server)."""
-        self._assert_can_ingest()
-        r = self.store.row(job_id)
-        if r is None:
-            raise IngestError(404, "job not found")
-        if not r["audio_available"] or not r["audio_path"] or not os.path.exists(r["audio_path"]):
-            raise IngestError(409, "audio is no longer available", "audio_gone")
-        worker_id = r["worker_id"] if self.workers.row(r["worker_id"]) else None
-        if is_cloud(self.workers.row(worker_id)):
-            worker_id = None                   # P6: a translation runs locally, never on the cloud worker
-        row = self.pool.target(worker_id)
-        if row is not None:
-            await self.pool.probe(row)
-            row = self.workers.row(row["id"]) or row
-            if worker_id_for(row, TRANSLATE_MODEL) is None:
-                raise IngestError(409, f"Translating into English needs {DISPLAY[TRANSLATE_MODEL]}, and {row['name']} "
-                                       "serves its own model, which the app can't switch; pick a local text model "
-                                       "in System → Text model", "model_not_switchable")
-        await self.check_installed(TRANSLATE_MODEL, worker_id, TASK_TRANSLATE)
-        new_id = ulid()
-        dest = os.path.join(self.uploads, new_id + os.path.splitext(r["audio_path"])[1])
-        try:
-            os.link(r["audio_path"], dest)
-        except OSError:
-            shutil.copyfile(r["audio_path"], dest)
-        lang = language or (r["language_detected"] if r["language_detected"] in ("ar", "en") else "auto")  # BUG-1
-        self.store.create(job_id=new_id, filename=r["filename"], source="translate", size_bytes=r["size_bytes"],
-                          audio_sec=r["audio_sec"], language_req=lang, prompt=r["prompt"], audio_path=dest,
-                          audio_mime=r["audio_mime"], recorded_at=r["recorded_at"], worker_req=worker_id,
-                          channels=r["channels"] or 1, model_req=TRANSLATE_MODEL, vocabulary=bool(r["vocabulary"]),
-                          task=TASK_TRANSLATE, parent_id=job_id, created_at=r["created_at"])
         self.runner.notify()
         return self.runner.publish(new_id)
 
@@ -1337,7 +1260,7 @@ class Services:
         r = self.store.row(job_id)
         if r is None:
             return False
-        # A/B compare runs (variants cascade) and a dictation translation's hidden Large-v3 backup
+        # A/B compare runs (variants cascade) and an old dictation translation's hidden child job
         for run in self.db.all("SELECT * FROM jobs WHERE parent_id=?", (job_id,)):
             self.variants._remove_run(run)
         self.runner.forget(job_id)

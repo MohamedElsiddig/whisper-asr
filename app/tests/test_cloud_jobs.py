@@ -275,7 +275,7 @@ async def test_ingest_refusals(ch, wav):
         with open(wav, "rb") as f:
             return await ch.client.post("/api/jobs", files={"file": ("a.wav", f, "audio/wav")},
                                         data={"worker_id": wid, **form})
-    r = await post(model="parakeet-v2")
+    r = await post(model="turbo-ar")
     assert r.status_code == 422 and r.json()["code"] == "cloud_not_allowed"
     r = await post(task="translate")
     assert r.status_code == 422 and r.json()["code"] == "cloud_not_allowed"
@@ -346,8 +346,8 @@ async def test_job_default_worker_applies_to_console_jobs_only(ch, groq, wav):
     job = await ch.upload(wav, language="en", source="record")
     assert job["worker_requested"] == wid
     assert ch.svc.check_worker(None, source="api") is None and ch.svc.check_worker(None, source="mcp") is None
-    # Parakeet and translate are not the cloud's: the default is skipped, the job is local (not refused)
-    assert ch.svc.check_worker(None, source="upload", model="parakeet-v2") is None
+    # A local-only model and translate are not the cloud's: the default is skipped, the job is local (not refused)
+    assert ch.svc.check_worker(None, source="upload", model="turbo-ar") is None
     assert ch.svc.check_worker(None, source="upload", task="translate") is None
     # a stale default (the worker was removed) is local
     assert (await ch.client.delete(f"/api/workers/{wid}")).status_code == 204
@@ -356,11 +356,11 @@ async def test_job_default_worker_applies_to_console_jobs_only(ch, groq, wav):
         "job_default_worker"] is None
 
 
-async def test_next_ready_and_parakeet_never_pick_the_cloud(ch, groq, wav):
+async def test_next_ready_never_picks_the_cloud(ch, groq, wav):
     add_cloud(ch)                                          # enabled and ready (untested)
     assert ch.svc.workers.routing()["fallback"] == "next_ready"
     ch.worker.online = False                               # This Mac is down: the old fallback would move on
-    for form in ({"language": "en"}, {"language": "en", "model": "parakeet-v2"}):
+    for form in ({"language": "en"}, {"language": "en", "model": "large-v3"}):
         job = await ch.upload(wav, **form)
         await asyncio.sleep(0.4)
         assert job_row(ch, job["id"])["status"] == "queued"
@@ -370,9 +370,11 @@ async def test_next_ready_and_parakeet_never_pick_the_cloud(ch, groq, wav):
 
 async def test_compare_of_a_cloud_job_runs_on_the_local_default(ch, groq, wav):
     wid = add_cloud(ch)
-    done = await ch.wait_status((await ch.upload(wav, language="en", worker_id=wid))["id"])
+    ch.worker.ar_listed = True
+    ch.worker.installed.add("large-v3-turbo-ar")
+    done = await ch.wait_status((await ch.upload(wav, language="ar", worker_id=wid))["id"])
     assert done["status"] == "done"
-    r = await ch.client.post(f"/api/jobs/{done['id']}/compare", json={"model": "large-v3"})
+    r = await ch.client.post(f"/api/jobs/{done['id']}/compare", json={"model": "turbo-ar"})
     assert r.status_code == 202, r.text
     run = [x for x in ch.svc.db.all("SELECT * FROM jobs WHERE parent_id=?", (done["id"],))][0]
     assert run["worker_req"] is None
@@ -698,16 +700,18 @@ async def test_cancel_delete_and_a_rejected_key_drop_the_kept_answers(make_harne
 
 
 async def test_retry_and_compare_of_a_local_job_ignore_a_cloud_default(ch, groq, wav):
-    done = await ch.wait_status((await ch.upload(wav, language="en"))["id"])          # no worker, no default: local
+    done = await ch.wait_status((await ch.upload(wav, language="ar"))["id"])          # no worker, no default: local
     assert done["status"] == "done"
     wid = add_cloud(ch)
+    ch.worker.ar_listed = True
+    ch.worker.installed.add("large-v3-turbo-ar")
     await ch.client.put("/api/settings", json={"job_default_worker": wid})
     r = await ch.client.post(f"/api/jobs/{done['id']}/retry", json={})
     assert r.status_code == 201 and r.json()["worker_requested"] is None
     again = await ch.wait_status(r.json()["id"])
     assert again["status"] == "done" and again["cloud_provider"] is None and groq.calls == 0
     ch.worker.calls.clear()
-    r = await ch.client.post(f"/api/jobs/{done['id']}/compare", json={"model": "large-v3"})
+    r = await ch.client.post(f"/api/jobs/{done['id']}/compare", json={"model": "turbo-ar"})
     assert r.status_code == 202, r.text
     await wait_for(lambda: ch.worker.calls)
     assert groq.calls == 0
@@ -772,9 +776,9 @@ async def test_worker_block_has_last_ok_at(ch, groq, wav):
     assert next(w for w in ws if w["id"] == wid)["cloud"]["last_ok_at"] is not None
 
 
-async def test_a_cloud_worker_without_a_model_asked_for_ignores_final_model_parakeet(ch, groq, wav):
+async def test_a_cloud_worker_without_a_model_asked_for_ignores_final_model_cohere(ch, groq, wav):
     wid = add_cloud(ch)
-    assert (await ch.client.put("/api/settings", json={"final_model": "parakeet-v2"})).status_code == 200
+    assert (await ch.client.put("/api/settings", json={"final_model": "cohere"})).status_code == 200
     job = await ch.upload(wav, language="en", worker_id=wid)                     # no model sent
     assert job["model_requested"] == "turbo"
     done = await ch.wait_status(job["id"])
@@ -783,17 +787,11 @@ async def test_a_cloud_worker_without_a_model_asked_for_ignores_final_model_para
     await ch.client.put("/api/settings", json={"job_default_worker": wid})
     done = await ch.wait_status((await ch.upload(wav, language="en"))["id"])
     assert done["cloud_provider"] == "groq"
-    # but asking for Parakeet explicitly is refused
+    # but asking for Cohere explicitly is refused
     with open(wav, "rb") as f:
         r = await ch.client.post("/api/jobs", files={"file": ("a.wav", f, "audio/wav")},
-                                 data={"worker_id": wid, "model": "parakeet-v2"})
+                                 data={"worker_id": wid, "model": "cohere"})
     assert r.status_code == 422 and r.json()["code"] == "cloud_not_allowed"
-    # an explicit Parakeet with only the default set: runs locally (not refused, not sent out)
-    ch.worker.calls.clear()
-    with open(wav, "rb") as f:
-        r = await ch.client.post("/api/jobs", files={"file": ("a.wav", f, "audio/wav")},
-                                 data={"model": "parakeet-v2", "language": "en"})
-    assert r.status_code == 201 and r.json()["worker_requested"] is None
 
 
 async def test_a_cloud_default_with_a_rejected_key_refuses_new_jobs_with_cloud_auth(ch, groq, wav):

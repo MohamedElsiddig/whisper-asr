@@ -83,7 +83,7 @@ def test_presets_carry_the_models():
 # ---------------------------------------------------------------- manager
 def engines(paradee=None, supertonic=None):
     stt = FakeEngine()
-    return {("stt", "whisper"): lambda _c: stt, ("stt", "parakeet"): lambda _c: stt, ("tts", "paradee"): lambda _c: paradee or FakeTts(),
+    return {("stt", "whisper"): lambda _c: stt, ("tts", "paradee"): lambda _c: paradee or FakeTts(),
             ("tts", "supertonic"): lambda _c: supertonic or fake_supertonic()}
 
 

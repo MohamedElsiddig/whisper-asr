@@ -105,8 +105,7 @@ async def manager_for(db):
         st = ListenerStore(db, net=net(**(net_kw or {})), max_listeners=(limits or Limits()).max_listeners,
                            worker_exists=lambda w: w in WORKERS)
         eng = FakeEngine()
-        m = WyomingManager(st, engines=engines if engines is not None else {("stt", "whisper"): lambda _c: eng,
-                                                                                      ("stt", "parakeet"): lambda _c: eng},
+        m = WyomingManager(st, engines=engines if engines is not None else {("stt", "whisper"): lambda _c: eng},
                            net=st.net, limits=limits or Limits(), on_result=on_result, platform=platform,
                            gateway_fn=lambda: gateway, server_cls=server_cls or ListenerServer)
         m.fake_engine = eng
@@ -179,9 +178,9 @@ def test_model_aliases_and_allow_normalised_and_deduped(store):
 
 
 def test_patch_is_partial_and_keeps_the_rest(store):
-    row = store.create(body(language="ar", model="large-v3", allow=[HA]))
+    row = store.create(body(language="ar", model="turbo", allow=[HA]))
     out = store.update(row["id"], {"name": "Assist AR"})
-    assert out["name"] == "Assist AR" and out["language"] == "ar" and out["model"] == "large-v3"
+    assert out["name"] == "Assist AR" and out["language"] == "ar" and out["model"] == "turbo"
     assert out["allow"] == [HA] and out["updated_at"] >= row["updated_at"]
     assert store.update("nope", {"name": "x"}) is None
     # the same name with another case is the row's own name, not taken
@@ -404,7 +403,7 @@ async def test_bad_port_range_is_a_visible_warning(manager_for, monkeypatch, cle
 async def test_boot_starts_enabled_listeners_only_and_info_per_language(manager_for, db):
     st = store_for(db)
     en = st.create(body(name="Assist EN", port=TEST_FROM))
-    ar = st.create(body(name="Assist AR", port=TEST_FROM + 2, language="ar", model="large-v3"))
+    ar = st.create(body(name="Assist AR", port=TEST_FROM + 2, language="ar", model="turbo"))
     off = st.create(body(name="Off", port=TEST_FROM + 3, enabled=False))
     m = await manager_for()
     assert m.state(en["id"]) == ("listening", None) and m.state(ar["id"]) == ("listening", None)
@@ -412,7 +411,7 @@ async def test_boot_starts_enabled_listeners_only_and_info_per_language(manager_
     info_en, info_ar = await describe(TEST_FROM), await describe(TEST_FROM + 2)
     assert info_en.asr[0].name == "Assist EN" and info_en.asr[0].models[0].languages == ["en"]
     assert info_ar.asr[0].name == "Assist AR" and info_ar.asr[0].models[0].languages == ["ar"]
-    assert info_ar.asr[0].models[0].name == "large-v3"
+    assert info_ar.asr[0].models[0].name == "large-v3-turbo"
     pub = m.public(st.row(ar["id"]))
     assert pub["state"] == "listening" and pub["info_languages"] == ["ar"] and pub["recent"] == []
 

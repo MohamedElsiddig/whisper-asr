@@ -1,6 +1,6 @@
 """P8 (2026-10-24, owner request): translate into a chosen target language.
 
-`/v1/audio/translations` handles **English** (audio_translate.py: transcribe, text model, Large-v3 backup). A dictation client that wants
+`/v1/audio/translations` handles **English** (audio_translate.py: transcribe, then the text model). A dictation client that wants
 Arabic→French (or any other pair) transcribes first and then asks the **selected text model** (P3.8 S5, System →
 Wording) to translate the text: `POST /v1/text/translate` and `POST /openai/v1/text/translate`, one handler on
 both prefixes. English targets keep using `/v1/audio/translations`; this route is for every other target.
@@ -237,7 +237,7 @@ async def translate(request: Request, body: TranslateRequest, entry=None, live=N
     Whisper is never released for it.
 
     English targets do not need this route — the dictation clients use /v1/audio/translations, which (owner,
-    29 Oct) transcribes and then uses this module's prompt itself, with Whisper Large-v3 as the backup.
+    29 Oct) transcribes and then uses this module's prompt itself.
     """
     svc = request.app.state.services
     try:

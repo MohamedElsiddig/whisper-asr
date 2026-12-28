@@ -263,7 +263,7 @@ class HealthMonitor:
                 "model_present": bool(w.get("model_present", False)) if self.online else None,
                 "model_id": w.get("model_id"),
                 "model_loaded": bool(w.get("model_loaded")) if self.online else False,
-                # the resident model (e.g. "large-v3" while `model`/`model_id` stay the configured "large-v3-turbo")
+                # the resident model (e.g. "large-v3-turbo-ar" while `model`/`model_id` stay the configured "large-v3-turbo")
                 "loaded_model": self._loaded_model(w) if self.online else None,
                 "busy": bool(w.get("busy")) if self.online else False,
                 "device": w.get("device", ""), "runtime": w.get("runtime", "metal · mlx"),

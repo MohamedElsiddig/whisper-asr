@@ -68,7 +68,7 @@ async def test_compare_runs_on_the_mac(make_harness, fake_worker, wav):
     mac(fake_worker)
     h = await make_harness()
     await probe(h)
-    done = await h.wait_status((await post(h, wav, language="ar", model="large-v3")).json()["id"])
+    done = await h.wait_status((await post(h, wav, language="ar", model="turbo")).json()["id"])
     assert (await h.client.post(f"/api/jobs/{done['id']}/variants", json={"model": "turbo-ar"})).status_code == 202
     for _ in range(100):
         v = [x for x in (await h.client.get(f"/api/jobs/{done['id']}/variants")).json()["variants"]
@@ -79,14 +79,14 @@ async def test_compare_runs_on_the_mac(make_harness, fake_worker, wav):
     assert v[0]["status"] == "done" and fake_worker.calls[-1]["model"] == AR
 
 
-async def test_listener_falls_back_to_large_v3_until_downloaded_then_uses_it(make_harness, fake_worker):
+async def test_listener_falls_back_to_turbo_until_downloaded_then_uses_it(make_harness, fake_worker):
     mac(fake_worker, downloaded=False)
     h = await make_harness()
     await probe(h)
     whisper = engine(h)
     assert await whisper.turbo_ar_state(None) == (False, "not_downloaded", True)
     r = await whisper.transcribe(EngineRequest(pcm=PCM, language="ar", model=TURBO_AR))
-    assert r.model == "large-v3" and r.fallback_reason == "not_downloaded"
+    assert r.model == "turbo" and r.fallback_reason == "not_downloaded"
     fake_worker.installed.add(AR)
     h.svc.pool.forget_probe(h.svc.workers.default()["id"])
     assert await whisper.turbo_ar_state(None) == (True, None, True)
@@ -104,7 +104,7 @@ async def test_preset_follows_what_the_default_worker_lists(make_harness, fake_w
     h = await make_harness()
     await probe(h)
     presets = (await h.client.get("/api/wyoming")).json()["presets"]
-    assert next(p for p in presets if p["key"] == "assist_ar")["model"] == "large-v3"
+    assert next(p for p in presets if p["key"] == "assist_ar")["model"] == "turbo"
     mac(fake_worker)
     await probe(h)
     presets = (await h.client.get("/api/wyoming")).json()["presets"]
@@ -127,19 +127,3 @@ async def test_an_unprobed_default_worker_keeps_the_previous_rule(make_harness, 
     for kind, want in (("native", False), ("openai_compatible", True)):
         h.svc.workers.default = lambda row={**default, "kind": kind, "models": None}: row    # no model list yet
         assert h.svc._turbo_ar_possible() is want
-
-
-async def test_assist_ar_switches_when_the_mac_lists_the_row_and_not_before(make_harness, fake_worker):
-    h = await make_harness()
-    lst = h.svc.wyoming_listeners.create(body(name="Assist AR", language="ar", engine="whisper", model="large-v3",
-                                              port=10312, enabled=False))
-    await probe(h)                                                  # a Mac that does not list it: nothing moves
-    await asyncio.sleep(0.05)
-    assert h.svc.wyoming_listeners.row(lst["id"])["model"] == "large-v3"
-    mac(fake_worker, downloaded=False)                              # updated: lists it, not yet downloaded
-    await probe(h)
-    for _ in range(50):
-        if h.svc.wyoming_listeners.ar_switch() is not None:
-            break
-        await asyncio.sleep(0.02)
-    assert h.svc.wyoming_listeners.row(lst["id"])["model"] == TURBO_AR

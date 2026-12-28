@@ -16,7 +16,7 @@ import httpx
 import pytest
 from mcp import Client
 
-from test_translate_model import LARGE, TURBO, text_model
+from test_translate_model import TURBO, text_model
 from whisper_app import events
 from whisper_app.dictations import parse_take
 
@@ -348,21 +348,17 @@ async def test_two_overlapping_uploads_the_last_to_succeed_wins(h, wav):
 
 # ------------------------------------------------------------------ English translations
 async def test_translate_ok_through_each_path(h, wav, monkeypatch):
-    h.whisper_engine()
-    # no text model: Large-v3 translates
+    await text_model(h, monkeypatch, "Hello, access to GoDaddy")
     r = await say(h, wav, route="translations", headers=tag(**{"X-Dictation-Client": "mac/0.1.0",
                                                                 "X-Dictation-Mode": "translate"}))
     assert r.status_code == 200 and r.headers["x-dictation-id"] == ID and r.json()["dictation_id"] == ID
     e = await get_entry(h)
     assert (e["mode"], e["target"], e["status"]) == ("translate", "en", "ok")
-    assert e["steps"]["translate"]["status"] == "ok" and e["steps"]["translate"]["path"] == "whisper_large_v3"
+    assert e["steps"]["translate"]["status"] == "ok" and e["steps"]["translate"]["path"] == "text_model"
     assert e["text"]["spoken"] == "مرحبا access to GoDaddy"
-    assert e["text"]["translated"] == "مرحبا access to GoDaddy" and e["text"]["copy"] == e["text"]["translated"]
+    assert e["text"]["translated"] == "Hello, access to GoDaddy" and e["text"]["copy"] == e["text"]["translated"]
     [job] = await jobs(h)
-    assert job["task"] == "translate" and len(await jobs(h)) == 1                      # the hidden child is gone
-    # the text model translates
-    h.svc.db.set_setting("translate_engine", "text")
-    await text_model(h, monkeypatch, "Hello, access to GoDaddy")
+    assert job["task"] == "translate"
     await say(h, wav, route="translations", headers=tag(ID2))
     e2 = await get_entry(h, ID2)
     assert e2["steps"]["translate"]["path"] == "text_model" and e2["text"]["translated"] == "Hello, access to GoDaddy"
@@ -380,17 +376,14 @@ async def test_translate_already_english(h, wav):
 
 
 async def test_a_failed_english_translation_keeps_the_transcript(h, wav):
-    h.whisper_engine()
-    h.worker.installed = {TURBO}                                          # no Large-v3: the backup is a 409
-    h.svc.pool.forget_probe(h.svc.workers.default()["id"])
     r = await say(h, wav, route="translations", headers=tag())
-    assert r.status_code == 409 and r.json()["error"]["code"] == "model_not_installed"
+    assert r.status_code == 409 and r.json()["error"]["code"] == "no_text_model"
     assert r.headers["x-dictation-id"] == ID                              # error answers carry it too
-    [job] = await jobs(h)                                                 # kept, the hidden child removed
+    [job] = await jobs(h)                                                 # kept
     assert job["task"] == "transcribe" and job["source"] == "dictation" and job["status"] == "done"
     e = await get_entry(h)
     assert e["job_id"] == job["id"] and e["status"] == "partial" and e["audio_available"] is True
-    assert e["steps"]["translate"]["status"] == "failed" and e["steps"]["translate"]["code"] == "model_not_installed"
+    assert e["steps"]["translate"]["status"] == "failed" and e["steps"]["translate"]["code"] == "no_text_model"
     assert e["steps"]["transcribe"]["status"] == "ok"
     assert e["text"]["spoken"] == "مرحبا access to GoDaddy" and e["text"]["translated"] is None
     assert h.svc.db.one("SELECT COUNT(*) AS n FROM jobs WHERE source='translate'")["n"] == 0
@@ -424,27 +417,23 @@ async def test_a_failed_transcription_inside_a_translation_keeps_the_failed_job(
     assert (await jobs(h))[0]["status"] == "failed"
 
 
-async def test_a_client_that_goes_away_mid_translation_keeps_the_take(h, wav):
-    """The request is cancelled while the Large-v3 backup waits: the take stays as its transcript, the hidden child
-    goes, and the entry says why."""
-    h.whisper_engine()
-    h.worker.installed = {TURBO, LARGE}
+async def test_a_client_that_goes_away_mid_translation_keeps_the_take(h, wav, monkeypatch):
+    """The request is cancelled while the text model works: the take stays as its transcript and the entry says why."""
+    await text_model(h, monkeypatch, "Hello", delay=30)
     calls = {"n": 0}
-    real = h.worker.transcribe
+    real = h.svc.text_models.generate
 
     async def slow(*a, **kw):
         calls["n"] += 1
-        if calls["n"] >= 2:                                            # the Large-v3 backup: never finishes
-            await asyncio.sleep(30)
         return await real(*a, **kw)
 
-    h.worker.transcribe = slow
+    monkeypatch.setattr(h.svc.text_models, "generate", slow)
     task = asyncio.create_task(say(h, wav, route="translations", headers=tag()))
     for _ in range(300):
         await asyncio.sleep(0.02)
-        if calls["n"] >= 2:
+        if calls["n"]:
             break
-    assert calls["n"] >= 2
+    assert calls["n"]
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

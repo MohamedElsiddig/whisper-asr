@@ -573,8 +573,57 @@ async def test_cancel_with_nothing_running_is_409(hw):
 # ------------------------------------------------------------------ S1: CUDA dual-model (model-managing worker)
 CUDA_MODELS = [{"id": "large-v3-turbo", "name": "large-v3-turbo", "present": True, "loaded": False,
                 "size_bytes": 1_621_668_947, "default": True, "downloadable": True},
-               {"id": "large-v3", "name": "large-v3", "present": False, "loaded": False,
-                "size_bytes": 3_090_839_273, "default": False, "downloadable": True}]
+               {"id": "large-v3-turbo-ar", "name": "Whisper Turbo · Arabic dialects", "present": False, "loaded": False,
+                "size_bytes": 1_617_884_929, "default": False, "downloadable": True}]
+
+
+TURBO_ID = "large-v3-turbo"
+
+
+class SeqSTT(FakeSTT):
+    """A CUDA worker with the Whisper rows. A request without `language` is a detection: it answers
+    `language_probs` from `probs` (a dict, or a list consumed one per detection)."""
+
+    def __init__(self, probs=None, **kw):
+        super().__init__(models=[{**CUDA_MODELS[0], "present": True}], **kw)
+        self.probs = probs
+        self.busy_once = False                   # the first Whisper transcription (not a detection) answers 503
+        self.seq: list[tuple[str, dict]] = []    # (model, fields) of every audio request, in order
+
+    def _next_probs(self):
+        if isinstance(self.probs, list):
+            return self.probs.pop(0) if len(self.probs) > 1 else self.probs[0]
+        return self.probs
+
+    def __call__(self, request):
+        path = request.url.path
+        if not (path.endswith("/audio/transcriptions") or path.endswith("/audio/translations")):
+            return super().__call__(request)
+        resp = super().__call__(request)             # records the request fields
+        f = self.requests[-1]
+        self.seq.append((f.get("model"), f))
+        if self.busy_once and f.get("language"):
+            self.busy_once = False
+            return httpx.Response(503, json={"error": "busy"})
+        probs = self._next_probs()
+        explicit = f.get("language")
+        body = {"task": "transcribe", "language": explicit or (max(probs, key=probs.get) if probs else "ar"),
+                "duration": 3.0, "text": "whisper words",
+                "segments": [{"id": 0, "start": 0.0, "end": 2.0, "text": " whisper words"}]}
+        if probs and not explicit:
+            body["language_probs"] = dict(probs)
+            body["language_probability"] = max(probs.values())
+        return httpx.Response(200, json=body) if resp.status_code == 200 else resp
+
+
+async def use_remote(h, w):
+    r = await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    assert r.status_code == 200, r.text
+
+
+async def v1(h, wav, route="transcriptions", **data):
+    with open(wav, "rb") as f:
+        return await h.client.post(f"/v1/audio/{route}", files={"file": ("a.wav", f, "audio/wav")}, data=data)
 
 
 @pytest.fixture
@@ -598,18 +647,18 @@ def test_worker_id_and_used_name_by_kind():
     native = {"kind": "native", "model": None}
     plain = {"kind": "openai_compatible", "model": "Systran/faster-whisper-large-v3"}
     cuda = {"kind": "openai_compatible", "model": None, "models_capable": True}
-    assert worker_id_for(native, "large-v3") == "mlx-community/whisper-large-v3-mlx"
-    assert worker_id_for(plain, "large-v3") is None and worker_id_for(None, "turbo") is None
-    assert worker_id_for(cuda, "large-v3") == "large-v3" and worker_id_for(cuda, "turbo") == "large-v3-turbo"
-    assert used_name(native, "large-v3") == "large-v3" and used_name(cuda, "large-v3") == "large-v3"
-    assert used_name(plain, "large-v3") == "Systran/faster-whisper-large-v3"
+    assert worker_id_for(native, "turbo") == "mlx-community/whisper-large-v3-turbo"
+    assert worker_id_for(plain, "turbo") is None and worker_id_for(None, "turbo") is None
+    assert worker_id_for(cuda, "turbo") == "large-v3-turbo"
+    assert used_name(native, "turbo") == "turbo" and used_name(cuda, "turbo") == "turbo"
+    assert used_name(plain, "turbo") == "Systran/faster-whisper-large-v3"
 
 
 async def test_models_capability_detected_from_probe(cw):
     cuda = await add_remote(cw)
     row = _worker_row((await cw.client.get("/api/workers")).json(), cuda["id"])
     assert row["models_capable"] is True
-    assert [(m["id"], m["present"]) for m in row["models"]] == [("large-v3-turbo", True), ("large-v3", False)]
+    assert [(m["id"], m["present"]) for m in row["models"]] == [("large-v3-turbo", True), ("large-v3-turbo-ar", False)]
 
 
 async def test_cuda_backend_is_explicit_in_health():
@@ -647,7 +696,7 @@ async def test_models_list_without_the_cuda_marker_is_not_capable(make_harness, 
     row = _worker_row((await h.client.get("/api/workers")).json(), w["id"])
     assert row["models_capable"] is False and row["models"] is None
 
-    job = await h.wait_status((await h.upload(wav, worker_id=w["id"], model="large-v3", language="en"))["id"])
+    job = await h.wait_status((await h.upload(wav, worker_id=w["id"], model="turbo", language="en"))["id"])
     assert job["status"] == "done" and job["model"] == "Systran/faster-whisper-large-v3"
     assert stt.requests[-1]["model"] == "Systran/faster-whisper-large-v3"
 
@@ -657,13 +706,13 @@ async def test_models_list_without_the_cuda_marker_is_not_capable(make_harness, 
     assert stt.downloads == [] and stt.configs == []
 
 
-async def test_cuda_final_job_sends_large_v3_and_records_the_key(cw, cuda_stt, wav):
+async def test_cuda_final_job_sends_the_picked_model_and_records_the_key(cw, cuda_stt, wav):
     cuda_stt.models[1]["present"] = True
     w = await add_remote(cw)
-    job = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], model="large-v3", language="en"))["id"])
-    assert job["status"] == "done" and job["model"] == "large-v3"
-    assert cuda_stt.requests[-1]["model"] == "large-v3"
-    assert job["transcribed_by"].startswith("Whisper large-v3 · ")
+    job = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], model="turbo-ar", language="ar"))["id"])
+    assert job["status"] == "done" and job["model"] == "turbo-ar"
+    assert cuda_stt.requests[-1]["model"] == "large-v3-turbo-ar"
+    assert job["transcribed_by"].startswith("Whisper Turbo · Arabic dialects") or "Arabic dialects" in job["transcribed_by"]
     turbo = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], language="en"))["id"])
     assert turbo["model"] == "turbo" and cuda_stt.requests[-1]["model"] == "large-v3-turbo"
 
@@ -676,41 +725,9 @@ async def live_window(h, sid, sec=4.0):
     return r.json()
 
 
-async def test_cuda_live_uses_the_requested_model(cw, cuda_stt):
-    """Owner decision 2026-10-23: Live on a model-managing worker is switchable like on the Mac."""
-    cuda_stt.models[1]["present"] = True
-    w = await add_remote(cw)
-    r = await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en", "worker_id": w["id"],
-                                                          "model": "large-v3"})
-    assert r.status_code == 201, r.text
-    assert r.json()["model"] == "large-v3"                            # the key, not Turbo
-    await live_window(cw, r.json()["session_id"])
-    assert cuda_stt.requests[-1]["model"] == "large-v3"               # the worker's own id for it
-    # the default stays Turbo: a new session goes back to large-v3-turbo (the load evicts large-v3 at the worker)
-    r = await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en", "worker_id": w["id"]})
-    assert r.json()["model"] == "turbo"
-    await live_window(cw, r.json()["session_id"], 8.0)
-    assert cuda_stt.requests[-1]["model"] == "large-v3-turbo"
-
-
-async def test_cuda_live_follows_the_live_model_setting_and_the_session_override(cw, cuda_stt):
-    cuda_stt.models[1]["present"] = True
-    w = await add_remote(cw)
-    await cw.client.put("/api/settings", json={"live_model": "large-v3"})
-    r = await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en", "worker_id": w["id"]})
-    assert r.json()["model"] == "large-v3"                            # the setting is honoured on CUDA
-    await live_window(cw, r.json()["session_id"])
-    assert cuda_stt.requests[-1]["model"] == "large-v3"
-    r = await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en", "worker_id": w["id"],
-                                                          "model": "turbo"})
-    assert r.json()["model"] == "turbo"                               # the per-session choice wins over the setting
-    await live_window(cw, r.json()["session_id"], 8.0)
-    assert cuda_stt.requests[-1]["model"] == "large-v3-turbo"
-
-
 async def test_plain_live_session_gets_no_per_request_model(hw, stt):
     """A plain OpenAI-compatible worker (no `models_root`/`max_loaded` marker) keeps its own configured model:
-    Live must not send the app-side keys (`large-v3-turbo`/`large-v3`) for the default or an explicitly requested
+    Live must not send the app-side keys (`large-v3-turbo`) for the default
     model — the request carries only the worker's configured model."""
     w = await add_remote(hw)
     await hw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
@@ -724,45 +741,33 @@ async def test_plain_live_session_gets_no_per_request_model(hw, stt):
     body = await live_window(hw, r.json()["session_id"])
     assert body["segments"] and stt.requests[-1]["model"] == "Systran/faster-whisper-large-v3"
 
-    r = await hw.client.post("/api/live/sessions", json={"channels": 1, "language": "en", "model": "large-v3"})
-    assert r.status_code == 201, r.text
-    assert r.json()["model"] == "Systran/faster-whisper-large-v3"  # a per-session key is not pushed either
-    await live_window(hw, r.json()["session_id"], 8.0)
-    assert {x["model"] for x in stt.requests} == {"Systran/faster-whisper-large-v3"}
-
 
 async def test_cuda_live_delay_is_recorded_per_model_key(cw, cuda_stt):
-    """`live_delay_sec` is per key and only from measured round trips (UI 31b: "Large-v3 ~7 s behind (measured)")."""
-    cuda_stt.models[1]["present"] = True
+    """`live_delay_sec` is per key and only from measured round trips (UI 31b)."""
     w = await add_remote(cw)
     await cw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
     await cw.svc.health.refresh()
-    sid = (await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en",
-                                                             "model": "large-v3"})).json()["session_id"]
+    sid = (await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en"})).json()["session_id"]
     await live_window(cw, sid)
     models = {m["key"]: m for m in (await cw.client.get("/api/health")).json()["worker"]["models"]}
-    assert models["large-v3"]["installed"] is True
-    assert 4.0 <= models["large-v3"]["live_delay_sec"] < 5.0          # balanced step 4 s + the measured window RTT
-    assert models["turbo"]["live_delay_sec"] is None                  # never measured for Turbo
+    assert models["turbo"]["installed"] is True
+    assert 4.0 <= models["turbo"]["live_delay_sec"] < 5.0          # balanced step 4 s + the measured window RTT
 
 
 async def test_cuda_model_not_installed_is_409_before_queueing(cw, cuda_stt, wav):
     w = await add_remote(cw)
     with open(wav, "rb") as f:
         r = await cw.client.post("/api/jobs", files={"file": ("a.wav", f, "audio/wav")},
-                                 data={"worker_id": w["id"], "model": "large-v3"})
+                                 data={"worker_id": w["id"], "model": "turbo-ar"})
     assert r.status_code == 409 and "isn't downloaded" in r.json()["error"]
-    r = await cw.client.post("/api/live/sessions", json={"worker_id": w["id"], "model": "large-v3"})
-    assert r.status_code == 409 and r.json()["reason"] == "model_missing"
-    assert "large-v3 isn't downloaded" in r.json()["error"]          # the Live error names the model
     assert (await cw.client.post("/api/live/sessions", json={"worker_id": w["id"]})).json()["model"] == "turbo"
 
 
 async def test_cuda_download_and_cancel_are_proxied(cw, cuda_stt):
     w = await add_remote(cw)
-    r = await cw.client.post(f"/api/workers/{w['id']}/download", json={"model_id": "large-v3"})
-    assert r.status_code == 202 and r.json()["download"]["model_id"] == "large-v3"
-    assert cuda_stt.downloads == ["large-v3"]
+    r = await cw.client.post(f"/api/workers/{w['id']}/download", json={"model_id": "large-v3-turbo-ar"})
+    assert r.status_code == 202 and r.json()["download"]["model_id"] == "large-v3-turbo-ar"
+    assert cuda_stt.downloads == ["large-v3-turbo-ar"]
     r = await cw.client.post(f"/api/workers/{w['id']}/download/cancel")
     assert r.status_code == 200 and r.json()["download"]["status"] == "cancelled"
     assert cuda_stt.cancels == 1
@@ -772,10 +777,10 @@ async def test_cuda_404_model_not_installed_fails_the_job_only(cw, cuda_stt, wav
     cuda_stt.models[1]["present"] = True
     w = await add_remote(cw)
     cuda_stt.mode = "not_installed"          # the worker lost the files after the probe said present
-    failed = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], model="large-v3",
-                                                   language="en"))["id"])
+    failed = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], model="turbo-ar",
+                                                   language="ar"))["id"])
     assert failed["status"] == "failed"
-    assert "large-v3" in failed["error"] and "isn't downloaded" in failed["error"]
+    assert "Arabic dialects" in failed["error"] and "isn't downloaded" in failed["error"]
     cuda_stt.mode = "verbose"
     assert _worker_row((await cw.client.get("/api/workers")).json(), w["id"])["status"] == "ready"
     assert (await cw.wait_status((await cw.upload(wav, worker_id=w["id"], language="en"))["id"]))["status"] == "done"
@@ -786,30 +791,30 @@ async def test_cuda_507_vram_insufficient_is_a_clear_job_error(cw, cuda_stt, wav
     cuda_stt.models[1]["present"] = True
     w = await add_remote(cw)
     cuda_stt.mode = "vram"
-    failed = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], model="large-v3", language="en"))["id"])
+    failed = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], model="turbo-ar", language="ar"))["id"])
     assert failed["status"] == "failed" and "not enough gpu memory" in failed["error"].lower()
     assert "5000 MB" in failed["error"] and "1000 MB" in failed["error"]
     cuda_stt.mode = "verbose"
     assert _worker_row((await cw.client.get("/api/workers")).json(), w["id"])["status"] == "ready"
 
 
-async def test_cuda_compare_actually_sends_large_v3(cw, cuda_stt, wav):
+async def test_cuda_compare_actually_sends_the_variant_model(cw, cuda_stt, wav):
     cuda_stt.models[1]["present"] = True
     w = await add_remote(cw)
-    main = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], language="en"))["id"])
+    main = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], language="ar"))["id"])
     assert main["model"] == "turbo"
     cuda_stt.requests.clear()
-    r = await cw.client.post(f"/api/jobs/{main['id']}/variants", json={"model": "large-v3"})
+    r = await cw.client.post(f"/api/jobs/{main['id']}/variants", json={"model": "turbo-ar"})
     assert r.status_code == 202, r.text
     deadline = asyncio.get_running_loop().time() + 10
     while True:
         v = (await cw.client.get(f"/api/jobs/{main['id']}/variants")).json()
-        done = [x for x in v["variants"] if x["model"] == "large-v3" and x["status"] == "done"]
+        done = [x for x in v["variants"] if x["model"] == "turbo-ar" and x["status"] == "done"]
         if done and not v["runs"]:
             break
         assert asyncio.get_running_loop().time() < deadline, v
         await asyncio.sleep(0.02)
-    assert cuda_stt.requests and {x["model"] for x in cuda_stt.requests} == {"large-v3"}
+    assert cuda_stt.requests and {x["model"] for x in cuda_stt.requests} == {"large-v3-turbo-ar"}
 
 
 async def test_cuda_idle_unload_setting_is_pushed(cw, cuda_stt):
@@ -872,7 +877,7 @@ async def test_cuda_delete_model_passthrough(cw, cuda_stt):
     assert body["ok"] is True and body["removed"] == "large-v3-turbo"
     assert body["freed_mb"] == 1546 and body["freed_bytes"] == 1_621_668_947
     assert cuda_stt.deletes == ["large-v3-turbo"] and cuda_stt.models[0]["present"] is False
-    assert [m["id"] for m in body["models"] if m["present"]] == []      # large-v3 was never downloaded
+    assert [m["id"] for m in body["models"] if m["present"]] == []      # the other row was never downloaded
 
 
 async def test_cuda_delete_accepts_a_repo_id_path(cw, cuda_stt):
@@ -897,7 +902,7 @@ async def test_cuda_delete_409_reasons_pass_through(cw, cuda_stt, reason):
     assert cuda_stt.deletes == []                                       # nothing was removed
 
 
-@pytest.mark.parametrize("model_id", ["nope", "large-v3"])              # unknown id / known, no folder
+@pytest.mark.parametrize("model_id", ["nope", "large-v3-turbo-ar"])     # unknown id / known, no folder
 async def test_cuda_delete_404_passes_through(cw, cuda_stt, model_id):
     w = await add_remote(cw)
     r = await cw.client.delete(f"/api/workers/{w['id']}/models/{model_id}")
@@ -938,17 +943,16 @@ async def test_cuda_health_models_card_uses_worker_ids(cw, cuda_stt):
     assert h["models_dir"] == "/models" and h["idle_unload_min"] == 5
     models = {x["key"]: x for x in h["models"]}
     assert models["turbo"]["model_id"] == "large-v3-turbo" and models["turbo"]["installed"] is True
-    assert models["large-v3"]["model_id"] == "large-v3" and models["large-v3"]["installed"] is False
 
 
 async def test_cuda_health_reports_the_loaded_model_not_the_configured_one(cw, cuda_stt):
-    """The live bug: Turbo evicted, Large-v3 resident, while the worker's default model is still Turbo."""
-    cuda_stt.loaded_models = ["large-v3"]
+    """The live bug: Turbo evicted, another model resident, while the worker's default model is still Turbo."""
+    cuda_stt.loaded_models = ["large-v3-turbo-ar"]
     w = await add_remote(cw)
     await cw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
     await cw.svc.health.refresh()
     h = (await cw.client.get("/api/health")).json()["worker"]
-    assert h["loaded_model"] == "large-v3"
+    assert h["loaded_model"] == "large-v3-turbo-ar"
     assert h["model"] == "large-v3-turbo" and h["model_id"] == "large-v3-turbo"   # configured: unchanged
     assert h["model_loaded"] is True
 
@@ -969,7 +973,7 @@ REMOVABLE_ROWS = [
      "size_bytes": 1_621_668_947, "default": True, "downloadable": True,
      "disk_mb": 1546, "can_remove": False, "remove_blocked_reason": "in_use",
      "remove_reason": "In use — it unloads after 5 minutes idle."},
-    {"id": "large-v3", "name": "large-v3", "present": True, "loaded": False,
+    {"id": "large-v3-turbo-ar", "name": "Whisper Turbo · Arabic dialects", "present": True, "loaded": False,
      "size_bytes": 3_090_839_273, "default": False, "downloadable": True,
      "disk_mb": 2948, "can_remove": True, "remove_blocked_reason": None, "remove_reason": None},
 ]
@@ -988,7 +992,7 @@ async def test_remove_state_is_forwarded_to_the_workers_payload(make_harness, re
     row = _worker_row((await h.client.get("/api/workers")).json(), w["id"])
     assert row["models_capable"] is True                       # the extra keys never hide the capability
     rows = {m["id"]: m for m in row["models"]}
-    assert {k: rows["large-v3"][k] for k in REMOVE_KEYS} == {k: REMOVABLE_ROWS[1][k] for k in REMOVE_KEYS}
+    assert {k: rows["large-v3-turbo-ar"][k] for k in REMOVE_KEYS} == {k: REMOVABLE_ROWS[1][k] for k in REMOVE_KEYS}
     assert {k: rows["large-v3-turbo"][k] for k in REMOVE_KEYS} == {
         "disk_mb": 1546, "can_remove": False, "remove_blocked_reason": "in_use",
         "remove_reason": "In use — it unloads after 5 minutes idle."}
@@ -1001,8 +1005,6 @@ async def test_remove_state_is_forwarded_to_health_models(make_harness, removabl
     await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
     await h.svc.health.refresh()
     models = {m["key"]: m for m in (await h.client.get("/api/health")).json()["worker"]["models"]}
-    assert models["large-v3"]["can_remove"] is True and models["large-v3"]["disk_mb"] == 2948
-    assert models["large-v3"]["remove_blocked_reason"] is None and models["large-v3"]["remove_reason"] is None
     assert models["turbo"]["can_remove"] is False and models["turbo"]["disk_mb"] == 1546
     assert models["turbo"]["remove_blocked_reason"] == "in_use"
     assert models["turbo"]["remove_reason"] == "In use — it unloads after 5 minutes idle."

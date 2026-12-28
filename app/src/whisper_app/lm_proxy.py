@@ -704,7 +704,7 @@ def resident_speech(health: dict | None) -> list[tuple[str, int | None]]:
     """The worker's resident speech models as `(id, need_mb)` — what unloading them gives the card back.
 
     Only models in `loaded_models` (the card's list) whose row is a Whisper engine: a row that names another
-    engine (Parakeet) is never touched here, and the TTS child is not in that list at all (the worker stops its
+    engine is never touched here, and the TTS child is not in that list at all (the worker stops its
     own). A worker that publishes no engine keeps the row: `loaded_models` only ever holds speech models, and
     the worker's own 409 is the guard against unloading one mid-request."""
     loaded = (health or {}).get("loaded_models") or []

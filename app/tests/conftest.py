@@ -96,7 +96,7 @@ class FakeWorker:
             "warnings": [],
         }
         # P3.7: repo ids of the models downloaded on this fake worker
-        self.installed = {"mlx-community/whisper-large-v3-turbo", "mlx-community/whisper-large-v3-mlx"}
+        self.installed = {"mlx-community/whisper-large-v3-turbo"}
         self.ar_listed = False   # #68: this Mac lists the dialect Turbo row (present once "large-v3-turbo-ar" is installed)
         self.converts: list[str] = []
         self.legacy = False      # a worker from before P3.7: /health has no `models` (ignores X-Options model)
@@ -130,8 +130,7 @@ class FakeWorker:
                 "total_mem_bytes": 36 << 30, "idle_unload_min": self.idle, "last_used_at": None, "uptime_sec": 1,
                 "pid": self.pid, "started_at": f"2026-10-22T08:00:{self.pid % 60:02d}Z",
                 "models": [{"id": m, "name": m.rsplit("/", 1)[-1], "present": m in self.installed, "loaded": False,
-                            "size_bytes": 1000} for m in ("mlx-community/whisper-large-v3-turbo",
-                                                          "mlx-community/whisper-large-v3-mlx")]
+                            "size_bytes": 1000} for m in ("mlx-community/whisper-large-v3-turbo",)]
                 + ([{"id": "large-v3-turbo-ar", "name": "Whisper Turbo · Arabic dialects", "engine": "whisper",
                      "present": "large-v3-turbo-ar" in self.installed, "loaded": False, "size_bytes": 1000,
                      "languages": ["ar"], "promptable": False, "converted": True, "convertible": False,
@@ -390,10 +389,6 @@ class Harness:
     def __init__(self, app, client, worker):
         self.app, self.client, self.worker = app, client, worker
         self.svc = app.state.services
-
-    def whisper_engine(self):
-        """'Translate with' = Whisper Large-v3 (the default is the text model, 13 Dec)."""
-        self.svc.db.set_setting("translate_engine", "whisper")
 
     async def upload(self, wav, **form):
         with open(wav, "rb") as f:

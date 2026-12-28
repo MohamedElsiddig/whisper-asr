@@ -114,8 +114,6 @@ class LocalBackend(Backend):
                "worker": job.get("worker_label"), "model": job.get("model"),
                "language": job["language"], "duration_sec": job["audio_sec"], "processing_sec": job["processing_sec"],
                "speed_x": job["speed_x"], "segment_count": job["segment_count"]}
-        if job.get("fallback_reason"):                 # P11: Parakeet was asked for and Whisper answered
-            out["fallback_reason"], out["note"] = job["fallback_reason"], job.get("model_note")
         if job["status"] == "done":
             out["transcript"] = to_timestamped(self.svc.store.segments(job["id"]))
             out["next"] = FOLLOW_UP
@@ -221,14 +219,13 @@ def build_mcp(backend: Backend) -> MCPServer:
     @mcp.tool(description="Transcribe an audio/video file on the owner's Mac (path under ~/Downloads, ~/Desktop "
                           "or ~/Documents; ~ is allowed). language: auto (default, detects the language), ar (Arabic with English terms) "
                           "or en. prompt: names and jargon to help spelling. worker_id: optional worker (see the app's "
-                          "Workers list; the default worker otherwise; a cloud worker is refused, MCP always runs locally). model: turbo (large-v3-turbo, fast) or large-v3 "
-                          "(slower, more accurate) or parakeet-v2 (English only, fastest; anything else is transcribed with large-v3 "
-                          "and the result says so); the app's final model setting otherwise. Waits in the queue (up to the "
+                          "Workers list; the default worker otherwise; a cloud worker is refused, MCP always runs locally). model: turbo (large-v3-turbo); the app's final "
+                          "model setting otherwise. Waits in the queue (up to the "
                           "recording's duration) and returns the job id, language, duration and the "
                           "[MM:SS]-timestamped transcript. " + FOLLOW_UP)
     async def transcribe(path: str, language: Literal["ar", "en", "auto"] = "auto", prompt: str = "",
                          worker_id: str | None = None,
-                         model: Literal["turbo", "large-v3", "parakeet-v2"] | None = None,
+                         model: str | None = None,       # a retired name still works (models.RETIRED)
                          ctx: Context = None) -> dict[str, Any]:
         args = {"path": path, "language": language, "prompt": prompt}
         if worker_id:

@@ -23,8 +23,8 @@ from .db import Database
 from .fillers import normalise
 from .ids import now_iso, ulid
 from .jobs import TASK_TRANSCRIBE, TASK_TRANSLATE
-from .models import (DEFAULT_MODEL, DISPLAY, LANGUAGES, ModelInvalid, check_model, english_only_message, english_only_unknown_message,
-                     TURBO_AR, TURBO_AR_TIMING_NOTE, arabic_only_message, for_task, supports, turbo_ar_translate_message, worker_id_for)
+from .models import (COHERE, DEFAULT_MODEL, DISPLAY, LANGUAGES, ModelInvalid, check_model, cohere_languages_message,
+                     TURBO_AR, TURBO_AR_TIMING_NOTE, arabic_only_message, supports, worker_id_for)
 
 log = logging.getLogger(__name__)
 MAX_CHANGES = 500
@@ -39,7 +39,7 @@ class VariantError(Exception):
     def __init__(self, status: int, message: str, code: str | None = None):
         super().__init__(message)
         self.status = status
-        self.code = code            # english_only | model_not_installed where a client needs the reason
+        self.code = code            # language_unsupported | model_not_installed where a client needs the reason
 
 
 # ---------------------------------------------------------------- word diff
@@ -119,8 +119,17 @@ class VariantService:
     def _variant(self, job_id: str, model: str):
         return self.db.one("SELECT * FROM variants WHERE job_id=? AND model=?", (job_id, model))
 
+    def _stored_key(self, job_id: str, model) -> str:
+        """The key of a variant named in a route: a stored one as it is (old rows may name a retired model)."""
+        if self._variant(job_id, model) is not None:
+            return model
+        try:
+            return check_model(model, allow_ar=True, allow_cohere=True)
+        except ModelInvalid as e:
+            raise VariantError(422, str(e)) from e
+
     def runs(self, job_id: str) -> list:
-        # only A/B compare runs: a dictation translation's hidden Large-v3 backup is a child too (source 'translate')
+        # only A/B compare runs: an old dictation translation's hidden child is a child too (source 'translate')
         return self.db.all("SELECT * FROM jobs WHERE parent_id=? AND source='compare' ORDER BY created_at", (job_id,))
 
     def _remove_run(self, run) -> None:
@@ -151,20 +160,14 @@ class VariantService:
             raise VariantError(409, "audio is no longer available (deleted by retention)")
         if model == self.main_model(r):
             raise VariantError(409, f"the main transcript already uses {model}")
-        if model == TURBO_AR and (r["task"] or TASK_TRANSCRIBE) == TASK_TRANSLATE:
-            raise VariantError(409, turbo_ar_translate_message(), "task_unsupported")
-        if for_task(model, r["task"] or TASK_TRANSCRIBE)[1]:
-            # Owner 29 Oct: Turbo can't translate; a Large-v3 stand-in would only duplicate the main transcript.
-            raise VariantError(409, f"{DISPLAY[model]} can't translate; this transcript is an English translation")
+        if r["task"] == TASK_TRANSLATE:      # a variant transcribes: Use would replace the English with the source language
+            raise VariantError(409, "a translated job can't be compared", "task_unsupported")
         langs = LANGUAGES.get(model)
         parent_lang = r["language_detected"] or (r["language_req"] if r["language_req"] != "auto" else None)
-        if langs and parent_lang not in (langs or ()):
-            # P11: an English-only model needs a recording known to be English — unknown counts as not (review W3: it
-            # could otherwise run on Whisper and be stored as the Parakeet variant)
-            if model == TURBO_AR:             # #68: Arabic only; unknown counts as not Arabic
-                raise VariantError(409, arabic_only_message(), "language_unsupported")
-            raise VariantError(409, english_only_message() if parent_lang else english_only_unknown_message(),
-                               "english_only")
+        if langs and parent_lang not in langs:
+            if model == COHERE:
+                raise VariantError(409, cohere_languages_message(parent_lang), "language_unsupported")
+            raise VariantError(409, arabic_only_message(), "language_unsupported")    # #68: unknown is not Arabic
         # P6 (decision 7A): a compare of a cloud job runs on the local default, so it is a local-vs-cloud A/B and the
         # audio is not sent out a second time
         worker_req = r["worker_id"] or r["worker_req"]
@@ -202,7 +205,7 @@ class VariantService:
                           prompt=r["prompt"], audio_path=dest, audio_mime=r["audio_mime"],
                           recorded_at=r["recorded_at"], worker_req=worker_req,
                           channels=r["channels"] or 1, model_req=model, parent_id=job_id,
-                          vocabulary=bool(r["vocabulary"]), task=r["task"] or TASK_TRANSCRIBE)
+                          vocabulary=bool(r["vocabulary"]), task=TASK_TRANSCRIBE, model_explicit=True)
         log.info("compare %s with %s queued as %s", job_id, model, run_id)
         self.runner.notify()
         self.publish(job_id)
@@ -271,10 +274,7 @@ class VariantService:
     # --- use ---
     async def use(self, job_id: str, model) -> dict:
         r = self._row(job_id)
-        try:
-            model = check_model(model, allow_ar=True, allow_cohere=True)  # #68 / #93: dialect Turbo and Cohere may be variants
-        except ModelInvalid as e:
-            raise VariantError(422, str(e)) from e
+        model = self._stored_key(job_id, model)
         if r["status"] != "done":
             raise VariantError(409, "only finished jobs can switch transcripts")
         v = self._variant(job_id, model)
@@ -324,10 +324,7 @@ class VariantService:
     def delete(self, job_id: str, model) -> None:
         """Remove a variant (or cancel its run). The original transcript is never deleted (409)."""
         self._row(job_id)
-        try:
-            model = check_model(model, allow_ar=True, allow_cohere=True)  # #68 / #93: dialect Turbo and Cohere may be variants
-        except ModelInvalid as e:
-            raise VariantError(422, str(e)) from e
+        model = self._stored_key(job_id, model)
         runs = [x for x in self.runs(job_id) if x["model_req"] == model]
         v = self._variant(job_id, model)
         if v is None and not runs:

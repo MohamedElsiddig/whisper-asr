@@ -575,7 +575,6 @@ BUNDLE_FILES = (
     ("worker/supervisor.sh", 0o755),
     ("worker/setup.sh", 0o755),
     ("worker/run-worker.sh", 0o755),
-    ("worker/parakeet-requirements.txt", 0o644),
 )
 
 

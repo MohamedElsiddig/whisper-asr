@@ -87,8 +87,7 @@ class WorkerStore:
         # `models_root`/`max_loaded` marker), not stored in the DB: `models_capable` on the row dicts below is
         # filled from this process's last probe.
         self._models_capable: dict[str, bool] = {}
-        # The model list of that same probe (id + present), so `models.supports` can tell a Mac that lists Parakeet
-        # from one that does not (P11 S1b). Only for model-capable local workers, never cloud.
+        # The model list of that same probe (id + present), so `models.supports` can tell which models it has. Only for model-capable local workers, never cloud.
         self._models_listed: dict[str, list[dict]] = {}
         db.execute("""CREATE TABLE IF NOT EXISTS workers (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, url TEXT NOT NULL, token TEXT,
@@ -121,7 +120,7 @@ class WorkerStore:
             self._models_listed.pop(wid, None)
 
     def forget_models_list(self, wid: str) -> None:
-        """Drop the last probe's model list (it may be stale); `models.supports` then fails closed for Parakeet."""
+        """Drop the last probe's model list (it may be stale); `models.supports` then fails closed."""
         self._models_listed.pop(wid, None)
 
     def forget_capability(self, wid: str) -> None:
@@ -340,12 +339,9 @@ def _status_from_native(h: dict) -> str:
 
 
 def _engine_label(model: str) -> str:
-    """The engine and model for a job's `transcribed_by`: "Whisper large-v3" for Whisper, "Parakeet TDT 0.6B v2" for
-    Parakeet (P11, `parakeet-tdt-0.6b-v2` on the wire); a name that already says "whisper" is kept as is."""
-    low = model.lower()
-    if low.startswith("parakeet"):
-        return "Parakeet TDT 0.6B v2" if "0.6b-v2" in low else model
-    return model if "whisper" in low else f"Whisper {model}"
+    """The engine and model for a job's `transcribed_by`: "Whisper large-v3-turbo"; a name that already says "whisper"
+    is kept as is."""
+    return model if "whisper" in model.lower() else f"Whisper {model}"
 
 
 def machine_label(row, probe: dict | None, model: str | None = None) -> str:
@@ -355,7 +351,7 @@ def machine_label(row, probe: dict | None, model: str | None = None) -> str:
     if row["kind"] == "native":
         device, backend = p.get("device"), (p.get("backend") or "mlx").upper()
         model = model or p.get("model") or "large-v3-turbo"
-        label = _engine_label(model) if model.lower().startswith("parakeet") else f"Whisper {model}"
+        label = f"Whisper {model}"
         return f"{label} · {device} ({backend})" if device else label
     model = model or row["model"] or p.get("model") or "whisper"
     model = _engine_label(model)
@@ -462,7 +458,6 @@ class WorkerPool:
         self.platform_fn = lambda: "unknown"
         self._gates: dict[str, "WorkerGate"] = {}
         self._probes: dict[str, tuple[float, dict]] = {}
-        self.models_hook = None          # async (worker_id, listed): what a good probe listed (#68)
         # #69: (topic, keys) -> the console's change feed; fast_fn() is True while a console is connected, and
         # the probe cache then lasts at most FAST_TTL so a worker-side change shows within 2 s
         self.change_fn = None
@@ -626,7 +621,6 @@ class WorkerPool:
             info["latency_ms"] = round((time.monotonic() - t0) * 1000)
             info["last_seen_at"] = now_iso()
             self.store.set_models_capable(row["id"], info["models_capable"], info.get("models"))
-            self._models_listed(row["id"], info)
             return {**base, **info}
         except WorkerAuthError as e:
             self.store.forget_models_list(row["id"])
@@ -639,24 +633,6 @@ class WorkerPool:
         except WorkerError as e:
             self.store.forget_models_list(row["id"])
             return {**base, "status": "offline", "error": str(e)}
-
-    def _models_listed(self, wid: str, info: dict) -> None:
-        """Tell `models_hook(worker_id, listed)` (an async callable; #68's one-time listener switch) what a good probe
-        listed. Fire and forget: a failing hook never fails a probe."""
-        hook, listed = self.models_hook, info.get("models")
-        if hook is None or not info.get("models_capable") or not isinstance(listed, list):
-            return
-        try:
-            asyncio.ensure_future(self._run_hook(hook, wid, listed))
-        except RuntimeError:                                # no running loop (a sync caller): nothing to schedule
-            pass
-
-    @staticmethod
-    async def _run_hook(hook, wid: str, listed: list) -> None:
-        try:
-            await hook(wid, listed)
-        except Exception as e:                              # noqa: BLE001
-            log.warning("models hook failed (%s)", type(e).__name__)
 
     def _cloud_probe(self, row) -> dict:
         """Plan 3.6: the status of a cloud worker comes from the key and the last Test or job. No request is made."""
