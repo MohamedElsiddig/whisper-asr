@@ -66,7 +66,7 @@ class PolicyTest(unittest.TestCase):
     def test_owner_card_stays_usable_with_large_v3_installed(self):
         """The point of #44: an 8 GB card must be `swap`, never `off`, on the owner's own machine.
 
-        `large-v3` is 3.09 GB of weights (2944 MB); its CUDA context is *not* what a swap releases, so the
+        A large model is 3.09 GB of weights (2944 MB); its CUDA context is *not* what a swap releases, so the
         guard counts the weights only. Counting `need_mb()` here would report the owner's card as
         "Not available" — the exact bug #44 was approved to fix.
         """
@@ -543,7 +543,7 @@ class HealthBlockTest(unittest.TestCase):
         self.known = {
             "large-v3-turbo": models.Model("acme/turbo", "large-v3-turbo", 3 * textmodels.MB,
                                            3 * textmodels.MB),
-            "large-v3": models.Model("acme/large", "large-v3", 5 * textmodels.MB, 5 * textmodels.MB),
+            "large-v3-turbo-ar": models.Model("acme/large", "large-v3-turbo-ar", 5 * textmodels.MB, 5 * textmodels.MB),
         }
         self.patches = [
             patch.object(models, "MODELS_ROOT", self.root),
@@ -670,7 +670,7 @@ class HealthBlockTest(unittest.TestCase):
         health, _system = self.block()
         self.assertEqual(health["text_model"]["whisper_worst_mb"], 3)
         self.assertEqual(health["text_model"]["whisper_need_mb"], 3 + 900)   # + CUDA context
-        self.add_whisper("large-v3")
+        self.add_whisper("large-v3-turbo-ar")
         health, _system = self.block()
         self.assertEqual(health["text_model"]["whisper_worst_mb"], 5)        # the larger one wins
         self.assertEqual(health["text_model"]["whisper_need_mb"], 5 + 900)
@@ -680,9 +680,9 @@ class HealthBlockTest(unittest.TestCase):
     def test_whisper_mb_is_the_resident_model_not_the_largest(self):
         """`whisper_mb` is what a swap gives back *now*; the band is decided from the worst installed."""
         self.add_whisper("large-v3-turbo")
-        self.add_whisper("large-v3")
+        self.add_whisper("large-v3-turbo-ar")
         base = server.CACHE.stats()
-        for resident, expected in ((["large-v3-turbo"], 3), (["large-v3"], 5), ([], None)):
+        for resident, expected in ((["large-v3-turbo"], 3), (["large-v3-turbo-ar"], 5), ([], None)):
             with patch.object(server.CACHE, "stats",
                               lambda ids=resident: dict(base, loaded_models=list(ids))):
                 block = self.block()[0]["text_model"]

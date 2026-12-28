@@ -262,14 +262,14 @@ class VramTest(TtsRouteTestBase):
         """2026-10-30: Whisper **is** evicted for a spoken reply now (the owner's pipeline); the 507 only stays
         for a card that has nothing left to give, and it names the honest numbers."""
         install()
-        self.cache.loaded_models = ["large-v3"]
+        self.cache.loaded_models = ["large-v3-turbo-ar"]
         self.free_mb = 2500
         status, payload, _ = self.speak(self.body())
         self.assertEqual(status, 507)
         self.assertEqual((payload["error"], payload["need_mb"], payload["free_mb"]),
                          ("vram_insufficient", 3600, 2500))
         self.assertEqual(self.cache.loaded_models, [])             # Whisper gave its room back
-        self.assertEqual([call[0] for call in self.cache.unloads], ["large-v3"])
+        self.assertEqual([call[0] for call in self.cache.unloads], ["large-v3-turbo-ar"])
         self.assertIsNone(self.tts._server)                        # nothing was started
 
     def test_the_gpu_lock_is_free_while_speaking(self):
@@ -325,7 +325,7 @@ class VramTest(TtsRouteTestBase):
         cache = modelcache.ModelCache(self.gpu, "cuda", "float16", loader=lambda path: object(),
                                       free_mb=lambda: free["mb"], sibling_unload=sibling)
         with self.gpu:
-            cache._ensure_free(4000, keep="large-v3")
+            cache._ensure_free(4000, keep="large-v3-turbo-ar")
         self.assertFalse(self.runtime.loaded)
         self.assertIsNone(self.tts.loaded_model())
 
@@ -372,7 +372,7 @@ class TextVersusTtsTest(TtsRouteTestBase):
         cache = modelcache.ModelCache(self.gpu, "cuda", "float16", loader=lambda path: object(),
                                       free_mb=lambda: 500, extra_holders=server._tts_holders)
         with self.gpu, self.assertRaises(modelcache.VRAMInsufficient) as ctx:
-            cache._ensure_free(4000, keep="large-v3")
+            cache._ensure_free(4000, keep="large-v3-turbo-ar")
         self.assertIn(f"tts:{TTS_ID}", [h["name"] for h in ctx.exception.holders])
 
     def test_holders_drop_the_tts_child_once_it_stops(self):
@@ -665,8 +665,7 @@ class NoAutoDownloadTest(TtsRouteTestBase):
 
     def test_no_route_but_download_fetches(self):
         with patch.object(server, "_idle_loop", lambda: None), patch.object(server, "PRELOAD", False), \
-                patch.object(server, "_text_probe", lambda: None), \
-                patch.object(server, "_parakeet_probe", lambda: None):
+                patch.object(server, "_text_probe", lambda: None):
             server._startup()
         self.assert_nothing_fetched()
         self.assertFalse(server.health()["tts"]["installed"])
@@ -690,7 +689,7 @@ class NoAutoDownloadTest(TtsRouteTestBase):
 class VramHandoverTest(TtsRouteTestBase):
     """2026-10-30 (owner's pipeline): on 8 GB a spoken reply must take the card back from Whisper.
 
-    Live failure: after a voice command Whisper large-v3 held ~3.9 GB, LFM3 needs ~3.3 GB, and `/tts/speak`
+    Live failure: after a voice command a large Whisper model held ~3.9 GB, LFM3 needs ~3.3 GB, and `/tts/speak`
     answered 507 `No room on the GPU` — the owner heard nothing for the Arabic reply. The MT stage's rule ("a
     sentence must not cost the next dictation a reload") only holds when the card has room.
     """
@@ -791,7 +790,7 @@ class HealthTest(TtsRouteTestBase):
         folder.mkdir(parents=True)
         (folder / "LFM3-Audio-2B-Q8_0.gguf.part").write_bytes(b"x")
         with patch.object(server, "_idle_loop", lambda: None), patch.object(server, "PRELOAD", False), \
-                patch.object(server, "_text_probe", lambda: None), patch.object(server, "_parakeet_probe", lambda: None):
+                patch.object(server, "_text_probe", lambda: None):
             server._startup()
         self.assertFalse((folder / "LFM3-Audio-2B-Q8_0.gguf.part").exists())
         install()

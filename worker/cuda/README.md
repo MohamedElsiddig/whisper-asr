@@ -17,7 +17,7 @@ The CUDA worker is an OpenAI/Groq-compatible speech-to-text HTTP API on an NVIDI
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/v1/audio/transcriptions` | Groq/OpenAI fields: `file`, `model`, `language`, `prompt`, `response_format`, `temperature` |
-| POST | `/v1/audio/translations` | Translates to English (Whisper only; Parakeet answers `400 task_unsupported`) |
+| POST | `/v1/audio/translations` | Not supported: `400 task_unsupported` for every model, as is `task=translate` |
 | GET | `/v1/models` | Lists the resident model |
 | GET | `/health` | `{"status":"ok","model":…,"device":"cuda",…}` plus the `text_model`, `idle` and `tts` blocks |
 | POST | `/download`, `/download/cancel`, `/download/convert` | Speech model downloads |
@@ -121,8 +121,6 @@ CUDA_ARCHS=86 docker compose -f worker/cuda/docker-compose.yaml build whisper-as
 | `TEXT_IDLE_UNLOAD_MIN` | `5` | Text model idle timer |
 | `TTS_IDLE_UNLOAD_MIN` | `30` | TTS model idle timer |
 | `DATA_DIR` | `./data` | Holds `idle.json` |
-| `PARAKEET_PROVIDER` | `auto` | `auto`, `cuda` or `cpu` |
-| `PARAKEET_CPU_MAX_S` | `30` | Longest clip `auto` runs on the CPU |
 | `TEXT_MODEL` | registry default | Default built-in text model |
 | `TEXT_MODELS_DIR` | `/models/text` | GGUF folder (`./models/text`) |
 | `TEXT_N_CTX` | `16384` | Text model context: 8192, 16384 or 32768 |
@@ -205,7 +203,7 @@ Each model kind has its own **Unload when idle** timer, set from the console thr
 
 | Kind | Covers | Key | Default |
 |---|---|---|---|
-| `whisper` | Every speech-to-text model (Whisper and Parakeet, one timer) | `whisper_idle_unload_min` | `WHISPER_IDLE_UNLOAD_MIN`, else 5 |
+| `whisper` | Every speech-to-text model (Whisper and Cohere, one timer) | `whisper_idle_unload_min` | `WHISPER_IDLE_UNLOAD_MIN`, else 5 |
 | `text` | The built-in text model | `text_idle_unload_min` | `TEXT_IDLE_UNLOAD_MIN`, else 5 |
 | `tts` | The voice model child | `tts_idle_unload_min` | `TTS_IDLE_UNLOAD_MIN`, else 30 |
 
@@ -228,46 +226,7 @@ curl -s localhost:9000/health -H "X-Worker-Token: $WORKER_TOKEN" | jq .idle
 
 ## Models
 
-The `model` field picks the model per request (`large-v3-turbo`, `large-v3`, …). Only one Whisper model stays in VRAM (`WHISPER_MAX_LOADED=1`): a switch unloads the other first, so the first request after a switch pays the load. Requests are serialised; there is no batching.
-
-### Parakeet
-
-**Parakeet TDT 0.6B v2 by NVIDIA, CC-BY-4.0** (`istupakov/parakeet-tdt-0.6b-v2-onnx`, an ONNX conversion of `nvidia/parakeet-tdt-0.6b-v2`), run through `onnx-asr 0.12.0` and `onnxruntime-gpu 1.22.0`. Model id `parakeet-tdt-0.6b-v2` (aliases `parakeet-v2`, `parakeet`, the repo id). English only.
-
-The Silero VAD (`istupakov/silero-vad-onnx`, MIT, 2 MB) downloads with it; without the VAD the model is not considered installed. The download allowlist must contain both repos, or `POST /download` answers `403` (the compose default lists both). Weights download at runtime into `./models`.
-
-```bash
-# what this worker will run, and on what
-curl -s -H "X-Worker-Token: $WORKER_TOKEN" http://127.0.0.1:9000/health | python3 -I -c \
-  'import json,sys; print([m for m in json.load(sys.stdin)["models"] if m["engine"] == "parakeet"])'
-# download the file set + the VAD: 202; 400 unknown, 403 not allowlisted
-curl -s -X POST -H "X-Worker-Token: $WORKER_TOKEN" -H 'content-type: application/json' \
-  -d '{"model_id":"parakeet-tdt-0.6b-v2"}' http://127.0.0.1:9000/download
-# transcribe English (200), and a refusal (400)
-curl -s -H "X-Worker-Token: $WORKER_TOKEN" -F file=@clip.wav -F model=parakeet-tdt-0.6b-v2 \
-  http://127.0.0.1:9000/v1/audio/transcriptions
-curl -s -o /dev/null -w '%{http_code}\n' -H "X-Worker-Token: $WORKER_TOKEN" -F file=@ar.wav \
-  -F model=parakeet-tdt-0.6b-v2 -F language=ar http://127.0.0.1:9000/v1/audio/transcriptions
-```
-
-| `PARAKEET_PROVIDER` | Behaviour |
-|---|---|
-| `cuda` | fp32 (2.51 GB) on `CUDAExecutionProvider`, CPU fallback for unsupported ops. Peaks at 3.7 GB VRAM for a command, up to 5.4 GB on a 900 s chunk. |
-| `cpu` | int8 (661 MB) on the CPU only. No VRAM; own cache slot and lock, so a command answers while a Large-v3 chunk runs. |
-| `auto` (default) | Clips up to `PARAKEET_CPU_MAX_S` (30 s) run on CPU int8; longer audio on GPU fp32 (VRAM plan 3800 MB, 5450 MB above 120 s). Keeps both file sets on disk (3.17 GB). |
-
-- A long GPU run evicts Whisper first and answers `507 vram_insufficient` with `detail: "parakeet_long_audio"` rather than letting CUDA abort.
-- With `auto`, an unreadable duration is planned as long (GPU). The CPU copy follows the `whisper` idle timer; unload and remove act on both copies.
-- `POST /download` fetches both sets at the pinned revision and verifies the sha256 of every large file; a mismatch deletes only the mismatching files.
-- The `/health` row publishes `provider`, `need_mb_long: 5450`, `long_audio_s: 120` and `cpu_max_audio_s: 30`, so the app never hard-codes them.
-- Switching an existing worker to `auto` shows Parakeet as not downloaded until the int8 set is fetched.
-- `language` other than `en`/empty answers `400 language_unsupported`; `task=translate` answers `400 task_unsupported`. The app routes non-English audio to Whisper.
-- Parakeet adds about 0.88 GB to the image.
-
-**Two settings that must stay:**
-
-1. **VAD is mandatory and must feed short windows.** Without Silero, the TDT decoder silently returns an empty transcript on most inputs from about 4 s. Merging past 100 ms of silence makes it worse.
-2. **`batch_size=1` is a correctness setting.** Batched decoding drops segments and changes text. At batch 1, a 900 s chunk decodes in 17.3 s (52× realtime) on fp32/CUDA. A segment that decodes to nothing is retried in halves (down to about 1 s) before it counts as silence.
+The `model` field picks the model per request (`large-v3-turbo`, `large-v3-turbo-ar`, `cohere-transcribe-2`); an unknown name, including the retired Large-v3 and Parakeet names, is served by the default with a note. Only one Whisper model stays in VRAM (`WHISPER_MAX_LOADED=1`): a switch unloads the other first, so the first request after a switch pays the load. Requests are serialised; there is no batching.
 
 ### Arabic-dialect Whisper Turbo
 
@@ -434,7 +393,7 @@ Older keys (`jobs_today`, `audio_s_today`, `failed_today`, `median_speed`, `peak
 
 | Key | Meaning |
 |---|---|
-| `active` | `null` when idle, else `{job_id, source: "api"\|"job", model, task: "transcribe"\|"translate", phase: "loading"\|"transcribing", started_at, audio_s, done_s, elapsed_s, speed, sampled_at}` |
+| `active` | `null` when idle, else `{job_id, source: "api"\|"job", model, task: "transcribe", phase: "loading"\|"transcribing", started_at, audio_s, done_s, elapsed_s, speed, sampled_at}` |
 | `gpu` | The last cached GPU block (`gpu`, `vram_used_mb`, `vram_total_mb`, `vram_free_mb`, `util_pct`, `temp_c`), or `null` until sampled |
 | `gpu_sampled_at` | Epoch seconds of that sample. Over 30 s old, values are shown dimmed and dated. |
 | `loaded_models` | Models resident in VRAM |
@@ -494,7 +453,7 @@ curl -s -X POST http://127.0.0.1:9099/text/generate -H 'content-type: applicatio
 docker stop text-stage2-check
 ```
 
-A machine without that image (such as a Mac) runs the same suite in the app image with a stub `faster_whisper` module on `PYTHONPATH`; the two dashboard-shell tests and one Parakeet `av` test need the real image. `tests/test_textcustom.py` re-derives the supported architectures from `libllama.so` and skips when it is absent.
+A machine without that image (such as a Mac) runs the same suite in the app image with a stub `faster_whisper` module on `PYTHONPATH`; the two dashboard-shell tests need the real image. `tests/test_textcustom.py` re-derives the supported architectures from `libllama.so` and skips when it is absent.
 
 ## Files
 
@@ -505,9 +464,9 @@ A machine without that image (such as a Mac) runs the same suite in the app imag
 | `Dockerfile.api` | Derived image: base + FastAPI/uvicorn + the `llama-server` binary |
 | `server.py` | The API (also bind-mounted into the running container) |
 | `idletimers.py` | Idle unload per kind: validation, defaults (saved → env → code), `idle.json`, `/health` rows |
-| `models.py`, `modelcache.py`, `downloader.py` | Model registry, LRU cache with VRAM pre-flight (and the Parakeet CPU slot), downloads |
+| `models.py`, `modelcache.py`, `downloader.py` | Model registry, LRU cache with VRAM pre-flight, downloads |
 | `ct2convert.py` | CTranslate2 conversion for the Arabic-dialect model |
-| `parakeet.py` | Parakeet engine: load/unload, VAD and segments, empty-decode retry |
+| `cohere.py` | Cohere Transcribe 2 engine: the CrispASR child process and its segments |
 | `textmodels.py`, `textruntime.py`, `textdownloader.py`, `textcustom.py` | Text-model registry, VRAM policy, runtime, verified downloader, custom models |
 | `ttsmodels.py`, `ttsruntime.py`, `llamaserver.py` | TTS registry, TTS runtime, generic `llama-server` child supervisor |
 | `tests/fake_llama_server.py` | Stand-in for `llama-server` used by the TTS tests |

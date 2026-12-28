@@ -2,8 +2,7 @@
 
 Two engines share this registry:
 
-  * `whisper` — faster-whisper / ctranslate2 (`large-v3-turbo`, `large-v3`): every language;
-  * `parakeet` — onnx-asr / ONNX Runtime (`parakeet-tdt-0.6b-v2`): **English only** (P11 S1a);
+  * `whisper` — faster-whisper / ctranslate2 (`large-v3-turbo` and the Arabic-dialect Turbo);
   * `cohere` — Cohere Transcribe 2 (q8_0 GGUF) through the CrispASR CLI as a child process: 14 languages,
     the language must be given, no translate, no prompt.
 
@@ -15,7 +14,7 @@ on the host), so a present model looks like:
 
 `present()` is the single source of truth for "can this be loaded": the snapshot has the files the engine
 needs — for Whisper the three faster-whisper wants plus a `model.bin` within 2% of the Hub's size, for
-Parakeet the provider's file set plus the Silero VAD — which catches a partial or truncated download.
+Cohere the GGUF plus its Silero VAD — which catches a partial or truncated download.
 
 `remove()` is the other direction (#48): `DELETE /models/{id}` deletes exactly one `models--<org>--<name>`
 folder and nothing else — never the cache root, never `models/text` beside it, never `DATA_DIR`.
@@ -43,7 +42,7 @@ class Model(NamedTuple):
     """One registry row.
 
     The first four fields keep the pre-P11 tuple's order, so `row[0]`, `row[2]` and plain unpacking keep
-    working everywhere they are used; the engine fields are additive (PARAKEET-PLAN §5/§6).
+    working everywhere they are used; the engine fields are additive (P11).
     """
 
     repo: str
@@ -73,57 +72,6 @@ CONVERTING_DIR = "ct2.tmp"               # the same, while the converter writes 
 STAGE_DIR = "stage"                      # the patched copy of the source the converter reads
 SOURCE_JSON = "source.json"              # what the output was made from (revision, hashes, versions)
 
-# ---------------------------------------------------------------- Parakeet (P11 S1a)
-PARAKEET_ID = "parakeet-tdt-0.6b-v2"
-PARAKEET_REPO = "istupakov/parakeet-tdt-0.6b-v2-onnx"      # a CUDA/numpy conversion of nvidia/parakeet-tdt-0.6b-v2
-
-# The Silero VAD every Parakeet call runs in front of it (PARAKEET-PLAN §3.3): without it onnx-asr
-# silently returns empty transcripts from ~4 s up. Same cache, downloaded *with* the model — the engine
-# must never fetch anything at transcription time.
-VAD_REPO = "istupakov/silero-vad-onnx"
-VAD_FILES = (("config.json", 30), ("silero_vad.onnx", 2_327_524))     # 2,327,554 B together
-
-# onnx-asr's own file sets (`Resolver._get_model_files` + its `?data` external-weights pattern), with the
-# sizes measured on disk from the L1 download. `PARAKEET_PATTERNS` are the allow patterns a download uses,
-# so what we fetch is exactly what onnx-asr's resolver then requires — nothing more, nothing less.
-PARAKEET_FILES = {
-    "int8": (("config.json", 97), ("encoder-model.int8.onnx", 652_184_014),
-             ("decoder_joint-model.int8.onnx", 8_998_286), ("vocab.txt", 9_384)),          # 661,191,781 B
-    "fp32": (("config.json", 97), ("encoder-model.onnx", 41_770_866),
-             ("encoder-model.onnx.data", 2_435_420_160),
-             ("decoder_joint-model.onnx", 35_792_059), ("vocab.txt", 9_384)),               # 2,512,992,566 B
-}
-PARAKEET_PATTERNS = {
-    "int8": ("config.json", "encoder-model?int8.onnx", "decoder_joint-model?int8.onnx", "vocab.txt"),
-    "fp32": ("config.json", "encoder-model.onnx", "encoder-model.onnx.data",
-             "decoder_joint-model.onnx", "vocab.txt"),
-}
-
-# `cpu` loads int8 (661 MB, no CUDA stack), `cuda` the fp32 files. L1 (decision 4) chose cuda: 26 ms p50
-# on a 5 s clip and 134x realtime on 900 s, where int8 on the CPU EP misses our 15x bar at 9.8x.
-#
-# `auto` (P11 S1c, owner Q1 = A) runs both: a clip up to `PARAKEET_CPU_MAX_S` (default 30 s, a voice command)
-# goes to a CPU int8 session so Turbo stays on the card, anything longer to the GPU fp32 session. It needs
-# both file sets on disk (+661 MB). The CPU session is cached under its own key (`cpu_twin`), so it has its
-# own slot, its own lock and its own idle entry, independent of the GPU one.
-PARAKEET_PROVIDER_DEFAULT = "cuda"
-PARAKEET_CPU_MAX_S_DEFAULT = 30
-CPU_TWIN_SUFFIX = "@cpu"
-_PROVIDER_WARNED: set[str] = set()
-
-# Pinned download (P11 S1c): the repo revision the sizes below were measured on, and the sha256 of every LFS
-# file in either set (the Hub's own `lfs.oid`, which is also the cache blob's name). The three small text
-# files are covered by their size. `verify_sha256` hashes what a download wrote before it counts as done.
-PARAKEET_REVISION = "0bbb45a3365852604aef28b538a8f066f4ccaa85"
-PARAKEET_SHA256 = {
-    "encoder-model.int8.onnx": "3e0581fda6ab843888b51e56d7ee78b6d5bc3237ec113af1f732d1d5286aa155",
-    "decoder_joint-model.int8.onnx": "a449f49acd68979d418651dd2dcb737cc0f1bf0225e009e29ee326354edbf7d3",
-    "encoder-model.onnx": "3987bcd28175d829d12888a996a84e8f62a0e374d9ffd640662c1515adc679d3",
-    "encoder-model.onnx.data": "4dab7362d4874d85965045b1e41b2d61dd2cc0fb25671a7f6b3dc47bf120cc41",
-    "decoder_joint-model.onnx": "cbb52a07bd70ab5b67f8439d4b3cd8704b18467b4430bcacb5adabe154b8d191",
-}
-
-
 # ---------------------------------------------------------------- Cohere Transcribe 2 (CrispASR CLI)
 COHERE_ID = "cohere-transcribe-2"
 COHERE_REPO = "cstr/cohere-transcribe-2.0-GGUF"
@@ -147,116 +95,11 @@ TURBO_AR_PATTERNS = ("config.json", "generation_config.json", "model.safetensors
                      "tokenizer.json", "tokenizer_config.json")      # the 13 sample wavs stay on the Hub
 
 
-def parakeet_provider() -> str:
-    """`PARAKEET_PROVIDER` as `cpu`, `cuda` or `auto` (default `cuda`). An unknown value warns once."""
-    raw = (os.environ.get("PARAKEET_PROVIDER") or PARAKEET_PROVIDER_DEFAULT).strip().lower()
-    if raw in ("cpu", "cuda", "auto"):
-        return raw
-    if raw not in _PROVIDER_WARNED:
-        _PROVIDER_WARNED.add(raw)
-        log.warning("PARAKEET_PROVIDER=%r is not cpu|cuda|auto; using %s", raw, PARAKEET_PROVIDER_DEFAULT)
-    return PARAKEET_PROVIDER_DEFAULT
-
-
-def parakeet_cpu_max_s() -> float:
-    """`PARAKEET_CPU_MAX_S`: the longest clip `auto` sends to the CPU session (default 30 s, never negative)."""
-    raw = (os.environ.get("PARAKEET_CPU_MAX_S") or "").strip()
-    if not raw:
-        return PARAKEET_CPU_MAX_S_DEFAULT
-    try:
-        value = float(raw)
-    except ValueError:
-        value = float("nan")
-    if not value >= 0 or value == float("inf"):          # NaN, negative and infinite are all refused
-        log.warning("PARAKEET_CPU_MAX_S=%r is not a number >= 0; using %g", raw, PARAKEET_CPU_MAX_S_DEFAULT)
-        return PARAKEET_CPU_MAX_S_DEFAULT
-    return int(value) if value == int(value) else value      # 30, not 30.0: the contract shows a whole number
-
-
-def parakeet_quantization() -> str:
-    """The file set the plain model's own session loads: `int8` on the CPU provider, `fp32` on CUDA and auto."""
-    return "int8" if parakeet_provider() == "cpu" else "fp32"
-
-
-def parakeet_quantizations() -> tuple[str, ...]:
-    """Every file set this worker keeps on disk: both under `auto`, else the one provider's."""
-    return ("int8", "fp32") if parakeet_provider() == "auto" else (parakeet_quantization(),)
-
-
-def _union(table: dict, quants: tuple[str, ...]) -> tuple:
-    out: dict = {}
-    for quant in quants:
-        for item in table[quant]:
-            out.setdefault(item[0] if isinstance(item, tuple) else item, item)       # shared files once
-    return tuple(out.values())
-
-
-def parakeet_files() -> tuple[tuple[str, int], ...]:
-    """`(name, size)` of every file a complete download holds (both sets under `auto`)."""
-    return _union(PARAKEET_FILES, parakeet_quantizations())
-
-
-def parakeet_patterns() -> tuple[str, ...]:
-    return _union(PARAKEET_PATTERNS, parakeet_quantizations())
-
-
-def parakeet_bytes() -> int:
-    """What a download occupies on disk."""
-    return sum(size for _name, size in parakeet_files())
-
-
-def parakeet_weights_bytes() -> int:
-    """What the plain model's own session holds (one set), so `loaded_bytes` never counts the unused one."""
-    return sum(size for _name, size in PARAKEET_FILES[parakeet_quantization()])
-
-
-def cpu_twin(model_id: str) -> str:
-    """The cache key of Parakeet's CPU session under `auto` (never a model id a client can send)."""
-    return base_id(model_id) + CPU_TWIN_SUFFIX
-
-
-def is_cpu_twin(model_id: str) -> bool:
-    return model_id.endswith(CPU_TWIN_SUFFIX)
-
-
-def base_id(model_id: str) -> str:
-    """The model id behind a cache key: a CPU twin's key maps back to its model."""
-    return model_id[: -len(CPU_TWIN_SUFFIX)] if is_cpu_twin(model_id) else model_id
-
-
-def cache_ids(model_id: str) -> tuple[str, ...]:
-    """Every cache key one model can be resident under: Parakeet has a second (CPU) one under `auto`."""
-    if model_id == PARAKEET_ID and parakeet_provider() == "auto":
-        return (model_id, cpu_twin(model_id))
-    return (model_id,)
-
-
-def route(model_id: str, audio_s: float | None) -> str:
-    """The cache key that serves `audio_s` seconds of this model.
-
-    Only Parakeet under `auto` routes: a clip of known length up to `parakeet_cpu_max_s()` takes the CPU
-    session, everything else (longer, or a length nobody could read) the GPU one.
-    """
-    if model_id == PARAKEET_ID and parakeet_provider() == "auto" and audio_s is not None \
-            and audio_s <= parakeet_cpu_max_s():
-        return cpu_twin(model_id)
-    return model_id
-
-
-def runs_on_cpu(model_id: str) -> bool:
-    """True for a model that holds RAM instead of VRAM (Parakeet on the CPU provider, or `auto`'s CPU session).
-
-    Such a model must never wait for the GPU lock, never appear in the VRAM figures and never be a victim
-    of the 507 pre-flight — see `modelcache.ModelCache` and the two locks in `server.py`.
-    """
-    return engine(model_id) == "parakeet" and (is_cpu_twin(model_id) or parakeet_provider() == "cpu")
-
-
 def verify_sha256(model_id: str) -> list[str]:
     """Names of the pinned files whose content does not hash to the pinned sha256 (empty = all good).
 
-    Streams each file (1 MiB reads), so a 2.4 GB blob never sits in memory. Parakeet and Cohere are pinned; every
-    file of the sets this worker keeps is checked, a missing one counts as bad.
+    Streams each file (1 MiB reads), so a 2.4 GB blob never sits in memory. Cohere and the converted models are
+    pinned; a missing file counts as bad.
     """
     if source(model_id) is not None:
         return _verify_source(model_id)
@@ -273,27 +116,7 @@ def verify_sha256(model_id: str) -> list[str]:
             if not ok:
                 bad.append(name)
         return bad
-    if engine(model_id) != "parakeet":
-        return []
-    folder = snapshot(model_id)
-    if folder is None:
-        return [name for name, _size in parakeet_files() if name in PARAKEET_SHA256]
-    bad = []
-    for name, _size in parakeet_files():
-        want = PARAKEET_SHA256.get(name)
-        if want is None:
-            continue
-        digest = hashlib.sha256()
-        try:
-            with open(folder / name, "rb") as fh:
-                for block in iter(lambda: fh.read(1 << 20), b""):
-                    digest.update(block)
-        except OSError:
-            bad.append(name)
-            continue
-        if digest.hexdigest() != want:
-            bad.append(name)
-    return bad
+    return []
 
 
 def _sha256_file(path) -> str:
@@ -319,10 +142,6 @@ def _verify_source(model_id: str) -> list[str]:
 KNOWN: dict[str, Model] = {
     "large-v3-turbo": Model("mobiuslabsgmbh/faster-whisper-large-v3-turbo", "large-v3-turbo",
                             1_621_668_947, 1_617_884_929, licence="mit"),
-    "large-v3": Model("Systran/faster-whisper-large-v3", "large-v3",
-                      3_090_839_273, 3_087_284_237, licence="mit"),
-    PARAKEET_ID: Model(PARAKEET_REPO, PARAKEET_ID, parakeet_bytes(), parakeet_weights_bytes(),
-                       engine="parakeet", languages=("en",), licence="cc-by-4.0"),
     COHERE_ID: Model(COHERE_REPO, "Cohere Transcribe 2", COHERE_BYTES + COHERE_VAD_BYTES, COHERE_BYTES,
                      engine="cohere", languages=COHERE_LANGUAGES, licence="apache-2.0", promptable=False),
     # #68: an Arabic-dialect Turbo fine-tune (Apache-2.0), converted here to CTranslate2 float16. `label` is the
@@ -340,14 +159,6 @@ ALIASES = {
     "turbo": "large-v3-turbo",
     "whisper-large-v3-turbo": "large-v3-turbo",
     "mobiuslabsgmbh/faster-whisper-large-v3-turbo": "large-v3-turbo",
-    "large-v3": "large-v3",
-    "whisper-large-v3": "large-v3",
-    "systran/faster-whisper-large-v3": "large-v3",
-    # Parakeet (P11): its own id, the app's short name and the repo id.
-    PARAKEET_ID: PARAKEET_ID,
-    "parakeet-v2": PARAKEET_ID,
-    "parakeet": PARAKEET_ID,
-    PARAKEET_REPO: PARAKEET_ID,
     COHERE_ID: COHERE_ID,
     "cohere": COHERE_ID,
     COHERE_REPO: COHERE_ID,
@@ -377,9 +188,8 @@ class NotRemovable(RuntimeError):
 
 
 def default_id() -> str:
-    """`WHISPER_MODEL` as a known id (it may hold a repo id); unknown values are used verbatim."""
-    raw = (os.environ.get("WHISPER_MODEL") or DEFAULT_ID).strip()
-    return resolve(raw) or raw
+    """`WHISPER_MODEL` as a known id (it may hold a repo id); unset or unknown (a retired model) is `DEFAULT_ID`."""
+    return resolve(os.environ.get("WHISPER_MODEL")) or DEFAULT_ID
 
 
 def ids() -> list[str]:
@@ -408,8 +218,8 @@ def name(model_id: str) -> str:
 
 
 def engine(model_id: str) -> str:
-    """`whisper` (default), `parakeet` or `cohere`: which runtime loads and runs this model."""
-    known = KNOWN.get(base_id(model_id))        # a CPU twin's cache key runs its model's engine
+    """`whisper` (default) or `cohere`: which runtime loads and runs this model."""
+    known = KNOWN.get(model_id)
     return known.engine if known else "whisper"
 
 
@@ -426,13 +236,13 @@ def source(model_id: str) -> Source | None:
 
 
 def promptable(model_id: str) -> bool:
-    """False when the vocabulary `initial_prompt` must not be sent to this model (#68; the CPU twin shares it)."""
-    known = KNOWN.get(base_id(model_id))
+    """False when the vocabulary `initial_prompt` must not be sent to this model (#68)."""
+    known = KNOWN.get(model_id)
     return known.promptable if known else True
 
 
 def licence(model_id: str) -> str | None:
-    """The model card's licence (`mit`, `cc-by-4.0`); None for an id this worker does not know."""
+    """The model card's licence (`mit`, `apache-2.0`); None for an id this worker does not know."""
     known = KNOWN.get(model_id)
     if known is None or not known.licence:
         return None
@@ -454,11 +264,8 @@ def weights_bytes(model_id: str) -> int | None:
 def required_files(model_id: str) -> tuple[tuple[str, int | None], ...]:
     """`(file name, expected size)` a complete download of this model has, for the engine it runs on.
 
-    Whisper's `model.bin` is the only sized file faster-whisper needs (`weights_bytes`); Parakeet's set is
-    the provider's (`parakeet_files()`). `None` means "must exist, size not checked here".
+    Whisper's `model.bin` is the only sized file faster-whisper needs (`weights_bytes`). `None` means "must exist, size not checked here".
     """
-    if engine(model_id) == "parakeet":
-        return parakeet_files()
     if engine(model_id) == "cohere":
         return ((COHERE_FILE, COHERE_BYTES),)
     known = KNOWN.get(model_id)
@@ -476,11 +283,6 @@ def required_files(model_id: str) -> tuple[tuple[str, int | None], ...]:
 def repo_dir(model_id: str) -> Path:
     """The HF cache folder a download of this model writes into."""
     return Path(MODELS_ROOT) / f"models--{(repo(model_id) or model_id).replace('/', '--')}"
-
-
-def vad_dir() -> Path:
-    """The Silero VAD's own cache folder (a companion of the Parakeet model, not a model of its own)."""
-    return Path(MODELS_ROOT) / f"models--{VAD_REPO.replace('/', '--')}"
 
 
 def bytes_on_disk(path) -> int:
@@ -574,20 +376,6 @@ def snapshot(model_id: str) -> Path | None:
     return _newest_snapshot(repo_dir(model_id), model_id)
 
 
-def vad_snapshot() -> Path | None:
-    """The Silero VAD files, or None when they are not on disk yet (2 MB, never loaded blind)."""
-    root = vad_dir()
-    snapshots = root / "snapshots"
-    candidates = []
-    if snapshots.is_dir():
-        candidates = [rev for rev in sorted(snapshots.iterdir(), reverse=True) if rev.is_dir()]
-    candidates.append(root)
-    for folder in candidates:
-        if all(_size_matches(folder / fname, size) for fname, size in VAD_FILES):
-            return folder
-    return None
-
-
 def cohere_vad_path() -> Path | None:
     """The Silero GGUF under its pinned revision (size-checked), or None when it is not on disk."""
     path = Path(MODELS_ROOT) / f"models--{COHERE_VAD_REPO.replace('/', '--')}" / "snapshots" \
@@ -596,12 +384,12 @@ def cohere_vad_path() -> Path | None:
 
 
 def present(model_id: str) -> bool:
-    """Can this model be loaded right now? For Parakeet that includes its Silero VAD, for Cohere its GGUF VAD."""
+    """Can this model be loaded right now? For Cohere that includes its GGUF VAD."""
     if snapshot(model_id) is None:
         return False
     if engine(model_id) == "cohere":
         return cohere_vad_path() is not None
-    return engine(model_id) != "parakeet" or vad_snapshot() is not None
+    return True
 
 
 def folder_bytes(model_id: str) -> int | None:
@@ -626,7 +414,7 @@ def remove(model_id: str) -> int:
     owner no way to reclaim the space; a model with no folder at all is still `NotInstalled`. `shutil.rmtree`
     errors propagate (a read-only volume must not look like a success).
 
-    The Silero VAD is left alone: it is 2 MB, shared by every Parakeet download and not a model the UI
+    Cohere's Silero VAD is left alone: it is under 1 MB and not a model the UI
     lists. Removing the model makes `present()` false again, so the next download re-fetches both.
     """
     dest = repo_dir(model_id)
@@ -664,27 +452,22 @@ def drop_source(model_id: str) -> int:
 
 
 def download_repos(model_id: str) -> tuple[str, ...]:
-    """Every repo one `POST /download` of this model fetches: Parakeet and Cohere bring their Silero VAD along."""
+    """Every repo one `POST /download` of this model fetches: Cohere brings its Silero VAD along."""
     main = repo(model_id) or model_id
     if engine(model_id) == "cohere":
         return (main, COHERE_VAD_REPO)
-    return (main, VAD_REPO) if engine(model_id) == "parakeet" else (main,)
+    return (main,)
 
 
 def download_specs(model_id: str) -> list[dict]:
     """What `downloader.Downloader` hands its child: one `snapshot_download` per repo.
 
-    A per-model allow pattern list matters: the Parakeet repo holds *both* file sets (661 MB int8 and
-    2.51 GB fp32), so a plain `snapshot_download` would fetch 3.17 GB on either provider. `cpu` and `cuda`
-    fetch their own set; `auto` fetches both (3.17 GB), at the pinned revision.
+    A per-model allow pattern list and pinned revision keep a download to the files this worker loads.
     """
     specs = []
     for index, repo_id in enumerate(download_repos(model_id)):
         spec = {"repo_id": repo_id}
-        if index == 0 and engine(model_id) == "parakeet":
-            spec["allow_patterns"] = list(parakeet_patterns())
-            spec["revision"] = PARAKEET_REVISION
-        elif engine(model_id) == "cohere":      # one file each, at the pinned revision
+        if engine(model_id) == "cohere":      # one file each, at the pinned revision
             spec["allow_patterns"] = [COHERE_FILE if index == 0 else COHERE_VAD_FILE]
             spec["revision"] = COHERE_REVISION if index == 0 else COHERE_VAD_REVISION
         elif index == 0 and source(model_id) is not None:
@@ -697,20 +480,20 @@ def download_specs(model_id: str) -> list[dict]:
 def download_allowlist() -> tuple[str, ...]:
     """Repos `POST /download` may fetch (`WHISPER_DOWNLOAD_ALLOWLIST`, comma separated).
 
-    The default covers every known model **and** the Silero VADs, because a Parakeet or Cohere download needs both
+    The default covers every known model **and** the Silero VAD, because a Cohere download needs both
     (`download_repos`): a list that names only the ASR repo answers 403, which is the honest answer for a
     hand-edited allowlist.
     """
     raw = os.environ.get("WHISPER_DOWNLOAD_ALLOWLIST")
     if raw is None:
-        return tuple(dict.fromkeys([*(v[0] for v in KNOWN.values()), VAD_REPO, COHERE_VAD_REPO]))
+        return tuple(dict.fromkeys([*(v[0] for v in KNOWN.values()), COHERE_VAD_REPO]))
     return tuple(x.strip() for x in raw.split(",") if x.strip())
 
 
 def downloadable(model_id: str) -> bool:
     """True if the allowlist covers **every** repo this model's download needs (repos, ids or aliases).
 
-    A Parakeet download also fetches the Silero VAD, so an allowlist that names only the ASR repo refuses
+    A Cohere download also fetches the Silero VAD, so an allowlist that names only the ASR repo refuses
     it (403) instead of silently skipping the VAD and leaving the engine unable to run.
     """
     allowed: set[str] = set()

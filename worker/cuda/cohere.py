@@ -2,7 +2,7 @@
 
 `crispasr` (a pinned static build, see `Dockerfile.api`) is a child process per request, not a library: it loads
 the q8_0 GGUF, runs its own Silero VAD (`-vm <pinned file>`, never `auto`, so nothing is fetched per job), prints
-a JSON document and exits, which hands the VRAM back to the card. The engine is shaped like `parakeet.py`'s:
+a JSON document and exits, which hands the VRAM back to the card. The engine is shaped like faster-whisper's:
 `transcribe()` returns `(segments, info)` and `server._infer` consumes it with no branch of its own.
 
 The model's own segments are not capped (up to 174 s) and some carry no words, so `to_segments` rebuilds
@@ -19,12 +19,10 @@ import wave
 from pathlib import Path
 from typing import NamedTuple
 
-import parakeet
-
 log = logging.getLogger("asr-api.cohere")
 
 BIN = os.environ.get("CRISPASR_BIN", "/opt/crispasr/crispasr")
-SAMPLE_RATE = parakeet.SAMPLE_RATE
+SAMPLE_RATE = 16_000
 SENTENCE_END = (".", "!", "?", "…", "؟")
 PAUSE_S = 1.0           # a gap this long between two words closes the segment
 MAX_SEGMENT_S = 30.0    # a segment never grows past this
@@ -90,8 +88,17 @@ def to_segments(doc: dict) -> list[Segment]:
     return out
 
 
+def _decode(path):
+    """16 kHz mono float32 PCM plus its duration, via faster-whisper's decoder so every container the app accepts
+    (m4a, ogg, mp3, wav) works."""
+    from faster_whisper.audio import decode_audio
+
+    pcm = decode_audio(str(path), sampling_rate=SAMPLE_RATE)
+    return pcm, len(pcm) / float(SAMPLE_RATE)
+
+
 def _write_wav(path: str, pcm) -> None:
-    """16 kHz mono int16 WAV (what the CLI reads) from parakeet's float32 decode."""
+    """16 kHz mono int16 WAV (what the CLI reads) from `_decode`'s float32."""
     import numpy as np
 
     with wave.open(path, "wb") as fh:
@@ -104,18 +111,13 @@ def _write_wav(path: str, pcm) -> None:
 class CohereEngine:
     """One GGUF + one VAD file. Holds nothing between calls: each `transcribe()` is its own process."""
 
-    loaded = True
-
     def __init__(self, gguf, vad):
         self.gguf, self.vad = str(gguf), str(vad)
-
-    def unload(self) -> None:       # nothing resident: the CLI exits after every run
-        pass
 
     def transcribe(self, path, language=None, **ignored):
         """`(segments, info)`; `task`, `initial_prompt` etc. are ignored (`server` refuses what cannot run)."""
         language = (language or "").strip().lower()
-        pcm, duration = parakeet._decode(path)
+        pcm, duration = _decode(path)
         if not len(pcm):
             return [], Info(duration=0.0, language=language or "en")
         with tempfile.TemporaryDirectory(prefix="cohere-") as tmp:

@@ -629,7 +629,7 @@ def policy(total_mb, whisper_worst_mb=None, mem_kind: str = "vram", model_id: st
     `total_mb` is the card's total memory (None = the worker cannot read it -> `unknown`).
     `whisper_worst_mb` is the **weights** of the largest installed Whisper model: the part a
     "Unload Whisper" swap actually gives back (its CUDA context is not reclaimed by unloading a model, so
-    counting it here would report the owner's 8 GB card as unusable with `large-v3` installed).
+    counting it here would report the owner's 8 GB card as unusable with a large model installed).
 
     Two numbers, two questions: `headroom_mb` (4500) is the **card-level floor** the approved guard uses —
     "a built-in clean-up needs at least this much of the card" — while `need_mb` is **this model's** own

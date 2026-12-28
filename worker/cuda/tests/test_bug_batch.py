@@ -86,8 +86,8 @@ class ContextCreditTest(unittest.TestCase):
                                       loader=card.load, free_mb=card)
         cache.acquire(MODEL)
         card.free = WEIGHTS_MB + modelcache.VRAM_OVERHEAD_MB - 550 + 10
-        cache.acquire("large-v3")                                   # fits only thanks to the credit
-        self.assertTrue(cache.is_loaded("large-v3"))
+        cache.acquire("large-v3-turbo-ar")                                   # fits only thanks to the credit
+        self.assertTrue(cache.is_loaded("large-v3-turbo-ar"))
 
     def test_a_second_load_beside_a_resident_whisper_keeps_the_learned_credit(self):
         """W4: the second load's card reading is weights only (context 0): it must not decay the credit to 0."""
@@ -95,7 +95,7 @@ class ContextCreditTest(unittest.TestCase):
         cache = modelcache.ModelCache(threading.Lock(), "cuda", "float16", max_loaded=2, idle_unload_min=None,
                                       loader=card.load, free_mb=card)
         cache.acquire(MODEL)
-        cache.acquire("large-v3")
+        cache.acquire("large-v3-turbo-ar")
         self.assertEqual(cache.context_credit_mb(), 550)
 
     def test_a_reading_under_the_floor_after_an_unload_keeps_the_learned_credit(self):

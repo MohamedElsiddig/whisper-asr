@@ -310,7 +310,7 @@ class WhisperTimerTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         make_model(self.root, "large-v3-turbo", SMALL)
-        make_model(self.root, "large-v3", SMALL)
+        make_model(self.root, "large-v3-turbo-ar", SMALL)
         self.clock = Clock()
 
     def test_never_keeps_the_model_however_long_it_is_idle(self):
@@ -334,8 +334,8 @@ class WhisperTimerTest(unittest.TestCase):
             return orig(mid, reason)
 
         cache.unload = unload
-        cache.acquire("large-v3")
-        self.assertEqual(cache.loaded_ids(), ["large-v3"])
+        cache.acquire("large-v3-turbo-ar")
+        self.assertEqual(cache.loaded_ids(), ["large-v3-turbo-ar"])
 
     def test_a_timer_counts_and_a_new_value_applies_without_resetting_the_clock(self):
         cache = cache_with(self.clock, idle=60)
@@ -371,18 +371,18 @@ class WhisperTimerTest(unittest.TestCase):
         cache.touch("large-v3-turbo")                               # … and just finished
         self.assertEqual(cache.maybe_idle_unload(), [])
         self.assertEqual(round(cache.idle_state()["idle_for_s"]), 0)
-        cache.touch("large-v3")                                     # not resident: ignored
+        cache.touch("large-v3-turbo-ar")                                     # not resident: ignored
         self.assertEqual(cache.loaded_ids(), ["large-v3-turbo"])
 
     def test_idle_state_reports_the_models_vram_and_the_most_recent_use(self):
-        cache = cache_with(self.clock, idle=5, loaded=("large-v3-turbo", "large-v3"))
+        cache = cache_with(self.clock, idle=5, loaded=("large-v3-turbo", "large-v3-turbo-ar"))
         self.clock.advance(30)
-        cache.touch("large-v3")
+        cache.touch("large-v3-turbo-ar")
         self.clock.advance(31)
         st = cache.idle_state()
-        self.assertEqual(st["models"], ["large-v3-turbo", "large-v3"])
+        self.assertEqual(st["models"], ["large-v3-turbo", "large-v3-turbo-ar"])
         self.assertEqual(round(st["idle_for_s"]), 31)
-        self.assertEqual(st["vram_mb"], cache.need_mb("large-v3-turbo") + cache.need_mb("large-v3"))
+        self.assertEqual(st["vram_mb"], cache.need_mb("large-v3-turbo") + cache.need_mb("large-v3-turbo-ar"))
         self.assertRegex(st["last_used_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
 
@@ -776,7 +776,7 @@ class RequestEndTouchTest(unittest.TestCase):
         Path(path).write_bytes(b"RIFF")
         server._waiting = 0
         with patch.object(server, "DEFAULT_MODEL", "large-v3-turbo"):
-            server._run(jid, path, "", "transcribe", "", "")
+            server._run(jid, path, "", "", "")
         self.assertEqual(server._jobs[jid]["status"], "failed")
         self.assert_stamped_at_the_end()
 

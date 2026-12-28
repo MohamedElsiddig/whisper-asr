@@ -11,9 +11,11 @@ file names. The JSON fixture's shape (`transcription[].offsets/text/words[].t0/t
 import asyncio
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
+import threading
 import unittest
 import wave
 from pathlib import Path
@@ -24,8 +26,7 @@ import downloader
 import modelcache
 import models
 import server
-from test_parakeet import FakeRequest, ParakeetHarness, ResidentWhisper
-from test_server import Upload
+from test_server import FakeRequest, Upload
 
 COHERE = models.COHERE_ID
 REAL_ROW = models.KNOWN[COHERE]
@@ -133,8 +134,6 @@ class EngineTest(unittest.TestCase):
         self.assertNotIn("auto", args)
         self.assertEqual([s.text for s in segs], ["Hi there."])
         self.assertEqual((info.language, info.duration), ("ar", 1.0))
-        self.assertTrue(self.engine.loaded)
-        self.assertIsNone(self.engine.unload())
 
     def test_the_language_is_normalised(self):
         self.engine.transcribe(self.wav, language=" AR ")
@@ -200,18 +199,48 @@ class RegistryTest(unittest.TestCase):
             self.assertFalse(models.downloadable(COHERE))       # the VAD repo is needed too
 
 
-class CohereHarness(ParakeetHarness):
-    """The Parakeet harness (temp models root, patched registry and cache) with the Cohere row and tiny files."""
+class ResidentWhisper:
+    """A model already in the card's cache. `vram_mb` is what the fake `nvidia-smi` gives back when it goes."""
+
+    vram_mb = 3754
+
+
+class CohereHarness(unittest.TestCase):
+    """A temp models root, a patched registry and a cache with the Cohere row and tiny files (no tests)."""
 
     GGUF, VAD = 40, 10
 
     def setUp(self):
-        super().setUp()
-        self.known[COHERE] = REAL_ROW
-        for p in (patch.object(models, "COHERE_BYTES", self.GGUF), patch.object(models, "COHERE_VAD_BYTES", self.VAD),
+        self.root = tempfile.mkdtemp(prefix="cohere-test-")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.known = {WHISPER_ID: models.Model("acme/turbo", WHISPER_ID, 40, 40, licence="mit"), COHERE: REAL_ROW}
+        self.free = {"mb": 20000}
+        self.gpu_lock = threading.Lock()
+        for p in (patch.object(models, "MODELS_ROOT", self.root), patch.object(models, "KNOWN", self.known),
+                  patch.object(server, "JOBS_FILE", os.path.join(self.root, "jobs.jsonl")),
+                  patch.object(server, "DATA_DIR", self.root), patch.object(server, "WORKER_TOKEN", ""),
+                  patch.object(server, "_model_lock", self.gpu_lock),
+                  patch.object(models, "COHERE_BYTES", self.GGUF), patch.object(models, "COHERE_VAD_BYTES", self.VAD),
                   patch.object(cohere, "BIN", sys.executable)):
             p.start()
             self.addCleanup(p.stop)
+        with server._store_lock:
+            server._jobs.clear()
+            server._order.clear()
+        server._waiting = 0
+
+        def whisper_loader(path):
+            raise AssertionError("Whisper must not be loaded by these tests")
+
+        self.cache = modelcache.ModelCache(self.gpu_lock, "cuda", "float16", max_loaded=1, idle_unload_min=5.0,
+                                           loader=whisper_loader, free_mb=self.free_vram)
+        p = patch.object(server, "CACHE", self.cache)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def free_vram(self) -> int:
+        """Free MB: the card's idle figure (`self.free`) minus whatever our resident models hold."""
+        return self.free["mb"] - sum(getattr(m, "vram_mb", 0) for m in self.cache._cache.values())
 
     def make_cohere(self, gguf=True, vad=True):
         if gguf:
@@ -293,7 +322,6 @@ class CacheTest(CohereHarness):
         self.assertIsInstance(engine, cohere.CohereEngine)
         self.assertTrue(engine.gguf.endswith(models.COHERE_FILE))
         self.assertTrue(engine.vad.endswith(models.COHERE_VAD_FILE))
-        self.assertFalse(resident.dropped)                      # 20,000 MB free: Turbo for Live stays
         self.assertEqual(self.cache.stats()["loaded_models"], [WHISPER_ID])
         self.assertIsNot(self.acquire(), engine)                # fresh each time
 
@@ -303,7 +331,7 @@ class CacheTest(CohereHarness):
         self.cache._cache[WHISPER_ID] = resident
         self.free["mb"] = 3600 + ResidentWhisper.vram_mb - 1       # one MB short while Turbo is resident
         self.acquire()
-        self.assertTrue(resident.dropped)
+        self.assertEqual(self.cache.loaded_ids(), [])
 
     def test_vram_insufficient_when_nothing_is_left_to_drop(self):
         self.make_cohere()

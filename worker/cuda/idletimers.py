@@ -1,6 +1,6 @@
 """Idle unload per kind (MI, design #64n–p): the values, their defaults and their file. Pure — no GPU, no locks.
 
-Three kinds, one timer each: `whisper` (every speech-to-text model, Whisper and Parakeet), `text` (the built-in
+Three kinds, one timer each: `whisper` (every speech-to-text model, Whisper and Cohere), `text` (the built-in
 text model) and `tts` (the voice model's `llama-server` child). The wire value is an integer 1–1440 or the
 string `"never"`; inside the worker `"never"` is `None` (never `inf`: that is not valid JSON).
 

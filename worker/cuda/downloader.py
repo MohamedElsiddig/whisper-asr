@@ -2,9 +2,8 @@
 
 The actual fetch is `huggingface_hub.snapshot_download(...)` run in a **child process**, so
 `POST /download/cancel` can terminate a slow download without touching the API process. One model may need
-more than one repo — Parakeet brings its Silero VAD along — so the child gets the whole list of specs as
-JSON and runs them in order (`models.download_specs`); the per-model `allow_patterns` keep a Parakeet
-download to the file set its provider will load (the repo holds both, 3.17 GB together).
+more than one repo — Cohere brings its Silero VAD along — so the child gets the whole list of specs as
+JSON and runs them in order (`models.download_specs`).
 `HF_HUB_DISABLE_XET=1` keeps the child on the plain HTTP protocol, whose `.incomplete` blobs make
 "bytes on disk / total from the Hub" an honest progress bar.
 
@@ -133,7 +132,7 @@ class Downloader:
         if convert_only and not models.source_convertible(known) and not models.present(known):
             raise NothingToConvert(f"no downloaded checkpoint of {known} to convert; download it first")
         if not models.downloadable(known):
-            # Name every repo the download needs: a Parakeet model also brings its Silero VAD, so "the model
+            # Name every repo the download needs: Cohere also brings its Silero VAD, so "the model
             # is in the list" is not enough and the message has to say what is missing.
             raise DownloadNotAllowed(
                 f"model_id not allowed; needs {', '.join(models.download_repos(known))}; "
@@ -214,7 +213,7 @@ class Downloader:
 
     @staticmethod
     def _verify(model_id: str) -> list[str]:
-        """Pinned files that do not hash to their sha256 (Parakeet); a bad folder is deleted, never kept.
+        """Pinned files that do not hash to their sha256; a bad folder is deleted, never kept.
 
         A model whose files fail the check must not stay on disk looking `present()`, so the folder goes and
         the owner is told to download again. A cancelled download is skipped by the caller.

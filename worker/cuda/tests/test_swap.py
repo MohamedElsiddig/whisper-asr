@@ -224,11 +224,11 @@ class SwapTest(unittest.TestCase):
 
     def test_preflight_still_reports_507_when_the_sibling_frees_nothing(self):
         """A card that is genuinely too small keeps the honest error: no silent retry loop."""
-        make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
         cache = self.set_cache(sibling_unload=lambda: False, free_mb=lambda: 500)
         with self.assertRaises(modelcache.VRAMInsufficient) as ctx:
             with cache.gpu:
-                cache.acquire("large-v3")
+                cache.acquire("large-v3-turbo-ar")
         self.assertEqual(ctx.exception.need_mb, 900)
         self.assertEqual(ctx.exception.free_mb, 500)
 
@@ -323,10 +323,11 @@ class SwapTest(unittest.TestCase):
         self.assertEqual(body["reason"], "transcribing")
 
     def test_unload_takes_the_repo_id_like_delete(self):
-        make_model(self.root, "large-v3")
-        for value in ("Systran/faster-whisper-large-v3", "Systran%2Ffaster-whisper-large-v3"):
+        make_model(self.root, "large-v3-turbo-ar")
+        for value in ("oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2",
+                      "oddadmix%2Fwhisper-large-v3-turbo-arabic-dialectal-v2"):
             res = server.model_unload(value)
-            self.assertEqual(res["unloaded"], "large-v3", value)
+            self.assertEqual(res["unloaded"], "large-v3-turbo-ar", value)
 
 
 if __name__ == "__main__":

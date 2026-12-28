@@ -481,7 +481,7 @@ class InFlightWiringTest(ServerCase):
             server._jobs["job-1"] = {"id": "job-1", "filename": "in.wav", "status": "queued",
                                      "created_at": "2026-10-27T10:00:00+00:00", "speed": None}
             server._order.insert(0, "job-1")
-        worker = threading.Thread(target=server._run, args=("job-1", self.path, "", "transcribe", "", ""))
+        worker = threading.Thread(target=server._run, args=("job-1", self.path, "", "", ""))
         worker.start()
         try:
             self.assert_live_within_the_job({"source": "job", "job_id": "job-1",
@@ -497,12 +497,12 @@ class InFlightWiringTest(ServerCase):
     def test_the_openai_path_publishes_and_clears(self):
         result = {}
         worker = threading.Thread(
-            target=lambda: result.update(r=server._infer("large-v3-turbo", self.path, "", "translate",
+            target=lambda: result.update(r=server._infer("large-v3-turbo", self.path, "",
                                                          "", None, "job-api")))
         worker.start()
         try:
             self.assert_live_within_the_job({"source": "api", "job_id": "job-api",
-                                             "model": "large-v3-turbo", "task": "translate"})
+                                             "model": "large-v3-turbo", "task": "transcribe"})
         finally:
             self.stream_gate.set()
             worker.join(10)
@@ -552,10 +552,10 @@ class InFlightWiringTest(ServerCase):
 
         a = b = None
         with patch.object(server, "_update_job", update):
-            a = threading.Thread(target=server._run, args=("A", paths["A"], "", "transcribe", "", ""))
+            a = threading.Thread(target=server._run, args=("A", paths["A"], "", "", ""))
             a.start()
             self.assertTrue(wait_for(lambda: server._active is not None), "A never published a snapshot")
-            b = threading.Thread(target=server._run, args=("B", paths["B"], "", "transcribe", "", ""))
+            b = threading.Thread(target=server._run, args=("B", paths["B"], "", "", ""))
             b.start()
             self.assertTrue(wait_for(lambda: server._waiting == 1), "B never queued behind A")
             a_stream.set()                          # A finishes its segments, then leaves the lock

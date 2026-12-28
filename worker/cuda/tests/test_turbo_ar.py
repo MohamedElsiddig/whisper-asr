@@ -82,10 +82,6 @@ class TurboArBase(unittest.TestCase):
         self.addCleanup(self.h.doCleanups)
         self.root, self.known = self.h.root, self.h.known
         self.known[AR] = small_row()
-        self.known[models.PARAKEET_ID] = models.Model(
-            models.PARAKEET_REPO, models.PARAKEET_ID, 80, 80, engine="parakeet", languages=("en",),
-            licence="cc-by-4.0")
-        self.known["large-v3"] = models.Model("Systran/faster-whisper-large-v3", "large-v3", 60, 60)
         self.downloads = []
         self.converts = []
         self.convert_error = None
@@ -153,8 +149,12 @@ class RowTest(TurboArBase):
 
     def test_the_row_inherits_whisper_kind(self):
         self.assertEqual(models.engine(AR), "whisper")
-        self.assertFalse(models.runs_on_cpu(AR))
         self.assertEqual(models.default_id(), "large-v3-turbo")
+
+    def test_a_retired_whisper_model_env_falls_back_to_turbo(self):
+        with patch.dict(os.environ, {"WHISPER_MODEL": "large-v3"}):
+            self.assertEqual(models.default_id(), "large-v3-turbo")
+            self.assertNotIn("large-v3", models.ids())
 
     def test_health_row_flags(self):
         row = next(r for r in server._models_info() if r["id"] == AR)
@@ -220,7 +220,7 @@ class PresentRemoveTest(TurboArBase):
         self.assertEqual(models.verify_sha256(AR), [])
         write_checkpoint(self.root, data=b"tampered")
         self.assertEqual(models.verify_sha256(AR), ["model.safetensors"])
-        self.assertEqual(models.verify_sha256("large-v3"), [])
+        self.assertEqual(models.verify_sha256("large-v3-turbo"), [])
 
 
 class DownloadConvertTest(TurboArBase):
@@ -641,17 +641,9 @@ class LanguageRulesTest(TurboArBase):
         for code in ("", "auto", None):
             self.assertEqual(server._row_language(AR, code), "ar")
         self.assertEqual(server._row_language(AR, "ar"), "ar")
-        self.assertEqual(server._row_language("large-v3", ""), "")
-        self.assertEqual(server._row_language("large-v3", "auto"), "auto")
-        self.assertEqual(server._row_language(models.PARAKEET_ID, ""), "en")
-        self.assertIsNone(self.refusal("fr", model="large-v3"))
-
-    def test_parakeet_keeps_its_english_only_rules(self):
-        res = self.refusal("ar", model=models.PARAKEET_ID)
-        self.assertEqual(json.loads(res.body)["error"]["code"], "language_unsupported")
-        self.assertIn("English only", json.loads(res.body)["error"]["message"])
-        res = self.refusal("en", model=models.PARAKEET_ID, translating=True)
-        self.assertEqual(json.loads(res.body)["error"]["code"], "task_unsupported")
+        self.assertEqual(server._row_language("large-v3-turbo", ""), "")
+        self.assertEqual(server._row_language("large-v3-turbo", "auto"), "auto")
+        self.assertIsNone(self.refusal("fr", model="large-v3-turbo"))
 
     def test_translate_is_400_task_unsupported_on_the_arabic_row(self):
         for kwargs in ({"task": "translate"}, {"translating": True}, {"task": "translate", "language": "ar"}):
@@ -661,7 +653,7 @@ class LanguageRulesTest(TurboArBase):
             body = json.loads(res.body)
             self.assertEqual(body["error"]["code"], "task_unsupported")
             self.assertEqual(body["code"], "task_unsupported")
-        self.assertIsNone(self.refusal("", model="large-v3", task="translate"))
+        self.assertIsNotNone(self.refusal("", model="large-v3-turbo", task="translate"))
 
     def test_request_without_language_runs_in_arabic_with_no_prompt(self):
         """Through the real `/v1/audio/transcriptions` handler: the model is called with language=ar, no prompt."""

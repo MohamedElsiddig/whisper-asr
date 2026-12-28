@@ -32,7 +32,8 @@ import server
 SMALL = {
     "large-v3-turbo": models.Model("mobiuslabsgmbh/faster-whisper-large-v3-turbo", "large-v3-turbo", 40, 40,
                                    licence="mit"),
-    "large-v3": models.Model("Systran/faster-whisper-large-v3", "large-v3", 60, 60, licence="mit"),
+    "large-v3-turbo-ar": models.Model("oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2",
+                                      "large-v3-turbo-ar", 60, 60, licence="apache-2.0"),
     "tiny-test": models.Model("acme/whisper-tiny-test", "tiny-test", 20, 20),
 }
 
@@ -286,30 +287,30 @@ class WorkerTest(unittest.TestCase):
     # ---------------------------------------------------------------- model choice
     def test_per_request_model(self):
         make_model(self.root, "large-v3-turbo")
-        large = make_model(self.root, "large-v3")
+        large = make_model(self.root, "large-v3-turbo-ar")
 
-        res = self.transcribe(model="large-v3")
+        res = self.transcribe(model="large-v3-turbo-ar")
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(self.body(res)["model"], "large-v3")
+        self.assertEqual(self.body(res)["model"], "large-v3-turbo-ar")
         self.assertEqual(self.body(res)["text"], "hello world")
         self.assertEqual(self.loader_calls, [str(large)])
         self.assertNotIn("served_by_note", self.body(res))
 
         job = next(iter(server._jobs.values()))
-        self.assertEqual(job["model"], "large-v3")
+        self.assertEqual(job["model"], "large-v3-turbo-ar")
 
         res = self.transcribe(model="large-v3-turbo")
         self.assertEqual(self.body(res)["model"], "large-v3-turbo")
 
     def test_aliases(self):
         make_model(self.root, "large-v3-turbo")
-        make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
         for alias, expected in (("turbo", "large-v3-turbo"),
                                 ("whisper-large-v3-turbo", "large-v3-turbo"),
                                 ("mobiuslabsgmbh/faster-whisper-large-v3-turbo", "large-v3-turbo"),
-                                ("large-v3", "large-v3"),
-                                ("whisper-large-v3", "large-v3"),
-                                ("systran/faster-whisper-large-v3", "large-v3")):
+                                ("large-v3-turbo-ar", "large-v3-turbo-ar"),
+                                ("turbo-ar", "large-v3-turbo-ar"),
+                                ("oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2", "large-v3-turbo-ar")):
             res = self.transcribe(model=alias)
             self.assertEqual(res.status_code, 200, alias)
             self.assertEqual(self.body(res)["model"], expected, alias)
@@ -323,21 +324,40 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("served by large-v3-turbo", body["served_by_note"])
         self.assertEqual(next(iter(server._jobs.values()))["model"], "large-v3-turbo")
 
+    def test_retired_models_are_unknown_names_and_get_the_default_with_a_note(self):
+        make_model(self.root, "large-v3-turbo")
+        for value in ("large-v3", "whisper-large-v3", "Systran/faster-whisper-large-v3",
+                      "parakeet", "parakeet-v2", "parakeet-tdt-0.6b-v2"):
+            body = self.body(self.transcribe(model=value))
+            self.assertEqual(body["model"], "large-v3-turbo", value)
+            self.assertEqual(body["served_by_note"], f"served by large-v3-turbo (requested {value})")
+
+    def test_translate_is_400_task_unsupported_on_every_route(self):
+        make_model(self.root, "large-v3-turbo")
+        for path, task in (("/v1/audio/translations", "transcribe"), ("/v1/audio/transcriptions", "translate")):
+            res = asyncio.run(server.transcribe(FakeRequest(path), file=Upload(), model="", language="",
+                                                prompt="", response_format="json", temperature="", task=task))
+            self.assertEqual((res.status_code, self.body(res)["code"]), (400, "task_unsupported"), path)
+        res = asyncio.run(server.api_create_job(file=Upload(), language="", task="translate",
+                                                prompt="", temperature=""))
+        self.assertEqual((res.status_code, self.body(res)["code"]), (400, "task_unsupported"))
+        self.assertEqual(server._jobs, {})
+
     def test_known_model_missing_is_404_model_not_installed(self):
-        make_model(self.root, "large-v3-turbo")          # large-v3 is not downloaded
+        make_model(self.root, "large-v3-turbo")          # the Arabic Turbo is not downloaded
         before = len(server._jobs)
-        res = self.transcribe(model="large-v3")
+        res = self.transcribe(model="large-v3-turbo-ar")
         self.assertEqual(res.status_code, 404)
-        self.assertIn("model_not_installed: large-v3", self.body(res)["error"]["message"])
+        self.assertIn("model_not_installed: large-v3-turbo-ar", self.body(res)["error"]["message"])
         self.assertEqual(len(server._jobs), before)      # no job row for a rejected request
         self.assertEqual(self.loader_calls, [])
         self.assertEqual(server._waiting, 0)
 
     def test_partial_model_bin_counts_as_missing(self):
-        folder = make_model(self.root, "large-v3")
+        folder = make_model(self.root, "large-v3-turbo-ar")
         (folder / "model.bin").write_bytes(b"x" * 10)    # truncated download
-        self.assertFalse(models.present("large-v3"))
-        self.assertEqual(self.transcribe(model="large-v3").status_code, 404)
+        self.assertFalse(models.present("large-v3-turbo-ar"))
+        self.assertEqual(self.transcribe(model="large-v3-turbo-ar").status_code, 404)
 
     def test_hermes_regression_whisper_1_and_no_model_use_the_default(self):
         make_model(self.root, "large-v3-turbo")
@@ -398,9 +418,9 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(data[0]["owned_by"], "local")
         self.assertTrue(data[0]["installed"])
 
-        make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
         data = server.models_list()["data"]
-        self.assertEqual([m["id"] for m in data], ["large-v3-turbo", "large-v3"])
+        self.assertEqual([m["id"] for m in data], ["large-v3-turbo", "large-v3-turbo-ar"])
         self.assertTrue(all(m["installed"] for m in data))
 
     def test_v1_models_reports_the_default_when_nothing_is_installed(self):
@@ -425,8 +445,7 @@ class WorkerTest(unittest.TestCase):
                                     "remove_blocked_reason", "remove_reason",
                                     # GS-2 (additive): the app's GPU sharing numbers
                                     "need_mb", "last_load_ms",
-                                    # P11 (additive): the engine, its languages and licence. `provider`
-                                    # rides only on a Parakeet row, so it is not in a Whisper row's set.
+                                    # P11 (additive): the engine, its languages and licence
                                     "engine", "languages", "licence",
                                     # #68 (additive): not promptable / converted on the worker
                                     "promptable", "converted", "convertible"})
@@ -434,7 +453,7 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(row["need_mb"], server.CACHE.need_mb("large-v3-turbo"))
         self.assertGreater(row["need_mb"], modelcache.VRAM_OVERHEAD_MB - 1)
         self.assertIsInstance(row["last_load_ms"], int)            # measured by the load the transcription did
-        other = next(m for m in health["models"] if m["id"] == "large-v3")
+        other = next(m for m in health["models"] if m["id"] == "large-v3-turbo-ar")
         self.assertIsNone(other["last_load_ms"])                   # never loaded in this process
         # #48: a resident model can never be removed from under itself (no silent unload)
         self.assertFalse(row["can_remove"])
@@ -459,7 +478,7 @@ class WorkerTest(unittest.TestCase):
         known = {**self.known, "tiny-test": SMALL["tiny-test"]}
         with patch.object(models, "KNOWN", known), \
              patch.dict(models.ALIASES, {"tiny-test": "tiny-test"}):
-            for model_id in ("large-v3-turbo", "large-v3", "tiny-test"):
+            for model_id in ("large-v3-turbo", "large-v3-turbo-ar", "tiny-test"):
                 make_model(self.root, model_id, known=known)
             cache = self.set_cache(max_loaded=2)
 
@@ -467,25 +486,25 @@ class WorkerTest(unittest.TestCase):
                 cache.acquire("large-v3-turbo")
                 cache.acquire("tiny-test")
                 self.assertEqual(cache.stats()["loaded_models"], ["large-v3-turbo", "tiny-test"])
-                cache.acquire("large-v3")                    # evicts the LRU (turbo)
-                self.assertEqual(cache.stats()["loaded_models"], ["tiny-test", "large-v3"])
+                cache.acquire("large-v3-turbo-ar")                    # evicts the LRU (turbo)
+                self.assertEqual(cache.stats()["loaded_models"], ["tiny-test", "large-v3-turbo-ar"])
                 self.assertEqual(len(self.loader_calls), 3)
                 cache.acquire("large-v3-turbo")              # evicted, so it loads again
                 self.assertEqual(len(self.loader_calls), 4)
-                self.assertEqual(cache.stats()["loaded_models"], ["large-v3", "large-v3-turbo"])
+                self.assertEqual(cache.stats()["loaded_models"], ["large-v3-turbo-ar", "large-v3-turbo"])
 
             with cache.gpu:
-                cache.acquire("large-v3")                    # already loaded: no new load
+                cache.acquire("large-v3-turbo-ar")                    # already loaded: no new load
             self.assertEqual(len(self.loader_calls), 4)
 
     def test_max_loaded_one(self):
         make_model(self.root, "large-v3-turbo")
-        make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
         cache = self.set_cache(max_loaded=1)
         with cache.gpu:
             cache.acquire("large-v3-turbo")
-            cache.acquire("large-v3")
-        self.assertEqual(cache.stats()["loaded_models"], ["large-v3"])
+            cache.acquire("large-v3-turbo-ar")
+        self.assertEqual(cache.stats()["loaded_models"], ["large-v3-turbo-ar"])
         self.assertEqual(len(self.loader_calls), 2)
         with cache.gpu:
             cache.acquire("large-v3-turbo")
@@ -495,7 +514,7 @@ class WorkerTest(unittest.TestCase):
     def test_max_loaded_one_evicts_before_it_loads(self):
         """The owner's rule: the resident model is gone *before* the next one allocates (never 5.1 GB)."""
         make_model(self.root, "large-v3-turbo")
-        make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
         resident_at_load = []
         cache = None
 
@@ -507,13 +526,13 @@ class WorkerTest(unittest.TestCase):
                                       loader=loader, free_mb=lambda: 20000)
         with cache.gpu:
             cache.acquire("large-v3-turbo")
-            cache.acquire("large-v3")
+            cache.acquire("large-v3-turbo-ar")
         self.assertEqual(resident_at_load, [[], []])          # nothing was resident while each model loaded
-        self.assertEqual(cache.stats()["loaded_models"], ["large-v3"])
+        self.assertEqual(cache.stats()["loaded_models"], ["large-v3-turbo-ar"])
 
     def test_max_loaded_two_evicts_before_it_loads(self):
         make_model(self.root, "large-v3-turbo")
-        make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
         make_model(self.root, "tiny-test")
         resident_at_load = []
         cache = None
@@ -526,11 +545,11 @@ class WorkerTest(unittest.TestCase):
                                       loader=loader, free_mb=lambda: 20000)
         with cache.gpu:
             cache.acquire("large-v3-turbo")
-            cache.acquire("large-v3")
+            cache.acquire("large-v3-turbo-ar")
             cache.acquire("tiny-test")
         self.assertEqual(resident_at_load[0], [])
         self.assertEqual(len(resident_at_load[1]), 1)          # room for the second one
-        self.assertEqual(resident_at_load[2], ["large-v3"])     # the LRU (turbo) was dropped first
+        self.assertEqual(resident_at_load[2], ["large-v3-turbo-ar"])     # the LRU (turbo) was dropped first
         self.assertEqual(len(cache.stats()["loaded_models"]), 2)
 
     def test_idle_unload(self):
@@ -579,12 +598,12 @@ class WorkerTest(unittest.TestCase):
 
     def test_vram_preflight_evicts_the_lru_then_reports_holders(self):
         make_model(self.root, "large-v3-turbo")
-        make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
         free = {"mb": 2000}
         cache = self.set_cache(free_mb=lambda: free["mb"])
         with cache.gpu:
-            cache.acquire("large-v3")
-            self.assertEqual(cache.stats()["loaded_models"], ["large-v3"])
+            cache.acquire("large-v3-turbo-ar")
+            self.assertEqual(cache.stats()["loaded_models"], ["large-v3-turbo-ar"])
             free["mb"] = 500                                  # no room, even empty
             with self.assertRaises(modelcache.VRAMInsufficient) as ctx:
                 cache.acquire("large-v3-turbo")
@@ -633,17 +652,17 @@ class WorkerTest(unittest.TestCase):
 
     def test_health_and_system_answer_while_a_model_loads(self):
         """The live repro: switching Turbo <-> Large-v3 took /health down for the length of the load."""
-        make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
         self.load_delay = 1.5
         self.load_mark = Mark()
 
-        health, system, res = asyncio.run(self.probe_during(self.load_mark, model="large-v3"))
+        health, system, res = asyncio.run(self.probe_during(self.load_mark, model="large-v3-turbo-ar"))
 
         self.assertEqual(health["status"], "ok")
         self.assertEqual(system["status"], "ok")
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(self.body(res)["model"], "large-v3")
-        self.assertEqual(server.CACHE.stats()["loaded_models"], ["large-v3"])
+        self.assertEqual(self.body(res)["model"], "large-v3-turbo-ar")
+        self.assertEqual(server.CACHE.stats()["loaded_models"], ["large-v3-turbo-ar"])
 
     # ---------------------------------------------------------------- downloads
     def set_downloader(self, runner):
@@ -665,16 +684,16 @@ class WorkerTest(unittest.TestCase):
             (folder / "part.incomplete").write_bytes(b"x" * 10)
             started.set()
             finish.wait(5)
-            make_model(root, "large-v3")
+            make_model(root, "large-v3-turbo-ar")
             return 0, ""
 
         self.set_downloader(runner)
         with patch.object(downloader, "hub_total", return_value=1234):
-            res = server.download_model({"model_id": "large-v3"})
+            res = server.download_model({"model_id": "large-v3-turbo-ar"})
             self.assertEqual(res.status_code, 202)
             state = self.body(res)["download"]
             self.assertEqual(state["status"], "running")
-            self.assertEqual(state["model_id"], "large-v3")
+            self.assertEqual(state["model_id"], "large-v3-turbo-ar")
             self.assertEqual(set(state), {"status", "model_id", "bytes", "total", "error",
                                          "started_at", "finished_at", "phase", "code", "elapsed_s"})
             self.assertEqual(state["phase"], "downloading")
@@ -691,15 +710,15 @@ class WorkerTest(unittest.TestCase):
             state = server.health()["download"]
             self.assertIsNone(state["error"])
             self.assertGreater(state["bytes"], 0)
-            self.assertTrue(models.present("large-v3"))
-        self.assertEqual(calls, ["Systran/faster-whisper-large-v3"])
+            self.assertTrue(models.present("large-v3-turbo-ar"))
+        self.assertEqual(calls, ["oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2"])
 
     def test_download_present_is_done_without_network(self):
-        make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
         called = []
         self.set_downloader(lambda specs, root: called.extend(s["repo_id"] for s in specs) or (0, ""))
         with patch.object(downloader, "hub_total") as total:
-            res = server.download_model({"model_id": "large-v3"})
+            res = server.download_model({"model_id": "large-v3-turbo-ar"})
         self.assertEqual(res.status_code, 202)
         state = self.body(res)["download"]
         self.assertEqual(state["status"], "done")
@@ -712,7 +731,7 @@ class WorkerTest(unittest.TestCase):
             return 0, ""
 
         self.set_downloader(runner)
-        with patch.dict(os.environ, {"WHISPER_DOWNLOAD_ALLOWLIST": "Systran/faster-whisper-large-v3"}):
+        with patch.dict(os.environ, {"WHISPER_DOWNLOAD_ALLOWLIST": "oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2"}):
             self.assertEqual(server.download_model({"model_id": "large-v3-turbo"}).status_code, 403)
             self.assertEqual(server.download_model({"model_id": "nope"}).status_code, 400)
 
@@ -731,12 +750,12 @@ class WorkerTest(unittest.TestCase):
 
         self.set_downloader(runner)
         with patch.object(downloader, "hub_total", return_value=1000):
-            self.assertEqual(server.download_model({"model_id": "large-v3"}).status_code, 202)
+            self.assertEqual(server.download_model({"model_id": "large-v3-turbo-ar"}).status_code, 202)
             self.assertTrue(started.wait(2))
             res = server.download_cancel()
         self.assertEqual(res["download"]["status"], "cancelled")
         self.assertEqual(res["download"]["bytes"], 0)
-        self.assertFalse(models.repo_dir("large-v3").exists())
+        self.assertFalse(models.repo_dir("large-v3-turbo-ar").exists())
         release.set()
         self.assertEqual(server.download_cancel().status_code, 409)
 
@@ -765,19 +784,19 @@ class WorkerTest(unittest.TestCase):
         dl = downloader.Downloader()                       # the real child runner, with a fake Popen
         with patch.object(downloader, "hub_total", return_value=1000), \
                 patch.object(downloader.subprocess, "Popen", fake_popen):
-            self.assertEqual(dl.start("large-v3")["status"], "running")
+            self.assertEqual(dl.start("large-v3-turbo-ar")["status"], "running")
             self.assertTrue(popen_entered.wait(2))          # the thread is inside Popen, nothing registered yet
             self.assertEqual(dl.cancel()["status"], "cancelled")
             with self.assertRaises(downloader.DownloadBusy):
-                dl.start("large-v3")                        # still cancelling: same repo dir, refused
+                dl.start("large-v3-turbo-ar")                        # still cancelling: same repo dir, refused
 
             allow_popen.set()                               # the child appears after the cancel
             self.assertTrue(wait_for(lambda: spawned and spawned[0].terminated))
             self.assertTrue(wait_for(lambda: not dl._cancel_requested))
             self.assertEqual(dl.snapshot()["status"], "cancelled")
-            self.assertFalse(models.repo_dir("large-v3").exists())
+            self.assertFalse(models.repo_dir("large-v3-turbo-ar").exists())
 
-            self.assertEqual(dl.start("large-v3")["status"], "running")   # clean again: accepted
+            self.assertEqual(dl.start("large-v3-turbo-ar")["status"], "running")   # clean again: accepted
             self.assertTrue(wait_for(lambda: len(spawned) == 2))
             self.assertEqual(dl.cancel()["status"], "cancelled")
             self.assertTrue(wait_for(lambda: all(p.terminated for p in spawned)))
@@ -787,7 +806,7 @@ class WorkerTest(unittest.TestCase):
     def test_remove_idle_model_deletes_only_its_folder(self):
         """The happy path, and everything that must survive it: the other model, `models/text`, a recording."""
         turbo = make_model(self.root, "large-v3-turbo")
-        large = make_model(self.root, "large-v3")
+        large = make_model(self.root, "large-v3-turbo-ar")
         gguf = Path(self.root, "text", "text-qwen2.5-3b-q4", "model.gguf")
         gguf.parent.mkdir(parents=True)
         gguf.write_bytes(b"g" * 32)
@@ -819,8 +838,8 @@ class WorkerTest(unittest.TestCase):
         self.assertIsNone(rows["large-v3-turbo"]["disk_mb"])
         self.assertFalse(rows["large-v3-turbo"]["can_remove"])   # nothing on disk: `Download` instead
         self.assertIsNone(rows["large-v3-turbo"]["remove_reason"])
-        self.assertTrue(rows["large-v3"]["present"] and rows["large-v3"]["can_remove"])
-        self.assertEqual([m["id"] for m in server.models_list()["data"]], ["large-v3-turbo", "large-v3"])
+        self.assertTrue(rows["large-v3-turbo-ar"]["present"] and rows["large-v3-turbo-ar"]["can_remove"])
+        self.assertEqual([m["id"] for m in server.models_list()["data"]], ["large-v3-turbo", "large-v3-turbo-ar"])
         self.assertFalse(server.models_list()["data"][0]["installed"])   # the default is still offered
 
     def test_remove_a_resident_model_is_409_and_deletes_nothing(self):
@@ -851,10 +870,10 @@ class WorkerTest(unittest.TestCase):
         self.set_downloader(runner)
         make_model(self.root, "large-v3-turbo")
         with patch.object(downloader, "hub_total", return_value=1000):
-            self.assertEqual(server.download_model({"model_id": "large-v3"}).status_code, 202)
+            self.assertEqual(server.download_model({"model_id": "large-v3-turbo-ar"}).status_code, 202)
             self.assertTrue(started.wait(2))
 
-            res = server.model_delete("large-v3")
+            res = server.model_delete("large-v3-turbo-ar")
             self.assertEqual(res.status_code, 409)
             body = self.body(res)
             self.assertTrue(body["downloading"])
@@ -862,7 +881,7 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(body["message"], "Wait for the download to finish.")
             self.assertEqual(body["download"]["status"], "running")
             self.assertEqual(server.DOWNLOAD.snapshot()["status"], "running")   # nothing was cancelled
-            row = next(r for r in server.health()["models"] if r["id"] == "large-v3")
+            row = next(r for r in server.health()["models"] if r["id"] == "large-v3-turbo-ar")
             self.assertFalse(row["can_remove"])                  # not on disk yet, and arriving
             self.assertEqual(row["remove_blocked_reason"], "downloading")
             self.assertEqual(row["remove_reason"], "Wait for the download to finish.")
@@ -920,23 +939,23 @@ class WorkerTest(unittest.TestCase):
 
     def test_remove_a_stale_partial_folder_instead_of_a_404(self):
         """A half-written folder holds the same GBs as a good one, and it is not loadable at all."""
-        repo = SMALL["large-v3"][0]
+        repo = SMALL["large-v3-turbo-ar"][0]
         stale = Path(self.root) / f"models--{repo.replace('/', '--')}"
         snap = stale / "snapshots" / "rev1"
         snap.mkdir(parents=True)
         (snap / "model.bin").write_bytes(b"x" * 7)           # truncated, and no config/tokenizer either
-        self.assertFalse(models.present("large-v3"))
+        self.assertFalse(models.present("large-v3-turbo-ar"))
 
-        row = next(r for r in server.health()["models"] if r["id"] == "large-v3")
+        row = next(r for r in server.health()["models"] if r["id"] == "large-v3-turbo-ar")
         self.assertFalse(row["present"])                     # it still cannot be loaded
         self.assertIs(row["can_remove"], True)               # ... but it occupies the disk
         self.assertEqual(row["disk_mb"], 0)                  # the folder's real size (7 bytes, rounded)
-        self.assertEqual(row["size_bytes"], SMALL["large-v3"][2])   # the Hub figure, not the folder's
+        self.assertEqual(row["size_bytes"], SMALL["large-v3-turbo-ar"][2])   # the Hub figure, not the folder's
 
-        res = server.model_delete("large-v3")
+        res = server.model_delete("large-v3-turbo-ar")
 
         self.assertTrue(res["ok"])
-        self.assertEqual(res["removed"], "large-v3")
+        self.assertEqual(res["removed"], "large-v3-turbo-ar")
         self.assertEqual(res["freed_bytes"], 7)
         self.assertFalse(stale.exists())
 
@@ -966,9 +985,9 @@ class WorkerTest(unittest.TestCase):
 
     def test_remove_a_model_that_is_not_installed_is_404(self):
         make_model(self.root, "large-v3-turbo")
-        res = server.model_delete("large-v3")                # known, nothing on disk
+        res = server.model_delete("large-v3-turbo-ar")                # known, nothing on disk
         self.assertEqual(res.status_code, 404)
-        self.assertEqual(self.body(res)["error"], "model_not_found: large-v3")
+        self.assertEqual(self.body(res)["error"], "model_not_found: large-v3-turbo-ar")
         self.assertTrue(models.present("large-v3-turbo"))
 
     def test_remove_refuses_a_folder_that_is_not_a_model_cache(self):
@@ -989,8 +1008,8 @@ class WorkerTest(unittest.TestCase):
         self.assertIsNone(rows["large-v3-turbo"]["remove_blocked_reason"])
         self.assertIsNone(rows["large-v3-turbo"]["remove_reason"])
         self.assertEqual(rows["large-v3-turbo"]["disk_mb"], 0)      # the fake model is 44 bytes
-        self.assertIsNone(rows["large-v3"]["disk_mb"])              # not installed
-        self.assertFalse(rows["large-v3"]["can_remove"])
+        self.assertIsNone(rows["large-v3-turbo-ar"]["disk_mb"])              # not installed
+        self.assertFalse(rows["large-v3-turbo-ar"]["can_remove"])
 
         with patch.object(server, "_waiting", 1):                    # a job is queued or transcribing
             rows = {r["id"]: r for r in server.health()["models"]}
@@ -1004,14 +1023,14 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(row["remove_reason"], "In use — it unloads after 5 minutes idle.")
 
     def test_removing_a_model_resets_the_download_row(self):
-        make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
         self.set_downloader(lambda repo, root: (0, ""))
         with patch.object(downloader, "hub_total"):
-            server.download_model({"model_id": "large-v3"})           # present: `done`, no network
+            server.download_model({"model_id": "large-v3-turbo-ar"})           # present: `done`, no network
         self.assertEqual(server.health()["download"]["status"], "done")
-        self.assertEqual(server.health()["download"]["model_id"], "large-v3")
+        self.assertEqual(server.health()["download"]["model_id"], "large-v3-turbo-ar")
 
-        self.assertEqual(server.model_delete("large-v3")["removed"], "large-v3")
+        self.assertEqual(server.model_delete("large-v3-turbo-ar")["removed"], "large-v3-turbo-ar")
 
         download = server.health()["download"]                        # never describes bytes that are gone
         self.assertEqual(download["status"], "idle")
@@ -1023,27 +1042,27 @@ class WorkerTest(unittest.TestCase):
         mib = 1024 * 1024
         big = {**SMALL,
                "large-v3-turbo": models.Model(SMALL["large-v3-turbo"].repo, "large-v3-turbo", 2 * mib, 2 * mib),
-               "large-v3": models.Model(SMALL["large-v3"].repo, "large-v3", 3 * mib, 3 * mib)}
+               "large-v3-turbo-ar": models.Model(SMALL["large-v3-turbo-ar"].repo, "large-v3-turbo-ar", 3 * mib, 3 * mib)}
         with patch.object(models, "KNOWN", big):
             make_model(self.root, "large-v3-turbo", known=big)
-            make_model(self.root, "large-v3", known=big)
+            make_model(self.root, "large-v3-turbo-ar", known=big)
             self.assertEqual(server.health()["text_model"]["whisper_worst_mb"], 3)
 
-            self.assertEqual(server.model_delete("large-v3")["removed"], "large-v3")
+            self.assertEqual(server.model_delete("large-v3-turbo-ar")["removed"], "large-v3-turbo-ar")
 
             block = server.health()["text_model"]
         self.assertEqual(block["whisper_worst_mb"], 2)
         self.assertEqual(block["whisper_need_mb"], 2 + modelcache.VRAM_OVERHEAD_MB)
 
     def test_delete_route_takes_the_repo_id_like_download(self):
-        make_model(self.root, "large-v3")
-        for path in ("/models/Systran/faster-whisper-large-v3",
-                     "/models/Systran%2Ffaster-whisper-large-v3"):    # a URL-encoding client is not a 404
-            make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
+        for path in ("/models/oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2",
+                     "/models/oddadmix%2Fwhisper-large-v3-turbo-arabic-dialectal-v2"):    # a URL-encoding client is not a 404
+            make_model(self.root, "large-v3-turbo-ar")
             status, payload = asyncio.run(self.asgi_request("DELETE", path))
             self.assertEqual(status, 200, path)
-            self.assertEqual(json.loads(payload)["removed"], "large-v3", path)
-            self.assertFalse(models.present("large-v3"))
+            self.assertEqual(json.loads(payload)["removed"], "large-v3-turbo-ar", path)
+            self.assertFalse(models.present("large-v3-turbo-ar"))
 
         status, payload = asyncio.run(self.asgi_request("DELETE", "/models/nope"))
         self.assertEqual(status, 404)

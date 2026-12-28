@@ -294,7 +294,7 @@ class TtsRuntime:
         self._free_mb = free_mb or (lambda: None)
         self._evict_text = evict_text or (lambda: False)
         # 2026-10-30: the owner's pipeline (voice → STT → answer → TTS) needs the speech model to step aside too;
-        # on 8 GB the TTS child never fits beside a resident large-v3, and refusing the sentence is worse than the
+        # on 8 GB the TTS child never fits beside a resident large Whisper model, and refusing the sentence is worse than the
         # next dictation's reload.
         self._evict_speech = evict_speech or (lambda: False)
         self._holders = holders or (lambda: [])
@@ -391,7 +391,7 @@ class TtsRuntime:
                         evicted = True
                         free = self._free_mb()
                 if free is not None and free < need:
-                    # …and then Whisper: on 8 GB a spoken reply never fits beside a resident large-v3 (owner's
+                    # …and then Whisper: on 8 GB a spoken reply never fits beside a resident large Whisper model (owner's
                     # pipeline, 2026-10-30). The next dictation reloads it; refusing the sentence is worse.
                     if self._evict_speech():
                         free = self._free_mb()

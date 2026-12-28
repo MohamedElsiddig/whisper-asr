@@ -171,13 +171,13 @@ class GenerateTest(TextModelTestBase):
     def test_room_card_keeps_whisper_resident(self):
         self.install()
         self.card, self.free_mb = ROOM_CARD_MB, 7000
-        self.cache.loaded_models = ["large-v3"]
+        self.cache.loaded_models = ["large-v3-turbo-ar"]
         status, body = self.call({"system": "s", "user": "u"})
         self.assertEqual(status, 200)
         self.assertIs(body["evicted_whisper"], False)
         self.assertIs(body["risk"], False)
         self.assertEqual(self.cache.unloads, [])
-        self.assertEqual(self.cache.loaded_models, ["large-v3"])
+        self.assertEqual(self.cache.loaded_models, ["large-v3-turbo-ar"])
 
     def test_swap_card_with_the_tick_off_is_accepted_but_flagged(self):
         """The owner's approved rule: honour `unload_whisper:false`, but say it is a risk (#44c)."""
@@ -193,7 +193,7 @@ class GenerateTest(TextModelTestBase):
     def test_explicit_unload_on_a_room_card_is_honoured(self):
         self.install()
         self.card = ROOM_CARD_MB
-        self.cache.loaded_models = ["large-v3"]
+        self.cache.loaded_models = ["large-v3-turbo-ar"]
         status, body = self.call({"system": "s", "user": "u", "unload_whisper": True})
         self.assertEqual(status, 200)
         self.assertIs(body["evicted_whisper"], True)
@@ -221,15 +221,15 @@ class GenerateTest(TextModelTestBase):
     # ---------------------------------------------------------------- errors
     def test_vram_short_is_507_with_the_44d_copy(self):
         self.install()
-        self.cache.loaded_models = ["large-v3"]
-        self.cache._holders = [{"name": "large-v3", "mb": 3844}]
+        self.cache.loaded_models = ["large-v3-turbo-ar"]
+        self.cache._holders = [{"name": "large-v3-turbo-ar", "mb": 3844}]
         self.free_mb = 1000                                  # even after evicting: still no room
         status, body = self.call({"system": "s", "user": "u", "unload_whisper": False})
         self.assertEqual(status, 507)
         self.assertEqual(body["error"], "vram_insufficient")
         self.assertEqual(body["need_mb"], NEED_MB)
         self.assertEqual(body["free_mb"], 1000)
-        self.assertEqual([h["name"] for h in body["holders"]], ["large-v3"])
+        self.assertEqual([h["name"] for h in body["holders"]], ["large-v3-turbo-ar"])
         self.assertEqual(body["message"],
                          "Not enough VRAM to load the clean-up model. "
                          "Whisper holds 1.5 GB of this card's 8.0 GB.")
@@ -698,8 +698,8 @@ class ContextTest(TextModelTestBase):
 
     def test_a_context_that_does_not_fit_is_507_and_keeps_the_old_one(self):
         self.free_mb = 500                                 # + 1542 MB of Whisper = 2042 MB available
-        self.cache.loaded_models = ["large-v3"]
-        self.cache._holders = [{"name": "large-v3", "mb": 3844}]
+        self.cache.loaded_models = ["large-v3-turbo-ar"]
+        self.cache._holders = [{"name": "large-v3-turbo-ar", "mb": 3844}]
         status, body = self.post_ctx({"n_ctx": 65536})
         self.assertEqual(status, 507, body)
         peak = textmodels.peak_mb(MODEL, 65536)             # 2346: the hard check is on the peak (D1)
@@ -716,7 +716,7 @@ class ContextTest(TextModelTestBase):
         self.assertEqual(body["released_mb"], 1542)
         self.assertEqual(body["max_fitting_n_ctx"],
                          textmodels.max_fitting_n_ctx(MODEL, 500 + 1542))
-        self.assertEqual([h["name"] for h in body["holders"]], ["large-v3"])
+        self.assertEqual([h["name"] for h in body["holders"]], ["large-v3-turbo-ar"])
         self.assertEqual(body["message"],
                          f"Not enough VRAM for a 64K context: it needs {peak} MB and this card has "
                          f"{500 + 1542} MB free after unloading Whisper.")
@@ -733,8 +733,8 @@ class ContextTest(TextModelTestBase):
         """#47 QA: the runtime's `n_ctx` is global, so the fit must be costed for the row that will load it —
         the 2B's 2346 MB would accept a 64K context that the 9B's 11744 MB can never hold."""
         self.free_mb = 2100                                 # + 1542 MB of Whisper = 3642 MB available
-        self.cache.loaded_models = ["large-v3"]
-        self.cache._holders = [{"name": "large-v3", "mb": 3844}]
+        self.cache.loaded_models = ["large-v3-turbo-ar"]
+        self.cache._holders = [{"name": "large-v3-turbo-ar", "mb": 3844}]
         status, body = self.post_ctx({"n_ctx": 65536, "model": "3.5-9b"})
         self.assertEqual(status, 507, body)
         peak = textmodels.peak_mb(NINE_ID, 65536)           # 5600 + 6144 KV = 11744
@@ -750,7 +750,7 @@ class ContextTest(TextModelTestBase):
         self.assertEqual(body["released_mb"], 1542)
         self.assertEqual(body["max_fitting_n_ctx"],
                          textmodels.max_fitting_n_ctx(NINE_ID, 2100 + 1542))
-        self.assertEqual([h["name"] for h in body["holders"]], ["large-v3"])
+        self.assertEqual([h["name"] for h in body["holders"]], ["large-v3-turbo-ar"])
         self.assertEqual(body["message"],
                          f"Not enough VRAM for a 64K context: it needs {peak} MB and this card has "
                          f"{2100 + 1542} MB free after unloading Whisper.")
@@ -809,7 +809,7 @@ class ContextTest(TextModelTestBase):
 
     def test_a_room_card_does_not_count_whisper_whose_vram_it_keeps(self):
         self.card, self.free_mb = ROOM_CARD_MB, 2000        # `room`: Whisper stays resident
-        self.cache.loaded_models = ["large-v3"]
+        self.cache.loaded_models = ["large-v3-turbo-ar"]
         status, body = self.post_ctx({"n_ctx": 65536})
         self.assertEqual(status, 507, body)
         self.assertEqual(body["band"], "room")

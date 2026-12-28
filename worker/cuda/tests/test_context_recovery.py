@@ -172,10 +172,10 @@ class ContextRecoveryTest(unittest.TestCase):
         self.assertEqual(job["status"], "failed")
 
     def test_a_genuine_vram_refusal_is_still_507_and_never_retried(self):
-        make_model(self.root, "large-v3")
+        make_model(self.root, "large-v3-turbo-ar")
         self.free["mb"] = 500                                # 900 MB needed, nothing to evict
 
-        res = self.transcribe(model="large-v3")
+        res = self.transcribe(model="large-v3-turbo-ar")
 
         self.assertEqual(res.status_code, 507)
         self.assertEqual(self.body(res)["error"], "vram_insufficient")
@@ -199,7 +199,7 @@ class ContextRecoveryTest(unittest.TestCase):
         self.assertFalse(cache.is_loaded(MODEL))
 
         with patch.object(server, "log") as log:
-            recovered = server._recover_dead_context(MODEL, DEAD_CONTEXT, None, False)
+            recovered = server._recover_dead_context(MODEL, DEAD_CONTEXT, False)
 
         self.assertIsNone(recovered)
         log.warning.assert_not_called()
