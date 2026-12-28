@@ -4,14 +4,16 @@
 
 Read "Current state" first; everything after it is the dated log, newest first.
 
-## Current state (27 Dec)
+## Current state (28 Dec)
 
 **Active machine:** the Linux CUDA host (`gpu-laptop`). Mac work is paused since 11 Dec; a Mac that resumes must follow "Resuming on a Mac" in the 11 Dec block below.
 
+**Retired 28 Dec (owner):** Whisper Large-v3 and Parakeet, everywhere. The Mac runs Turbo only; Cohere Transcribe 2 is the CUDA host's second model. Old names still work as aliases ([docs/API-CONTRACT.md](API-CONTRACT.md#retired-model-names)). The Parakeet files were removed from the live worker on 28 Dec by the worker's own remover (3,027 MB freed, plus the 6.3 MB VAD).
+
 **Live on the Linux host**
 
-- App `whisper-asr-app-1` on `:8010 → 9000`, deployed from `main` (latest: Compare offers Cohere; AI summary Download PDF; Arabic notes/requirements documents via `lang: "ar"`, RTL HTML/PDF, no translation doc).
-- CUDA worker `whisper-asr-api` on `:9000`, bind-mounted from `worker/cuda/`. Models are managed in System → Models; Large-v3 was removed from this host on 13 Dec, so translation uses the text model.
+- App `whisper-asr-app-1` on `:8010 → 9000`, deployed from `main` (latest: Large-v3 and Parakeet retired, 64c3b79).
+- CUDA worker `whisper-asr-api` on `:9000`, bind-mounted from `worker/cuda/`. Models are managed in System → Models; translation always uses the text model.
 - Text-to-speech companion `tts-paradee`; Wyoming listeners for Home Assistant; LM Studio proxy on `10320`.
 - Linux dictation app installed with the host helper as a systemd user service.
 
@@ -67,6 +69,16 @@ Read "Current state" first; everything after it is the dated log, newest first.
 
 > **GitHub sync (Mac):** GitHub holds a sanitized copy with its own history, so it is never pushed from this repo (no `origin` here). Sync = diff this repo from the last synced commit, replace claude.ai links with "(private test page)", apply in the publish clone, scan, commit "Sync from the Mac: …", push. **Last synced: Mac cd42332 → GitHub 0fba9e7 (18 Nov).** (The scratchpad clone can lose files to the macOS /tmp cleaner; re-clone `git@github.com:MohamedElsiddig/whisper-asr.git` if it breaks.)
 
+
+## 28 Dec — Large-v3 and Parakeet retired (app, web, CUDA worker, Mac worker, dictation)
+- Behaviour: retired names run Cohere (Turbo where it can't serve, with a note); translation is always transcription + text model; dictation Re-transcribe defaults to Cohere (installed and take ≥ 4 s), else Turbo; Groq's cloud `whisper-large-v3` is kept. Plan: `docs/plans/RETIRE-LARGE-V3-PLAN.md`.
+- Commits: CUDA worker 002468a, app 0da954c, web 64c3b79, Mac worker and dictation 14ba25b (all live).
+- Live: app redeployed at 64c3b79 (`make verify-live` PASS); `make ha-test` 41/42, the one failure is the known Cohere EN warm p50 0.77 s > 0.5 s (pre-existing, ~755 ms noted before); Linux dictation app reinstalled, host helper restarted.
+- Tracker rebuilt (28 Dec row + retired rows moved to Dropped); republish to the fixed link still owed.
+- Docker Hub: CUDA worker image rebuilt, 5.79 GB → 4.9 GB (2,485 MB compressed), pushed as `mohamedelsiddig/whisper-asr-cuda-worker:latest`, digest `sha256:32ffafd90e8824e26929ebc978b20c2dbea602cb68caae0a4dee9c9e7fb5a10f`.
+- On `gpu-restart` the worker's compose resolves to the `:latest` tag, not `.env`'s `WORKER_IMAGE`.
+- The Swift (Mac dictation) edits are unverified until a Mac resumes (see "Resuming on a Mac").
+- The GTK 4 test image (`dictate/linux/gtk4/Dockerfile.test`) got a dbus pin bump.
 
 ## 16 Dec — LM proxy: base64 embeddings + unload on switch (350f3cd, live)
 
@@ -182,7 +194,10 @@ Not for the laptop: P9.2 connectors (#92, Mac, in QA), Microsoft/Google calendar
    - It signs with a keychain identity named "Whisper Dictate Local" if one exists. A new Mac won't have it, so the build falls back to ad-hoc signing with a warning.
    - With ad-hoc signing, the Microphone and Accessibility grants must be given again after each reinstall. To avoid that, create a self-signed code-signing certificate with that name in Keychain Access first.
    - Grant Microphone, Accessibility and Input Monitoring when asked.
-5. Read this file's newest blocks plus `design/whisper-ui/decisions.md`, then pick up from the tracker's "Now" list.
+5. Since 28 Dec (Large-v3 and Parakeet retired; the Mac runs Turbo only):
+   - The Mac dictation Swift edits have never been built: run `dictate/mac/test.sh` and `make dictate` first.
+   - Optional clean-up on a Mac that still has them, **only after the owner says yes**: `~/.lmstudio/models/mlx-community/whisper-large-v3-mlx` (3.1 GB), the Parakeet weights and `.worker-env/parakeet`.
+6. Read this file's newest blocks plus `design/whisper-ui/decisions.md`, then pick up from the tracker's "Now" list.
 
 ## 8 Dec — P12 desktop app POSTPONED (owner)
 

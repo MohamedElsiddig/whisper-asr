@@ -1,11 +1,12 @@
 # Whisper ASR tracker
-<!-- eyebrow: For the owner · status 11 Dec 2026 -->
+<!-- eyebrow: For the owner · status 28 Dec 2026 -->
 
 Since 21 Oct the console has grown from a Mac-only transcription page into one app that runs on the Mac and the RTX 4070 laptop. It covers transcription, Live, Compare, clean-up, vocabulary, search, documents, dictation on both machines, Home Assistant voice, and an LM Studio proxy. This page replaces the old checklist, which is kept as an archive. It has your requests, the phase plan, and every change with its before, after and status.
 
 References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 … = stages inside a phase · #NN = design decisions in `design/whisper-ui/decisions.md` · BUG-NN = bug entries in `docs/HANDOFF.md` · R1–R4 / A1–A87 = your requests (original / added during the build) · "tested" = you tested it and the result is recorded.
 
 ## Now
+- **Built 28 Dec (laptop):** Whisper Large-v3 and Parakeet retired everywhere (your call). Models are now Turbo, Cohere Transcribe 2 and Turbo · Arabic dialects. Apps that ask for `large-v3` or `parakeet` get Cohere (clips under 4 s or a language Cohere can't read → Turbo, with a note). Re-transcribe defaults to Cohere. Translation always uses the text model. Parakeet's 3 GB freed; worker image 5.79 → 4.9 GB. The Mac runs Turbo only (Mac dictation changes unchecked until a Mac resumes). Live (002468a, 0da954c, 64c3b79, 14ba25b); awaiting your test.
 - **Built 12 Dec (laptop, overnight):** Cohere can be your **Live** model, picked like Turbo (Turbo checks the language and reads windows under 4 s; about 0.9 s per window vs Turbo 0.35 s, always under the step). Home Assistant's Cohere card now says "recommended · fewest made-up words" (your verdict). Live (64af078, d150111); also the Mac's last sync is now live on the laptop.
 - **Built 16 Dec (laptop), 3:** search app fixes: embeddings in the base64 form the OpenAI SDK asks for (was giving empty results), and the old model is unloaded before another loads (no "unable to allocate"). Live (350f3cd); you confirmed fixed in Vane 16 Dec.
 - **Built 16 Dec (laptop), 2:** chat and embeddings on different models (your search app) no longer kill each other in LM Studio: the proxy runs one model at a time, loads a cold model with one request first, retries LM Studio load errors once. Live (5e13c29); real LM Studio test: 62 mixed requests all OK.
@@ -34,13 +35,13 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 | Status | Meaning | Rows |
 |---|---|---|
-| Done & tested | Live, and your test is recorded | 89 |
+| Done & tested | Live, and your test is recorded | 84 |
 | Done (live) | Live and checked by QA, no owner test recorded | 26 |
-| Built – awaiting owner test | Built and deployed, your test still owed | 1 |
+| Built – awaiting owner test | Built and deployed, your test still owed | 4 |
 | In progress | Being built, designed or investigated now | 2 |
 | Designed – not built | Mockup approved, no code yet | 0 |
 | Planned | In the plan, nothing built | 0 |
-| Dropped | Dropped or parked by your decision | 10 |
+| Dropped | Dropped or parked by your decision | 12 |
 | **Total** |  | **128** |
 
 ## Phase plan
@@ -65,8 +66,8 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | P8.1 Dictation extras | Dictation history, tone per app, edit by voice, assistant key, streaming; item 6 mini app on a remote server | Mac items 1–5 you tested 9–11 Nov; Linux items 1–5 you tested on KDE 11 Nov (GTK 4 app); item 6 pairing, revoke and unpair you tested 11 Nov (certificate rotation not tested) | ✅ |
 | P9 Notes & Collaboration | Notes workspace, AI Summary, ask your note, follow-up email, Share, consent notice, resume a recording into the same note (A61) | Built 13–16 Nov, live on the Mac (a62f073); you tested 16 Nov (13/13 pass). Share links dropped (export only, your Q8); templates and connectors moved to P9.2. Next: auto-drafted My notes from your voice | ✅ |
 | P10 Home Assistant | Wyoming speech-to-text and text-to-speech, LM Studio proxy, GPU hand-over | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
-| P11 Parakeet (laptop) | Parakeet v2 for English on the laptop, in jobs and Home Assistant | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
-| P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker | Built and live on the Mac 6 Nov; you tested 9 Nov | ✅ |
+| P11 Parakeet (laptop) | Parakeet v2 for English on the laptop, in jobs and Home Assistant (retired 28 Dec) | 29 Oct–1 Nov; you tested 1 Nov | ✅ |
+| P11 Parakeet (Mac, S1b) | Parakeet v2 in the Mac MLX worker (retired 28 Dec) | Built and live on the Mac 6 Nov; you tested 9 Nov | ✅ |
 | P8.2 Linux mini app in GTK 4 | Whisper Dictate on Linux rebuilt in GTK 4 + libadwaita, KDE Plasma only: Settings, History, Welcome/pairing, tray, layer-shell pill, KDE shortcuts with hold to talk, text model picker | You tested on KDE 11 Nov (dictate, edit, assistant, text model picker, quick tap, Settings + History) — "everything is working fine"; the laptop runs it as Whisper Dictate. The console's Enable dictation installs it (laptop, 11 Nov; Mac review: committable, 3 small installer fixes for the laptop) | ✅ |
 | P12 Desktop app | The console as an app inside Whisper Dictate, plus Microsoft 365/Teams and Google/Meet sign-in (owner, 18 Nov) | Fully native Mac console (owner, 20 Nov), Tauri after (being planned). First native slice live 20 Nov (dc532ae, Whisper Dictate 0.3.0): native window, History, transcript page with player, saved copies when the server is down, server auto-start; the web view is gone. On hold since 8 Dec (you): what's live stays; test A′ optional. When resumed: meetings, Calendars + Microsoft/Google sign-in, Teams/Meet import, Transcribe (≈127 agent-days in all) | 🟡 |
 
@@ -83,14 +84,12 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Safe recording | Switching pages lost the recording | Recording keeps going and a bar shows on every page; partial audio is saved; crash recovery; confirm before closing the tab | P3.4, #22, #22a | Done & tested |
 | Fake filler lines | "Thank you." and subtitle credits appeared in transcripts | Filler filter, English fillers on calls, 20-second rule; `Hidden lines: N (show)` on every transcript brings them back | #20, #21, change 27b | Done (live) |
 | Live transcription | Text only after Stop | Optional live text a few seconds behind; Faster / Balanced / Accurate; ⚑ Mark moments | P3.5, #23, #23a | Done & tested |
-| Model choice | Turbo only | Large-v3 is the default for final transcripts; Turbo for Live; choose per job | P3.7, #24, #26 | Done & tested |
-| Cohere Transcribe 2 (laptop) | Whisper only (Turbo-AR wrote English terms in Arabic script; Turbo dropped about 20% of a long file) | Cohere can be the default (Final) model, the Live model (12 Dec) and a Home Assistant listener model (recommended there: fewest made-up words, your verdict 12 Dec; new English listeners start on it, 13 Dec; Arabic commands tested by you 15 Dec: about half worked, more testing later) (en/ar; about 0.76 s per command vs Turbo 0.27 s, Parakeet 0.09 s). Pick it per job for recordings: 80 min in 79 s, no dropped passages, word times; auto language voted on Turbo; translate → your "Translate with" choice (13 Dec); clips under 4 s → Turbo; dictionary not used; can be the "Other languages use" model next to Parakeet, and is on `/v1` as `cohere-transcribe-2` (Turbo-AR as `large-v3-turbo-ar`), 11 Dec; you tested it 11 Dec on a 48-min Arabic recording (53 s, "super great") | #93, owner 9 Dec | Done & tested |
-| Compare models | — | Compare a job on Turbo vs Large-v3 and keep the transcript you want | #26, P7 | Done & tested |
+| Model choice | Turbo only | Turbo, Cohere Transcribe 2 or Turbo · Arabic dialects, per job and as the default; Turbo for Live by default (Large-v3 retired 28 Dec) | P3.7, #24, #26, owner 28 Dec | Built – awaiting owner test |
+| Cohere Transcribe 2 (laptop) | Whisper only (Turbo-AR wrote English terms in Arabic script; Turbo dropped about 20% of a long file) | Cohere can be the default (Final) model, the Live model (12 Dec) and a Home Assistant listener model (recommended there: fewest made-up words, your verdict 12 Dec; new English listeners start on it, 13 Dec; Arabic commands tested by you 15 Dec: about half worked, more testing later) (en/ar; about 0.76 s per command vs Turbo 0.27 s). Pick it per job for recordings: 80 min in 79 s, no dropped passages, word times; auto language voted on Turbo; translate → the text model; clips under 4 s → Turbo; dictionary not used; is on `/v1` as `cohere-transcribe-2` (Turbo-AR as `large-v3-turbo-ar`), 11 Dec; you tested it 11 Dec on a 48-min Arabic recording (53 s, "super great") | #93, owner 9 Dec | Done & tested |
+| Compare models | — | Compare a job on Turbo, Cohere or Turbo · Arabic dialects and keep the transcript you want (Large-v3 retired 28 Dec) | #26, P7, owner 28 Dec | Built – awaiting owner test |
 | Mic picker and quiet-mic warning | Quiet-mic problem on the 22 Oct call | Mic picker, quiet-mic warning, "No speech detected on your mic" | #30 | Done & tested |
 | Transcribe from a link | — | Paste a YouTube or audio link, preview, then queue (with safety checks) | P3.8 S4 | Done & tested |
 | Quiet or whispered speech | — | Boost: auto / off / always, shown on the job | P3.8 S2 | Done & tested |
-| Parakeet v2 on the laptop | English ran on Whisper | English → Parakeet (Home Assistant commands about 0.3 s on the processor); other languages → Large-v3, chunk by chunk | P11 S1a–S5 | Done & tested |
-| Parakeet on the Mac | Parakeet on the laptop only | English → Parakeet on the Mac worker too (`make setup-parakeet`, about 94× realtime); Arabic → Large-v3; without the add-on it simply isn't offered | P11 S1b; you tested 9 Nov | Done & tested |
 | Full card no longer fails a job | Same call failed 3× with "not enough GPU memory" | Frees idle models, then waits and retries for up to about 5 min | BUG-11 (bug batch, 1 Nov) | Done (live) |
 
 ## 2. Transcript editing, vocabulary, search, clean-up
@@ -127,7 +126,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Choose the machine | One Mac worker | Workers list; pick the default and override per job; a missing model shows a banner with a download | P1.5, #11 | Done & tested |
 | Watchdog | — | The worker restarts by itself | owner 21 Oct | Done & tested |
 | This machine card | — | Detects the OS, chip, memory and LM Studio; sets up and starts the worker from the app | #29 | Done & tested |
-| Laptop CUDA worker | A separate homelab project | Built from this repo; Turbo + Large-v3; real VRAM; same screens as the Mac | P7 | Done & tested |
+| Laptop CUDA worker | A separate homelab project | Built from this repo; Turbo, Cohere and Turbo · Arabic dialects; real VRAM; same screens as the Mac | P7 | Done & tested |
 | App on the laptop | Mac only | Same app on the laptop and the LAN | P7 | Done & tested |
 | Laptop worker dashboard | Full dashboard | Statistics only, worker token required, live speed chart | #53 | Done (live) |
 | Remote worker setup | Add a worker by hand | One command plus a pairing code; wizard with live progress. You tested it 10 Nov: this Mac's app set up the GPU laptop end to end (Ready, 4 models). The reverse (laptop app → a Mac as worker) is fixed and live — see "Mac as a remote worker" | #50 | Done & tested |
@@ -161,7 +160,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 | Typing on KDE Wayland | `wtype` blocked by KWin | Pastes through the KDE portal, consent remembered | P8 Linux | Done & tested |
 | Shortcut mode | Press to start and stop only | Choice of Hold to talk / Press to start and stop | P8, 29 Oct | Done & tested |
 | Single-key shortcut | Two-key chords (⌃⌥D, Meta+Ctrl+D) | Right ⌥ on the Mac, Right Ctrl on Linux | #59, L12 | Done & tested |
-| Translate key | — | Second key translates into 26 languages; English uses the text model first, Large-v3 as backup | P8, D3 | Done & tested |
+| Translate key | — | Second key translates into 26 languages; English uses the text model (the Large-v3 backup was retired 28 Dec) | P8, D3, owner 28 Dec | Built – awaiting owner test |
 | Dictation clean-up | Raw text pasted | Cleaned by the text model, with guards (never pastes a word list; says when no model is available) | P8 GS-5/GS-6, #58 | Done & tested |
 | Mac/Linux parity | Linux behind the Mac | Same core on both: clean-up, Retry, refused shortcuts, clipboard restore | GS-6, L10 | Done & tested |
 | Linux call recording | Only the Mac could record calls | The Linux app spots a call app using the mic (8 s), asks "Record this call?" (one-time notice first), records You + Others, uploads as a meeting; kept with Retry if the upload fails; you tested it 11 Dec (Google Meet in Brave: offered, recorded, uploaded, transcribed) | P5 S10, A79, #80 | Done & tested |
@@ -170,7 +169,7 @@ References: P1…P12 = phases (P8.2 = the Linux mini app in GTK 4) · S1, S2 …
 
 | Area | Before | After (now) | Requirement / decision ref | Status |
 |---|---|---|---|---|
-| Home Assistant speech-to-text | — | Wyoming listeners: Assist EN and Assist AR on Whisper Large-v3 (you moved Assist EN off Parakeet); each listener has a fixed language; Connections tab with listeners, network access and setup help | P10, #56 | Done & tested |
+| Home Assistant speech-to-text | — | Wyoming listeners: Assist EN on Cohere, Assist AR on Turbo · Arabic dialects; each listener has a fixed language; Connections tab with listeners, network access and setup help | P10, #56 | Done & tested |
 | Home Assistant text-to-speech | — | Speak EN (Paradee) and Speak AR (Supertonic) | P10, #60, #65 | Done & tested |
 | LM Studio conversation proxy | — | Proxy on :10320 hands the GPU between speech and chat | P10 MP, #64 | Done & tested |
 | "Busy" during a model reload | A request over the limit (4 at once) got "busy" at once, e.g. while LM Studio reloaded a model | Extra requests wait in line, first come first served (up to 2 min, 16 waiting), then run; no unload/reload between back-to-back calls (real LM Studio test 16 Dec: pass) | owner 16 Dec | Done & tested |
@@ -279,7 +278,7 @@ Score: 81 done · 3 partly · 7 not yet (91 requests)
 | A43 | Transcribe with Groq or OpenAI instead of the Mac | 9 › Cloud worker type; 9 › Cloud job routing | ✅ |
 | A44 | Warn when my mic is too quiet; pick the microphone | 1 › Mic picker and quiet-mic warning | ✅ |
 | A45 | Detect this machine and set it up as a worker | 4 › This machine card | ✅ |
-| A46 | Use Whisper large-v3 (Live stays on Turbo) | 1 › Model choice | ✅ |
+| A46 | Use Whisper large-v3 (Live stays on Turbo) | 1 › Model choice; later retired: Dropped by decision › Whisper Large-v3 (owner 28 Dec) | ✅ |
 | A47 | Detect how many people spoke (diarization) | 2 › Speakers in a transcript (you tested 13 Nov) | ✅ |
 | A48 | Connect Google Meet: import with names and attendance | Transcript-file import with names is live (P5). Google sign-in moves to the desktop app (P12, owner 18 Nov) | ⬜ |
 | A49 | Connect Microsoft Teams: import with names and attendance | Transcript-file import with names is live (P5). Microsoft sign-in moves to the desktop app (P12, owner 18 Nov) | ⬜ |
@@ -318,7 +317,7 @@ Score: 81 done · 3 partly · 7 not yet (91 requests)
 | A82 | System page opens on This machine; pages jump to the top | 8 › System page | ✅ |
 | A83 | Mac dictation (first working version) | 6 › Mac dictation app | ✅ |
 | A84 | Home Assistant voice through Wyoming | 7 › Home Assistant speech-to-text | ✅ |
-| A85 | Parakeet v2 for fast English on both machines | 1 › Parakeet v2 on the laptop; 1 › Parakeet on the Mac | ✅ |
+| A85 | Parakeet v2 for fast English on both machines | Built and tested (P11); later retired: Dropped by decision › Parakeet v2 (owner 28 Dec) | ✅ |
 | A86 | Arabic dialect model (oddadmix Turbo) for Arabic; each listener expects its own language only | 7 › Arabic dialect model for Assist AR | ✅ |
 | A87 | Name speakers from their self-introductions ("I'm Jon…") | 2 › Names from introductions (you tested 13 Nov) | ✅ |
 
@@ -355,11 +354,13 @@ Score: 81 done · 3 partly · 7 not yet (91 requests)
 | Qwen2.5 built-in models | Legacy rows | Removed from the list | #47h | Dropped |
 | Status-line summary in place of the dashboard cards on the phone | Proposed | Rejected; the cards stay | #52f-f2 | Dropped |
 | "Run it on the CPU" switch for Parakeet | Proposed | Read-only line instead | P11 Q3 A | Dropped |
+| Whisper Large-v3 | Default final model on both machines; Translate with backup | Retired everywhere, Mac included; Cohere answers its names | owner 28 Dec | Dropped |
+| Parakeet v2 | English → Parakeet on the laptop and the Mac (you tested 1 and 9 Nov) | Retired everywhere; Cohere answers its names; 3 GB freed | owner 28 Dec | Dropped |
 
 ## Open items
 
 **For you (the owner):**
-1. P6: done — you added Groq, tested it and ran a real job (9 Nov, confirmed again 13 Nov). Optional only: Run on This Mac (shows only on a failed/waiting cloud job), one OpenAI call, an English job on Mac Parakeet.
+1. P6: done — you added Groq, tested it and ran a real job (9 Nov, confirmed again 13 Nov). Optional only: Run on This Mac (shows only on a failed/waiting cloud job), one OpenAI call.
 2. Were any of the remaining "Done (live)" features already tested by you? (P1.5, P1.6 and P3.4–P3.8 confirmed tested 6 Nov.)
 
 

@@ -51,8 +51,7 @@ All bodies are JSON in UTF-8 unless a section says otherwise. Times are ISO-8601
 - [Workers](#workers)
 - [Model detection and download](#model-detection-and-download)
 - [Model-managing workers](#model-managing-workers)
-- [Parakeet (CUDA worker)](#parakeet-cuda-worker)
-- [Parakeet routing](#parakeet-routing)
+- [Retired model names](#retired-model-names)
 - [Arabic-dialect Whisper Turbo and fixed listener languages](#arabic-dialect-whisper-turbo-and-fixed-listener-languages)
 - [Language detection](#language-detection)
 - [Call recording, two channels](#call-recording-two-channels)
@@ -113,9 +112,9 @@ interface Job {
                                      // MCP and Home Assistant keep detecting ANY language (French still
                                      // translates). For an unsure console job `language` is the duration-weighted
                                      // majority of the languages its chunks were transcribed in.
-  task: "transcribe" | "translate";   // P8: what the worker was asked to do with the audio. "transcribe" = write
-                                     // down what is said; "translate" = Whisper's translate task (speech in any
-                                     // language -> English), i.e. a job created by POST …/audio/translations.
+  task: "transcribe" | "translate";   // P8: "transcribe" = write down what is said; "translate" = the job's text is
+                                     // English: transcribed, then translated by the text model (see "Translate
+                                     // with"). No speech model translates.
   worker_id: string | null; worker_label: string | null; worker_requested: string | null;   // change 11
   prompt: string;
   status: JobStatus;
@@ -137,9 +136,10 @@ interface Job {
   fetch_bytes: number | null;     // bytes downloaded so far
   fetch_total: number | null;     // the download's total when the site reports it
   vocab_used?: string[];      // P3.8 S1: the vocabulary terms this job's prompt carried ([] = none / an API call)
-  fallback_reason?: "not_english" | "timeout" | "unavailable" | null;   // P11: Parakeet asked for, Whisper answered
-  vocab_skipped?: "parakeet_no_prompt" | null;                           // P11: a prompt/vocabulary a Parakeet chunk dropped
-  model_parts?: { model: string; audio_sec: number; chunks: number }[] | null;   // P11: what ran how much (see "Parakeet routing")
+  vocab_skipped?: "cohere_no_prompt" | "turbo_ar_no_prompt" | "parakeet_no_prompt" | null;   // a prompt/vocabulary the model
+                              // takes none of; "parakeet_no_prompt" is on old jobs only
+  fallback_reason?: "not_english" | "timeout" | "unavailable" | null;   // old jobs only (retired Parakeet routing); null now
+  model_parts?: { model: string; audio_sec: number; chunks: number }[] | null;   // old jobs only; null now
   quiet?: Quiet | null;       // P3.8 S2: what the quiet-speech boost did (null = nothing measured; see "Quiet boost")
   cleanup?: Cleanup | null;   // P3.8 S5: the cleaned copy (null = never cleaned up); see "Text model + Clean up"
   documents: { status: "none" | "running" | "done" | "failed"; error: string | null;
@@ -170,7 +170,7 @@ interface Health {
             backend: "mlx" | "cuda" | "cpu";   // phase 2 adds cuda/cpu Docker workers (ARCHITECTURE §13)
             model_present: boolean | null;     // null while offline
             model_id: string | null;           // "mlx-community/whisper-large-v3-turbo"
-            loaded_model: string | null;       // optional: the model actually resident now ("large-v3"), from the
+            loaded_model: string | null;       // optional: the model actually resident now ("large-v3-turbo"), from the
                                                // worker's loaded_models (CUDA) / model when loaded (native); null when
                                                // nothing is loaded. `model`/`model_id` stay the configured model.
             busy: boolean; error: string | null;
@@ -209,10 +209,8 @@ interface Settings {
   document_retention_days: number | null;    // null = never (default). Deletes generated docs in /data/docs only
   model_idle_unload_min: number; default_language: Lang;   // default "auto" (owner, 2026-10-21; was "ar")
   filler_filter: boolean;      // default true: drop known Whisper credit/subtitle hallucinations (see "Filler filter")
-  final_model: "turbo" | "large-v3" | "parakeet-v2";   // default "turbo"; Parakeet = P11 (English only)
-  live_model: "turbo" | "large-v3" | "parakeet-v2" | "cohere";   // cohere: CUDA worker only (see Live model semantics)
-  parakeet_fallback_model: "large-v3" | "turbo" | "cohere"; // P11, default "large-v3": what runs when audio is not English
-  parakeet_min_en_prob: number;                        // P11, read-only: 0.8, the English bar for a Parakeet chunk
+  final_model: "turbo" | "cohere";   // default "turbo"; anything else (retired names too) is a 422
+  live_model: "turbo" | "cohere";    // cohere: CUDA worker only (see Live model semantics)
   filler_call_rule: boolean;   // default true: two-channel jobs drop any <= 6-word segment spanning >= 20 s (decision 21)
   echo_filter: boolean;        // default true: two-channel jobs hide "You" lines that repeat the system audio (filter_reason "echo", P4 S5)
   vocabulary_on: boolean;      // default true (P3.8 S1): send the owner's vocabulary with final jobs and Live sessions
@@ -419,7 +417,7 @@ The console REST API: jobs, exports, documents, health, stats, settings and the 
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| POST | `/api/jobs` | multipart: `file`, `language` (default: the `default_language` setting, `auto` out of the box), `prompt`, `source` (`upload`/`record`), `task` (`transcribe` default / `translate` = Whisper's translate task, any language → English, P8). Streamed to disk; audio ogg/wav/m4a/mp3/flac/webm/aac/opus, video mp4/mov/mkv/m4v (audio track only) | `Job` (201). 413 if > max_upload_mb (default 5120 = 5 GB; early on Content-Length), 415 bad type or not decodable, 422 unknown `task`, 507 if `/data` free space < size × 1.5 |
+| POST | `/api/jobs` | multipart: `file`, `language` (default: the `default_language` setting, `auto` out of the box), `prompt`, `source` (`upload`/`record`), `task` (`transcribe` default / `translate` = English: transcribed, then translated by the text model; see "Translate with"). Streamed to disk; audio ogg/wav/m4a/mp3/flac/webm/aac/opus, video mp4/mov/mkv/m4v (audio track only) | `Job` (201). 413 if > max_upload_mb (default 5120 = 5 GB; early on Content-Length), 415 bad type or not decodable, 422 unknown `task`, 507 if `/data` free space < size × 1.5 |
 | POST | `/api/jobs/from-url` | `{url, language?, prompt?, model?, worker_id?}` — P3.8 S4, see "Link import" | `Job` (201) with `status="fetching"`, `source="link"`, `source_url`; 403 when `import_enabled` is false, 422/502 with `{code, message, retryable}`, 429 when 3 fetches are already running |
 | POST | `/api/link/resolve` | `{url}` — the dialog's preview (no download) | `{url, site, title, duration_sec, bytes_approx, audio, ytdlp_version, limits:{max_minutes,max_mb}}`; 403 `disabled` when link import is off, 429 `too_many` when 2 lookups are already running, 422/502 `{code, message, retryable}` |
 | GET | `/api/jobs` | `q`, `status`, `language`, `since` (ISO), `limit` (≤200, default 50), `cursor` | `{ items: Job[], next_cursor: string \| null }` newest first. `status=fetching` lists links still downloading |
@@ -454,21 +452,21 @@ Server-sent events that keep the console up to date without polling.
 
 ## OpenAI- and Groq-compatible (`/v1` and `/openai/v1`)
 Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq layout).
-- `POST …/audio/transcriptions` multipart `file` (streamed to disk, same limits as `/api/jobs`), `model` (optional; **any** name, e.g. `whisper-large-v3-turbo`, `whisper-large-v3`, `distil-whisper-large-v3-en`, `whisper-1`, maps to the local model; **`cohere-transcribe-2`** / `cohere` and **`large-v3-turbo-ar`** / `turbo-ar` run on that model only when named, never as a default and never for a dictation take (`X-Dictation-Id`): a worker without it answers `422 model_unsupported` (`param: "model"`), not downloaded `409 model_not_installed`; `turbo-ar` reads Arabic only (`language=en` -> `422 language_unsupported`, Auto means `ar`); Cohere detects Auto on Turbo and a language outside its 14 fails the job with a clear message), `language` (`ar`/`en`/`auto`; omitted = `auto`; any other code is transcribed with auto-detect, never a 400), `prompt`, `temperature` and `timestamp_granularities[]` (**CUDA worker, P4 S2:** with `word` and `response_format=verbose_json` the answer gains a top-level OpenAI-shaped `words: [{word, start, end}]`, chunk-relative seconds, from faster-whisper `word_timestamps=True`; Parakeet answers `words: []`; Hermes / HA never send it, so their calls are unchanged; the field is ignored by other servers), `response_format`:
+- `POST …/audio/transcriptions` multipart `file` (streamed to disk, same limits as `/api/jobs`), `model` (optional; **any** name, e.g. `whisper-large-v3-turbo`, `distil-whisper-large-v3-en`, `whisper-1`, maps to the local model, except the retired names below, which run Cohere (see "Retired model names"); **`cohere-transcribe-2`** / `cohere` and **`large-v3-turbo-ar`** / `turbo-ar` run on that model only when named, never as a default and never for a dictation take (`X-Dictation-Id`): a worker without it answers `422 model_unsupported` (`param: "model"`), not downloaded `409 model_not_installed`; `turbo-ar` reads Arabic only (`language=en` -> `422 language_unsupported`, Auto means `ar`); Cohere detects Auto on Turbo; if `cohere` was named, a language outside its 14 fails the job with a clear message), `language` (`ar`/`en`/`auto`; omitted = `auto`; any other code is transcribed with auto-detect, never a 400), `prompt`, `temperature` and `timestamp_granularities[]` (**CUDA worker, P4 S2:** with `word` and `response_format=verbose_json` the answer gains a top-level OpenAI-shaped `words: [{word, start, end}]`, chunk-relative seconds, from faster-whisper `word_timestamps=True`; Hermes / HA never send it, so their calls are unchanged; the field is ignored by other servers), `response_format`:
   - `json` (default) → `{text}`
   - `text` → `text/plain`, the text only
   - `srt` | `vtt`
   - `verbose_json` → `{task:"transcribe", language, duration, text, segments:[{id, seek, start, end, text, tokens:[], temperature, avg_logprob, compression_ratio, no_speech_prob}]}` (unknown numbers are 0)
 - `POST …/audio/translations` with `model: cohere*` or `turbo-ar` -> **`400`** `code: "task_unsupported"`, `param: "model"`, no job (neither translates; never swapped).
 - `POST …/audio/translations` (P8; reworked by the owner, 29 Oct, final — Whisper's own translation was not accurate): speech in any language comes out as **English** text. Same multipart fields as transcriptions (`file`, `model`, `language`, `prompt`, `response_format`, `temperature`), same response formats. `language` is the *source* language; omitted/unknown **and `en`** mean auto-detect for a translation (a client whose default is English must still get an Arabic take translated). It is **not** Whisper's translate task first:
-  1. Whisper **transcribes** the take in the spoken language — an ordinary transcription job (requested model or `final_model`, Turbo included; Arabic lead-in as usual).
-  2. Detected **English** → that text is the answer; note `"already English"` (no text model, no Large-v3) — **unless** the text is positive evidence of Arabic (BUG-1, laptop 30 Oct: Turbo and Large-v3 both detected a short Arabic clip as `en` p=1.00 and wrote Latin transliteration): mostly Arabic script, or Arabizi with at least one **strong** mark — a strong word (*ana, bidi, yalla, habibi, inshallah, bukra, tastati, mish*; Sudanese/Gulf *shinu, zol, dayir, kwayis, lissa, hassa, gaed, jaa, shlonak, zain, abi/abgha, agdar, baachir, wesh, keef, halak, halla, alheen* …), a `2/3/5/7/9` letter inside a word of ≥ 4 letters (*ma3a, sa3idni*; never *b2b, w3c, p2p, mp3, w3schools*) or a lower-case `al-/el-/il-` prefix — with the total (weak words *wa, fi, la, ma, al, min, mesh, bait…* count half) beating the distinct English function words (never *a, an, in, i*). **Trade-off (round 3):** a capitalised word that does not start a sentence is a proper noun and counts for nothing, so an ambiguous name ("Call Ana", "Play Habibi", "Souq Waqif", "Ali Al-Amin") is taken as English — a cheap pass-through — at the cost of missing an Arabizi take that Whisper capitalised mid-sentence. A terse English command ("Open Spotify") stays a pass-through. A distrusted take goes to step 3; if the text model hands the Latin text back unchanged **and** the evidence was weak (≤ 1 strong word, no digit letter, no `al-` prefix) it is `"already English"` after all, otherwise the echo is refused; its Large-v3 backup runs with the source fixed to **`ar`** (auto-detect would say `en` again).
-  3. Then **Translate with** (13 Dec; `translate_engine`, below) decides — and never falls back to the other engine (no silent swap). **`text`** (default): the saved **System → Text & documents text model** — or `translate_source`/`translate_model` when set — translates the transcript: the `/v1/text/translate` prompt (target `en`, vocabulary line) inside `gpu_share.for_text(task="translate")` — the #54 residency and GPU sharing exactly as clean-up. **A cloud source only when Translate with = Cloud and the cloud is allowed** (else D3: dictation never leaves the machine). Deadline: **30 s + 0.05 s per transcript character, at most 90 s**; on a timeout the call is cancelled and its scope closes (our LM Studio instance is unloaded). Note `"transcribed, then translated by <model>"`.
-  4. Text engine and the text model off / not ready / cloud not allowed → **`409 no_text_model`**; an error, crash, the deadline, or an answer the guards refuse (empty or preamble only, the source echoed back, the dictionary echoed, more than half the words not Latin-script or more than half Arabic-script — names may stay in Arabic — or more than 4× + 80 characters longer) → **`502 text_model_failed`**, both `Couldn't translate — <reason>`; the take's row is removed and the client keeps its audio (a dictation entry keeps its first take as the transcript instead). **`whisper`** engine: no text-model call; **Whisper Large-v3** translates the same audio in a hidden child job (`parent_id` = the take, source `translate`, the take's own `created_at` so it runs next, language fixed to the detected ar/en — `ar` for a step-2 `en` take that didn't read as English). Its answer must pass the language guard too; when the filler/hallucination filters left nothing of it (a short take whose whole translation is "Thank you."), the filtered text is the answer, and an empty answer is `200` with empty text — never a `502`. Note `"translated by Whisper large-v3"`. `model` still names the *speech* model (a client sending `large-v3-turbo`/`whisper-1` works under both engines); `cohere*` is accepted under `text` and is `400 task_unsupported` under `whisper`. BUG-2 (laptop, 30 Oct): when LM Studio **refuses to load the model for memory**, the app releases Whisper on the worker (GPU sharing Smart/Always; never Off or worker `none`; never while it transcribes) and tries the load once more (docs/plans/GPU-SHARING-PLAN.md §3.1); a load that still fails names the reason: `"the text model couldn't load: <LM Studio's reason>"`.
-  - **History:** one take = one row. The take's job ends as `task: "translate"`; its segments are the English that was pasted (the text-model answer is one segment over the take), `JobDetail.source_text` keeps the transcript as spoken, `model_note` says which path served it, and `model` is the model that produced the English text (Large-v3 for the backup). The child is removed once its result is copied. A failed translation removes the take's row and any child (a dictation entry — `keep` — keeps the first take as its transcript) — the client keeps its audio for Retry: any error below (the transcription failing, cancelled or timing out included), or the request going away at any step (transcribing, the text model, the backup). With audio retention 0 the take's audio is held until the flow ends, then removed; the hourly retention sweep skips a held take, and auto clean-up (`cleanup_auto`) never runs on one (its English replaces the segments; a cleaned copy made meanwhile is dropped with them). After an app restart mid-flow the hidden child is removed at boot before the queue starts (it never runs for nobody) and the hold is released; the take stays in History as its transcript.
-  - **Timeouts:** the server waits up to `SYNC_TIMEOUT_SEC` (12 h, the same as transcriptions) for each step; the dictation clients give up after **180 s**, which the text-model budget (≤ 90 s) plus a short take's Large-v3 backup is sized to fit. This route does not poll for a client disconnect, so a flow whose client gave up at 180 s normally runs to its end on the server (kept as a translated row when it succeeds); it is dropped as "the request going away" only when the handler is actually cancelled.
+  1. The take is **transcribed** in the spoken language — an ordinary transcription job (the requested model, else `final_model` except that Cohere is never the default; a retired name runs Cohere; Arabic lead-in as usual).
+  2. Detected **English** → that text is the answer; note `"already English"` (no text model) — **unless** the text is positive evidence of Arabic (BUG-1, laptop 30 Oct: Turbo and the then-installed Large-v3 both detected a short Arabic clip as `en` p=1.00 and wrote Latin transliteration): mostly Arabic script, or Arabizi with at least one **strong** mark — a strong word (*ana, bidi, yalla, habibi, inshallah, bukra, tastati, mish*; Sudanese/Gulf *shinu, zol, dayir, kwayis, lissa, hassa, gaed, jaa, shlonak, zain, abi/abgha, agdar, baachir, wesh, keef, halak, halla, alheen* …), a `2/3/5/7/9` letter inside a word of ≥ 4 letters (*ma3a, sa3idni*; never *b2b, w3c, p2p, mp3, w3schools*) or a lower-case `al-/el-/il-` prefix — with the total (weak words *wa, fi, la, ma, al, min, mesh, bait…* count half) beating the distinct English function words (never *a, an, in, i*). **Trade-off (round 3):** a capitalised word that does not start a sentence is a proper noun and counts for nothing, so an ambiguous name ("Call Ana", "Play Habibi", "Souq Waqif", "Ali Al-Amin") is taken as English — a cheap pass-through — at the cost of missing an Arabizi take that Whisper capitalised mid-sentence. A terse English command ("Open Spotify") stays a pass-through. A distrusted take goes to step 3; if the text model hands the Latin text back unchanged **and** the evidence was weak (≤ 1 strong word, no digit letter, no `al-` prefix) it is `"already English"` after all, otherwise the echo is refused.
+  3. Then the **text model** translates (**Translate with**, below; the only engine): the saved **System → Text & documents text model** — or `translate_source`/`translate_model` when set — translates the transcript: the `/v1/text/translate` prompt (target `en`, vocabulary line) inside `gpu_share.for_text(task="translate")` — the #54 residency and GPU sharing exactly as clean-up. **A cloud source only when Translate with = Cloud and the cloud is allowed** (else D3: dictation never leaves the machine). Deadline: **30 s + 0.05 s per transcript character, at most 90 s**; on a timeout the call is cancelled and its scope closes (our LM Studio instance is unloaded). Note `"transcribed, then translated by <model>"`. `model` still names the *speech* model.
+  4. Text model off / not ready / cloud not allowed → **`409 no_text_model`**; an error, crash, the deadline, or an answer the guards refuse (empty or preamble only, the source echoed back, the dictionary echoed, more than half the words not Latin-script or more than half Arabic-script — names may stay in Arabic — or more than 4× + 80 characters longer) → **`502 text_model_failed`**, both `Couldn't translate — <reason>`; the take's row is removed and the client keeps its audio (a dictation entry keeps its first take as the transcript instead). No other model is ever tried. BUG-2 (laptop, 30 Oct): when LM Studio **refuses to load the model for memory**, the app releases Whisper on the worker (GPU sharing Smart/Always; never Off or worker `none`; never while it transcribes) and tries the load once more (docs/plans/GPU-SHARING-PLAN.md §3.1); a load that still fails names the reason: `"the text model couldn't load: <LM Studio's reason>"`.
+  - **History:** one take = one row. The take's job ends as `task: "translate"`; its segments are the English that was pasted (the text-model answer is one segment over the take), `JobDetail.source_text` keeps the transcript as spoken, `model_note` says which path served it, and `model` is the speech model that transcribed it. A failed translation removes the take's row (a dictation entry — `keep` — keeps the first take as its transcript) — the client keeps its audio for Retry: any error below (the transcription failing, cancelled or timing out included), or the request going away at any step (transcribing, the text model). With audio retention 0 the take's audio is held until the flow ends, then removed; the hourly retention sweep skips a held take, and auto clean-up (`cleanup_auto`) never runs on one (its English replaces the segments; a cleaned copy made meanwhile is dropped with them). A restart mid-flow leaves the take in History as its transcript (a hidden child job left by an older version is removed at boot, before the queue starts).
+  - **Timeouts:** the server waits up to `SYNC_TIMEOUT_SEC` (12 h, the same as transcriptions) for each step; the dictation clients give up after **180 s**, which the text-model budget (≤ 90 s) plus a short take's transcription is sized to fit. This route does not poll for a client disconnect, so a flow whose client gave up at 180 s normally runs to its end on the server (kept as a translated row when it succeeds); it is dropped as "the request going away" only when the handler is actually cancelled.
   - **Answer:** `json` → `{text, served_by_note}`; `verbose_json` → `{task:"translate", …, served_by_note}`; `text`/`srt`/`vtt` carry only the text. No transcript or translation is logged (reasons, languages and lengths only).
-  - **Errors** (OpenAI shape, `error.code`): `409 model_not_installed` — "Translating into English needs large-v3 (large-v3-turbo can't translate), and it isn't downloaded on <worker>; download Large-v3 in System → Models, or set Translate with to Text model in System → Text & documents" (engine `whisper` only; no text-model call; checked before the take is transcribed, so no worker call happens — except a call that carries a dictation entry, which transcribes first and keeps the take as its transcript) (never Turbo's translate task, which answers in the original language); `409 no_text_model` / `502 text_model_failed` — engine `text` (above); `409 model_not_switchable` — engine `whisper` and the worker is a plain OpenAI-compatible server that serves its own model (pick a local text model); `409 audio_gone` — the take's audio vanished; `502 not_english` — "Couldn't translate — Whisper's translation isn't English"; `504 timeout` — "translation still running"; `500` with the backup job's status as the code when it failed; plus the transcription's own errors (413, 415, 422, 503, 507).
+  - **Errors** (OpenAI shape, `error.code`): `409 no_text_model` / `502 text_model_failed` (above); `504 timeout` — "translation still running"; plus the transcription's own errors (413, 415, 422, 503, 507).
 - Synchronous: waits in the same queue. 503 `worker_offline` if the worker is down at submit time.
 - Auth: any `Authorization: Bearer <x>` is accepted, unless a key is required (the "Require a key on /v1" switch, or `API_KEY` set in `.env`): then a `v1` API key (`wak_...`) or the access password is needed (401 otherwise). If the app-wide access password is set, the password (Basic or Bearer) is accepted too; `GET …/models` stays public. See "Authentication" and "API keys per client".
 - Errors use the OpenAI shape `{"error": {"message", "type", "param", "code"}}` (413 `file_too_large`, 415, 422, 503, 507, 500).
@@ -476,7 +474,7 @@ Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq la
   as that same status with the worker's message and `error.code` `worker_rejected`; the job ends `failed` with
   `error_code` `worker_400` / `worker_413` / `worker_422`. Everything else is unchanged: other worker 4xx (404, 403, 415 …),
   non-JSON bodies, 5xx and failures stay 500; busy 503, timeouts 504.
-- `GET …/models` → `{object:"list", data:[{id:"large-v3-turbo", object:"model", owned_by:"local"}]}`.
+- `GET …/models` → `{object:"list", data:[{id, object:"model", owned_by:"local"}]}` listing `large-v3-turbo`, `cohere-transcribe-2` and `large-v3-turbo-ar` (static: a worker without one answers 422 for it). Retired names are accepted as aliases and not listed.
 
 ### Use with Hermes Agent and Groq clients
 
@@ -516,7 +514,7 @@ Ready-made MCP client configurations.
 ## Worker (native, `127.0.0.1:9001`, header `X-Worker-Token` on every route)
 Backend-neutral: the planned `cuda`/`cpu` Docker workers implement the same contract (auth: see "Worker auth" below).
 - `GET /health` → `{online:true, backend:"mlx", model_loaded, busy, device, runtime, model, model_id, model_path, model_present, dtype, active_mem_bytes, peak_mem_bytes, total_mem_bytes, idle_unload_min, last_used_at, uptime_sec}`. `model_present` = the model dir has `config.json` and weights.
-- `POST /transcribe` body = raw little-endian float32 mono 16 kHz PCM (one chunk, ≤ ~16 min from the app; the worker accepts up to 6 h); header `X-Options: {"language": "ar"|"en"|<whisper code>|null, "prompt": str, "model"?: id, "task"?: "transcribe"|"translate", "words"?: true}` (JSON; the app already applied the Arabic lead-in; `task` is sent only for a translation, default `transcribe`; **P4 S2:** `words: true` (sent by the app on every console job chunk, never for Live / dictation / utterance / detect) runs mlx-whisper with `word_timestamps=True` and adds a top-level `words: [{word, start, end}]` (mlx-whisper's `seg["words"]` flattened, `probability` dropped, chunk-relative seconds; Whisper models only, ignored for `translate` and Parakeet)) → `{language, task, segments:[{start,end,text}], processing_sec, audio_sec[, words]}` (chunk-relative times; `task` is `translate` for a translation job). One request at a time (409 if busy). 503 `model_not_found: <path>` if the model is missing; 400 on bad body/options (including an unknown `task`); 401 bad token.
+- `POST /transcribe` body = raw little-endian float32 mono 16 kHz PCM (one chunk, ≤ ~16 min from the app; the worker accepts up to 6 h); header `X-Options: {"language": "ar"|"en"|<whisper code>|null, "prompt": str, "model"?: id, "task"?: "transcribe"|"translate", "words"?: true}` (JSON; the app already applied the Arabic lead-in; `task` is sent only for a translation, default `transcribe` (the app no longer sends `translate`); **P4 S2:** `words: true` (sent by the app on every console job chunk, never for Live / dictation / utterance / detect) runs mlx-whisper with `word_timestamps=True` and adds a top-level `words: [{word, start, end}]` (mlx-whisper's `seg["words"]` flattened, `probability` dropped, chunk-relative seconds; Whisper models only, ignored for `translate`)) → `{language, task, segments:[{start,end,text}], processing_sec, audio_sec[, words]}` (chunk-relative times; `task` is `translate` for a translation job). One request at a time (409 if busy). 503 `model_not_found: <path>` if the model is missing; 400 on bad body/options (including an unknown `task`); 401 bad token.
 - `POST /unload` → frees the model now (409 if busy).
 - `POST /detect`, `POST /download`, `POST /download/cancel`: see "Language detection" and "Model detection and download".
 - `POST /shutdown` → 202, then the process exits at once (watchdog restart; `worker/supervisor.sh` starts a new one). `/health` also returns `pid` and `started_at`.
@@ -735,7 +733,7 @@ the worker is offline, model_missing or auth_failed (`next_ready`). With `wait` 
   `Job` gains `worker_id`, `worker_label` (the worker actually used) and `worker_requested` (what was asked for, or null). The MCP result includes `worker`.
 - `openai_compatible` workers receive each chunk as a 16 kHz mono WAV through `POST {url}/audio/transcriptions` (`model`, `language` unless auto,
   `prompt`, `response_format=verbose_json`; fall back to `json` when segments are unsupported, then segments = whole chunk). Timestamps are offset per chunk as now.
-  A **translation** chunk (P8, `task: "translate"`) goes to `POST {url}/audio/translations` instead, with the same fields plus `task=translate`
+  The app sends no translation chunks: a translation is a transcription followed by the text model (the CUDA worker answers `400 task_unsupported` to `/audio/translations`).
   (our CUDA worker serves both routes with that form field; a server with neither route fails the job with its own 404 message).
   Its health is filled from `GET {url-origin}/api/system` when that route exists (our CUDA worker): `vram_used_mb`/`vram_total_mb`
   → `active_mem_bytes`/`total_mem_bytes`, plus `mem_kind:"vram"`, `gpu_name`, `uptime_s` → `uptime_sec`, `loaded` → `model_loaded`,
@@ -763,10 +761,10 @@ How the app detects installed models on a worker and downloads missing ones.
 A worker **manages models** when the app chooses the model per request instead of the worker's configured one:
 
 - **native** (`worker/worker.py`, MLX): the repo id in X-Options `model` — `mlx-community/whisper-large-v3-turbo` /
-  `mlx-community/whisper-large-v3-mlx` (unchanged since P3.7; both fit in unified RAM).
+  `oddadmix/…-mlx` for Turbo · Arabic dialects (no Cohere on the Mac).
 - **`openai_compatible` with a `models` list** on `GET /health` or `GET {origin}/api/system` **plus** our marker
   (`models_root` or `max_loaded` — both are in our `/health`/`/api/system`; our CUDA worker, `worker/cuda/`):
-  the short id in the OpenAI `model` field — `large-v3-turbo` / `large-v3`.
+  the short id in the OpenAI `model` field — `large-v3-turbo` / `large-v3-turbo-ar` / `cohere-transcribe-2`.
 - a plain OpenAI-compatible server has neither: `models_capable: false`, `models: null`, and keeps its configured `model`.
   A foreign server that happens to list models in `/health` without the marker is treated as plain (no per-job id, no `/download`).
 
@@ -790,25 +788,21 @@ the worker's list by repo id for native, by short id for a model-managing server
 names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_reason`, `remove_reason`).
 
 - **Request `model`:** `POST /api/jobs` field `model`, `POST /api/jobs/{id}/variants {model}`, `POST /api/live/sessions {model}`,
-  `/v1` `model`, MCP `transcribe(model:)` all take the app key (`turbo` / `large-v3`, or the model name / repo id). The app maps it
-  to the worker's id above. `Job.model`, `Variant.model`, the live `model` and the UI pill record the key (`turbo`/`large-v3`) on
+  `/v1` `model`, MCP `transcribe(model:)` all take the app key (`turbo`, or the model name / repo id; which routes also take `turbo-ar` / `cohere` is listed below). The app maps it
+  to the worker's id above. `Job.model`, `Variant.model`, the live `model` and the UI pill record the key (`turbo`, `turbo-ar`, `cohere`) on
   both platforms; a plain server still records its configured model.
 - **Live model semantics (owner decision 2026-10-23):** Live uses the requested model on every worker that takes a model per
   request — the session's `model` if given, else the `live_model` setting, default `turbo` — mapped through `worker_id_for`
-  (`large-v3-turbo` / `large-v3` on a model-managing CUDA worker, the MLX repo id on native). The session echoes the key
-  (`turbo` / `large-v3`). A model-managing GPU worker holds one model at a time (`WHISPER_MAX_LOADED=1`): switching Live to
-  `large-v3` evicts `large-v3-turbo` (a few seconds on the first window) and the next batch job reloads Turbo. A model the
-  worker does not have installed is refused before the session opens: `409 {"reason": "model_missing"}` with the model named
-  ("large-v3 isn't downloaded on &lt;worker&gt;"), the same answer as a final job.
-  `live_delay_sec` in `worker.models[]` stays per key and per platform: it is the current Live step plus the smoothed
-  measured window round trip for that model since app start (`null` until a Live window ran with it) — never an estimate.
-  Live is still refused while a batch chunk runs on that worker (`409 reason: "busy"`).
+  (the worker's short id on a model-managing CUDA worker, the MLX repo id on native). The session echoes the key
+  (`turbo` / `cohere`). A model-managing GPU worker holds one Whisper model at a time (`WHISPER_MAX_LOADED=1`). A model the
+  worker does not have installed is `409 {"reason": "model_missing"}` naming it. A `live_model: "cohere"` **setting** on a
+  worker without Cohere runs Turbo; a per-session `model` of `cohere` (or a retired name) there is `409 model_missing`.
 - **Live on Cohere (owner, 11 Dec):** `live_model` or a session `model` of `cohere` (worker id `cohere-transcribe-2`, CUDA
   worker only). Turbo still runs the language check (Auto) and every window under 4 s (`COHERE_MIN_SEC`), and everything
   before the language is a fixed or provisional (sure) `ar`/`en` (including "no ar/en evidence" and short stereo L voiced islands).
   Cohere gets the spans of 4 s or more once the language is `ar`/`en`, with that language set explicitly and no prompt
   (it takes none). The session opens only when the worker lists Cohere and has it downloaded, and Turbo is downloaded
-  too; otherwise `409 {"reason": "model_missing"}` naming the model to download. Auto is allowed (unlike Parakeet).
+  too; otherwise `409 {"reason": "model_missing"}` naming the model to download. Auto is allowed.
   The dictation preview never runs on Cohere (it refuses the name).
 - **Worker routes (origin, not `/v1`):**
   - `GET /health` and `GET /api/system` carry `models` (rows above), `loaded_models`, `max_loaded`, `idle_unload_min`, `models_root`,
@@ -882,13 +876,13 @@ names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_r
     The other direction is unchanged — a `swap`-band `/text/generate` releases Whisper and answers
     `evicted_whisper: true`.
 - **Errors:** a known model whose files are missing → `404 model_not_installed: <id>` on `/v1/audio/transcriptions` and `/detect`
-  (only that job fails — "large-v3 isn't downloaded on <worker>; download it in System → Models" — the worker stays ready). Not
+  (only that job fails — "large-v3-turbo isn't downloaded on <worker>; download it in System → Models" — the worker stays ready). Not
   enough free VRAM for the load → `507 {error, need_mb, free_mb}` (job error "not enough GPU memory …"). Unknown names (Hermes
   sends `whisper-1`) are served by the default model without an error. Before queueing, the app answers `409` itself when the
   probe's `models` list says the model is missing; `busy` stays `409`.
 - **Owner decisions in force:** never two CUDA models loaded (`WHISPER_MAX_LOADED=1` in `worker/cuda/docker-compose.yaml`,
   and the code default in `worker/cuda/server.py`; a load evicts the resident model *before* it allocates), idle
-  unload on (`WHISPER_IDLE_UNLOAD_MIN`, default 5 min), `final_model` set to `large-v3` on the GPU box, Live switchable
+  unload on (`WHISPER_IDLE_UNLOAD_MIN`, default 5 min), Live switchable
   (`live_model`, default Turbo — a switch evicts the other model once).
 - **Accepted risk (superseded 2026-10-27 by #50 S0):** the management routes used to be unauthenticated and
   the port was published on all interfaces. Every API route now requires `X-Worker-Token` when
@@ -907,7 +901,7 @@ type IdleValue = number /* integer minutes 1–1440 */ | "never";
 // Refused everywhere: booleans, floats (5.0 too), 0, negatives, null, any other string.
 ```
 
-Kinds: **`whisper`** = every speech-to-text model on the worker (Whisper **and** Parakeet, one timer); **`text`** =
+Kinds: **`whisper`** = every speech-to-text model on the worker (one timer); **`text`** =
 the built-in text model (llama.cpp); **`tts`** = the voice model (the LFM3-Audio `llama-server` child).
 
 #### Worker `POST /config` (CUDA worker; the MLX worker matches it)
@@ -916,7 +910,7 @@ A JSON object; every key is optional, but at least one known key must be present
 
 | key | type | persisted | meaning |
 |---|---|---|---|
-| `whisper_idle_unload_min` | IdleValue | yes | every speech-to-text model (Whisper + Parakeet) |
+| `whisper_idle_unload_min` | IdleValue | yes | every speech-to-text model |
 | `text_idle_unload_min` | IdleValue | yes | the built-in text model |
 | `tts_idle_unload_min` | IdleValue | yes | the voice model (LFM3-Audio child) |
 | `whisper_floor_min` | integer 0–1440 | **no** (transient) | Live keep-warm floor. While > 0 the whisper timer in force is `max(floor, setting)`; no effect when the setting is `"never"`; `0` clears it. Lost on restart, never written to disk. |
@@ -983,7 +977,7 @@ A JSON object; every key is optional, but at least one known key must be present
 - `busy`: whisper = a transcription is running; text = a generation is running; tts = the voice slot is held (a
   sentence is being spoken, or the child is being started/stopped).
 - `models`: the resident model ids of that kind; `vram_mb`: what they hold (`null` when nothing is loaded; a CPU
-  Parakeet counts 0).
+  the rest count 0).
 - `last_used_at`: the end of the last request (ISO UTC, display only). `idle_for_s`: whole seconds since then.
   `unloads_in_s`: whole seconds until the idle unload, counted against the most recently used model of the kind;
   `null` when nothing is loaded, when busy, or when `"never"`; `0` when due. These are **relative** seconds, so the
@@ -1237,8 +1231,8 @@ built (2026-10-26, see the workers table above); the console row is a later stag
 |---|---|---|---|
 | DELETE | `/models/{model_id}` | — | `{ok: true, removed, freed_mb, freed_bytes, models}` |
 
-- **`model_id`** is the same identifier `POST /download` takes: the short id the row publishes (`large-v3-turbo`,
-  `large-v3`) or the repo id (`/models/Systran/faster-whisper-large-v3`; a percent-encoded `%2F` is accepted too, so a
+- **`model_id`** is the same identifier `POST /download` takes: the short id the row publishes (e.g. `large-v3-turbo`,
+  `large-v3-turbo-ar`) or the repo id (e.g. `/models/dropbox-dash/faster-whisper-large-v3-turbo`; a percent-encoded `%2F` is accepted too, so a
   client that URL-encodes the id is not a 404). An id is only ever resolved through the alias table, never joined to a
   path, so a traversal-ish id is a 404 and cannot delete anything.
 - **What is removed:** only `models--<org>--<name>` directly under `models_root` (its `refs/`, `snapshots/` and
@@ -1312,210 +1306,39 @@ touched, and the next job reloads the model.
   gains `evicted_for_transcription` / `evicted_for_transcription_at`, and a transcription response gains
   `evicted_text_model`; both additive.
 
-## Parakeet (CUDA worker)
+## Retired model names
 
-The CUDA worker runs **two engines**: faster-whisper (every language) and **Parakeet TDT 0.6B v2** (English
-only, `engine: "parakeet"`). This section is the worker-side contract the app (P11 S2, design #57) is written
-against — additive everywhere: an app that does not know Parakeet sees exactly the payloads it saw before.
+Whisper **Large-v3** and **Parakeet TDT 0.6B v2** were retired on 28 Dec (owner), on the CUDA worker, the Mac worker and
+the app. Their names still work as aliases (case-insensitive) and are never listed in `/v1/models`:
 
-**Model id.** `parakeet-tdt-0.6b-v2` (aliases `parakeet-v2`, `parakeet`, `istupakov/parakeet-tdt-0.6b-v2-onnx`).
-Repo `istupakov/parakeet-tdt-0.6b-v2-onnx` (a conversion of `nvidia/parakeet-tdt-0.6b-v2`), licence
-**CC-BY-4.0**, languages `["en"]`. The Silero VAD (`istupakov/silero-vad-onnx`, MIT) is part of the download
-and part of "installed": `present: false` until both are on disk.
+`large-v3`, `whisper-large-v3`, `mlx-community/whisper-large-v3-mlx`, `Systran/faster-whisper-large-v3`, `parakeet`,
+`parakeet-v2`, `parakeet-tdt-0.6b-v2`, `istupakov/parakeet-tdt-0.6b-v2-onnx`, `mlx-community/parakeet-tdt-0.6b-v2`,
+`nvidia/parakeet-tdt-0.6b-v2`.
 
-**`GET /health` / `GET /api/system` → `models[]`.** Every row gains three keys; only the Parakeet row gains a
-fourth:
+`large-v3-turbo`, `whisper-large-v3-turbo`, `large-v3-turbo-ar` and the dialect repo are Turbo names and are unaffected.
+Groq's cloud model `whisper-large-v3` (a cloud worker's own model) is also unaffected.
 
-```ts
-engine: "whisper" | "parakeet";
-languages: string[] | null;        // null = unrestricted (Whisper), ["en"] = English only
-licence: string | null;            // "mit" (both Whisper rows), "cc-by-4.0" (Parakeet); null = unknown id
-provider?: "cuda" | "cpu";         // Parakeet row only: which file set and execution providers are active
-```
+A job that names a retired model is treated as **not having picked a model explicitly**, so Cohere's fallbacks apply (not Compare or a named Live session).
+`served_by_note` / `model_note` says what ran.
 
-`loaded` stays a per-row boolean and is true for a resident CPU Parakeet too, while `loaded_models` keeps its
-old meaning — the models **holding VRAM** (a CPU Parakeet holds RAM: it is not in that list, not in
-`loaded_bytes`, and never a victim of the 507 pre-flight).
-
-**`POST /v1/audio/transcriptions` and `/v1/audio/translations`.** `model` accepts the Parakeet id. The worker
-is strict where the app routes:
-
-| request (model = Parakeet) | answer |
+| Path | A retired name runs |
 |---|---|
-| `language` empty or `en` (any case), `task=transcribe` | `200`, segments with VAD start/end, `language: "en"` |
-| `language` any other code | **`400`** `{"error": {message, type: "invalid_request_error", code: "language_unsupported"}, "code": "language_unsupported", "model"}` |
-| `POST /v1/audio/translations`, or `task=translate` | **`400`** the same shape with `code: "task_unsupported"` |
+| `/v1` + `/openai/v1` `audio/transcriptions`; console jobs, retry | **Cohere Transcribe 2**. Clip under 4 s -> Turbo + note; worker without Cohere (Mac, plain server) -> Turbo + note; detected language outside Cohere's 14 -> Turbo + note (an explicit `cohere` there fails `language_unsupported`) |
+| `/v1` + `/openai/v1` `audio/translations` | Transcribed as above, then the **text model** (`409 no_text_model` without one) |
+| Dictation takes (`X-Dictation-*`), dictation preview, MCP `transcribe` | **Turbo** (these never use Cohere) |
+| Live session `model` | Cohere; `409 model_missing` on a worker without it |
+| Compare | Cohere, no fallback: 409 `model_not_installed` / `language_unsupported` |
+| Home Assistant listener `model` | Stored as `cohere` |
+| Dictation re-transcribe | As if no model was named: Cohere when installed and the take is 4 s or longer, else Turbo |
+| `PUT /api/settings` `final_model` / `live_model` | `422` |
+| CUDA worker called directly | Turbo, with `served_by_note` "served by large-v3-turbo (requested …)"; `/audio/translations` answers 400 `task_unsupported` |
 
-The code is in `error.code` (this route's usual OpenAI shape) **and** at the top level, so a client may read
-either. Both refusals happen **before** the upload is read: no temp file, no job record, no GPU work. The
-prompt is accepted and ignored (a transducer takes no word list): the app sets `vocab_skipped`.
-A response adds no keys beyond the existing ones (`text`, `task`, `language`, `duration`,
-`processing_seconds`, `model`, `evicted_text_model`, and `served_by_note` when the model fell back).
-
-**`POST /download {model_id: "parakeet-tdt-0.6b-v2"}`** → `202`, and it fetches **both** repos: the model's
-provider file set (`fp32` on `PARAKEET_PROVIDER=cuda`, `int8` on `cpu`, with `allow_patterns` so a 3.17 GB repo
-downloads 2.51 GB or 0.66 GB) and the Silero VAD. `403` unless **both** repos are in
-`WHISPER_DOWNLOAD_ALLOWLIST` (the compose default lists them); `400` unknown id; `409` a download is running.
-`DELETE /models/{id}` deletes the model's own folder (the 2 MB VAD stays: shared, not a row); `POST
-/models/{id}/unload` drops the sessions and gives the VRAM back (measured: 3,756 → 434 MiB).
-
-**VRAM (8 GB card, measured 2026-10-29).** fp32/CUDA: `3,800 MB` for a load, `5,450 MB` when the clip is
-longer than 120 s (a 900 s chunk peaked at 5,361 MiB; beside a resident Large-v3 the same clip OOMed at
-7,663 MiB). A long Parakeet run therefore evicts Whisper (and the built-in text model) first and, when the
-card still cannot take it, answers `507 {"error": "vram_insufficient", "need_mb": 5450, "free_mb": …,
-"holders": […], "detail": "parakeet_long_audio"}`. The `need_mb` row key publishes the 3,800 MB load figure.
-`cpu` provider: `need_mb: 0`, no `nvidia-smi` call, no eviction.
-
-**Two locks.** Whisper and a `cuda` Parakeet serialise on the GPU lock; a **`cpu` Parakeet has its own**
-(`_parakeet_lock`), so an English command answers while a meeting chunk is still running. `/api/system`'s
-`queue` and `/health`'s busy states keep counting GPU work only.
-
-**Not in this stage:** the app's routing (detect → fallback with `model_note`, Compare 409, Live
-`english_only`, the settings, `vocab_skipped` on the job) is P11 S2 on the Mac side; the Mac worker's own
-Parakeet engine is S1b. The DB columns for `model_note`/`vocab_skipped` land with S2.
-
-## Parakeet routing
-
-The app routes English audio to Parakeet and everything else to Whisper. Additive everywhere: an app or client that
-does not know Parakeet sees the payloads it saw before. The Wyoming (Home Assistant) engine is P11 S3 (built, below);
-the console screens are S4 / S5.
-
-### The model key
-
-The registry key and display names of the Parakeet model.
-
-- Registry key **`parakeet-v2`**, display / worker id **`parakeet-tdt-0.6b-v2`**. Accepted anywhere a model is taken
-  (`model` fields, settings, compare, Live, `/v1`): `parakeet-v2`, `parakeet`, `parakeet-tdt-0.6b-v2`,
-  `istupakov/parakeet-tdt-0.6b-v2-onnx`. Anything else still follows the old rules.
-- Capability maps (app/models.py): `ENGINE` (`whisper` | `parakeet`), `LANGUAGES` (`null` = any, `["en"]`),
-  `PROMPTABLE` (Parakeet takes no word list), `TRANSLATES` (Parakeet: no).
-- Only a model-managing worker (our CUDA worker) can run it. On a native worker or a plain OpenAI-compatible server a
-  Parakeet job runs on its fallback model with `fallback_reason: "unavailable"`.
-- "Installed" is read from the worker's `/health` Parakeet row (`present`); not installed -> `409
-  {"error", "detail", "code": "model_not_installed"}` on `POST /api/jobs` (and the other job entry points),
-  compare and Live (`reason: "model_missing"`).
-- `GET /api/models` / `/api/health` `models[]` do not list Parakeet yet (the console picker is S4).
-
-### Settings (`GET/PUT /api/settings`)
-
-Settings that choose the final and Live models and the Parakeet fallback.
-
-```ts
-final_model: "turbo" | "large-v3" | "parakeet-v2";           // default stays "turbo"
-live_model:  "turbo" | "large-v3" | "parakeet-v2" | "cohere";
-parakeet_fallback_model: "large-v3" | "turbo" | "cohere";     // default "large-v3": what runs when a recording is not English
-parakeet_min_en_prob: number;                                // 0.8 (read-only constant today, returned for the UI's copy)
-```
-`parakeet_fallback_model` rejects anything else with 422. `cohere` (Settings only; a Home Assistant listener's own
-`fallback_model` still takes `large-v3` | `turbo`): a Parakeet console job sends non-English chunks of 4 s or more to
-Cohere Transcribe 2 (language checks run on Turbo, never on Cohere; no prompt / word list, `vocab_skipped:
-cohere_no_prompt`); shorter chunks run on Turbo, and a worker without Cohere, /v1, MCP and dictation use Large-v3 / Turbo. `final_model: parakeet-v2` is accepted whether or not
-Parakeet is installed (a job then answers `409 model_not_installed` when it is created).
-
-### Routing (console jobs: upload, record, link, compare; MCP; `/v1`)
-
-Which audio goes to Parakeet and when the fallback Whisper model runs instead.
-
-- **The bar:** a chunk goes to Parakeet only when Whisper's own `language_probs["en"]`, averaged over the chunk's
-  check windows (up to 3 x 30 s of the chunk, no prompt, on the fallback model), is **>= 0.8**. A worker that sends no
-  probabilities means *never Parakeet* (nothing is guessed).
-- Language chosen `en` -> every chunk on Parakeet, no check. Chosen anything else -> fallback model,
-  `fallback_reason: "not_english"`.
-- Auto (console): the BUG-10 job vote first (ar/en); a vote for Arabic -> fallback; a vote for English (or unsure)
-  -> every chunk is checked as above, and **the model is stored per chunk**.
-- `/v1`, MCP: `en` -> Parakeet; any other chosen language -> fallback; auto -> the old any-language detection, then
-  Parakeet only when it said English with `en >= 0.8`.
-- A **translation** runs on Large-v3 whatever was asked (`model_note` says so, as for Turbo).
-- A worker `507` on a Parakeet or fallback chunk is the BUG-11 retry/requeue; the job never switches model for it.
-- Parakeet chunks send no prompt: `vocab_used` is `[]` for a job that ran entirely on Parakeet and the job reports
-  `vocab_skipped: "parakeet_no_prompt"` whenever a vocabulary / prompt existed and any chunk ran on Parakeet.
-
-### Job fields (additive; nullable columns `fallback_reason`, `vocab_skipped`, `model_parts`, idempotent migration)
-
-Job fields added for Parakeet routing.
-
-```ts
-fallback_reason: "not_english" | "timeout" | "unavailable" | null;
-                 // Parakeet was requested and some audio ran on the fallback model; `timeout` is Home Assistant's (S3)
-vocab_skipped: "parakeet_no_prompt" | null;
-model_parts: { model: string; audio_sec: number; chunks: number }[] | null;
-                 // only for a job whose requested model was Parakeet; one entry per model that ran audio, in
-                 // order of first use ("2 of 3 parts English · the rest with Large-v3"). `model` is a key
-                 // ("parakeet-v2" | "large-v3" | "turbo").
-model: string;   // the model that transcribed the MOST audio (a mixed job is not "mixed")
-model_note: string | null;   // also set for a fallback: "parakeet-tdt-0.6b-v2 is English only — transcribed with large-v3"
-```
-`model_requested` keeps `parakeet-v2`. A re-run / retry starts with the three fields cleared.
-
-### `/v1` and `/openai/v1`
-
-How Parakeet appears on the OpenAI-compatible routes.
-
-- `GET /v1/models` lists `large-v3-turbo`, `large-v3`, `parakeet-tdt-0.6b-v2`, `cohere-transcribe-2` and `large-v3-turbo-ar` (`owned_by: "local"`).
-- `model: "parakeet"` (or any alias above) picks Parakeet; `whisper-1` and unknown names use `final_model`.
-- `json` / `verbose_json` carry **`served_by_note`** (the job's `model_note`) when a different model served it, and
-  **`fallback_reason`** (same values as the job) when Parakeet was requested and Whisper answered.
-- The model's `model` on the job is in History as before; `text` / `srt` / `vtt` carry no extras.
-
-### Additional routing rules
-
-Further rules for fallback chunks, Auto language and Compare with Parakeet.
-
-- A fallback chunk is decoded in **its own** language when its check strongly disagrees with the job vote (another
-  language, console: ar/en only, at P >= 0.8); the job's `language` follows the audio by duration.
-- The check windows start on speech inside the chunk (no fixed start/middle/end on silence).
-- Auto while the fallback Whisper is not downloaded: the job runs on Parakeet unchecked (`model_note` says so; `language` and
-  `language_source` stay null, nothing is labelled detected); a chosen non-English language is refused at ingest (409 `model_not_installed`, naming the fallback).
-- Compare with Parakeet needs a parent known to be English (unknown -> 409 `english_only`).
-- A Parakeet job's `model` / `transcribed_by` / `vocab_used` are filled after the first chunk (not up front).
-- `speech_need`: under `PARAKEET_PROVIDER=auto` a clip up to `cpu_max_audio_s` is planned at 0 MB.
-
-### Home Assistant (Wyoming) listener row and Recent
-
-Parakeet on Home Assistant speech-to-text listeners.
-
-- **Row:** `engine: "parakeet"` is for `type: "stt"`, `language: "en"` only, `model: "parakeet-v2"`, and
-  **`fallback_model` is required**: `turbo` (default when omitted) or `large-v3`; there is no "no fallback" (422
-  `bad_fallback_model`). Whisper listeners keep `fallback_model: null`. PATCH `engine` whisper <-> parakeet resets `model`
-  (and the fallback) to the new engine's.
-- **Preset `assist_en`** is now `{engine: "parakeet", model: "parakeet-v2", fallback_model: "turbo", language: "en"}`
-  and fills the form for a **new** listener only; a stored listener is never migrated.
-- **`engine_state`** of a Parakeet row: `{ready, reason, fallback_ready}`, `reason` `addon_missing` (a model-managing worker, CUDA or a
-  native Mac worker, whose `/health` lists models but no Parakeet row: add-on or weights missing) | `not_supported` (a
-  plain server, or an older native worker whose `/health` has no models list) | `model_missing`
-  (listed, not downloaded) | `offline` | null. `fallback_ready` is false only when the fallback model is known not to be
-  installed. The listener stays `state: "listening"` (amber on its fallback) whenever the fallback is ready.
-- **Routing of one command** (one 20 s budget; **no language check** since 1 Nov — the listener is English only and a Turbo
-  check + Parakeet measured p50 0.92 s against 0.37 s for Turbo alone): (1) silent / shorter than 0.3 s -> empty text, no
-  worker call; (2) Parakeet runs directly (language `en`, no prompt) for min(6 s, what is left of the budget) — 10 s instead of
-  6 s when the worker's `/health` lists Parakeet as not loaded (the first command after idle); answered -> its text;
-  (3) timeout -> the fallback model (language `en`, the Dictionary prompt when the listener's Dictionary has terms) with
-  `fallback_reason: "timeout"`; 404 / 409 / offline / 507 / error -> the same with `"unavailable"`; a failure of the fallback
-  is the command's error (`error{no_vram}` for a 507); (4) fallback model not installed -> Parakeet only, with the rest of
-  the budget. `fallback_reason` is never `not_english` on a listener. Segments of a **Parakeet** answer are joined with a space; a single "." ending a
-  segment before a lowercase continuation is dropped ("thermostat. to 21" -> "thermostat to 21"); Whisper answers are joined as before.
-- **`recent[]`** entries gain: `model` = the model that **answered** (`parakeet-v2` or the fallback key; for Whisper listeners
-  unchanged), `model_requested` (what the listener asked for), `fallback_reason` (`not_english` | `timeout` |
-  `unavailable` | null; `not_english` is no longer produced here) and `language_probability` (the worker's value when it sends one, else null; there is no separate check).
-- **`info`** advertises one model `parakeet-tdt-0.6b-v2`, `languages: ["en"]`, attribution `NVIDIA (CC-BY-4.0)` with the model card URL.
-- History (`keep_in_history`): the job's `model` is the model that answered; `transcribed_by` reads "Parakeet parakeet-tdt-0.6b-v2" or "Whisper ...".
-
-### Errors
-
-Errors returned by Parakeet routing.
-
-| where | status | body |
-|---|---|---|
-| `POST /api/jobs/{id}/compare` / `/variants` with `parakeet-v2` on a recording that is not English (its language is known and is not `en`) | **409** | `{"error", "detail", "code": "english_only"}` |
-| `POST /api/live/sessions` with Parakeet (setting or per-session `model`) and `language` not `en` (Auto too) | **422** | `{"reason": "english_only", "error", "detail"}` — Live never falls back |
-| Parakeet asked for but not downloaded: jobs, `/v1`, MCP, compare | **409** | `code: "model_not_installed"` (`/v1`: `error.code`) |
-| Live: not downloaded | **409** | `reason: "model_missing"` (unchanged) |
-
-### GPU sharing
-`speech_need(health, model_id, audio_s)` uses the Parakeet row's `need_mb_long` when the audio is longer than the
-row's `long_audio_s` (fallbacks: 5,450 MB above 120 s), so a long recording makes room for the bigger figure. With
-`PARAKEET_PROVIDER=auto` (worker S1c) a clip longer than the row's `cpu_max_audio_s` runs on the card and is planned
-with `need_mb_long` too. A worker that sends none of the three keys is planned exactly as before.
+**Migration (every boot, idempotent):** stored `final_model` / `live_model` of a retired model become `cohere`;
+`parakeet_fallback_model` is deleted; Wyoming listeners on a retired model or the `parakeet` engine become `engine: "whisper"`
+with `model: "cohere"` (language in Cohere's 14) or `turbo`, no `fallback_model`; queued or running jobs get `cohere`, not
+explicit. Finished jobs, variants and dictation entries keep the model that really ran (their names, `fallback_reason`,
+`model_parts` and `vocab_skipped: "parakeet_no_prompt"` are still returned; a translate entry may show
+`steps.translate.path: "whisper_large_v3"`).
 
 ## Arabic-dialect Whisper Turbo and fixed listener languages
 
@@ -1530,16 +1353,14 @@ whisper-large-v3-turbo-arabic-dialectal-v2-mlx` through `.src` / `.tmp` folders 
 `.src` goes. A cancel after the download finished, or of a Retry, and any failure while converting keep `.src` (`convertible: true`); `POST /download/convert {model_id}` is
 the same route as on CUDA (`409 no_source`; `409 disk_full` when under ~5 GB (2 GB for a retry) is free, before anything starts; a leftover `.tmp` is removed at worker start). `/transcribe` for it: language other than `ar` -> `400 language_unsupported`,
 `auto`/empty -> `ar`, `task=translate` -> `400 task_unsupported`, the prompt is dropped. App side: `supports()` is true for a
-native worker whose list has the row, so jobs, Compare, listeners (with the Large-v3 fallback until downloaded), presets, the
-convert proxy and the one-time Assist AR switch work as for CUDA; a Mac that does not list it behaves as before (422
+native worker whose list has the row, so jobs, Compare, listeners (with the Turbo fallback until downloaded), presets and the
+convert proxy work as for CUDA; a Mac that does not list it behaves as before (422
 `model_unsupported`, "this worker doesn't offer it"; `engine_state` reason `addon_missing`). Line timings are estimated on every
 worker (the app asks for no word times).
 
 `oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2` (Apache-2.0, a Turbo fine-tune on 13 Arabic dialects, clips up to
-30 s, no timestamps) on the **CUDA worker only**. Owner decisions: Home Assistant first (console jobs, Live and dictation
-only after the owner compares it with Large-v3), the Dictionary prompt is **off** for it, the original 3.2 GB checkpoint is
-deleted after a successful conversion, the existing Assist AR switches automatically and **now** (68b4 A: even before the
-download, Large-v3 answers meanwhile), and the one-time note is dismissed once for every device (68b3 A).
+30 s, no timestamps) on the **CUDA worker only**. Owner decisions: the Dictionary prompt is **off** for it and the original 3.2 GB checkpoint is deleted after a successful
+conversion.
 
 ### Worker (`worker/cuda`)
 Model id `large-v3-turbo-ar` (aliases `turbo-ar`, the repo id), display name "Whisper Turbo · Arabic dialects".
@@ -1568,21 +1389,21 @@ CTranslate2 float16 (1.6 GB) and deletes the source **only after a successful co
   needs converting: the Models card's "Retry conversion" state; false once present). This row reports `engine: "whisper"`,
   `languages: ["ar"]`, `licence: "apache-2.0"`, `size_bytes` = 1.6 GB once present (3.24 GB before).
 - A request for it: `language` other than `ar` -> `400 language_unsupported`; empty or `auto` -> `ar` (no detection);
-  `task=translate` and `/v1/audio/translations` -> `400 task_unsupported`. Parakeet: `auto` is now accepted as `en`.
+  `task=translate` and `/v1/audio/translations` -> `400 task_unsupported`.
 
 ### App registry (`models.py`)
 Key **`turbo-ar`**, worker id `large-v3-turbo-ar`, display "Whisper Turbo · Arabic dialects"; `ENGINE whisper`, `LANGUAGES
-("ar",)`, `PROMPTABLE false`, `TRANSLATES false` (a translation runs on Large-v3), `SIZES` = 1,617,884,929 (on disk;
-`TURBO_AR_DOWNLOAD_BYTES` = 3,235,581,408), `TURBO_AR_FALLBACK = "large-v3"`. Outside `MODELS` and `NAMES`, like Parakeet
+("ar",)`, `PROMPTABLE false`, `SIZES` = 1,617,884,929 (on disk;
+`TURBO_AR_DOWNLOAD_BYTES` = 3,235,581,408), `TURBO_AR_FALLBACK = "turbo"`. Outside `MODELS` and `NAMES`
 (`JOB_NAMES` = `NAMES` + it). A Home Assistant listener, a **console job** (upload / record / link) and **Compare** may name it
-(`check_model(..., allow_ar=True)`, see "Arabic-dialect Turbo for jobs and Compare" below); `final_model`, `live_model`, Live,
-`/v1`, MCP and the Parakeet fallback never do (422 for settings / Live; `/v1` serves the default as ever). `supports(row, "turbo-ar")` is true only for a model-managing worker
+(`check_model(..., allow_ar=True)`, see "Arabic-dialect Turbo for jobs and Compare" below); `/v1` takes it by explicit name; `final_model`,
+`live_model`, Live and MCP never do (422 for settings / Live). `supports(row, "turbo-ar")` is true only for a model-managing worker
 whose model list has the row (listed, downloaded or not); a native Mac worker lists it once it runs the version that converts it (older ones never do, so it is false there).
 
 ### Arabic-dialect Turbo for jobs and Compare (app side)
-Large-v3 stays the default; nothing changes for `turbo` / `large-v3` jobs. `POST /api/jobs`, `POST /api/jobs/from-url` and
+`POST /api/jobs`, `POST /api/jobs/from-url` and
 `POST /api/jobs/{id}/compare|variants` accept `model: "turbo-ar"` (aliases `large-v3-turbo-ar`, the repo id); the same value
-is valid in `DELETE /api/jobs/{id}/variants/{model}` and `POST .../variants/{model}/use`. `/v1`, MCP (`source` is not
+is valid in `DELETE /api/jobs/{id}/variants/{model}` and `POST .../variants/{model}/use`. MCP (`source` is not
 upload / record / link) and the settings keep refusing it.
 
 **Job creation checks** (all 422 `{error, detail?, code}` unless noted):
@@ -1591,15 +1412,15 @@ upload / record / link) and the settings keep refusing it.
 | `language: "auto"` (or omitted) | accepted: stored as `language_req: "ar"`, `language_source: "model"`, **no detection** | |
 | `language: "ar"` | accepted, `language_source: "chosen"` | |
 | `language: "en"` (any non-Arabic) | 422, "only reads Arabic" | `language_unsupported` |
-| `task: "translate"` | 422, says translating needs Large-v3; **never a silent swap** | `task_unsupported` |
-| a cloud `worker_id` | 422 (a cloud `job_default_worker` stays local, as Parakeet) | `cloud_not_allowed` |
+| `task: "translate"` | 422, says it can't translate; **never a silent swap** | `task_unsupported` |
+| a cloud `worker_id` | 422 (a cloud `job_default_worker` stays local) | `cloud_not_allowed` |
 | any worker whose list lacks the row (an older Mac or CUDA worker) | 422, "this worker doesn't offer it" | `model_unsupported` |
 | listed but not downloaded | **409** (existing) | `model_not_installed` |
 `retry` keeps the model (an `en` override is 422 `language_unsupported`; Auto stays Arabic by the model). There is no
-listener-style fallback to Large-v3 for jobs.
+listener-style fallback for jobs.
 
 **Compare:** allowed only when the original's language is `ar` (requested or detected). Otherwise **409**
-`language_unsupported`; a translation original -> **409** `task_unsupported`. The variant is created without a prompt and gets
+`language_unsupported`; a translated original -> **409** `task_unsupported` (any compare model). The variant is created without a prompt and gets
 the same timestamp treatment.
 
 **What the job records:** `model: "turbo-ar"`, `model_requested: "turbo-ar"`, `transcribed_by` "Whisper Turbo · Arabic
@@ -1640,36 +1461,26 @@ Fixed listener languages for Home Assistant listeners.
 
 - `language` of a **speech-to-text** listener is `en` | `ar`: **`auto` is a 422 `bad_language`** on create and edit (the
   same 422 shape as every listener refusal, kept for consistency). A stored `auto` row is set to its model's language once
-  at start-up (`turbo-ar` or `large-v3` -> `ar`, otherwise `en`) and logged.
+  at start-up (`turbo-ar` -> `ar`, otherwise `en`) and logged.
 - `model: "turbo-ar"` (alias `large-v3-turbo-ar`, the repo id) needs `engine: "whisper"` and `language: "ar"` (422
   `bad_language` otherwise, also when an edit changes only one of the two: send both). The form may save it before the model is downloaded.
 - **Fallback while not downloaded (68b4 A).** A `turbo-ar` listener whose worker lists the row but has not downloaded it is
-  answered by Large-v3 with `language ar`, and **the Dictionary applies again while Large-v3 answers**. The reply is
-  tagged: Recent `model: "large-v3"`, `model_requested: "turbo-ar"`, **`fallback_reason: "not_downloaded"`**, and the log line gains
+  answered by Turbo with `language ar`, and **the Dictionary applies again while Turbo answers**. The reply is
+  tagged: Recent `model: "turbo"`, `model_requested: "turbo-ar"`, **`fallback_reason: "not_downloaded"`**, and the log line gains
   `fallback=not_downloaded`. A worker that never lists the row (a plain server, a Mac or CUDA worker from before #68) keeps
   answering `engine_unavailable`: no silent other model. Once the model is present the listener uses it by itself.
 - **`engine_state`** of a `turbo-ar` listener: `{ready, reason, fallback_ready}`; `reason` is `not_downloaded` (listed, not on disk:
-  the listener keeps listening and Large-v3 answers: the 68b4 strip / 68b5 card text), `addon_missing` (a model-managing worker, Mac included, that lists
+  the listener keeps listening and Turbo answers: the 68b4 strip / 68b5 card text), `addon_missing` (a model-managing worker, Mac included, that lists
   no such row), `not_supported` (a plain or cloud worker), `offline`, or null when ready. `fallback_ready` is false
-  only when Large-v3 is known not to be installed (then the listener errors `model_missing`). Other Whisper listeners: null.
+  only when Turbo is known not to be installed (then the listener errors `model_missing`). Other Whisper listeners: null.
 - **Presets.** `assist_ar` is `{engine: "whisper", model: "turbo-ar", language: "ar"}`; **`GET /api/wyoming` `presets[].model` is
-  `large-v3` when the default worker does not list it** (a cloud worker, or a Mac or CUDA worker from before #68). Picking Arabic
+  `turbo` when the default worker does not list it** (a cloud worker, or a Mac or CUDA worker from before #68). Picking Arabic
   on a new listener defaults to `turbo-ar` in the form (the backend default model for an omitted `model` is still `turbo`).
-- **One-time switch of the existing Assist AR.** When any probe lists `large-v3-turbo-ar` on a worker (**present or not**), every
-  `stt` listener with `engine whisper`, `language ar`, `model large-v3` that this worker serves (its `worker_id`, else the default
-  worker) is set to `turbo-ar` and restarted. A worker that never lists the row never triggers it; a Mac that lists it switches like the CUDA
-  worker (owner, 19 Nov). It runs **once**: the first time it finishes it stores `wyoming_ar_switch` and never repeats, so a listener the owner puts
-  back on Large-v3 stays there. With listeners on other workers still waiting nothing is stored yet; with no such listener it
-  stores an empty switch.
-- `GET /api/wyoming` gains **`ar_switch`**: `{at, listener_ids: [...], worker_id, seen}` once the switch ran, else `null`
-  (`listener_ids` empty = nothing moved: show no note). **`seen`** is the server-side "Got it".
-- **`POST /api/wyoming/ar-switch/seen`** (new): marks the note dismissed for every device; `200` with the updated `ar_switch`
-  (idempotent), `404 {code: "not_found"}` when no switch ever ran. Same origin check as the other writes.
 - **`recent[]`** entries gain **`language_hint`** (Home Assistant's `transcribe` language reduced to its base code, `en`, `ar`, `fr`...;
   null when none or not 2-3 letters) and **`language_mismatch`** (true when a hint came and differs from the listener's fixed
   language). The listener's language always wins. The `wyoming done` log line gains `language=`, `language_hint=`, `hint_mismatch`.
 - **Far-field enhancement (#70)** - on by default for every speech-to-text listener, no per-listener setting. After the audio is
-  decoded to 16 kHz mono and **once** per utterance (before Parakeet, its fallback, Large-v3 or turbo-ar) the app removes DC
+  decoded to 16 kHz mono and **once** per utterance (whichever model answers) the app removes DC
   and hum (high-pass 60-100 Hz), measures the speech on 50 ms frames and raises it with one uniform gain to about -23 dBFS (cap
   +24 dB, peak held under -1 dBFS). The engine hears the enhanced audio; the filler / prompt-echo rules use the **raw** level; **History
   stores the raw audio**. The near-silent guard (speech under -56.5 dBFS, under 0.25 s of speech, or SNR under 6 dB) applies no
@@ -1685,7 +1496,7 @@ Fixed listener languages for Home Assistant listeners.
     ("Hear quiet commands from across the room", shown when a speech-to-text listener exists) writes `PUT /api/settings {wyoming_enhance}`; it
     applies to the next utterance with no restart and emits the `wyoming` change topic. `GET /api/settings` is unchanged. `wyoming_denoise`
     stays hidden. A Recent row recorded with the boost off (`level.reason: "off"`) shows a muted "boost off" tag.
-  - **Whisper's no-speech check** (Whisper answers only; Parakeet is unchanged): the app passes the worker's per-segment `no_speech_prob`
+  - **Whisper's no-speech check** (Whisper answers only): the app passes the worker's per-segment `no_speech_prob`
     and `avg_logprob` through (additive; a worker that does not send them changes nothing). On a clip boosted by 6 dB or more, segments with
     `no_speech_prob` above NSP and `avg_logprob` below ALP (thresholds in `utterance.py`) are dropped, the classic hallucination on TV, music and room
     noise; nothing left = an empty, `silent` answer and `level.dropped: "no_speech"`. The `wyoming done` line gains ` dropped=no_speech`.
@@ -1701,35 +1512,6 @@ Fixed listener languages for Home Assistant listeners.
     null when off). `GET /api/wyoming` and `GET /api/wyoming/listeners/{id}` return it in `recent[].level`. The `wyoming done` log line gains
     `in_dbfs= peak_dbfs= snr_db= gain_db= denoise_db= enh_ms= enh=<reason>` (`enh=off` or `enh=error` alone when off or failed). Never audio or text.
 - `info` for a `turbo-ar` listener: model name "Whisper Turbo · Arabic dialects", languages `["ar"]`.
-
-### Worker side: `PARAKEET_PROVIDER=auto` (CUDA worker)
-`PARAKEET_PROVIDER` takes `cuda` | `cpu` | `auto`; the worker's compose default is now **`auto`** (`cuda` and `cpu`
-behave exactly as before). Under `auto` a transcription of the Parakeet model picks its session by the clip's length
-(read from the container header, no decode):
-- length <= `PARAKEET_CPU_MAX_S` (default 30 s, a voice command) -> a **CPU int8** session: no VRAM, no `nvidia-smi`,
-  no eviction (a resident Turbo stays loaded), its own lock (never waits for a Whisper chunk) and its own cache slot.
-- longer, or a length the header cannot give -> the **GPU fp32** session through the normal VRAM plan
-  (`need_mb` 3,800, `need_mb_long` 5,450 above 120 s, `507 vram_insufficient` with `detail: "parakeet_long_audio"`).
-The two sessions are independent: either can be resident without the other. The CPU copy follows the **`whisper`**
-idle timer (MI) like every speech model. The model id in the response (`model`) is always the public
-`parakeet-tdt-0.6b-v2`, whichever session served it.
-
-The Parakeet row of `/health` `models[]` (and `/api/system`) gains, additively:
-```
-provider: "cuda" | "cpu" | "auto";
-need_mb_long: 5450;          // VRAM a clip longer than long_audio_s needs (the GPU session)
-long_audio_s: 120;           // where "long" starts for need_mb_long
-cpu_max_audio_s: 30 | null;  // auto only: clips up to this many seconds run on the CPU copy; null otherwise
-```
-`need_mb` stays the 3,800 MB GPU load figure. `loaded` is true while either session is resident, and `DELETE`/unload
-act on both (a resident CPU copy blocks the remove with `in_use`). `POST /download` under `auto` fetches **both**
-file sets (int8 + fp32, 3.17 GB, +0.66 GB over `cuda`) and the VAD at a pinned repo revision, then checks the sha256
-of every large file; a mismatch fails the download (`error: "sha256 mismatch, bad files removed: <files>"`) and deletes
-only the mismatching files (the good set stays, the next download refetches just those). `present` needs both sets under `auto`, so a worker that only has the fp32 set reads `present: false`
-until the int8 set is downloaded.
-
-### Worker rows read (additive keys, forwarded verbatim; absent on an older worker)
-`need_mb_long`, `long_audio_s`, `cpu_max_audio_s` on the Parakeet `models[]` row.
 
 ## Language detection
 
@@ -1797,11 +1579,11 @@ Live transcription while recording.
 
 Model keys, per-job model choice, A/B compare and first-run setup on a Mac.
 
-- **Model keys:** `turbo` (`mlx-community/whisper-large-v3-turbo`) and `large-v3` (`mlx-community/whisper-large-v3-mlx`, `weights.npz`, 3.08 GB; mlx_whisper's `load_model` reads `weights.safetensors`, else `weights.npz`). Inputs also accept the model's name (`large-v3-turbo`) or the repo id.
-- **Settings:** `final_model` and `live_model`, `turbo` | `large-v3` (default `turbo`).
-- **Jobs:** `POST /api/jobs` field `model` (none = `final_model`; unknown = 422; `409` when the target native worker reports it isn't downloaded). `Job.model` (used; for openai_compatible workers, that worker's configured model), `Job.model_requested`, `Job.model_note` (how a translation was served — e.g. "large-v3-turbo can't translate — translated with large-v3", "translated with <text model>", "already English"; null otherwise), and `Job.transcribed_by` = "Whisper large-v3 · Apple M5 Max (MLX)" (the documents' machine label). Retry keeps the model. `/v1`: `model` large-v3-turbo / large-v3 / turbo picks it, anything else (`whisper-1`) = `final_model`; `/v1/models` lists `large-v3-turbo`, `large-v3`, `parakeet-tdt-0.6b-v2`, `cohere-transcribe-2` and `large-v3-turbo-ar` (see "Parakeet routing"). MCP `transcribe(model=turbo|large-v3)`.
+- **Model keys:** `turbo` (`mlx-community/whisper-large-v3-turbo`), plus `turbo-ar` (converted on the Mac) and `cohere` (CUDA worker only). Inputs also accept the model's name (`large-v3-turbo`) or the repo id; retired names: see "Retired model names".
+- **Settings:** `final_model` and `live_model`, `turbo` | `cohere` (default `turbo`).
+- **Jobs:** `POST /api/jobs` field `model` (none = `final_model`; unknown = 422; `409` when the target worker reports it isn't downloaded). `Job.model` (used; for openai_compatible workers, that worker's configured model), `Job.model_requested`, `Job.model_note` (why another model answered or how a translation was served — e.g. "Too short for Cohere Transcribe 2 — transcribed with large-v3-turbo", "transcribed by …, translated by …", "already English"; null otherwise), and `Job.transcribed_by` = "Whisper large-v3-turbo · Apple M5 Max (MLX)" (the documents' machine label). Retry keeps the model. `/v1`: see "OpenAI- and Groq-compatible". MCP `transcribe(model=turbo)`.
 - **Live:** `POST /api/live/sessions` `{model?}` (none = `live_model`), echoed as `model`; `409 {"reason":"model_missing"}` when not downloaded.
-- **Worker:** X-Options `model` (repo id or short name) on `/transcribe` and `/detect`; up to 2 models loaded (LRU), idle unload per model; `POST /unload {model?}`. Unknown model → 400; the default model missing → `503 model_not_found` (worker can't work); another model missing → `404 model_not_installed` (that job fails with "large-v3 isn't downloaded on This Mac; download it in System → Models, then retry"; the worker stays ready). `/health` adds `models: [{id, name, path, present, loaded, size_bytes, default, downloadable}]`, `loaded_models`, `models_root`, `models_root_kind` (`lmstudio` | `app` | `custom`). Models live in `~/.lmstudio/models/<repo>` when `~/.lmstudio` exists, else `~/Library/Application Support/Whisper ASR/models/<repo>`. The download allowlist is both repos; download = `POST /api/workers/{id}/download {model_id}`.
+- **Worker:** X-Options `model` (repo id or short name) on `/transcribe` and `/detect`; up to 2 models loaded (LRU), idle unload per model; `POST /unload {model?}`. Unknown model → 400; the default model missing → `503 model_not_found` (worker can't work); another model missing → `404 model_not_installed` (that job fails with "<model> isn't downloaded on This Mac; download it in System → Models, then retry"; the worker stays ready). `/health` adds `models: [{id, name, path, present, loaded, size_bytes, default, downloadable}]`, `loaded_models`, `models_root`, `models_root_kind` (`lmstudio` | `app` | `custom`). Models live in `~/.lmstudio/models/<repo>` when `~/.lmstudio` exists, else `~/Library/Application Support/Whisper ASR/models/<repo>`. The download allowlist is the Turbo repo and the pinned dialect checkpoint; download = `POST /api/workers/{id}/download {model_id}`.
 - **App health:** `worker.models: [{key, model_id, name, size_bytes, installed, loaded, download, live_delay_sec}]` (`download` = the worker's download state when it is for that model; `live_delay_sec` = the current Live speed step + the measured window round trip for that model since app start, null until measured), `worker.models_dir`, `worker.lmstudio`, `worker.setup: "ready" | "missing"`, top-level `error: "worker_not_setup"` (when offline and setup missing) and `setup_detail {status, file_status, reason, env, checked_at, ever_answered, steps}`. The builtin worker row shows `status: "not_set_up"` then. `GET /api/workers/{id}/models` (native) = installed repo ids + `detail`.
 - **Variants (A/B):**
   - `POST /api/jobs/{id}/variants {model}` (alias `/compare`) → `202` Variant. Needs a done job with its audio (409), not the main transcript's model (409), downloaded (409), not already running (409). Runs as a hidden job (same queue, gate, chunking, filters) with the parent's language fixed, prompt, channels and worker; hidden from `/api/jobs`, stats and the speed median.
@@ -1818,16 +1600,6 @@ Model keys, per-job model choice, A/B compare and first-run setup on a Mac.
   - `Job.model` is `null` for jobs transcribed before P3.7 (all of them used Turbo); variants treat them as `turbo`.
   - **Use keeps the old transcript:** the mock drops the previous main transcript on `…/use`; the backend keeps it as a variant (`source: "previous"`), so it shows up again in `GET /variants` with a diff.
   - **The original can't be discarded:** after a swap, the Compare page's "Keep A" (= `DELETE /variants/{B}`) returns `409` when B is the original transcript. Use it again instead.
-- **Measured (2026-10-22, M5 Max, test worker; QA copies, deleted):**
-
-  | File | Turbo | Large-v3 | Words differing |
-  |---|---|---|---|
-  | NR1 (14:21, ar) | 19.9× / 46 s wall | 13.0× / 69 s wall | 56.2% |
-  | NR2 (26:15, ar) | 29.3× / 56 s wall | 12.3× / 139 s wall | 56.6% |
-  | Call (17:34, 2 ch, en) | 49.1× / 34 s wall | 24.1× / 48 s wall | 13.6% |
-
-  Much of the Arabic difference is spelling (e.g. Turbo "الريكوستر / الابروفر" vs Large-v3 "الـ Requestor / الـ Approver"). On NR2, Turbo's first ~30 s came out as an English translation, while Large-v3 kept Arabic ("بده access على godata"). Live window round trip (median / p90): Turbo 0.20 / 0.49 s at a 4 s step (6 s window) and 0.22 / 0.71 s at a 6 s step (8 s window). Large-v3: 0.50 / 0.62 s and 0.58 / 0.77 s.
-
 ## This machine: host helper and no speech on mic
 
 The host helper and the "No speech on your mic" rule for call recordings.
@@ -3061,18 +2833,17 @@ interface Suggestion {            // the design spec calls it a "suggestion"; th
 How speech becomes English, on `GET`/`PUT /api/textmodel` next to the Text model fields (`PUT` is partial; an invalid value is `422`):
 
 ```json
-{"translate_engine": "text" | "whisper",              // default "text"
+{"translate_engine": "text",                          // the only engine; "whisper" is a 422, a stored one reads as "text"
  "translate_source": "same" | "lmstudio" | "ollama" | "cloud",   // default "same" = the saved Text model
  "translate_model": ""}                               // used when translate_source != "same"
 ```
 
-- `text`: the text model translates (`/v1/audio/translations`, dictation re-runs, `/v1/text/translate` and the console's `task=translate`). `translate_source`/`translate_model` override the saved Text model for translation only, using that source's saved Base URL; `cloud` works only with `text_model_cloud_allowed`, else `409`. A missing/failing text model is an error, never a switch to Large-v3.
-- `whisper`: Large-v3's speech-translate task (the old path); `409 model_not_installed` when it isn't downloaded. No text-model call.
-- Console `POST /api/jobs task=translate`, engine `text`: the job transcribes with the normal model, then each line is translated keeping its start/end (`model_note` "transcribed by <model>, translated by <label>"; `source_text` = the transcript; an English recording is left as is, "already English"). On failure the transcript stays and `model_note` is "Couldn't translate — <reason>". Engine `whisper`: unchanged (Large-v3).
+- The text model translates (`/v1/audio/translations`, dictation re-runs, `/v1/text/translate` and the console's `task=translate`). `translate_source`/`translate_model` override the saved Text model for translation only, using that source's saved Base URL; `cloud` works only with `text_model_cloud_allowed`, else `409`. A missing or failing text model is an error, never a switch to a speech model.
+- Console `POST /api/jobs task=translate`: the job transcribes with the normal model, then each line is translated keeping its start/end (`model_note` "transcribed by <model>, translated by <label>"; `source_text` = the transcript; an English recording is left as is, "already English"). On failure (no text model included) the transcript stays and `model_note` is "Couldn't translate — <reason>"; Retry translates again.
 
 ## Dictation translation
 
-Whisper's second task, used by the P8 dictation clients (Linux/Wayland `dictate/linux/dictate.sh --translate`
+Used by the P8 dictation clients (Linux/Wayland `dictate/linux/dictate.sh --translate`
 and the Mac menu-bar app): speak Arabic (or any language), get **English** text typed at the cursor. A target
 other than English goes through `/audio/transcriptions` and then the text model — see "A chosen target language"
 below.
@@ -3080,30 +2851,19 @@ below.
 - **Endpoint:** `POST /v1/audio/translations` and `POST /openai/v1/audio/translations` — the transcription
   contract (same fields, formats, queue, auth, error shapes), with `task=translate`. See
   "OpenAI- and Groq-compatible" above.
-- **Order (owner, 29 Oct, final):** `/v1/audio/translations` = Whisper transcribes → English is returned as is →
-  else the System → Text model translates (local sources only, 30–90 s by length) → else **Whisper Large-v3**
-  translates the audio in a hidden child job that runs next; 409 `model_not_installed` when Large-v3 is needed and
-  missing. One take = one History row showing the English. Details, notes and errors: "OpenAI- and
+- **Order:** `/v1/audio/translations` transcribes → English is returned as is → else the System → Text model translates (local sources unless Translate with = Cloud; 30–90 s by length) → a missing or failing model is `409 no_text_model` / `502 text_model_failed`. One take = one History row showing the English. Details, notes and errors: "OpenAI- and
   Groq-compatible" above. The clients are unchanged.
-- **Console jobs** (`POST /api/jobs task=translate`, retry) are a different feature — a whole recording translated by
-  Whisper with per-segment timestamps — and keep Whisper's translate task, on **Large-v3** whenever Turbo was asked
-  for (Turbo was trained on transcription only): `model_note` "large-v3-turbo can't translate — translated with
-  large-v3", `409` with "download Large-v3 in System → Workers & models" when it isn't downloaded. An A/B compare
-  with Turbo on a translation is `409`. Retry keeps Large-v3.
+- **Console jobs** (`POST /api/jobs task=translate`, retry) translate a whole recording line by line, keeping each
+  start/end (see "Translate with"). Retry carries the task; a translated job can't be A/B compared (`409 task_unsupported`).
 - **Job:** `task: "translate"` on the `Job`/`JobDetail` shape (default `"transcribe"`; the column is additive, so
   every job from before P8 reads back as a transcription). `POST /api/jobs` also accepts `task` (422 on anything
-  else). Retry and A/B compare carry the task to the new job.
+  else).
 - **Prompt:** a translation job never gets the Arabic lead-in (`rules.prepare_prompt(task="translate")`): that
   lead-in asks Whisper to keep writing Arabic. The saved vocabulary block is still sent when the job is a console
   job or a Live-session-style call; `/v1` and `/openai/v1` keep the client's own prompt (P3.8 D5) — which is how
   the dictation script sends the owner's terms.
-- **Worker:** identical contract on both halves (see "Worker"): native `X-Options {"task": "translate"}` →
-  `mlx_whisper.transcribe(task="translate")`; `openai_compatible` → `POST {url}/audio/translations` with
-  `task=translate` (our CUDA worker: `server.py`, `_run`/`_infer` `task=translate`). A transcription's request is
-  unchanged (no `task` key), so existing clients see byte-identical traffic.
-- **English target stays on Whisper's task.** `/audio/translations` is what the dictation clients use when the
-  target is English: one call, no text model, and better at speech→English than a text model. Every **other**
-  target is the section below.
+- **Worker:** translation never reaches the worker: the app sends an ordinary transcription and translates the text.
+  (The native MLX worker still accepts `X-Options {"task": "translate"}`; the CUDA worker answers `400 task_unsupported`.)
 - **Mid-clear `503`.** A dictate call can land while the owner is clearing the history; the app then answers `503`
   `history is being cleared — try again in a moment` (see "Clear all history"). The client should say "the app is
   clearing its history — try again in a moment" and offer a retry, **not** blame the worker: the worker is fine,
@@ -3305,7 +3065,7 @@ two writes also refuse a cross-site browser request (`403`, `check_origin`). Ope
   actions: [{target: whisper|lm, model, name, who: ours|lmstudio, ok, gb_freed, unload_sec, kept?, error?}], kept:
   [{target, model, who, why}], fits, load_sec, reload_hint_sec, outcome: fit|freed|didnt-fit|unknown-memory|
   kept:answering|kept:not-allowed|kept:worker-busy|forced, reason, sec, line}`. `line` is the pill / Last-requests
-  wording (#56i): `freed Whisper large-v3 · 3.8 GB · 0.6 s`, `freed qwen3.8-4b · 5.3 GB · 1.2 s`,
+  wording (#56i): `freed Whisper large-v3-turbo · 3.8 GB · 0.6 s`, `freed qwen3.8-4b · 5.3 GB · 1.2 s`,
   `kept: LM Studio was answering`, `didn't fit — ran partly on CPU` (text), `didn't fit — the speech model could
   not load` (speech, BUG-7), `force unloaded <model>`; `null` when nothing happened.
 - **The `gpu` block** in `/v1/text/cleanup` and `/v1/text/translate` answers: `{policy, outcome, line, actions:
@@ -3352,7 +3112,7 @@ two writes also refuse a cross-site browser request (`403`, `check_origin`). Ope
 ## Home Assistant (Wyoming) listeners
 
 Listeners are stored rows (`wyoming_listeners`) served by the app process, one TCP port each (protocol: MW1,
-`wyoming_server.py`). One table holds speech-to-text (`type: "stt"`, engine `whisper` | `parakeet`, P11 S3) and text-to-speech
+`wyoming_server.py`). One table holds speech-to-text (`type: "stt"`, engine `whisper`) and text-to-speech
 (`type: "tts"`, engines `paradee` | `supertonic`; `lfm3` was retired in Supertonic S5) rows; since MT a `tts` row binds and speaks (see "Text-to-speech"
 below); a row whose engine has no factory would show `state: "error"`, `reason: "engine_unavailable"`. Plan: `docs/plans/WYOMING-PLAN.md` §3.3–3.6, §5, §6.
 Behind the access password; every write also refuses a cross-site browser request (`403`, `check_origin`).
@@ -3390,9 +3150,9 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   allowlist, no `allow_any`).
 - **`presets`** `[{key, type, name, port, language, engine, model, voice, available, reason}]`: `speak_en` tts :10200 en `paradee` voice
   `af_heart` (model `paradee-8m-v1.2`) · `speak_ar` tts :10201 ar `supertonic` voice `ar_female` (model
-  `supertonic-3`) · `assist_en` stt :10300 en Whisper `large-v3` · `assist_ar` stt :10302 ar Whisper `turbo-ar`
-  (`large-v3` on a Mac or cloud default worker), in that order (owner layout, 10 Nov; a port outside `WYOMING_PORTS`
-  or already used becomes the lowest free port in the range). Earlier notes about `assist_en` on Parakeet are superseded. **`speak_en_lfm3` was removed in Supertonic S5** (LFM3 is retired
+  `supertonic-3`) · `assist_en` stt :10300 en `cohere` (`turbo` when the default worker has no Cohere) · `assist_ar` stt :10302 ar `turbo-ar`
+  (`turbo` when the default worker does not list it), in that order (owner layout, 10 Nov; a port outside `WYOMING_PORTS`
+  or already used becomes the lowest free port in the range). **`speak_en_lfm3` was removed in Supertonic S5** (LFM3 is retired
   from the app). `available` = the engine exists in this build and the preset is not gated; `reason` = null (no preset is
   gated any more).
   Nothing is seeded, enabled or downloaded; a preset is just a filled-in POST (the allowlist rules apply on save).
@@ -3411,8 +3171,8 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   and `recent` are memory only and survive an edit/restart of the listener (not an app restart or a delete).
 - **`recent`** (≤ 20, newest first): `{at, peer, audio_sec, language, engine, model, worker, fallback_from,
   latency_ms, outcome: ok|silent|offline|busy|model_missing|timeout|error|bad_format|no_vram, chars, heard, gpu,
-  model_requested, fallback_reason, language_probability}` (the last three are P11 S3, see "Parakeet routing"; `model` is the
-  model that answered).
+  model_requested, fallback_reason, language_probability}` (`model` is the model that answered; `fallback_reason` is
+  `"not_downloaded"` (dialect Turbo) or null).
   `heard` is the recognised text (owner decision 14 / #56i) — **memory only, never logged, never stored** except
   in History below; `chars` its length. `gpu` is null until MW4. Denied and capped connections are counted, not
   listed.
@@ -3420,15 +3180,15 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   · `type` (PATCH) · `bad_name` · `name` (1–40 after trimming) · `name_taken` · `name` (ignores case) ·
   `port_out_of_range` · `port` (inside `WYOMING_PORTS`) · `port_reserved` · `port` (9000, 9001,
   10320, 10400, 1234, `APP_HOST_PORT`; 10200/10201 are free since 30 Oct) · `port_taken` · `port` (disabled rows count) · `bad_engine` · `engine`
-  (stt `whisper` | `parakeet`; tts `paradee` | `supertonic` — **`lfm3` is `bad_engine` since S5**) · `bad_language` · `language` (stt en|ar since #68, `auto` is refused; `parakeet` en only; `turbo-ar` ar only; tts: `paradee` en,
+  (stt `whisper` (`parakeet` is gone); tts `paradee` | `supertonic` — **`lfm3` is `bad_engine` since S5**) · `bad_language` · `language` (stt en|ar since #68, `auto` is refused; `turbo-ar` ar only; tts: `paradee` en,
   `supertonic` ar; a create without
   `language` but with a voice that speaks one language takes that language; at start-up the store (1) sets LFM3 rows
   an older build stored as `en` with no voice or an `ar_*` voice back to `ar` (QA-DR1-1) and (2) **moves every tts row
   with engine `lfm3` and language `ar` to engine `supertonic`, model `supertonic-3`** (Supertonic S3, one-time and
   idempotent: port, name, allow-list, `enabled` — a listener that was off stays off — and voice are kept, the retired
-  `ar_male` becomes `ar_female`, a worker pin is dropped), **(3) Supertonic S5 (owner Q1 = B): moves every tts row still on engine `lfm3` (English) to engine `paradee`, model `paradee-8m-v1.2`, voice `af_heart`, language `en`**, keeping port, name, allow-list and `enabled`, dropping a worker pin), each step logging its count once) · `bad_model` · `model` (stt `whisper`: `turbo` | `large-v3`, aliases accepted; `parakeet`: `parakeet-v2` (default; `parakeet`, `parakeet-tdt-0.6b-v2` accepted) and a Whisper listener with a Parakeet model is refused; tts: null
+  `ar_male` becomes `ar_female`, a worker pin is dropped), **(3) Supertonic S5 (owner Q1 = B): moves every tts row still on engine `lfm3` (English) to engine `paradee`, model `paradee-8m-v1.2`, voice `af_heart`, language `en`**, keeping port, name, allow-list and `enabled`, dropping a worker pin), each step logging its count once) · `bad_model` · `model` (stt: `turbo` (default) | `cohere` | `turbo-ar`, aliases accepted; a retired name is stored as `cohere`; tts: null
   or the engine's model id, which the store always sets) ·
-  `unknown_worker` · `worker_id` (null = the default worker) · `bad_fallback_model` · `fallback_model` (parakeet: `turbo` | `large-v3`, null/omitted = `turbo`, no "none") · `not_applicable` · `fallback_model` (a whisper listener has none) / `voice` (stt) · `bad_voice` · `voice` (`^[a-z0-9_-]{1,40}$` and one of the engine's voices
+  `unknown_worker` · `worker_id` (null = the default worker) · `not_applicable` · `fallback_model` (no listener has one) / `voice` (stt) · `bad_voice` · `voice` (`^[a-z0-9_-]{1,40}$` and one of the engine's voices
   **for the row's language** — `supertonic` ar: `ar_female` only; null = that language's
   default (`af_heart`, `ar_female`); changing `engine` resets `model` and, unless sent, `voice`;
   changing `language` without a `voice` keeps the voice only when it speaks the new language, else its default) · `not_for_tts` ·
@@ -3784,8 +3544,7 @@ Wyoming listeners that speak text for Home Assistant.
 - A listener whose model is not downloaded still listens: `describe` lists its voices, `synthesize` answers
   `error{model_missing}`, and `engine_state` says so.
 - **`ListenerInfo`** (both kinds) gains `engine_state`: tts `{ready, reason: model_missing | offline |
-  not_supported | loading | null}`, stt `null` (a **Parakeet** stt row: `{ready, reason: addon_missing | not_supported |
-  model_missing | offline | null, fallback_ready}`, P11 S3). **`recent`** for a tts row: `{at, peer, chars, voice, voice_source:
+  not_supported | loading | null}`, stt `null` (a `turbo-ar` stt row: `{ready, reason, fallback_ready}`, see "Listeners"). **`recent`** for a tts row: `{at, peer, chars, voice, voice_source:
   default|ha|unknown, requested_voice (only when unknown), parts, audio_sec, gen_ms, first_audio_ms, engine,
   outcome: ok|empty|partial|text_too_long|<error code>, error (partial only)}` — never the text.
 - **`Overview`** gains `engines.tts`: `{paradee: {available, model_present, companion_up, loaded}, supertonic: {available, model_present,
@@ -4726,7 +4485,7 @@ job_default_worker: string | null;   // default null = the local default worker
 ```
 The worker new **uploads, recordings and link imports** use when none is picked. Never read by Live, dictation, Home
 Assistant (Wyoming), MCP or `/v1`. `PUT` with an unknown or disabled worker id -> 422; `null` clears it. A stale value
-(the worker was deleted or disabled later) is ignored at ingest (the job runs locally). A Parakeet or translate job
+(the worker was deleted or disabled later) is ignored at ingest (the job runs locally). A translate job
 ignores a cloud default and runs locally (it is not refused: the owner did not pick the cloud for it). A cloud default
 whose key was cleared -> 409 `cloud_no_key` on every new job until fixed.
 
@@ -4766,7 +4525,7 @@ needs its key). Without it the original's worker is kept. A cloud job's retry as
 
 Requests a cloud worker refuses.
 
-- A cloud `worker_id` with `model: parakeet-v2`, with `task: translate`, or from a source other than
+- A cloud `worker_id` with an explicit `cohere` or `turbo-ar` model, with `task: translate`, or from a source other than
   upload / record / link (`api`, `mcp`, `wyoming`, dictation, live): `cloud_not_allowed`.
 - A cloud worker without a key: 409 `cloud_no_key` (also on retry).
 - `POST /api/live/sessions` with a cloud `worker_id`: 422 `{reason: "cloud_not_allowed"}`.
@@ -4775,7 +4534,6 @@ Requests a cloud worker refuses.
 - MCP `transcribe(worker_id=<cloud>)`: the tool error `... is a cloud worker: mcp jobs always run on a local worker`.
 - `/v1`, `/openai/v1` and dictation take no worker id and always use the local default.
 - **Compare** of a cloud job runs on the local default worker (a local-vs-cloud A/B); the audio is not sent again.
-- The dictation translation backup (`whisper_translate`) never runs on a cloud worker.
 
 ### Failure codes, resume time, last OK, model rule
 
@@ -4795,9 +4553,9 @@ last_ok_at: number | null;           // epoch seconds of the last passing Test O
                                      // key was never seen to work ("untested")
 ```
 - **Model rule:** a job for a cloud worker (picked, or `job_default_worker`) with **no `model` in the request** does not
-  take the console's `final_model` (which may be `parakeet-v2`): the job records the default key (`model_requested:
-  "turbo"`) and the worker runs its own model. Only an explicit `model: "parakeet-v2"` with a cloud worker is a 422
-  `cloud_not_allowed`; with only the default set, an explicit Parakeet request runs on the local default.
+  take the console's `final_model` (which may be `cohere`): the job records the default key (`model_requested:
+  "turbo"`) and the worker runs its own model. Only an explicit `cohere` / `turbo-ar` with a cloud worker is a 422
+  `cloud_not_allowed`.
 - **Rejected key:** a cloud worker (picked or default) whose key the provider rejected (`auth_failed`, set by a job or a
   Test) refuses new jobs and retries with **409 `cloud_auth`**; a passing Test or a new key clears it. A cleared key is
   409 `cloud_no_key` as before. A job already queued when that happens fails with the same `error_code`.
@@ -4806,7 +4564,7 @@ last_ok_at: number | null;           // epoch seconds of the last passing Test O
   waiting cloud job is cancelled in one call (its kept answers and PCM are dropped); `201` returns the new job. A cloud
   `worker_id` there is `422 cloud_not_allowed`; without a `worker_id`, or for a running job, it stays `409`.
   The new local job uses the default Whisper model of the retried job (`model_requested` as the original), never the
-  console's `final_model` (which may be Parakeet) unless that was the original's request. A link job without its
+  console's `final_model` unless that was the original's request. A link job without its
   audio is fetched again and the waiting cloud job is cancelled the same way.
 
 ## Dictation history
@@ -4912,7 +4670,7 @@ interface Dictation {
     transcribe:    { status: "running" | "ok" | "failed"; at: string; sec?: number; model?: string;
                      language?: string; worker?: string; code?: string; error?: string };
     translate?:    { status: "ok" | "failed" | "skipped"; at: string; sec?: number; model?: string;
-                     path?: "already_english" | "text_model" | "whisper_large_v3"; style?: string;
+                     path?: "already_english" | "text_model" | "whisper_large_v3"; style?: string;   // the last: old entries only
                      code?: string; error?: string };      // absent for mode dictate
     cleanup?:      { status: "ok" | "refused" | "failed" | "client-timeout" | "as-spoken"; at: string;
                      style?: string; model?: string; sec?: number; reason?: string;  // reason = the guard, e.g. "guard:length"
@@ -4943,8 +4701,8 @@ What each client call stores in dictation history.
 | Audio route, transcription OK | entry created (or updated, Retry) · `steps.transcribe` ok |
 | Audio route, worker offline at submit | the body **is read**, the job is created `failed` with its audio (error "worker offline") · `steps.transcribe` `failed`, `code: "worker_offline"` · the client still gets today's `503 worker_offline` (plus the `X-Dictation-Id` header) |
 | Transcription job fails / is cancelled / times out | the failed job and its audio are kept (today) · `steps.transcribe` `failed` with `code` |
-| `/audio/translations`, the English step fails (any error, a client disconnect included) | the take's job is **kept as its transcript** (`task: "transcribe"`, segments = what was said) instead of being deleted · `steps.translate` `failed` with `code` · the hidden Large-v3 child is still removed · the client gets today's error |
-| `/audio/translations` OK | `steps.translate` ok with `path` (`already_english` · `text_model` · `whisper_large_v3`) |
+| `/audio/translations`, the English step fails (any error, a client disconnect included) | the take's job is **kept as its transcript** (`task: "transcribe"`, segments = what was said) instead of being deleted · `steps.translate` `failed` with `code` · the client gets today's error |
+| `/audio/translations` OK | `steps.translate` ok with `path` (`already_english` · `text_model`) |
 | `/text/translate` with a known id | `translated_text` · `steps.translate` ok (`skipped` when `skipped: true`), `model`, `sec`, `style` when the one-call translate + clean-up was asked (the text is then stored as `translated`; `cleaned` stays null) · on an error: `failed` + `code` (the HTTP answer is unchanged) |
 | `/text/cleanup` with a known id | `cleaned: true` → `cleaned_text` + `cleanup` ok · `cleaned: false` → `cleanup` `refused` + `reason` · `409 no_text_model` / `502 model_failed` / `504 timeout` / `422 dictionary_echo` → `cleanup` `failed` + `code` |
 | A second upload with the same id (client Retry) | `attempts + 1`. A new job runs; **only when it succeeds** the entry points to it and the old job (and its audio) is deleted. When it fails, the new job is deleted and the entry keeps the old one with the new `steps.transcribe` error. Two overlapping uploads: the last to succeed wins. An id whose entry was deleted starts a new entry. |
@@ -4994,11 +4752,11 @@ Errors: `{error, detail, code}`, never repeating a text. Responses carry `Cache-
 | POST | `/api/dictations/clear` | `{"confirm": true}` | `200 {deleted: n}` · `400 confirm_required` · `409 running` · `503 history_clearing` |
 
 **Re-transcribe** (`/retranscribe`, S2). A new job from the stored audio on a **local** worker, with the same model
-checks as Compare (`variants.compare`). `model` is a model key (`turbo` · `large-v3` · `parakeet-v2` · an installed
-dialect key; default: the entry's job's `model_requested`); `language` `ar | en | auto` (default: the original's
+checks as Compare (`variants.compare`). `model` is a model key (`turbo` · `cohere` · `turbo-ar` · an installed
+dialect key; omitted or a retired name: `cohere` when the target worker has it and the take is 4 s or longer, else `turbo`); `language` `ar | en | auto` (default: the original's
 request); `worker_id` a local worker (default: the local default; `job_default_worker` is never read). A **dictate**
 entry re-runs the transcription; a **translate** entry re-runs it with the same target (English: the
-`/audio/translations` order — Whisper, text model, Large-v3 backup; another target: transcription then the
+`/audio/translations` order — transcription, then the text model; another target: transcription then the
 `/v1/text/translate` prompt). On success the entry points to the new job, the old job and its audio are deleted,
 `steps.transcribe` (and `translate`) are replaced, the stale `cleaned` text is dropped, and with `cleanup: true` the
 clean-up runs again (`style`, default the entry's last style, else `light`). On failure the entry keeps the old job
@@ -5026,7 +4784,7 @@ or `false` is `400 confirm_required`; `"yes"`, `1` or an unknown field is `422 b
 | 422 | `unknown_worker` | `worker_id` unknown or disabled |
 | 409 | `running` | the entry's job or a re-transcribe is queued/running (re-transcribe, re-clean, delete); clear: any dictation job queued/running |
 | 409 | `audio_gone` | re-transcribe: the audio was deleted by retention |
-| 409 | `english_only` · `language_unsupported` · `task_unsupported` · `model_not_installed` | re-transcribe: the Compare model checks (Parakeet on non-English, a dialect model on another language, a translate entry with a model that can't translate, the model not downloaded on the worker) |
+| 409 | `language_unsupported` · `task_unsupported` · `model_not_installed` | re-transcribe: the Compare model checks (a dialect model on another language, a translate entry with a model that can't translate, the model not downloaded on the worker) |
 | 409 | `no_text` | re-clean: the entry has no text |
 | 409 | `no_text_model` | re-clean / re-transcribe with `cleanup: true`: no local text model (cloud included, as GS-3) |
 | 422 | `dictionary_echo` | re-clean: the text is the vocabulary recited back |

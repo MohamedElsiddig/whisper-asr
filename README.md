@@ -4,7 +4,7 @@ A self-hosted transcription console for meetings, calls and voice notes. Speech 
 
 ## Features
 
-- **Transcription:** Whisper Turbo and Large-v3, plus optional Parakeet (fast English), Turbo · Arabic dialects and Cohere Transcribe 2. Automatic language detection; Arabic and English are first-class.
+- **Transcription:** Whisper Turbo, plus optional Turbo · Arabic dialects and Cohere Transcribe 2 (the Mac runs the Whisper Turbo models only). Automatic language detection; Arabic and English are first-class.
 - **Recording:** microphone and call audio (Slack, Meet, Teams) on separate You / Others channels; recordings survive reloads and crashes.
 - **Live transcript:** text a few seconds behind the speaker, with marks and optional English subtitles.
 - **Speakers:** who-spoke labels that remember voices across recordings.
@@ -62,6 +62,8 @@ The app listens on `127.0.0.1` by default. Before exposing it on your network (`
 curl http://localhost:9000/v1/audio/transcriptions -F file=@meeting.m4a -F model=whisper-large-v3-turbo
 curl http://localhost:9000/v1/audio/translations   -F file=@arabic.m4a -F language=ar
 ```
+
+`/v1/models` lists `large-v3-turbo`, `cohere-transcribe-2` and `large-v3-turbo-ar`; the last two run only when named. Translation is transcription followed by your text model, so it needs one configured. The retired names (`large-v3`, `parakeet` and their aliases) still work: they run Cohere, or Turbo where Cohere can't serve ([details](docs/API-CONTRACT.md#retired-model-names)).
 
 MCP for Claude Code:
 

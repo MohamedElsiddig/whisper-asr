@@ -37,7 +37,7 @@ The app image uses the same hook: `APP_IMAGE=<published app image> docker compos
 - **System → Machines & models → Workers & models** sets the default model for final transcripts and for Live (both Turbo by default; Live can also use Cohere on the CUDA worker).
 - You can override the model per upload or recording, next to Language and Worker.
 - **Unload** (header pill or the model's row) frees a resident model without touching its files. **Remove from disk** deletes the model files; recordings and transcripts are kept. The built-in clean-up model has the same two actions on its Text model card.
-- **Compare** reruns a finished job with another model and shows the share of words that differ and the changed names. **Use Large-v3 transcript** (or Turbo) swaps the transcript and keeps the old one as a variant; the original is never deleted.
+- **Compare** reruns a finished job with another model and shows the share of words that differ and the changed names. **Use … transcript** (the model you compared with) swaps the transcript and keeps the old one as a variant; the original is never deleted.
 
 ### No speech on your mic
 
@@ -250,8 +250,8 @@ A missing optional piece never stops the install. The app lives in `~/.local`; t
 | `Meta+Alt+D` | Dictate in the spoken language (auto-detect by default; force Arabic or English in **Settings → Language**) |
 | `Meta+Alt+T` | Translate into **Settings → Translate target** (English by default) |
 
-- Translation to English uses Whisper. Any other target language needs a text model (**System → Text & documents → Text model**: LM Studio, Ollama, built-in or cloud); it is local unless you pick Cloud in **Translate with**. The time limit is 30 s plus a little per character, at most 90 s.
-- If the text model is off or fails, the take is an error and nothing is typed; the transcript is kept for **Retry**. Set **Translate with → Whisper Large-v3** (download it in **System → Models**) to use Whisper instead.
+- Translation, English included, needs a text model (**System → Text & documents → Text model**: LM Studio, Ollama, built-in or cloud); it is local unless you pick Cloud in **Translate with**. The time limit is 30 s plus a little per character, at most 90 s.
+- If the text model is off or fails, the take is an error and nothing is typed; the transcript is kept for **Retry**.
 - Shortcut changes apply at once: the helper rebinds the chord through KGlobalAccel. Without a KDE daemon, or when KDE refuses the chord, the log says `shortcuts: live rebind skipped (<reason>)` and the chord applies at next sign-in.
 - A chord is modifiers plus a key (`Meta+Alt+D`), or a single safe key: `F1`–`F24`, `Print`, `Pause`, `ScrollLock`.
 
