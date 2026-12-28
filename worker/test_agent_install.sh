@@ -468,7 +468,6 @@ make_bundle() {  # out.tgz [version-word]: the files the app would serve, with a
   printf 'PAIRED_TOKENS_VERSION = 1\n# %s\n' "${2:-v1}" > "$b/worker/worker.py"
   cp "$DIR/paired_tokens.py" "$b/worker/paired_tokens.py"
   : > "$b/worker/cuda/idletimers.py"
-  : > "$b/worker/parakeet-requirements.txt"
   printf '#!/bin/sh\nexit 0\n' > "$b/worker/supervisor.sh"
   printf '#!/bin/sh\nexit 0\n' > "$b/worker/run-worker.sh"
   cat > "$b/worker/setup.sh" <<'EOS'

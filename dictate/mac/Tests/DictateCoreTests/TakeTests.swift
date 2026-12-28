@@ -394,7 +394,7 @@ struct TakeTests {
         let rig = Rig { $0.translateTarget = "fr" }
         rig.take.pressed(.menu(.translate))
         rig.take.config.translateTarget = "de"
-        rig.take.config.model = "large-v3"
+        rig.take.config.model = "cohere"
         rig.clock.advance(1)
         rig.take.pressed(.menu(.translate))
         await rig.take.waitForWork()

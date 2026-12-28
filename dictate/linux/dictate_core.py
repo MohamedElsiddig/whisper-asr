@@ -6684,7 +6684,7 @@ def selftest(app_file: str | None = None, stream=None) -> int:
 
     # ---- config, shortcuts, layout, icons, socket (no recorder) ----------------
     with sandbox() as box:
-        config = _write_config("http://127.0.0.1:8010", password="s3cret", model="large-v3",
+        config = _write_config("http://127.0.0.1:8010", password="s3cret", model="cohere",
                                language="ar", max_seconds=60, translate_target="ar",
                                auto_stop_silence=False, silence_sec=1.5, silence_rms=0.02,
                                show_mic_bubble=False)
@@ -6696,7 +6696,7 @@ def selftest(app_file: str | None = None, stream=None) -> int:
               (loaded.app_url, loaded.password, loaded.model, loaded.language, loaded.max_seconds,
                loaded.translate_target, loaded.auto_stop_silence, loaded.silence_sec,
                loaded.silence_rms, loaded.show_mic_bubble)
-              == ("http://127.0.0.1:8010", "s3cret", "large-v3", "ar", 60, "ar", False, 1.5, 0.02,
+              == ("http://127.0.0.1:8010", "s3cret", "cohere", "ar", 60, "ar", False, 1.5, 0.02,
                   False))
         with open(path, encoding="utf-8") as handle:
             saved = handle.read()
@@ -6975,7 +6975,7 @@ def selftest(app_file: str | None = None, stream=None) -> int:
             check("the take is cleaned up",
                   not os.path.exists(os.path.join(runtime_dir(), "rec.wav")))
 
-            # English target: unchanged, Whisper's own translate task.
+            # English target: one /audio/translations call (the server transcribes, then its text model translates).
             open(box.typed, "w", encoding="utf-8").close()
             start_index = len(fake.requests)
             english = _write_config(fake.url, translate_target="en")

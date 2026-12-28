@@ -380,13 +380,13 @@ struct StateRouteTests {
     @Test func healthComesFromTheState() async throws {
         StateSupport.shared.reset()
         let app = FakeApp()
-        app.update { $0.stateBody = FakeApp.stateJSON(via: "key", keyName: "Whisper Dictate — Studio Mac", model: "large-v3") }
+        app.update { $0.stateBody = FakeApp.stateJSON(via: "key", keyName: "Whisper Dictate — Studio Mac", model: "cohere") }
         let url = try await app.start()
         defer { app.stop() }
         var cfg = DictateConfig()
         cfg.appURL = url
         let h = await AppClient(config: cfg).health()
-        #expect(h.ok && h.model == "large-v3" && h.state?.via == .key && h.state?.canChangeSettings == false)
+        #expect(h.ok && h.model == "cohere" && h.state?.via == .key && h.state?.canChangeSettings == false)
         #expect(h.state?.keyName == "Whisper Dictate — Studio Mac" && h.state?.keyPrefix == "wak_k3x9" && h.state?.appVersion == "0.9.0")
         #expect(app.requests(path: "/api/health").isEmpty)
     }

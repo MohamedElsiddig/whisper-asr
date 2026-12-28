@@ -94,7 +94,7 @@ public enum PreviewState: Equatable, Sendable {
     case live
     /// The worker has been busy for more than 5 s: the words wait (dimmed, `preview paused`).
     case paused
-    /// Refused (cloud worker, Parakeet + Auto, model missing, …) or stopped by an error: `· no preview`.
+    /// Refused (cloud worker, model missing, …) or stopped by an error: `· no preview`.
     case failed(reason: String)
 }
 

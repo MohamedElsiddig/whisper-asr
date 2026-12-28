@@ -138,7 +138,7 @@ else
   export HA_E2E_WORKER_TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n') HA_E2E_WORKER_URL=http://haqa-worker:9000/v1
   WORKER_HOST=()
   docker run -d --name haqa-worker --label $LABEL=1 --network $NET --gpus all -e WORKER_TOKEN="$HA_E2E_WORKER_TOKEN" \
-    -e WHISPER_MODEL=large-v3 -e WHISPER_DEVICE=cuda -e WHISPER_COMPUTE=float16 -e WHISPER_MAX_LOADED=2 \
+    -e WHISPER_MODEL=large-v3-turbo -e WHISPER_DEVICE=cuda -e WHISPER_COMPUTE=float16 -e WHISPER_MAX_LOADED=2 \
     -e WHISPER_MODEL_DIR=/models -e HF_HOME=/models -e DATA_DIR=/data -e PORT=9000 -e WHISPER_IDLE_UNLOAD_MIN=5 \
     -v "$REPO/worker/cuda/models:/models:ro" --tmpfs /data "$WIMG" >/dev/null \
     || { echo "ERROR cannot start the throwaway worker" >&2; exit 2; }

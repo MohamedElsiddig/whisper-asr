@@ -526,7 +526,7 @@ class SecretGate(Base):
         cfg.password = "console-password"
         cfg.save(self.path)
         config = conf.load_config(self.creds, self.path)
-        config.model = "large-v3"
+        config.model = "cohere"
         conf.save_config(config, self.creds, self.path)
         self.assertEqual(core.Config.load(self.path).password, "console-password")
 

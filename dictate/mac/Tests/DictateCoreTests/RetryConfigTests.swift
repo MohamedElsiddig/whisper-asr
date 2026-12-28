@@ -28,7 +28,7 @@ struct RetryConfigTests {
         let path = conf(scratch, url: "http://127.0.0.1:9000", password: "bad")
         let transport = Self.passwordApp()
         let rig = Rig(transport: transport, configPath: path) { c in
-            c.password = "bad"; c.language = "ar"; c.model = "large-v3"
+            c.password = "bad"; c.language = "ar"; c.model = "cohere"
         }
         await rig.dictate()
         #expect(rig.take.phase == .failed(.wrongPassword(configPath: path)))
@@ -47,7 +47,7 @@ struct RetryConfigTests {
         #expect(last.headers["Authorization"] == "Bearer good")
         let body = String(decoding: last.body, as: UTF8.self)
         #expect(body.contains("name=\"language\"\r\n\r\nar\r\n"), "the take's language stays frozen")
-        #expect(body.contains("name=\"model\"\r\n\r\nlarge-v3\r\n"), "the take's model stays frozen")
+        #expect(body.contains("name=\"model\"\r\n\r\ncohere\r\n"), "the take's model stays frozen")
         #expect(rig.take.config.password == "good" && rig.take.config.language == "en", "the next take gets the file")
         #expect(!rig.logs.lines.joined().contains("good") && !rig.logs.lines.joined().contains("bad"),
                 "neither password reaches the log")

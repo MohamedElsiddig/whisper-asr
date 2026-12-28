@@ -369,7 +369,7 @@ struct LanguagePage: View {
                 .accessibilityLabel("Translate target")
             }
         }
-        Text("Model: large-v3-turbo · large-v3 · Other… (type a name). Language: Auto · Arabic · English. Target: English, then the 25 others A–Z (English is Whisper's own translate; the others use the app's text model).")
+        Text("Model: large-v3-turbo · Other… (type a name). Language: Auto · Arabic · English. Target: English, then the 25 others A–Z (every target uses the app's text model).")
             .font(.system(size: 11)).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 6)

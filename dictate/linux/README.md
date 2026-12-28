@@ -128,7 +128,7 @@ With no display, `whisper-dictate --toggle` runs `dictate.sh`'s headless take an
 
 The second shortcut translates into `TRANSLATE_TARGET` (default `en`; a missing key means English, an unknown code falls back to English with a log line). The target is frozen when the take starts.
 
-- **English:** one `POST /v1/audio/translations` (Whisper's translate task). No text model needed; fastest.
+- **English:** one `POST /v1/audio/translations`: the server transcribes, then its text model translates (needs a text model, unless the take is already English).
 - **Any other language:** the take is transcribed, then `POST /v1/text/translate {"text", "target", "source"}` runs with `source` from `LANGUAGE` (`null` for `auto`). Vocabulary terms are applied server-side.
 - If no text model is configured, the pill says `Couldn't translate` with the server's reason, nothing is typed, the transcript stays in Copy Last Transcript, and **Retry** re-runs only the translation. A translation failure exits 3 and is never retried automatically.
 - The headless `dictate.sh` translates to English only.
@@ -160,7 +160,7 @@ The file is `~/.config/whisper-asr/dictate.conf`, plain `KEY=value`, mode 0600. 
 |---|---|---|
 | `APP_URL` | `http://127.0.0.1:8010` | App address, no trailing slash. Use plain HTTP to loopback; the HTTPS proxy is not needed here. |
 | `PASSWORD` | empty | App access password, sent as `Authorization: Bearer`. Never logged. |
-| `MODEL` | `large-v3-turbo` | `large-v3-turbo` or `large-v3`, or any typed model name |
+| `MODEL` | `large-v3-turbo` | `large-v3-turbo`, or any typed model name |
 | `LANGUAGE` | `auto` | `auto`, `ar` or `en` |
 | `MAX_SECONDS` | `300` | Take limit; `0` = none |
 | `TRANSLATE_TARGET` | `en` | Translate key's target language |

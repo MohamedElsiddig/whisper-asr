@@ -204,7 +204,7 @@ final class GatedHealth: HTTPTransport, @unchecked Sendable {
         for _ in 0..<200 where m.checks < 4 { try await Task.sleep(nanoseconds: 10_000_000) }
         let offline = m.checks
         #expect(offline >= 4 && m.state == .unreachable, "offline checks in 0.4 s: \(offline)")
-        t.answer = HTTPResponse(status: 200, body: Data(#"{"worker":{"loaded_model":"large-v3"}}"#.utf8))
+        t.answer = HTTPResponse(status: 200, body: Data(#"{"worker":{"loaded_model":"cohere"}}"#.utf8))
         for _ in 0..<40 where !m.state.isConnected { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(m.state.isConnected)
         let atConnect = m.checks

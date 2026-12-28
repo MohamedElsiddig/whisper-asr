@@ -23,7 +23,7 @@ public enum SettingsField: String, CaseIterable, Sendable {
 }
 
 @MainActor @Observable public final class SettingsModel {
-    nonisolated public static let modelPresets = ["large-v3-turbo", "large-v3"]
+    nonisolated public static let modelPresets = ["large-v3-turbo"]
     nonisolated public static let otherModel = "__other__"
     nonisolated public static let languages: [(code: String, name: String)] = [("auto", "Auto"), ("ar", "Arabic"), ("en", "English")]
 

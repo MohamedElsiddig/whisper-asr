@@ -54,8 +54,8 @@ public struct HistoryFilters: Equatable, Sendable {
 
     public static let langs = [("", "All"), ("ar", "Arabic"), ("en", "English")]
     public static let ranges = [("any", "Any time"), ("7d", "Last 7 days"), ("30d", "Last 30 days"), ("1y", "Last year")]
-    public static let models = [("", "Any model"), ("turbo", "Turbo"), ("large-v3", "Large-v3"), ("parakeet-v2", "Parakeet v2"),
-                                ("turbo-ar", "Turbo · Arabic dialects"), ("fallback", "Fell back to Whisper"), ("other", "Other model")]
+    public static let models = [("", "Any model"), ("turbo", "Turbo"),
+                                ("turbo-ar", "Turbo · Arabic dialects"), ("other", "Other model")]
     public static let sources = [("", "Any source"), ("upload", "Upload"), ("record", "Recording"), ("call", "Call"), ("meeting", "Meeting"),
                                  ("link", "Link"), ("api", "API"), ("dictation", "Dictation")]
     public static let statuses = [("", "All statuses"), ("done", "ok"), ("failed", "failed"), ("running", "running"),
@@ -90,9 +90,8 @@ public struct HistoryFilters: Equatable, Sendable {
         if source.isEmpty, j.source == "dictation" { return false }
         if !source.isEmpty, Self.sourceOf(j) != source { return false }
         guard !model.isEmpty else { return true }
-        if model == "fallback" { return !(j.fallbackReason ?? "").isEmpty }
         if model == "other" { return Self.modelKey(j.model) == nil && !(j.model ?? "").isEmpty }
-        // a mixed job (Parakeet + Large-v3) is found under both of its models
+        // a mixed job (two models) is found under both of its models
         let ran = (j.modelParts ?? []).filter { ($0.chunks ?? 0) > 0 || ($0.audioSec ?? 0) > 0 }.compactMap { Self.modelKey($0.model) }
         return (ran + [Self.modelKey(j.model)].compactMap { $0 }).contains(model)
     }
@@ -109,9 +108,7 @@ public struct HistoryFilters: Equatable, Sendable {
     static func modelKey(_ s: String?) -> String? {
         guard let v = s?.lowercased(), !v.isEmpty else { return nil }
         if v == "turbo-ar" || v.hasSuffix("turbo-ar") || v.contains("arabic-dialectal") { return "turbo-ar" }
-        if v.contains("parakeet") { return "parakeet-v2" }
         if v.contains("turbo") { return "turbo" }
-        if v.contains("large-v3") { return "large-v3" }
         return nil
     }
 

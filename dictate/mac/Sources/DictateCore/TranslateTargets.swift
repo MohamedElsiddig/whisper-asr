@@ -36,6 +36,7 @@ public enum TranslateTargets {
         return [(defaultCode, displayName(defaultCode))] + rest.map { (code: $0.0, name: $0.1) }
     }
 
-    /// English goes through Whisper's own translate task; every other target transcribes, then /v1/text/translate.
+    /// False for English (one /v1/audio/translations call, where the server runs its text model); every other target
+    /// transcribes, then /v1/text/translate.
     public static func usesTextModel(_ code: String) -> Bool { normalise(code) != defaultCode }
 }

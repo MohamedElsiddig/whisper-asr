@@ -340,9 +340,9 @@ func pill(_ p: TakePhase, _ f: (inout PillInput) -> Void = { _ in }) -> PillCont
         let s = SettingsModel(path: path)
         #expect(s.modelChoice == SettingsModel.otherModel && s.customModel == "distil-large" && s.model == "distil-large")
         #expect(s.languageOptions.map(\.code) == ["auto", "ar", "en", "fr"])
-        s.modelChoice = "large-v3"
+        s.modelChoice = "large-v3-turbo"
         #expect(s.commit())
-        #expect(try DictateConfig.load(path: path).model == "large-v3")
+        #expect(try DictateConfig.load(path: path).model == "large-v3-turbo")
         s.modelChoice = SettingsModel.otherModel
         s.customModel = " "
         #expect(!s.commit() && s.errors[.model] != nil)
@@ -419,7 +419,7 @@ final class HealthTransport: HTTPTransport, @unchecked Sendable {
     @Test func modelDerivesHeaderPermissionsAndProblems() {
         let dir = NSTemporaryDirectory() + "dictate-ui-\(UUID().uuidString)"
         let m = DictateModel(settings: SettingsModel(path: dir + "/none.conf"))
-        m.connection = .connected(model: "large-v3", milliseconds: 40)
+        m.connection = .connected(model: "cohere", milliseconds: 40)
         m.chordStatuses = [
             ChordStatus(name: "dictate", chord: "Ctrl+Alt+D", display: "⌃⌥D", registered: false, status: -9878, message: "another app already uses ⌃⌥D"),
             ChordStatus(name: "translate", chord: "", display: "", registered: false, status: 0, message: "not registered: same key"),

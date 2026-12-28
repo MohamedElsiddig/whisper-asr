@@ -155,7 +155,7 @@ class ConfigFiles(Sandbox):
                     self.assertEqual(got[key], value, key)
 
     def test_group_readable_refused(self):
-        path = self.write("MODEL=large-v3\n", mode=0o640)
+        path = self.write("MODEL=cohere\n", mode=0o640)
         with self.assertRaises(core.ConfigError):
             core.Config.load(path)
 

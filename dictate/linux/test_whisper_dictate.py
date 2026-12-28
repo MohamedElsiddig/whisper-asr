@@ -107,7 +107,7 @@ class SandboxCase(unittest.TestCase):
 class ConfigTests(SandboxCase):
     def test_round_trip_and_mode(self):
         config = core.Config(app_url="http://127.0.0.1:8010", password="s3cret",
-                             model="large-v3", language="ar", max_seconds=60)
+                             model="cohere", language="ar", max_seconds=60)
         config.save()
         mode = stat.S_IMODE(os.stat(core.config_path()).st_mode)
         self.assertEqual(mode, 0o600)
@@ -115,7 +115,7 @@ class ConfigTests(SandboxCase):
         self.assertTrue(loaded.exists)
         self.assertEqual((loaded.app_url, loaded.password, loaded.model, loaded.language,
                           loaded.max_seconds),
-                         ("http://127.0.0.1:8010", "s3cret", "large-v3", "ar", 60))
+                         ("http://127.0.0.1:8010", "s3cret", "cohere", "ar", 60))
 
     def test_missing_file_uses_defaults(self):
         loaded = core.Config.load()
@@ -785,7 +785,7 @@ class WriteConfigKeyTests(SandboxCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("# c\nAPP_URL=http://127.0.0.1:8010\nRESTORE_CLIPBOARD=on\n"
-                         "RESTORE_CLIPBOARD=off\nMODEL=large-v3\n")
+                         "RESTORE_CLIPBOARD=off\nMODEL=cohere\n")
         os.chmod(path, 0o600)
         app = app_module()
         app.write_config_key("RESTORE_CLIPBOARD", "off")
@@ -794,7 +794,7 @@ class WriteConfigKeyTests(SandboxCase):
         self.assertEqual([line for line in lines if line.startswith("RESTORE_CLIPBOARD")],
                          ["RESTORE_CLIPBOARD=off"], lines)
         self.assertEqual(lines[1], "APP_URL=http://127.0.0.1:8010", "the order changed")
-        self.assertIn("MODEL=large-v3", lines)
+        self.assertIn("MODEL=cohere", lines)
         self.assertEqual(core.Config.load().restore_clipboard, False)
 
     def test_only_the_platform_keys_are_accepted(self):
@@ -2700,7 +2700,7 @@ class AppModuleTests(unittest.TestCase):
     def test_picker_items_are_config_values(self):
         """Every row carries the value the config stores, and the labels are the approved copy."""
         app = self.app
-        self.assertEqual(app.MODEL_PRESETS, ("large-v3-turbo", "large-v3"))
+        self.assertEqual(app.MODEL_PRESETS, ("large-v3-turbo",))
         self.assertEqual(app.LANGUAGE_ITEMS,
                          (("auto", "Auto"), ("ar", "Arabic"), ("en", "English")))
         self.assertEqual(app.PASTE_CHORD_ITEMS,
@@ -2736,19 +2736,19 @@ class AppModuleTests(unittest.TestCase):
         window = type("Window", (), {"_set_picker_value": app.SettingsWindow._set_picker_value})()
         window.pickers = {"model": {
             "label": Label(), "entry": Entry("large-v3-turbo"), "value": "large-v3-turbo",
-            "labels": {"large-v3-turbo": "large-v3-turbo", "large-v3": "large-v3"},
+            "labels": {"large-v3-turbo": "large-v3-turbo", "cohere": "cohere"},
             "on_pick": picked.append}}
-        app.SettingsWindow._set_picker_value(window, "model", "large-v3")
+        app.SettingsWindow._set_picker_value(window, "model", "cohere")
         state = window.pickers["model"]
         self.assertEqual((state["value"], state["label"].text, state["entry"].get_text()),
-                         ("large-v3", "large-v3", "large-v3"))
-        self.assertEqual(picked, ["large-v3"])
+                         ("cohere", "cohere", "cohere"))
+        self.assertEqual(picked, ["cohere"])
         state["entry"].set_text("  my-custom-model  ")
         app.SettingsWindow._on_picker_entry_changed(window, state["entry"], "model")
         self.assertEqual(state["value"], "my-custom-model")
         self.assertEqual(state["label"].text, "my-custom-model")
         self.assertEqual(state["entry"].get_text(), "  my-custom-model  ")   # typing is not rewritten
-        self.assertEqual(picked, ["large-v3", "my-custom-model"])
+        self.assertEqual(picked, ["cohere", "my-custom-model"])
         self.assertEqual(app.SettingsWindow._picker_value(window, "model"), "my-custom-model")
 
     def test_picker_scrolling_uses_the_viewport_adjustment(self):
@@ -6539,14 +6539,14 @@ def _gui_probe_body(display: str) -> int:
         The card reads the app's own state and the installer's file; its Test button is the existing
         `core.test_connection` path, run off the GTK thread (stubbed here: no real app).
         """
-        calls, original = fake_health({"ok": True, "model": "large-v3", "ms": 42, "message": ""})
+        calls, original = fake_health({"ok": True, "model": "cohere", "ms": 42, "message": ""})
         owner = FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010", exists=True))
         window = app.SettingsWindow(owner)
         try:
             window.present()
             assert wait_for(lambda: bool(calls)), "the card never asked the app about itself"
             assert wait_for(lambda: window.chip_connection.get_text()
-                            == "● Connected · large-v3 · 42 ms"), window.chip_connection.get_text()
+                            == "● Connected · cohere · 42 ms"), window.chip_connection.get_text()
             assert "wd-ok" in window.chip_connection.get_style_context().list_classes()
             owner.paste_state = "ready"
             window._refresh_paste_row()
@@ -6690,7 +6690,7 @@ def _gui_probe_body(display: str) -> int:
         """The switches write their keys; Apply validates, saves, stays open and re-probes (W1)."""
         core.Config(app_url="http://127.0.0.1:8010", auto_stop_silence=True,
                     show_mic_bubble=True, silence_sec=2.5).validate().save()
-        calls, original = fake_health({"ok": True, "model": "large-v3", "ms": 42, "message": ""})
+        calls, original = fake_health({"ok": True, "model": "cohere", "ms": 42, "message": ""})
         owner = FakeWindowApp(core.Config.load())
         window = app.SettingsWindow(owner)
         try:
@@ -6716,7 +6716,7 @@ def _gui_probe_body(display: str) -> int:
             assert "Saved" in window.banner_label.get_text(), window.banner_label.get_text()
             # W1: Apply asks the app again, so the card keeps connection/model/latency.
             assert wait_for(lambda: window.chip_connection.get_text()
-                            == "● Connected · large-v3 · 42 ms"), window.chip_connection.get_text()
+                            == "● Connected · cohere · 42 ms"), window.chip_connection.get_text()
             assert calls, "Apply never re-probed the app"
             # KDE convention: Apply keeps the window up (the old 1.5 s auto-hide is gone).
             pump(1.8)
@@ -6743,7 +6743,7 @@ def _gui_probe_body(display: str) -> int:
         try:
             window.present()
             settle()
-            window._set_picker_value("model", "large-v3")      # every kind of unsaved edit
+            window._set_picker_value("model", "cohere")      # every kind of unsaved edit
             window._set_picker_value("language", "ar")
             window._set_translate_target("ar")
             window._set_picker_value("paste_chord", "shift+insert")
@@ -7011,6 +7011,7 @@ def _gui_probe_body(display: str) -> int:
             assert window.get_focus() is expected_row, \
                 f"opening focused {type(window.get_focus()).__name__}, not the stored row"
 
+        app.MODEL_PRESETS = ("large-v3-turbo", "second-preset")   # the keyboard checks need two rows
         def one_picker(name, pick, other, *, custom=None):
             window = make_settings()
             try:
@@ -7112,16 +7113,16 @@ def _gui_probe_body(display: str) -> int:
         # Each picker on its own window: a popover is not meant to be reopened mid-transition.
         one_picker("language", "auto", "ar")
         one_picker("paste_chord", "ctrl+v", "shift+insert")
-        one_picker("model", "large-v3-turbo", "large-v3",
+        one_picker("model", "large-v3-turbo", "second-preset",
                    custom="a-custom-model-name-long-enough-to-widen-the-window")
 
         # A saved config is what the window opens with: label, value and selected row.
-        saved = core.Config(app_url="http://127.0.0.1:8010", model="large-v3", language="en",
+        saved = core.Config(app_url="http://127.0.0.1:8010", model="large-v3-turbo", language="en",
                             paste_chord="shift+insert")
         saved.validate().save()
         window = make_settings(core.Config.load())
         try:
-            for name, expected in (("model", "large-v3"), ("language", "en"),
+            for name, expected in (("model", "large-v3-turbo"), ("language", "en"),
                                    ("paste_chord", "shift+insert")):
                 state = window.pickers[name]
                 assert window._picker_value(name) == expected, (name, window._picker_value(name))
@@ -11874,7 +11875,7 @@ class CallsUploadTests(CallsEngineBase):
         folder = self.make_call("c1", you=_tone(16000), others=[(250, _tone(160, 2000))], event=self.EVENT,
                                 marks=[{"t": 3.5, "note": ""}])
         with core.FakeApp() as fake:
-            config = self.make_config(fake.url, language="ar", model="large-v3")
+            config = self.make_config(fake.url, language="ar", model="cohere")
             result = core.upload_call(config, self.root, "c1")
             post = next(r for r in fake.requests if r["method"] == "POST")
         self.assertEqual((result.ok, result.job_id, result.job_url, result.reason),
@@ -11886,7 +11887,7 @@ class CallsUploadTests(CallsEngineBase):
                                                         "language", "file", "file_others"])
         form = {name: value for name, _file, value in parts}
         self.assertEqual((form["model"], form["source"], form["channels"], form["language"]),
-                         (b"large-v3", b"meeting", b"2", b"ar"))
+                         (b"cohere", b"meeting", b"2", b"ar"))
         self.assertEqual(form["recorded_at"], b"2026-11-18T10:00:00+01:00")
         self.assertEqual(json.loads(form["marks"]), [{"note": "", "t": 3.5}])
         self.assertEqual(form["meeting"].decode(), json.dumps(

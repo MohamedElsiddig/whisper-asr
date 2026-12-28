@@ -67,7 +67,7 @@ struct QARetryTests {
         let path = scratch.write("APP_URL=http://127.0.0.1:9000\nPASSWORD=bad\n")
         let transport = RetryConfigTests.passwordApp()
         let rig = Rig(transport: transport, configPath: path) { c in
-            c.password = "bad"; c.translateTarget = "en"; c.model = "large-v3"; c.restoreClipboard = false
+            c.password = "bad"; c.translateTarget = "en"; c.model = "cohere"; c.restoreClipboard = false
         }
         await rig.dictate(.menu(.translate))
         #expect(rig.take.phase.name == "wrong-password")
@@ -77,7 +77,7 @@ struct QARetryTests {
         #expect(rig.take.phase == .pasted && rig.take.mode == .translate && rig.take.target == "en")
         let post = try #require(transport.requests("/v1/audio/translations").last)
         #expect(post.headers["Authorization"] == "Bearer good")
-        #expect(String(decoding: post.body, as: UTF8.self).contains("name=\"model\"\r\n\r\nlarge-v3\r\n"))
+        #expect(String(decoding: post.body, as: UTF8.self).contains("name=\"model\"\r\n\r\ncohere\r\n"))
         #expect(transport.requests("/v1/text/translate").isEmpty)
         #expect(rig.paster.delivered.last?.restore == false, "RESTORE_CLIPBOARD stays the take's")
     }

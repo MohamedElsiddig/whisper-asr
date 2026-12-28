@@ -400,7 +400,7 @@ expect "worker offline exits 3" "$RC" "3"
 expect_has "worker offline is explained" "$T/out" "no transcription worker online"
 reset
 FAKE_CODE=404
-write_reply '{"error":{"message":"model_not_installed: large-v3"}}'
+write_reply '{"error":{"message":"model_not_installed: cohere"}}'
 dictate --translate
 dictate
 expect "translations 404 exits 3" "$RC" "3"

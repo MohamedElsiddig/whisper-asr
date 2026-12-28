@@ -16,7 +16,7 @@ struct ConfigTests {
     @Test(arguments: [0o644, 0o640, 0o604, 0o660, 0o666])
     func groupOrWorldAccessibleIsRefused(mode: Int) {
         let s = Scratch(); defer { s.cleanup() }
-        let p = s.write("MODEL=large-v3\n", mode: mode)
+        let p = s.write("MODEL=cohere\n", mode: mode)
         #expect(throws: ConfigError.self) { try DictateConfig.load(path: p) }
         do { _ = try DictateConfig.load(path: p) } catch {
             #expect(error.description.contains("chmod 600"))
@@ -26,13 +26,13 @@ struct ConfigTests {
     @Test(arguments: [0o600, 0o400])
     func ownerOnlyIsAccepted(mode: Int) throws {
         let s = Scratch(); defer { s.cleanup() }
-        let p = s.write("MODEL=large-v3\n", mode: mode)
-        #expect(try DictateConfig.load(path: p).model == "large-v3")
+        let p = s.write("MODEL=cohere\n", mode: mode)
+        #expect(try DictateConfig.load(path: p).model == "cohere")
     }
 
     @Test func symlinkModeIsTheTargets() throws {
         let s = Scratch(); defer { s.cleanup() }
-        s.write("MODEL=large-v3\n", name: "real.conf", mode: 0o644)
+        s.write("MODEL=cohere\n", name: "real.conf", mode: 0o644)
         try FileManager.default.createSymbolicLink(atPath: s.path(), withDestinationPath: s.path("real.conf"))
         #expect(throws: ConfigError.self) { try DictateConfig.load(path: s.path()) }
     }
@@ -43,7 +43,7 @@ struct ConfigTests {
             # sample dictate.conf (shared keys + Linux-only keys + an unknown key)
             APP_URL=http://127.0.0.1:9000/   # trailing slash and a comment
             PASSWORD='s3cr#t pass'
-            MODEL="large-v3"
+            MODEL="cohere"
             LANGUAGE=AR
             TRANSLATE_TARGET=fr
             AUTO_STOP_SILENCE=off
@@ -60,7 +60,7 @@ struct ConfigTests {
             """)
         #expect(c.appURL == "http://127.0.0.1:9000")
         #expect(c.password == "s3cr#t pass")
-        #expect(c.model == "large-v3" && c.language == "ar" && c.translateTarget == "fr")
+        #expect(c.model == "cohere" && c.language == "ar" && c.translateTarget == "fr")
         #expect(!c.autoStopSilence && c.silenceSec == 1.5 && c.silenceRMS == 0.02 && c.maxSeconds == 120)
         #expect(!c.showMicBubble && c.micDevice == "BuiltInMicrophoneDevice" && !c.restoreClipboard && !c.launchAtLogin)
         #expect(c.exists)
@@ -109,14 +109,14 @@ struct ConfigTests {
             """)
         var c = try DictateConfig.load(path: p)
         #expect(c.model == "two")
-        c.model = "large-v3"
+        c.model = "cohere"
         try c.save(path: p)
         let lines = try String(contentsOfFile: p, encoding: .utf8).components(separatedBy: "\n")
         #expect(lines[0] == "# top comment")
         #expect(lines[1] == "PASTE_PORTAL=bogus-value   # Linux decides what this means")
-        #expect(lines[2] == "MODEL=large-v3")
+        #expect(lines[2] == "MODEL=cohere")
         #expect(lines[3] == "UNKNOWN_KEY='x y'")
-        #expect(lines[4] == "MODEL=large-v3", "export form rewritten like Linux does")
+        #expect(lines[4] == "MODEL=cohere", "export form rewritten like Linux does")
         #expect(lines[5] == "")
         #expect(lines[6] == "weird line without equals")
         #expect(lines[7] == "", "one blank line before appended keys")
@@ -127,19 +127,19 @@ struct ConfigTests {
 
     @Test func invalidValuesAreNotWritten() throws {
         let s = Scratch(); defer { s.cleanup() }
-        let p = s.write("MODEL=large-v3\n")
+        let p = s.write("MODEL=cohere\n")
         var c = try DictateConfig.load(path: p)
         c.appURL = "ftp://nope"
         #expect(throws: ConfigError.self) { try c.save(path: p) }
         c.appURL = "http://127.0.0.1:9000"
         c.silenceRMS = 0
         #expect(throws: ConfigError.self) { try c.save(path: p) }
-        #expect(try String(contentsOfFile: p, encoding: .utf8) == "MODEL=large-v3\n")
+        #expect(try String(contentsOfFile: p, encoding: .utf8) == "MODEL=cohere\n")
     }
 
     @Test func lineBreaksAndNULAreRefusedBeforeAnythingIsWritten() throws {
         let s = Scratch(); defer { s.cleanup() }
-        let p = s.write("MODEL=large-v3\n")
+        let p = s.write("MODEL=cohere\n")
         let bad: [(String, WritableKeyPath<DictateConfig, String>)] = [
             ("APP_URL", \.appURL), ("PASSWORD", \.password), ("MODEL", \.model), ("MIC_DEVICE", \.micDevice)]
         for (key, path) in bad {
@@ -151,7 +151,7 @@ struct ConfigTests {
                 }
             }
         }
-        #expect(try String(contentsOfFile: p, encoding: .utf8) == "MODEL=large-v3\n")
+        #expect(try String(contentsOfFile: p, encoding: .utf8) == "MODEL=cohere\n")
     }
 
     @Test func strictDecimals() {

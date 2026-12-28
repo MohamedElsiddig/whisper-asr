@@ -447,7 +447,7 @@ USAGE = """usage: whisper-dictate [--toggle|--translate|--edit|--assistant|--can
 
   (no option)   start the app: tray icon + the mic bubble while idle
   --toggle      start recording; run it again to stop, transcribe and type at the cursor
-  --translate   the same, but into the target chosen in Settings (English uses Whisper's translate)
+  --translate   the same, but into the target chosen in Settings (uses the app's text model)
   --edit        edit the selected text by voice: select, run it, say how to change it, run it again
   --assistant   ask about your recordings: run it, ask, run it again; the answer is shown, never pasted
   --register-keys
@@ -638,7 +638,7 @@ TARGET_MENU_HEIGHT = 360          # every menu popover's scroll cap, px (26 targ
 # Plasma/X11 session, so Model, Language and When to paste are the same MenuButton + Popover +
 # ListBox as the target picker (owner, 2026-10-27). `value` is what the config stores, `label` is
 # what the row and the closed button read.
-MODEL_PRESETS = ("large-v3-turbo", "large-v3")     # any other name can still be typed
+MODEL_PRESETS = ("large-v3-turbo",)     # any other name can still be typed
 LANGUAGE_ITEMS = (("auto", "Auto"), ("ar", "Arabic"), ("en", "English"))
 PASTE_CHORD_ITEMS = ((core.DEFAULT_PASTE_CHORD, "Ctrl+V"), ("shift+insert", "Shift+Insert"))
 # 58c: GPU sharing is the app's one setting (also in System → Text model), never a dictate.conf key.

@@ -1,13 +1,13 @@
 {
   "about": "Retry B vectors (owner 55b option B, 29 Oct; B2 the same day). A Retry talks to the app with the CURRENT dictate.conf APP_URL and PASSWORD, while the take's own language, model, mode and translate target stay frozen. Read by dictate/linux/test_shared_vectors.py (TakeEngine.refresh_connection / can_retry / retry_offer). The Mac's TakeCoordinator.refreshConnection / canRetry already behave this way; its suite does not read this file yet. Sample values only.",
-  "take": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "old pass", "MODEL": "large-v3", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"},
+  "take": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "old pass", "MODEL": "cohere", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"},
   "connection": [
-    {"name": "the password was fixed after a 401", "current": "APP_URL=http://127.0.0.1:8010\nPASSWORD='new pass'\nMODEL=large-v3\nLANGUAGE=ar\nTRANSLATE_TARGET=fr\n",
-     "changed": true, "expect": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "new pass", "MODEL": "large-v3", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"}},
+    {"name": "the password was fixed after a 401", "current": "APP_URL=http://127.0.0.1:8010\nPASSWORD='new pass'\nMODEL=cohere\nLANGUAGE=ar\nTRANSLATE_TARGET=fr\n",
+     "changed": true, "expect": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "new pass", "MODEL": "cohere", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"}},
     {"name": "the address changed (trailing slash folded)", "current": "APP_URL=http://127.0.0.1:9000/\nPASSWORD='old pass'\n",
-     "changed": true, "expect": {"APP_URL": "http://127.0.0.1:9000", "PASSWORD": "old pass", "MODEL": "large-v3", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"}},
+     "changed": true, "expect": {"APP_URL": "http://127.0.0.1:9000", "PASSWORD": "old pass", "MODEL": "cohere", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"}},
     {"name": "language, model, target and style changes never reach a retry", "current": "APP_URL=http://127.0.0.1:8010\nPASSWORD='old pass'\nMODEL=large-v3-turbo\nLANGUAGE=en\nTRANSLATE_TARGET=de\nCLEANUP_STYLE=light\n",
-     "changed": false, "expect": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "old pass", "MODEL": "large-v3", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"}},
+     "changed": false, "expect": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "old pass", "MODEL": "cohere", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"}},
     {"name": "no dictate.conf: the take keeps what it had", "current": null,
      "changed": false, "expect": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "old pass"}},
     {"name": "a dictate.conf that does not load: the take keeps what it had", "current": "APP_URL=ftp://nowhere\nPASSWORD=other\n",

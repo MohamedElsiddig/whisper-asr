@@ -43,9 +43,9 @@ struct ConsoleSectionsTests {
     }
 
     @Test func modelAndSourceFilterOnThePage() throws {
-        let mixed = try job(#"{"id": "a", "filename": "a.wav", "source": "record", "channels": 2, "status": "done", "created_at": "x", "model": "large-v3", "model_parts": [{"model": "parakeet-v2", "chunks": 3}, {"model": "large-v3", "chunks": 1}]}"#)
+        let mixed = try job(#"{"id": "a", "filename": "a.wav", "source": "record", "channels": 2, "status": "done", "created_at": "x", "model": "large-v3-turbo", "model_parts": [{"model": "turbo-ar", "chunks": 3}, {"model": "large-v3-turbo", "chunks": 1}]}"#)
         let other = try job(#"{"id": "b", "filename": "b.wav", "source": "mcp", "status": "done", "created_at": "x", "model": "whisper-tiny"}"#)
-        let fell = try job(#"{"id": "c", "filename": "c.wav", "source": "upload", "status": "done", "created_at": "x", "model": "large-v3", "fallback_reason": "not english"}"#)
+        let fell = try job(#"{"id": "c", "filename": "c.wav", "source": "upload", "status": "done", "created_at": "x", "model": "large-v3-turbo"}"#)
         let take = try job(#"{"id": "d", "filename": "d.wav", "source": "dictation", "status": "done", "created_at": "x"}"#)
         func pass(model: String = "", source: String = "") -> [String] {
             var f = HistoryFilters()
@@ -56,8 +56,8 @@ struct ConsoleSectionsTests {
         #expect(pass() == ["a", "b", "c"], "dictation takes are hidden under Any source")
         #expect(pass(source: "dictation") == ["d"])
         #expect(pass(source: "call") == ["a"] && pass(source: "record").isEmpty && pass(source: "api") == ["b"])
-        #expect(pass(model: "parakeet-v2") == ["a"] && pass(model: "large-v3") == ["a", "c"], "a mixed job is under both models")
-        #expect(pass(model: "other") == ["b"] && pass(model: "fallback") == ["c"] && pass(model: "turbo").isEmpty)
+        #expect(pass(model: "turbo-ar") == ["a"] && pass(model: "turbo") == ["a", "c"], "a mixed job is under both models")
+        #expect(pass(model: "other") == ["b"])
     }
 
     @Test func lineSearchSwitchesOpenTheWebHistory() {
@@ -70,11 +70,11 @@ struct ConsoleSectionsTests {
     }
 
     @Test func csvMatchesTheWebExport() throws {
-        let a = try job(#"{"id": "j1", "filename": "say \"hi\", ok.wav", "source": "upload", "audio_sec": 60, "language": "en", "status": "done", "created_at": "2026-11-09T14:05:00Z", "speed_x": 12.5, "processing_sec": 4.8, "segment_count": 7, "model": "large-v3", "worker_label": "Mac"}"#)
+        let a = try job(#"{"id": "j1", "filename": "say \"hi\", ok.wav", "source": "upload", "audio_sec": 60, "language": "en", "status": "done", "created_at": "2026-11-09T14:05:00Z", "speed_x": 12.5, "processing_sec": 4.8, "segment_count": 7, "model": "large-v3-turbo", "worker_label": "Mac"}"#)
         let b = try job(#"{"id": "j2", "filename": "b.wav", "source": "link", "status": "failed", "error": "line1\nline2", "created_at": "2026-11-09T15:00:00Z"}"#)
         #expect(HistoryCSV.make([a, b]) == """
             id,created_at,filename,source,audio_sec,language,model,worker,status,processing_sec,speed_x,segments,error
-            j1,2026-11-09T14:05:00Z,"say ""hi"", ok.wav",upload,60,en,large-v3,Mac,done,4.8,12.5,7,
+            j1,2026-11-09T14:05:00Z,"say ""hi"", ok.wav",upload,60,en,large-v3-turbo,Mac,done,4.8,12.5,7,
             j2,2026-11-09T15:00:00Z,b.wav,link,,,,,failed,,,,"line1
             line2"
             """)
@@ -135,9 +135,9 @@ struct ConsoleSectionsTests {
     }
 
     @Test func jobHeaderMetaLine() throws {
-        var j = try job(#"{"id": "j", "filename": "a.m4a", "source": "upload", "audio_sec": 760, "language": "en", "language_source": "detected", "status": "done", "created_at": "2026-11-17T16:31:00Z", "segment_count": 186, "worker_label": "This Mac", "model": "large-v3"}"#)
+        var j = try job(#"{"id": "j", "filename": "a.m4a", "source": "upload", "audio_sec": 760, "language": "en", "language_source": "detected", "status": "done", "created_at": "2026-11-17T16:31:00Z", "segment_count": 186, "worker_label": "This Mac", "model": "large-v3-turbo"}"#)
         #expect(j.statusLead == "✓ Done")
-        #expect(j.metaParts == ["12:40.0", "English (auto-detected)", "186 segments", j.dateLabel(), "on This Mac", "Large-v3"])
+        #expect(j.metaParts == ["12:40.0", "English (auto-detected)", "186 segments", j.dateLabel(), "on This Mac", "Turbo"])
         j.audioSec = 42.5
         j.status = "queued"
         j.queuePosition = 2

@@ -84,19 +84,17 @@ extension ConsoleJob {
         return name(req)
     }
 
-    /// Turbo, Large-v3, Parakeet v2, `Parakeet v2 + Large-v3` for a job that ran on both; the raw name for another model; `—`.
+    /// Turbo, or Turbo · Arabic dialects (both joined for a job that ran on both); the raw name for another model; `—`.
     public var modelWord: String {
-        func key(_ s: String?) -> (order: Int, label: String)? {
+        func key(_ s: String?) -> String? {
             guard let v = s?.lowercased(), !v.isEmpty else { return nil }
-            if v == "turbo-ar" || v.hasSuffix("turbo-ar") || v.contains("arabic-dialectal") { return (1, "Whisper Turbo · Arabic dialects") }
-            if v.contains("parakeet") { return (0, "Parakeet v2") }
-            if v.contains("turbo") { return (1, "Turbo") }
-            if v.contains("large-v3") { return (1, "Large-v3") }
+            if v == "turbo-ar" || v.hasSuffix("turbo-ar") || v.contains("arabic-dialectal") { return "Whisper Turbo · Arabic dialects" }
+            if v.contains("turbo") { return "Turbo" }
             return nil
         }
-        var seen: [(order: Int, label: String)] = []
-        for k in (modelParts ?? []).compactMap({ key($0.model) }) where !seen.contains(where: { $0.label == k.label }) { seen.append(k) }
-        if seen.count > 1 { return seen.sorted { $0.order < $1.order }.map(\.label).joined(separator: " + ") }
-        return key(model)?.label ?? model.flatMap { $0.isEmpty ? nil : $0 } ?? "—"
+        var seen: [String] = []
+        for k in (modelParts ?? []).compactMap({ key($0.model) }) where !seen.contains(k) { seen.append(k) }
+        if seen.count > 1 { return seen.joined(separator: " + ") }
+        return key(model) ?? model.flatMap { $0.isEmpty ? nil : $0 } ?? "—"
     }
 }

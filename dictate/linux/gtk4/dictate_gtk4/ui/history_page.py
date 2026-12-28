@@ -254,13 +254,25 @@ class HistoryPage(Gtk.Box):
             ctl.retry()
             self.win.toast("Retrying the take…")
             return
-        self.run("retranscribe", item, model="large-v3", cleanup=True)
+        self.run("retranscribe", item, cleanup=True)
 
     def ask_retranscribe(self, item: dict) -> None:
+        config = self.win.controller.config
+
+        def work():
+            GLib.idle_add(self._retranscribe_dialog, item, history.installed_models(config))
+
+        if self.background:
+            threading.Thread(target=work, daemon=True, name="dictate-history-models").start()
+        else:
+            self._retranscribe_dialog(item, history.installed_models(config))
+
+    def _retranscribe_dialog(self, item: dict, installed: "set | None") -> None:
         dialog = Adw.AlertDialog.new("Re-transcribe This Take?", "Nothing is pasted — the new text replaces this one "
                                                                   "in History.")
         extra = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        models = Gtk.DropDown.new_from_strings([label for _k, label in history.RETRANSCRIBE_MODELS])
+        choices = history.retranscribe_choices(installed, item.get("audio_sec"))
+        models = Gtk.DropDown.new_from_strings([label for _k, label in choices])
         cleanup = Gtk.CheckButton(label="Clean up again", active=True)
         extra.append(models)
         extra.append(cleanup)
@@ -273,7 +285,7 @@ class HistoryPage(Gtk.Box):
 
         def done(_d, response):
             if response == "go":
-                self.run("retranscribe", item, model=history.RETRANSCRIBE_MODELS[models.get_selected()][0],
+                self.run("retranscribe", item, model=choices[models.get_selected()][0],
                          cleanup=cleanup.get_active())
 
         dialog.connect("response", done)
@@ -312,7 +324,7 @@ class HistoryPage(Gtk.Box):
     @staticmethod
     def _default_act(config, kind, dictation_id, **kwargs):
         if kind == "retranscribe":
-            return history.retranscribe(config, dictation_id, kwargs.get("model", "large-v3"),
+            return history.retranscribe(config, dictation_id, kwargs.get("model"),
                                         kwargs.get("cleanup", True))
         if kind == "reclean":
             return history.reclean(config, dictation_id)

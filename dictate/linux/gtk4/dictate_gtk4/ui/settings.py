@@ -13,7 +13,7 @@ import dictate_core as core
 from .. import conf, gtk3_helpers as g3, server_url
 from . import widgets as w
 
-MODEL_PRESETS = ("large-v3-turbo", "large-v3")
+MODEL_PRESETS = ("large-v3-turbo",)
 LANGUAGE_ITEMS = (("auto", "Auto"), ("ar", "Arabic"), ("en", "English"))
 LANGUAGE_HINTS = {"auto": "Auto detects each take", "ar": "Every take is Arabic", "en": "Every take is English"}
 CLEANUP_ITEMS = (("off", "Off"), ("on", "On"), ("translate-only", "Translate only"))

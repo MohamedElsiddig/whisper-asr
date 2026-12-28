@@ -44,7 +44,7 @@ WARM_RUNS = 8                                 # warm requests per language for t
 
 # throwaway listeners: name, type, port offset in 18310-18319, language
 PORTS = {"stt_en": 18310, "tts_en": 18311, "stt_ar": 18312, "tts_ar": 18313, "deny": 18314}
-DEFAULTS = {"stt_en": ("whisper", "large-v3", None), "stt_ar": ("whisper", "turbo-ar", None),
+DEFAULTS = {"stt_en": ("whisper", "cohere", None), "stt_ar": ("whisper", "turbo-ar", None),
             "tts_en": ("paradee", "paradee-8m-v1.2", "af_heart"), "tts_ar": ("supertonic", "supertonic-3", "ar_female")}
 # live ports when the app cannot be read to find them (the owner's documented layout)
 LIVE_PORTS = {"stt_en": 10300, "stt_ar": 10302, "tts_en": 10200, "tts_ar": 10201}

@@ -198,6 +198,9 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "/health")[0], 200)
 
 
+SECOND = "other/second"   # a second known model, for the LRU / per-model cases
+
+
 def _fake_model_dir(root, repo, weights="weights.safetensors"):
     d = os.path.join(root, repo)
     os.makedirs(d, exist_ok=True)
@@ -225,7 +228,9 @@ class ModelChoiceTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, os.path.join(TMP, "mlx-community"), True)
         self.addCleanup(shutil.rmtree, os.path.join(TMP, "other"), True)
         self.turbo = _fake_model_dir(TMP, "mlx-community/whisper-large-v3-turbo")
-        self.large = _fake_model_dir(TMP, "mlx-community/whisper-large-v3-mlx", "weights.npz")   # .npz weights
+        self.large = _fake_model_dir(TMP, SECOND, "weights.npz")   # .npz weights
+        self.w.KNOWN_MODELS[SECOND] = ("second", 1)
+        self.addCleanup(self.w.KNOWN_MODELS.pop, SECOND)
         self.loads = []
         st = self.w.ModelState(5)
         st._load_model = lambda path: self.loads.append(path) or types.SimpleNamespace(path=path)
@@ -244,9 +249,9 @@ class ModelChoiceTests(unittest.TestCase):
         self.assertTrue(self.w.model_present(self.large))
         h = self.st.health()
         by = {m["name"]: m for m in h["models"]}
-        self.assertEqual(set(by) >= {"large-v3-turbo", "large-v3"}, True)
-        self.assertTrue(by["large-v3"]["present"] and by["large-v3"]["downloadable"] is False)  # env allowlist
-        self.assertEqual(by["large-v3"]["id"], "mlx-community/whisper-large-v3-mlx")
+        self.assertEqual(set(by) >= {"large-v3-turbo", "second"}, True)
+        self.assertTrue(by["second"]["present"] and by["second"]["downloadable"] is False)  # env allowlist
+        self.assertEqual(by["second"]["id"], SECOND)
         self.assertTrue(by["large-v3-turbo"]["default"])
         self.assertEqual(h["models_root"], TMP)
         self.assertEqual(h["models_root_kind"], "custom")
@@ -254,7 +259,7 @@ class ModelChoiceTests(unittest.TestCase):
 
     def test_word_times_flag(self):
         pcm = __import__("numpy").zeros(1600, dtype="float32")
-        model = self.w.resolve_model("large-v3")
+        model = self.w.resolve_model("second")
         out = self.st.transcribe(pcm, "en", "", model)
         self.assertNotIn("words", out)
         self.assertNotIn("word_timestamps", self.kw[-1])
@@ -269,20 +274,20 @@ class ModelChoiceTests(unittest.TestCase):
 
     def test_model_per_request_and_lru_of_two(self):
         pcm = __import__("numpy").zeros(1600, dtype="float32")
-        out = self.st.transcribe(pcm, "en", "", self.w.resolve_model("large-v3"))
-        self.assertEqual(out["model"], "mlx-community/whisper-large-v3-mlx")
+        out = self.st.transcribe(pcm, "en", "", self.w.resolve_model("second"))
+        self.assertEqual(out["model"], SECOND)
         self.assertEqual(self.seen[-1], (self.large, self.large, self.large))     # ModelHolder holds our model
         self.st.transcribe(pcm, "en", "", self.w.resolve_model(None))             # default = turbo
         self.assertEqual(self.seen[-1][0], self.turbo)
-        self.st.transcribe(pcm, "en", "", "mlx-community/whisper-large-v3-mlx")   # cached: no reload
+        self.st.transcribe(pcm, "en", "", SECOND)   # cached: no reload
         self.assertEqual(self.loads, [self.large, self.turbo])
         self.assertEqual(list(self.st.cache), ["mlx-community/whisper-large-v3-turbo",
-                                               "mlx-community/whisper-large-v3-mlx"])
+                                               SECOND])
         other = _fake_model_dir(TMP, "other/model")
         self.w.KNOWN_MODELS["other/model"] = ("other", 1)
         self.addCleanup(self.w.KNOWN_MODELS.pop, "other/model")
         self.st.transcribe(pcm, "en", "", "other/model")                          # third: LRU (turbo) dropped
-        self.assertEqual(list(self.st.cache), ["mlx-community/whisper-large-v3-mlx", "other/model"])
+        self.assertEqual(list(self.st.cache), [SECOND, "other/model"])
         self.assertEqual(self.seen[-1][0], other)
 
     def test_health_rows_publish_need_mb_and_the_last_load_time(self):
@@ -295,15 +300,15 @@ class ModelChoiceTests(unittest.TestCase):
         self.assertEqual(turbo["need_mb"], (turbo["size_bytes"] >> 20) + self.w.NEED_OVERHEAD_MB)
         self.assertIs(turbo["need_mb_estimated"], True)
         self.assertIsInstance(turbo["last_load_ms"], int)
-        self.assertIsNone(by["mlx-community/whisper-large-v3-mlx"]["last_load_ms"])
+        self.assertIsNone(by[SECOND]["last_load_ms"])
 
     def test_idle_unload_is_per_model(self):
         pcm = __import__("numpy").zeros(1600, dtype="float32")
         self.st.transcribe(pcm, None, "", "mlx-community/whisper-large-v3-turbo")
-        self.st.transcribe(pcm, None, "", "mlx-community/whisper-large-v3-mlx")
+        self.st.transcribe(pcm, None, "", SECOND)
         self.st.used["mlx-community/whisper-large-v3-turbo"] -= 6 * 60            # turbo idle 6 min, large fresh
         self.st.maybe_idle_unload()
-        self.assertEqual(list(self.st.cache), ["mlx-community/whisper-large-v3-mlx"])
+        self.assertEqual(list(self.st.cache), [SECOND])
         self.assertTrue(self.st.unload("test"))
         self.assertFalse(self.st.loaded)
         self.assertIsNone(self.holder.model)
@@ -323,8 +328,8 @@ class ModelChoiceTests(unittest.TestCase):
 
     def test_resolve_model(self):
         self.assertEqual(self.w.resolve_model("large-v3-turbo"), "mlx-community/whisper-large-v3-turbo")
-        self.assertEqual(self.w.resolve_model("mlx-community/whisper-large-v3-mlx"),
-                         "mlx-community/whisper-large-v3-mlx")
+        self.assertEqual(self.w.resolve_model(SECOND),
+                         SECOND)
         for bad in ("evil/repo", "../x", 5):
             with self.assertRaises(self.w.HttpError) as e:
                 self.w.resolve_model(bad)
@@ -346,12 +351,16 @@ class ModelRouteTests(unittest.TestCase):
             return e.code, json.loads(e.read())
 
     def test_unknown_and_missing_model(self):
+        self.w.KNOWN_MODELS[SECOND] = ("second", 1)
+        self.addCleanup(self.w.KNOWN_MODELS.pop, SECOND)
+        for retired in ("large-v3", "parakeet"):             # retired names are just unknown to the worker
+            self.assertEqual(self.post_pcm("/transcribe", {"model": retired})[0], 400)
         self.assertEqual(self.post_pcm("/transcribe", {"model": "evil/repo"})[0], 400)
-        code, body = self.post_pcm("/transcribe", {"model": "large-v3"})
+        code, body = self.post_pcm("/transcribe", {"model": "second"})
         self.assertEqual(code, 404)                         # another model missing: not "the worker is broken"
         self.assertIn("model_not_installed", body["error"])
-        self.assertIn("whisper-large-v3-mlx", body["error"])
-        self.assertEqual(self.post_pcm("/detect", {"model": "large-v3"})[0], 404)
+        self.assertIn(SECOND, body["error"])
+        self.assertEqual(self.post_pcm("/detect", {"model": "second"})[0], 404)
         code, body = self.post_pcm("/transcribe", {})        # the default model missing: 503 as before
         self.assertEqual(code, 503)
         self.assertIn("model_not_found", body["error"])

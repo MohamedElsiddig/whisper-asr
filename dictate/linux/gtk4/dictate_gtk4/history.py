@@ -288,6 +288,31 @@ def fetch(config, *, console: bool, query: str = "") -> dict:
     return {"state": "ok", "items": items, "console": console, "message": ""}
 
 
+def installed_models(config):
+    """The model ids on disk on any enabled worker; None when the lookup failed."""
+    status, data = _call(config, "GET", "/api/workers")
+    workers = data.get("workers") if status == 200 and isinstance(data, dict) else None
+    if workers is None:
+        return None
+    return {m.get("id") for w in workers if isinstance(w, dict) and w.get("enabled")
+            for m in w.get("models") or [] if isinstance(m, dict) and m.get("present")}
+
+
+def retranscribe_choices(models, audio_sec) -> list:
+    """(key, label) for Re-transcribe, the default first: Cohere when installed and the take is 4 s or longer.
+    The default's key is None: no model is sent, so the app picks it and can fall back to Turbo."""
+    if models is None:
+        return [(None, "Default")]  # the server's default is unknown: name no model
+    choices = [("turbo", "Large-v3 Turbo")]
+    # the app's COHERE_MIN_SEC: Cohere needs 4 s of audio
+    if "cohere-transcribe-2" in models and not (isinstance(audio_sec, (int, float)) and audio_sec < 4):
+        choices.insert(0, ("cohere", "Cohere Transcribe 2"))
+    if "large-v3-turbo-ar" in models:
+        choices.append(("turbo-ar", "Turbo · Arabic dialects (Arabic only)"))
+    choices[0] = (None, f"{choices[0][1]} (default)")
+    return choices
+
+
 ACTION_ERRORS = {"running": "It's still running — try again in a moment.",
                  "audio_gone": "The audio was deleted by retention — it can't be re-transcribed.",
                  "no_text_model": "No text model — choose one in Clean Up.",
@@ -314,9 +339,9 @@ def action_message(status: int, data) -> str:
     return ACTION_ERRORS.get(code, f"The server answered HTTP {status}.")
 
 
-def retranscribe(config, dictation_id: str, model: str = "large-v3", cleanup: bool = True) -> tuple[int, object]:
+def retranscribe(config, dictation_id: str, model: str | None = None, cleanup: bool = True) -> tuple[int, object]:
     return _call(config, "POST", f"{API_PATH}/{urllib.parse.quote(dictation_id)}/retranscribe",
-                 {"model": model, "cleanup": bool(cleanup)})
+                 {**({"model": model} if model else {}), "cleanup": bool(cleanup)})
 
 
 def reclean(config, dictation_id: str) -> tuple[int, object]:
@@ -325,7 +350,4 @@ def reclean(config, dictation_id: str) -> tuple[int, object]:
 
 def delete(config, dictation_id: str) -> tuple[int, object]:
     return _call(config, "DELETE", f"{API_PATH}/{urllib.parse.quote(dictation_id)}")
-
-
-RETRANSCRIBE_MODELS = (("large-v3", "Large-v3 (most accurate)"), ("turbo", "Large-v3 Turbo (faster)"))
 

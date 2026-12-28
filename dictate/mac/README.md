@@ -81,7 +81,7 @@ make dictate-zip     # dist/Whisper-Dictate-<version>-<build>.zip + .sha256 (dis
 - **Mic bubble:** 56 × 56 pt at rest when `SHOW_MIC_BUBBLE` is on; press and hold it to dictate.
 - **Paste:** with Accessibility and post-event access the app posts ⌘V and restores the previous clipboard after 400 ms if nothing else changed it. The carrier item is marked `org.nspasteboard.TransientType`. Without access the text stays on the clipboard (`done-copied`).
 - **Retry** re-reads `dictate.conf` and uses the current `APP_URL` and `PASSWORD`; language, model, mode and target stay those of the take. A failed upload re-sends the kept audio; a failed translation re-translates the kept transcript. After Settings changes the address or password while a failed take can be retried, the pill offers **Retry the last take?** and the menu shows **Retry Last Take**.
-- **Translate:** English uses Whisper's translation; other targets transcribe, then translate with the server's text model.
+- **Translate:** every target uses the server's text model (English through `/v1/audio/translations`; others transcribe, then `/v1/text/translate`).
 
 ### Menu
 

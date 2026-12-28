@@ -112,9 +112,9 @@ class Render(unittest.TestCase):
         toasts = []
         win.toast = toasts.append
         win.show_page("language")
-        self.assertTrue(win.apply(lambda c: setattr(c, "model", "large-v3"), "Saved — the next take uses large-v3"))
-        self.assertEqual(core.Config.load(win.credentials.path).model, "large-v3")
-        self.assertEqual(toasts, ["Saved — the next take uses large-v3"])
+        self.assertTrue(win.apply(lambda c: setattr(c, "model", "cohere"), "Saved — the next take uses cohere"))
+        self.assertEqual(core.Config.load(win.credentials.path).model, "cohere")
+        self.assertEqual(toasts, ["Saved — the next take uses cohere"])
         with open(win.credentials.path, encoding="utf-8") as handle:
             self.assertNotIn("sample-password", handle.read())          # the keyring secret is never written back
         self.assertFalse(win.apply(lambda c: setattr(c, "max_seconds", -5), "x"))

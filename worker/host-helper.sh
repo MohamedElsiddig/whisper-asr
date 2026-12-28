@@ -58,7 +58,7 @@ WN="${HELPER_WN_SH:-$ROOT/worker/wyoming-network.sh}"   # P10 MW3: the network s
 POLL="${HELPER_POLL_SEC:-1}"
 KEEP=30
 MAX_REQ_BYTES=4096
-REPOS="mlx-community/whisper-large-v3-turbo mlx-community/whisper-large-v3-mlx"
+REPOS="mlx-community/whisper-large-v3-turbo"
 
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') helper: $*"; }

@@ -109,14 +109,14 @@ import Testing
     @Test func anEditedFieldKeepsTheEditAndTheModelMovesAsOne() throws {
         let path = file("MODEL=distil-large\n")
         let s = SettingsModel(path: path)
-        s.modelChoice = "large-v3"
+        s.modelChoice = "large-v3-turbo"
         var c = try DictateConfig.load(path: path)
-        c.model = "large-v3-turbo"
+        c.model = "large-v3-turbo-ar"
         s.external(c)
-        #expect(s.modelChoice == "large-v3" && s.customModel == "distil-large", "both model fields stay on the edited side")
+        #expect(s.modelChoice == "large-v3-turbo" && s.customModel == "distil-large", "both model fields stay on the edited side")
         let s2 = SettingsModel(path: path)
         s2.external(c)
-        #expect(s2.modelChoice == "large-v3-turbo" && s2.customModel == "")
+        #expect(s2.modelChoice == SettingsModel.otherModel && s2.customModel == "large-v3-turbo-ar")
     }
 
     @Test func fieldMessagesSurviveAReload() {
@@ -148,7 +148,7 @@ final class GatedTransport: HTTPTransport, @unchecked Sendable {
         }
         if hold { await withCheckedContinuation { c in lock.withLock { gate = c } } }
         if request.url.host == "127.0.0.1" {
-            return HTTPResponse(status: 200, body: Data(#"{"worker":{"loaded_model":"large-v3"}}"#.utf8))
+            return HTTPResponse(status: 200, body: Data(#"{"worker":{"loaded_model":"cohere"}}"#.utf8))
         }
         throw TransportError("refused")
     }

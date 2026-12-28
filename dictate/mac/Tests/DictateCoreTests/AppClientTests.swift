@@ -162,9 +162,9 @@ struct AppClientTests {
 
     @Test func health() async {
         let clock = FakeClock()
-        let ok = FakeTransport(routes: ["/api/health": json(200, #"{"worker": {"loaded_model": "large-v3"}}"#)])
+        let ok = FakeTransport(routes: ["/api/health": json(200, #"{"worker": {"loaded_model": "cohere"}}"#)])
         let r = await client(ok, password: "pw").health(clock: clock)
-        #expect(r.ok && r.model == "large-v3" && r.reason == .ok)
+        #expect(r.ok && r.model == "cohere" && r.reason == .ok)
         #expect(ok.requests[0].timeout == 5 && ok.requests[0].headers["Authorization"] == "Bearer pw")
         let noWorker = FakeTransport(routes: ["/api/health": json(200, #"{"worker": null}"#)])
         #expect(await client(noWorker).health(clock: clock).model == "large-v3-turbo", "falls back to MODEL")

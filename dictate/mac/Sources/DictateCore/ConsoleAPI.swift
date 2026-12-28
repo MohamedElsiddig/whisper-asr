@@ -86,8 +86,6 @@ public struct ConsoleJob: Decodable, Equatable, Sendable, Identifiable {
     public var channels: Int?
     public var model: String?
     public var modelParts: [ModelPart]?
-    /// Set when Parakeet was asked for and Whisper ran (some of) it (the Model filter's "Fell back to Whisper").
-    public var fallbackReason: String?
     /// The CSV export's columns.
     public var workerLabel: String?
     public var processingSec: Double?

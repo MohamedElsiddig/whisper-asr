@@ -24,13 +24,13 @@ endif
 
 .NOTPARALLEL:
 .DEFAULT_GOAL := help
-.PHONY: help fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker setup-parakeet uninstall-parakeet reset-password tls dictate-test dictate dictate-install dictate-zip web-test helper-test agent-test test-all gpu-start dictate-linux-test dictate-linux-gtk4-test verify-live redeploy-app ha-test
+.PHONY: help fix-output-owner helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password tls dictate-test dictate dictate-install dictate-zip web-test helper-test agent-test test-all gpu-start dictate-linux-test dictate-linux-gtk4-test verify-live redeploy-app ha-test
 
 help:  ## this list (also: plain `make`)
 	@awk 'BEGIN { FS = ":.*## " ; \
 	  g["up"]="Run"; g["down"]="Run"; g["restart"]="Run"; g["status"]="Run"; g["logs"]="Run"; g["dev"]="Run"; g["tts-up"]="Run"; g["up-tls"]="Run"; g["tls"]="Run"; \
 	  g["redeploy-app"]="Deploy & check"; g["verify-live"]="Deploy & check"; g["ha-test"]="Deploy & check"; \
-	  g["worker-start"]="Worker"; g["worker-stop"]="Worker"; g["worker"]="Worker"; g["gpu-start"]="Worker"; g["setup-worker"]="Worker"; g["uninstall-worker"]="Worker"; g["setup-parakeet"]="Worker"; g["uninstall-parakeet"]="Worker"; \
+	  g["worker-start"]="Worker"; g["worker-stop"]="Worker"; g["worker"]="Worker"; g["gpu-start"]="Worker"; g["setup-worker"]="Worker"; g["uninstall-worker"]="Worker"; \
 	  g["helper-start"]="Host helper"; g["helper-stop"]="Host helper"; \
 	  g["dictate"]="Dictation app (Mac)"; g["dictate-install"]="Dictation app (Mac)"; g["dictate-zip"]="Dictation app (Mac)"; \
 	  g["test"]="Tests (all in Docker, except the Swift ones)"; g["web-test"]=g["test"]; g["helper-test"]=g["test"]; g["agent-test"]=g["test"]; g["dictate-linux-test"]=g["test"]; g["dictate-linux-gtk4-test"]=g["test"]; g["dictate-test"]=g["test"]; g["test-all"]=g["test"]; \
@@ -49,7 +49,7 @@ help:  ## this list (also: plain `make`)
 	@printf '\n\033[1mFrom scratch (new machine)\033[0m\n'
 	@printf '  git clone git@github.com:MohamedElsiddig/whisper-asr.git && cd whisper-asr\n'
 	@printf '  Mac (Apple Silicon, Docker Desktop, Python 3.10+):  make init && make up\n'
-	@printf '        then download Turbo in System > Machines & models; optional: make setup-parakeet, make dictate-install\n'
+	@printf '        then download Turbo in System > Machines & models; optional: make dictate-install\n'
 	@printf '  Linux (Docker + compose, NVIDIA driver, NVIDIA container toolkit):\n'
 	@printf '        make init && echo APP_HOST_PORT=8010 >> .env && make up && make gpu-start\n'
 	@printf '        a brand-new box with no worker image: use the published image (remote worker setup --image)\n'
@@ -128,12 +128,6 @@ setup-worker:  ## fresh Mac: venv + mlx-whisper in .worker-env/ (or reuse ~/whis
 uninstall-worker:  ## remove .worker-env/ (never ~/whisper-env)
 	@$(MAKE) --no-print-directory worker-stop
 	@sh worker/setup.sh uninstall
-
-setup-parakeet:  ## Mac: the Parakeet (English) add-on, pinned, into .worker-env/parakeet only; DRY_RUN=1 to preview
-	@sh worker/setup.sh setup-parakeet
-
-uninstall-parakeet:  ## remove .worker-env/parakeet
-	@sh worker/setup.sh uninstall-parakeet
 
 worker-start:  ## start the worker under worker/supervisor.sh (restarts it when it exits; pid = supervisor)
 	@sh worker/setup.sh worker-start

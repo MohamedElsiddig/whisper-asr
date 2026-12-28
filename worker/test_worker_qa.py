@@ -31,7 +31,10 @@ class UnloadByIdTests(unittest.TestCase):
     def setUp(self):
         self.addCleanup(shutil.rmtree, os.path.join(tw.TMP, "mlx-community"), True)
         tw._fake_model_dir(tw.TMP, "mlx-community/whisper-large-v3-turbo")
-        tw._fake_model_dir(tw.TMP, "mlx-community/whisper-large-v3-mlx", "weights.npz")
+        tw._fake_model_dir(tw.TMP, tw.SECOND, "weights.npz")
+        self.w.KNOWN_MODELS[tw.SECOND] = ("second", 1)
+        self.addCleanup(self.w.KNOWN_MODELS.pop, tw.SECOND)
+        self.addCleanup(shutil.rmtree, os.path.join(tw.TMP, "other"), True)
         st = self.w.ModelState(5)
         st._load_model = lambda path: types.SimpleNamespace(path=path)
         self.prev_state = self.w.STATE if hasattr(self.w, "STATE") else None
@@ -57,16 +60,16 @@ class UnloadByIdTests(unittest.TestCase):
     def test_unload_one_model_by_id_keeps_the_other_and_reports_freed_mb(self):
         pcm = __import__("numpy").zeros(1600, dtype="float32")
         self.st.transcribe(pcm, "en", "", "mlx-community/whisper-large-v3-turbo")
-        self.st.transcribe(pcm, "en", "", "mlx-community/whisper-large-v3-mlx")
+        self.st.transcribe(pcm, "en", "", tw.SECOND)
         self.assertEqual(sorted(self.st.health()["loaded_models"]),
-                         ["mlx-community/whisper-large-v3-mlx", "mlx-community/whisper-large-v3-turbo"])
-        code, body = self.post({"model": "mlx-community/whisper-large-v3-mlx"})
+                         ["mlx-community/whisper-large-v3-turbo", tw.SECOND])
+        code, body = self.post({"model": tw.SECOND})
         self.assertEqual(code, 200, body)
         self.assertIs(body["unloaded"], True)
         self.assertIsInstance(body["freed_mb"], int)
         self.assertGreaterEqual(body["freed_mb"], 0)
         self.assertEqual(body["loaded_models"], ["mlx-community/whisper-large-v3-turbo"])
-        code, body = self.post({"model": "mlx-community/whisper-large-v3-mlx"})   # idempotent
+        code, body = self.post({"model": tw.SECOND})   # idempotent
         self.assertEqual((code, body["unloaded"], body["freed_mb"]), (200, False, 0))
         self.assertEqual(body["loaded_models"], ["mlx-community/whisper-large-v3-turbo"])
 

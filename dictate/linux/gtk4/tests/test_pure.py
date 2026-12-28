@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths  # noqa: E402,F401
@@ -246,7 +247,7 @@ class ConfAndSecrets(unittest.TestCase):
         self.assertIn("keyring", creds.note())
         # a save of a config that carries the secret never writes it back
         loaded = conf.load_config(creds, self.path)
-        loaded.model = "large-v3"
+        loaded.model = "cohere"
         conf.save_config(loaded, creds, self.path)
         self.assertNotIn("hunter2", read(self.path))
         self.assertFalse(creds.migrate(conf.load_config(creds, self.path)))       # once only
@@ -367,6 +368,23 @@ class History(unittest.TestCase):
                                               "copy": "Three points."},
                       steps={"assistant": {"status": "ok"}})
         self.assertIn("Answered", history.row(asked)["meta"])
+
+    def test_retranscribe_choices(self):
+        def keys(models, sec):
+            return [k for k, _label in history.retranscribe_choices(models, sec)]
+        both = {"cohere-transcribe-2", "large-v3-turbo-ar"}
+        self.assertEqual(keys(both, 6.2), [None, "turbo", "turbo-ar"])         # Cohere is the default
+        self.assertEqual(keys(both, 2.0), [None, "turbo-ar"])                  # too short for Cohere
+        self.assertEqual(keys(set(), 6.2), [None])                             # not installed / unknown
+        self.assertEqual(history.retranscribe_choices(both, 6.2)[0][1], "Cohere Transcribe 2 (default)")
+        self.assertEqual(history.retranscribe_choices(None, 6.2), [(None, "Default")])
+
+    def test_retranscribe_omits_the_default_model(self):
+        with mock.patch.object(history, "_call", return_value=(202, {})) as call:
+            history.retranscribe(None, "d1")
+            history.retranscribe(None, "d1", model="turbo")
+        self.assertEqual([c.args[3] for c in call.call_args_list],
+                         [{"cleanup": True}, {"model": "turbo", "cleanup": True}])
 
     def test_status_words(self):
         spoken = entry(text={"spoken": "x", "copy": "x", "delivered": "spoken"},

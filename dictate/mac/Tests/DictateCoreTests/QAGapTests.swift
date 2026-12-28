@@ -72,9 +72,9 @@ struct QAConfigTests {
             "=no key",
             "1BAD=x",
         ]
-        let p = s.write((foreign + ["MODEL=large-v3"]).joined(separator: "\n") + "\n")
+        let p = s.write((foreign + ["MODEL=cohere"]).joined(separator: "\n") + "\n")
         var c = try DictateConfig.load(path: p)
-        #expect(c.model == "large-v3" && c.password == "", "a commented-out PASSWORD is not read")
+        #expect(c.model == "cohere" && c.password == "", "a commented-out PASSWORD is not read")
         c.model = "large-v3-turbo"
         c.restoreClipboard = false
         try c.save(path: p)
@@ -87,17 +87,17 @@ struct QAConfigTests {
 
     @Test func saveIsAtomicAndTightensAnOpenMode() throws {
         let s = Scratch(); defer { s.cleanup() }
-        let p = s.write("MODEL=large-v3\n", mode: 0o644)
+        let p = s.write("MODEL=cohere\n", mode: 0o644)
         #expect(throws: ConfigError.self) { _ = try DictateConfig.load(path: p) }
         var before = stat(); stat(p, &before)
         var c = DictateConfig()
-        c.model = "large-v3"
+        c.model = "cohere"
         try c.save(path: p)
         var after = stat(); stat(p, &after)
         #expect(after.st_ino != before.st_ino, "replaced by rename, not rewritten in place")
         #expect(s.mode() == 0o600)
         #expect(try FileManager.default.contentsOfDirectory(atPath: s.dir) == ["dictate.conf"], "no temp file left")
-        #expect(try DictateConfig.load(path: p).model == "large-v3")
+        #expect(try DictateConfig.load(path: p).model == "cohere")
     }
 
     @Test func emptyExistingFileGetsTheHeader() throws {
@@ -113,13 +113,13 @@ struct QAConfigTests {
 
     @Test func failedSaveLeavesTheOldFileAndNoTemp() throws {
         let s = Scratch(); defer { s.cleanup() }
-        let p = s.write("MODEL=large-v3\n")
+        let p = s.write("MODEL=cohere\n")
         chmod(s.dir, 0o500)                                    // directory not writable: mkstemps fails
         defer { chmod(s.dir, 0o700) }
         var c = DictateConfig()
         #expect(throws: ConfigError.self) { try c.save(path: p) }
         chmod(s.dir, 0o700)
-        #expect(try String(contentsOfFile: p, encoding: .utf8) == "MODEL=large-v3\n")
+        #expect(try String(contentsOfFile: p, encoding: .utf8) == "MODEL=cohere\n")
         #expect(try FileManager.default.contentsOfDirectory(atPath: s.dir) == ["dictate.conf"])
     }
 }
