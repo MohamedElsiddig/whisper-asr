@@ -16,7 +16,7 @@ import { diskSize, engineLabel, engineSub, languageDefault, languagesTag, ttsDef
 
 const PRESETS: WyOverview["presets"] = [
   { key: "assist_en", type: "stt", name: "Assist EN", port: 10310, language: "en", engine: "whisper", model: "turbo", voice: null, available: true, reason: null },
-  { key: "assist_ar", type: "stt", name: "Assist AR", port: 10312, language: "ar", engine: "whisper", model: "large-v3", voice: null, available: true, reason: null },
+  { key: "assist_ar", type: "stt", name: "Assist AR", port: 10312, language: "ar", engine: "whisper", model: "turbo-ar", voice: null, available: true, reason: null },
   { key: "speak_en", type: "tts", name: "Speak EN", port: 10314, language: "en", engine: "paradee", model: "paradee-8m-v1.2", voice: "af_heart", available: true, reason: null },
   { key: "speak_ar", type: "tts", name: "Speak AR", port: 10316, language: "ar", engine: "supertonic", model: "supertonic-3", voice: "ar_female", available: true, reason: null },
 ];
@@ -40,7 +40,7 @@ const overview = (o: Partial<WyOverview> = {}): WyOverview => ({
 
 const speak = (o: Partial<WyListener> = {}): WyListener => ({
   id: "t2", type: "tts", name: "Speak EN", enabled: true, port: 10314, language: "en", engine: "paradee", model: "paradee-8m-v1.2",
-  worker_id: null, fallback_model: null, voice: "af_heart", allow: ["192.168.1.60"], allow_any: false, keep_in_history: false,
+  worker_id: null, voice: "af_heart", allow: ["192.168.1.60"], allow_any: false, keep_in_history: false,
   vocabulary: false, state: "listening", reason: null, recent: [], engine_state: { ready: true, reason: null }, denied: 0, last_denied: null, ...o,
 });
 

@@ -20,8 +20,8 @@ import { NotePage } from "../pages/Notes";
 
 const json = (body: unknown, status = 200) =>
   new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-const HEALTH = { worker: { online: true, device: "cuda", runtime: "faster-whisper", model: "large-v3", loaded_model: "large-v3", model_loaded: true }, app: { uptime_sec: 1 }, queue: { waiting: 0 }, limits: { max_upload_mb: 5000 } } as unknown as Health;
-const SETTINGS = { final_model: "large-v3" } as unknown as Settings;
+const HEALTH = { worker: { online: true, device: "cuda", runtime: "faster-whisper", model: "large-v3-turbo", loaded_model: "large-v3-turbo", model_loaded: true }, app: { uptime_sec: 1 }, queue: { waiting: 0 }, limits: { max_upload_mb: 5000 } } as unknown as Health;
+const SETTINGS = { final_model: "turbo" } as unknown as Settings;
 const FOLDERS = [
   { id: "personal", name: "Personal", system: "personal", position: 0, count: 1 },
   { id: "meetings", name: "Meetings", system: "meetings", position: 1, count: 1 },
@@ -30,7 +30,7 @@ const FOLDERS = [
 const job = (o: Partial<JobDetail> = {}): JobDetail => ({
   id: "j1", filename: "standup.m4a", source: "record", status: "done", audio_sec: 1084, language: "en", language_req: "auto", language_source: "detected",
   audio_available: false, segment_count: 1, created_at: "2026-11-11T09:00:00Z", finished_at: "2026-11-11T09:20:00Z", processing_sec: 60, speed_x: 18, channels: 1,
-  model: "large-v3", progress: 1, segments: [{ idx: 0, start: 0, end: 3, text: "[sample] Let's start." }], documents: { status: "none", error: null, files: [] },
+  model: "turbo", progress: 1, segments: [{ idx: 0, start: 0, end: 3, text: "[sample] Let's start." }], documents: { status: "none", error: null, files: [] },
   note: { id: "n1", title: "Thursday standup", part: 1, parts: 1, in_trash: false }, ...o,
 }) as JobDetail;
 const note = (o: Partial<Note> = {}): Note => ({

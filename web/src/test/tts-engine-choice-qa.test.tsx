@@ -22,7 +22,7 @@ const overview = (o: Partial<WyOverview> = {}): WyOverview => ({
 });
 const speak = (o: Partial<WyListener> = {}): WyListener => ({
   id: "t2", type: "tts", name: "Speak EN", enabled: true, port: 10314, language: "en", engine: "paradee", model: "paradee-8m-v1.2",
-  worker_id: null, fallback_model: null, voice: "af_heart", allow: ["192.168.1.60"], allow_any: false, keep_in_history: false,
+  worker_id: null, voice: "af_heart", allow: ["192.168.1.60"], allow_any: false, keep_in_history: false,
   vocabulary: false, state: "listening", reason: null, recent: [], engine_state: { ready: true, reason: null }, denied: 0, last_denied: null, ...o,
 });
 const PARADEE: VoiceModelRow = {

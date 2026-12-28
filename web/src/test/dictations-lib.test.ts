@@ -51,8 +51,8 @@ describe("#72-3 status: one word + one reason per sample take (spec §2)", () =>
   });
 
   it("a console re-transcribe running is Re-transcribing (busy), on the model and the worker", () => {
-    const d = { ...D1, status: "running" as const, steps: { ...D1.steps, retranscribe: { status: "running" as const, at: D1.created_at, model: "large-v3", job_id: "j" } } };
-    expect(statusOf(d)).toEqual({ tone: "busy", word: "Re-transcribing", why: "on Large-v3 · This Mac" });
+    const d = { ...D1, status: "running" as const, steps: { ...D1.steps, retranscribe: { status: "running" as const, at: D1.created_at, model: "cohere", job_id: "j" } } };
+    expect(statusOf(d)).toEqual({ tone: "busy", word: "Re-transcribing", why: "on Cohere Transcribe 2 · This Mac" });
     expect(isBusy(d)).toBe(true);
     expect(isBusy(D1)).toBe(false);
   });
@@ -96,7 +96,8 @@ describe("#72-3 step strip: icon + word + detail; skipped steps are not shown", 
   it("short strip per sample", () => {
     expect(words(D1)).toEqual([["ok", "Transcribed", "Turbo"], ["ok", "Cleaned up", "light"], ["ok", "Pasted", "into Mail"]]);
     expect(words(D2)).toEqual([["ok", "Transcribed", "Turbo"], ["warn", "Clean-up timed out", "15 s"], ["ok", "Pasted", "into Slack"]]);
-    expect(words(D3)).toEqual([["ok", "Transcribed", "Large-v3"], ["ok", "Translated → English", ""], ["ok", "Copied", "Accessibility is off"]]);
+    // an old take of a retired model shows the stored name
+    expect(words(D3)).toEqual([["ok", "Transcribed", "large-v3"], ["ok", "Translated → English", ""], ["ok", "Copied", "Accessibility is off"]]);
     expect(words(D4)).toEqual([["bad", "Not transcribed", "worker offline"]]);
     expect(words(D5)).toEqual([["ok", "Transcribed", "Turbo"], ["warn", "Clean-up refused", "it changed the length too much"], ["ok", "Pasted", "via typing"]]);
     expect(words(D6)).toEqual([["ok", "Transcribed", "Turbo"], ["ok", "Translated → Arabic", ""], ["ok", "Pasted", "into Messages"]]);
@@ -162,7 +163,7 @@ describe("#72 words", () => {
     expect(secOf(15)).toBe("15 s");
     expect(secOf(null)).toBe("");
     expect(modelName("large-v3-turbo")).toBe("Turbo");
-    expect(modelName("mlx-community/whisper-large-v3-mlx")).toBe("Large-v3");
+    expect(modelName("mlx-community/whisper-large-v3-mlx")).toBe("mlx-community/whisper-large-v3-mlx"); // retired: as stored
     expect(modelName("something-else")).toBe("something-else");
     expect(guardWords("guard:echo")).toBe("it repeated the instructions");
     expect(guardWords("guard:new")).toBe("new");
@@ -177,40 +178,42 @@ describe("#72 words", () => {
   });
 });
 
-describe("#72 Re-transcribe…: local models, the Compare checks, Large-v3 by default (owner)", () => {
+describe("#72 Re-transcribe…: local models, the Compare checks, Cohere by default (owner, 28 Dec)", () => {
   const models = [
     { key: "turbo" as const, installed: true, offered: true },
-    { key: "large-v3" as const, installed: true, offered: true },
-    { key: "parakeet-v2" as const, installed: true, offered: true },
+    { key: "cohere" as const, installed: true, offered: true },
   ];
-  it("an English dictate take: all Whisper models; Parakeet allowed; Arabic dialects refused", () => {
+  it("an English dictate take: Cohere, Turbo; Arabic dialects refused; Cohere is the default", () => {
     const c = retranscribeChoices(D1, models, true);
     expect(c.map((x) => [x.label, x.why])).toEqual([
-      ["Large-v3 · most accurate", null],
+      ["Cohere Transcribe 2 · most accurate", null],
       ["Turbo · fast", null],
-      ["Parakeet v2 · English only", null],
       ["Turbo · Arabic dialects · Arabic only", "Arabic only — this take is English"],
     ]);
-    expect(defaultRetxModel(c)).toBe("large-v3");
+    expect(defaultRetxModel(c)).toBe("cohere");
   });
-  it("an Arabic translate take: Parakeet is English only; Turbo · Arabic dialects can't translate", () => {
+  it("an Arabic translate take: Turbo · Arabic dialects can't translate; Cohere can (then the text model) and is the default", () => {
     const c = retranscribeChoices(D3, models, true);
-    expect(c.find((x) => x.key === "parakeet-v2")?.why).toBe("English only — this take is Arabic");
+    expect(c.find((x) => x.key === "cohere")?.why).toBeNull();
     expect(c.find((x) => x.key === "turbo-ar")?.why).toBe("can't translate");
+    expect(defaultRetxModel(c)).toBe("cohere");
   });
-  it("not downloaded greys a model out and the default moves to one that can run", () => {
-    const c = retranscribeChoices(D1, [{ key: "turbo", installed: true, offered: true }, { key: "large-v3", installed: false, offered: true }], false);
-    expect(c.map((x) => x.key)).toEqual(["large-v3", "turbo"]); // Parakeet not offered → not listed
+  it("a take under 4 s: Cohere is greyed out and the default is Turbo", () => {
+    const c = retranscribeChoices({ ...D1, audio_sec: 3.2 }, models, false);
+    expect(c.find((x) => x.key === "cohere")?.why).toBe("too short (under 4 s)");
+    expect(defaultRetxModel(c)).toBe("turbo");
+  });
+  it("Cohere not downloaded greys it out; a worker without Cohere doesn't list it", () => {
+    const c = retranscribeChoices(D1, [{ key: "turbo", installed: true, offered: true }, { key: "cohere", installed: false, offered: true }], false);
+    expect(c.map((x) => x.key)).toEqual(["cohere", "turbo"]);
     expect(c[0].why).toBe("not downloaded");
     expect(defaultRetxModel(c)).toBe("turbo");
+    expect(retranscribeChoices(D1, [{ key: "turbo", installed: true, offered: true }], false).map((x) => x.key)).toEqual(["turbo"]);
   });
   it("an unknown model list greys nothing out (the backend still checks)", () => {
     const c = retranscribeChoices(D1, [], false);
     expect(c.every((x) => x.why == null)).toBe(true);
-    expect(defaultRetxModel(c)).toBe("large-v3");
-  });
-  it("an unknown language: English-only says so", () => {
-    expect(retranscribeChoices(D4, [], false).find((x) => x.key === "parakeet-v2")?.why).toBe("English only — this take's language isn't known");
+    expect(defaultRetxModel(c)).toBe("turbo");
   });
 });
 
@@ -279,8 +282,8 @@ describe("#72 API client (contract routes)", () => {
     await api.dictation("a b");
     expect(call(f).url).toBe("/api/dictations/a%20b");
     f = stub(202, D1);
-    await api.retranscribeDictation("d1", { model: "large-v3", cleanup: true, style: "light" });
-    expect(call(f)).toMatchObject({ url: "/api/dictations/d1/retranscribe", method: "POST", body: { model: "large-v3", cleanup: true, style: "light" } });
+    await api.retranscribeDictation("d1", { model: "cohere", cleanup: true, style: "light" });
+    expect(call(f)).toMatchObject({ url: "/api/dictations/d1/retranscribe", method: "POST", body: { model: "cohere", cleanup: true, style: "light" } });
     f = stub(200, D1);
     await api.cleanupDictation("d1", { style: "formal" });
     expect(call(f)).toMatchObject({ url: "/api/dictations/d1/cleanup", method: "POST", body: { style: "formal" } });

@@ -28,8 +28,8 @@ const json = (body: unknown, status = 200) =>
 const flush = async () => {
   for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
 };
-const HEALTH = { worker: { online: true, device: "cuda", runtime: "faster-whisper", model: "large-v3", loaded_model: "large-v3", model_loaded: true }, app: { uptime_sec: 1 }, queue: { waiting: 0 }, limits: { max_upload_mb: 5000 } } as unknown as Health;
-const SETTINGS = { final_model: "large-v3", audio_retention_days: 7 } as unknown as Settings;
+const HEALTH = { worker: { online: true, device: "cuda", runtime: "faster-whisper", model: "large-v3-turbo", loaded_model: "large-v3-turbo", model_loaded: true }, app: { uptime_sec: 1 }, queue: { waiting: 0 }, limits: { max_upload_mb: 5000 } } as unknown as Health;
+const SETTINGS = { final_model: "turbo", audio_retention_days: 7 } as unknown as Settings;
 const FOLDERS = [{ id: "meetings", name: "Meetings", system: "meetings", position: 1, count: 1 }];
 const part = (n: number, o: Partial<NotePart> = {}): NotePart => ({
   id: `j${n}`, n, filename: n === 1 ? "standup.m4a" : "Recording 11 Nov 09-30.webm", created_at: n === 1 ? "2026-11-11T04:15:00" : "2026-11-11T09:30:00",
@@ -43,7 +43,7 @@ const note = (o: Partial<Note> = {}): Note => ({
 const job = (o: Partial<JobDetail> = {}): JobDetail => ({
   id: "j1", filename: "standup.m4a", source: "record", status: "done", audio_sec: 1084, language: "en", language_req: "auto", language_source: "detected",
   audio_available: false, segment_count: 1, created_at: "2026-11-11T04:15:00Z", finished_at: "2026-11-11T04:35:00Z", processing_sec: 60, speed_x: 18, channels: 1,
-  model: "large-v3", progress: 1, segments: [{ idx: 0, start: 0, end: 3, text: "[sample] Let's start." }], documents: { status: "none", error: null, files: [] },
+  model: "turbo", progress: 1, segments: [{ idx: 0, start: 0, end: 3, text: "[sample] Let's start." }], documents: { status: "none", error: null, files: [] },
   note: { id: "n1", title: "Thursday standup", part: 1, parts: 2, in_trash: false }, ...o,
 }) as JobDetail;
 

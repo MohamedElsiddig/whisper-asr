@@ -317,7 +317,7 @@ describe("Q5: a recording without a note", () => {
     const j = {
       id: "j1", filename: "standup.m4a", source: "record", status: "done", audio_sec: 600, language: "en", language_req: "auto", language_source: "detected",
       audio_available: false, segment_count: 1, created_at: "2026-11-11T09:00:00Z", finished_at: "2026-11-11T09:20:00Z", processing_sec: 60, speed_x: 18, channels: 1,
-      model: "large-v3", progress: 1, segments: [{ idx: 0, start: 0, end: 3, text: "[sample]" }], documents: { status: "none", error: null, files: [] }, note: null,
+      model: "turbo", progress: 1, segments: [{ idx: 0, start: 0, end: 3, text: "[sample]" }], documents: { status: "none", error: null, files: [] }, note: null,
     } as unknown as JobDetail;
     act(() => setStateForTests({ details: { j1: j }, jobs: [], jobsLoaded: true, health: { worker: { online: true }, app: {}, queue: {}, limits: {} } as unknown as Health, settings: {} as Settings, stats: null }));
     const f = stub((u, m) => {
@@ -340,7 +340,7 @@ describe("Q5: a recording without a note", () => {
     const j = {
       id: "j1", filename: "standup.m4a", source: "record", status: "done", audio_sec: 600, language: "en", language_req: "auto", language_source: "detected",
       audio_available: false, segment_count: 1, created_at: "2026-11-11T09:00:00Z", finished_at: "2026-11-11T09:20:00Z", processing_sec: 60, speed_x: 18, channels: 1,
-      model: "large-v3", progress: 1, segments: [{ idx: 0, start: 0, end: 3, text: "[sample]" }], documents: { status: "none", error: null, files: [] }, note: null,
+      model: "turbo", progress: 1, segments: [{ idx: 0, start: 0, end: 3, text: "[sample]" }], documents: { status: "none", error: null, files: [] }, note: null,
     } as unknown as JobDetail;
     act(() => setStateForTests({ details: { j1: j }, jobs: [], jobsLoaded: true, health: { worker: { online: true }, app: {}, queue: {}, limits: {} } as unknown as Health, settings: {} as Settings, stats: null }));
     stub((u, m) => {

@@ -305,7 +305,7 @@ describe("#74 Re-transcribe instruction…", () => {
     expect(group).toHaveTextContent("Re-transcribes the instruction only — the edit is not run again.");
     fireEvent.click(within(group).getByRole("button", { name: "Re-transcribe" }));
     await flush();
-    expect(retx).toHaveBeenCalledWith(E_REPLACED.id, { model: "large-v3", cleanup: false });
+    expect(retx).toHaveBeenCalledWith(E_REPLACED.id, { cleanup: false });
   });
   it("opening one inline row closes the other", async () => {
     mount();

@@ -29,7 +29,7 @@ const overview = (o: Partial<WyOverview> = {}): WyOverview => ({
 });
 const listener = (o: Partial<WyListener> = {}): WyListener => ({
   id: "l1", type: "stt", name: "Assist EN", enabled: true, port: 10310, language: "en", engine: "whisper", model: "turbo",
-  worker_id: null, fallback_model: null, voice: null, allow: ["192.168.1.60"], allow_any: false, keep_in_history: false,
+  worker_id: null, voice: null, allow: ["192.168.1.60"], allow_any: false, keep_in_history: false,
   vocabulary: true, state: "listening", reason: null, recent: [], engine_state: null, denied: 0, last_denied: null, ...o,
 });
 const speak = (o: Partial<WyListener> = {}) =>

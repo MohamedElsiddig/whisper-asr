@@ -24,14 +24,14 @@ const call = (f: ReturnType<typeof stub>, i = 0) => {
 describe("model unload / remove endpoints", () => {
   it("Whisper unload: POST /api/workers/{id}/models/{model}/unload, no body", async () => {
     const f = stub();
-    await api.unloadWorkerModel("wk_cuda", "large-v3");
-    expect(call(f)).toEqual({ url: "/api/workers/wk_cuda/models/large-v3/unload", method: "POST", body: undefined });
+    await api.unloadWorkerModel("wk_cuda", "cohere-transcribe-2");
+    expect(call(f)).toEqual({ url: "/api/workers/wk_cuda/models/cohere-transcribe-2/unload", method: "POST", body: undefined });
   });
 
   it("Remove from disk: DELETE /api/workers/{id}/models/{model}", async () => {
     const f = stub();
-    await api.removeWorkerModel("wk_cuda", "large-v3");
-    expect(call(f)).toEqual({ url: "/api/workers/wk_cuda/models/large-v3", method: "DELETE", body: undefined });
+    await api.removeWorkerModel("wk_cuda", "cohere-transcribe-2");
+    expect(call(f)).toEqual({ url: "/api/workers/wk_cuda/models/cohere-transcribe-2", method: "DELETE", body: undefined });
   });
 
   it("clean-up unload: POST /api/textmodel/builtin/unload", async () => {
@@ -54,7 +54,7 @@ describe("model unload / remove endpoints", () => {
     vi.stubGlobal("fetch", vi.fn(async () =>
       new Response(JSON.stringify({ error: "In use — it unloads after 5 minutes idle." }), { status: 409, headers: { "Content-Type": "application/json" } }),
     ));
-    await expect(api.removeWorkerModel("wk_cuda", "large-v3")).rejects.toMatchObject({
+    await expect(api.removeWorkerModel("wk_cuda", "cohere-transcribe-2")).rejects.toMatchObject({
       status: 409,
       message: "In use — it unloads after 5 minutes idle.",
     });

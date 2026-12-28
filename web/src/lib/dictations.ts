@@ -7,7 +7,7 @@
 import type { Dictation, DictationClient, DictationMode, DictationQuery, DictationStatus, ModelKey } from "../api/types";
 import type { ChipTone } from "./health";
 import { MONTHS, fmtTimeHM, langLabel } from "./format";
-import { MODELS, isArabicOnly, isEnglishOnly, modelKeyOf } from "./models";
+import { COHERE, MODELS, isArabicOnly, modelKeyOf } from "./models";
 import { toneWords } from "./tones";
 
 // ---------------------------------------------------------------- filters + URL
@@ -189,7 +189,7 @@ export function secOf(s: number | null | undefined): string {
   return `${r} s`;
 }
 
-/** The model's short console name (`Turbo`, `Large-v3`, …), or the backend's own string. */
+/** The model's short console name (`Turbo`, `Cohere Transcribe 2`, …), or the backend's own string. */
 export function modelName(m: string | null | undefined): string {
   if (!m) return "";
   const k = modelKeyOf(m);
@@ -717,43 +717,42 @@ export interface RetxChoice {
 }
 
 const RETX_LABEL: Record<string, string> = {
-  "large-v3": "Large-v3 · most accurate",
+  cohere: "Cohere Transcribe 2 · most accurate",
   turbo: "Turbo · fast",
-  "parakeet-v2": "Parakeet v2 · English only",
   "turbo-ar": "Turbo · Arabic dialects · Arabic only",
 };
 
 /**
  * Spec §2 Re-transcribe…: local models only, the same checks as Compare (the backend 409s the rest) — not
- * downloaded, English only on a take that isn't English, Arabic only on one that isn't Arabic, a translate take on a
- * model that can't translate. `installed` / `offered` come from the worker's model list; an unknown list (not read
- * yet) greys nothing out — the backend still checks.
+ * downloaded, Arabic only on a take that isn't Arabic, a translate take on Turbo · Arabic dialects, Cohere on a
+ * take under 4 s. Cohere is listed only when the worker offers it. `installed` / `offered` come from the worker's
+ * model list; an unknown list (not read yet) greys nothing out — the backend still checks.
  */
 export function retranscribeChoices(
-  d: Pick<Dictation, "language" | "mode">,
+  d: Pick<Dictation, "language" | "mode"> & Partial<Pick<Dictation, "audio_sec">>,
   models: { key: ModelKey; installed?: boolean; offered?: boolean }[],
   turboAr = false,
 ): RetxChoice[] {
   const known = models.length > 0;
   const row = (k: ModelKey) => models.find((m) => m.key === k);
-  const keys: ModelKey[] = ["large-v3", "turbo"];
-  if (!known || row("parakeet-v2")?.offered) keys.push("parakeet-v2");
+  const keys: ModelKey[] = row(COHERE)?.offered ? [COHERE, "turbo"] : ["turbo"];
   if (turboAr) keys.push("turbo-ar");
   const lang = d.language ? langLabel(d.language) : null;
   return keys.map((k) => {
     let why: string | null = null;
-    if (d.mode === "translate" && MODELS[k].translates === false) why = "can't translate";
-    else if (isEnglishOnly(k) && d.language !== "en") why = lang ? `English only — this take is ${lang}` : "English only — this take's language isn't known";
+    // Cohere translates by re-transcribing, then the text model (server-side)
+    if (d.mode === "translate" && k !== COHERE && MODELS[k].translates === false) why = "can't translate";
+    else if (k === COHERE && d.audio_sec != null && d.audio_sec < 4) why = "too short (under 4 s)";
     else if (isArabicOnly(k) && d.language !== "ar") why = lang ? `Arabic only — this take is ${lang}` : "Arabic only — this take's language isn't known";
     else if (known && k !== "turbo-ar" && !row(k)?.installed) why = "not downloaded";
     return { key: k, label: RETX_LABEL[k] ?? MODELS[k].label, why };
   });
 }
 
-/** Owner (9 Nov): Re-transcribe defaults to Large-v3; when it can't run this take, the first model that can. */
+/** Owner (28 Dec): Re-transcribe defaults to Cohere (installed, take ≥ 4 s), else Turbo, else the first that can. */
 export function defaultRetxModel(choices: RetxChoice[]): ModelKey {
   const ok = choices.filter((c) => !c.why);
-  return ok.find((c) => c.key === "large-v3")?.key ?? ok[0]?.key ?? "large-v3";
+  return ok.find((c) => c.key === COHERE)?.key ?? ok.find((c) => c.key === "turbo")?.key ?? ok[0]?.key ?? "turbo";
 }
 
 /** The console's words for an `/api/dictations` refusal (`ApiError.body.code`). */

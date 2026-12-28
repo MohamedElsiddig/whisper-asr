@@ -40,7 +40,7 @@ const job = (o: Partial<Job> = {}): Job =>
     segment_count: 2,
     audio_available: true,
     documents: { status: "none", error: null, files: [] },
-    model: "whisper-large-v3",
+    model: "whisper-large-v3-turbo",
     ...o,
   }) as Job;
 

@@ -87,7 +87,7 @@ export function DictationPage() {
   const live = useStore((s) => s.live);
   const health = useStore((s) => s.health);
   const workerList = useWorkerModels();
-  // Without the worker's health the list is a guess (Large-v3 "not downloaded"): grey nothing out, the backend checks.
+  // Without the worker's health the list is a guess (Cohere missing, Turbo "not downloaded"): grey nothing out, the backend checks.
   const models = health ? workerList : NO_MODELS;
 
   // ---- the list: the first page on every filter change (the skeleton only when there is nothing to show yet)

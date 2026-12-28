@@ -45,7 +45,7 @@ export interface LiveOpts {
   language: string;
   prompt: string;
   workerId: string | null;
-  /** P3.7: live model ("turbo" | "large-v3"); omitted = the server default. */
+  /** P3.7: live model ("turbo" | "cohere"); omitted = the server default. */
   model?: string | null;
 }
 

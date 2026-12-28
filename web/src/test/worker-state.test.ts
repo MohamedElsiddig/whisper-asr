@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Health, HostInfo, Job, Settings, WorkerInfo } from "../api/types";
+import type { Health, HostInfo, Job, WorkerInfo } from "../api/types";
 import { hostLine, rowState, workerState } from "../lib/health";
 
 /** Sample data only. #71-3: one worker truth for the Workers tile, This machine and the default row. */
@@ -107,14 +107,7 @@ describe("#71 workerState — Linux (CUDA worker)", () => {
   it("busy with the running file", () => {
     expect(workerState(cudaHealth(), linux(), [macBuiltinOnLinux, gpu({ status: "busy" })], [job({ worker_id: "gpu", filename: "call.wav" })])).toEqual({ tone: "busy", word: "Busy", sub: "call.wav" });
   });
-  it("model missing: the configured model is not on the worker (missingModel), or the row says so", () => {
-    const models = [
-      { key: "turbo", model_id: "turbo", size_bytes: 1, installed: true },
-      { key: "large-v3", model_id: "large-v3", size_bytes: 1, installed: false },
-    ] as Health["worker"]["models"];
-    const settings = { final_model: "large-v3", live_model: "turbo" } as Settings;
-    expect(workerState(cudaHealth({ models }), linux(), W, [], settings)).toMatchObject({ tone: "warn", word: "Model missing" });
-    expect(workerState(cudaHealth({ models }), linux(), W, [], { ...settings, final_model: "turbo" } as Settings).word).toBe("Ready");
+  it("model missing: the row says so", () => {
     expect(workerState(cudaHealth(), linux(), [macBuiltinOnLinux, gpu({ status: "model_missing" })]).word).toBe("Model missing");
   });
 });

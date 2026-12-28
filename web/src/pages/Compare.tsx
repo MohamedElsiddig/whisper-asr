@@ -57,19 +57,20 @@ export function ComparePanel({ jobId }: { jobId: string }) {
   // #68: Turbo · Arabic dialects only where the job's worker (else the default) lists it and has it downloaded.
   const arUsable = turboArJobUsable(w ?? workers?.find((x) => x.is_default));
   const has = (k: ModelKey) => (k === TURBO_AR ? arUsable : isInstalled(models, k));
-  const a: ModelKey = modelKeyOf(job?.model) ?? settings?.final_model ?? "turbo";
+  // An old job of a retired model (Large-v3, Parakeet) keeps its stored name: labelled as such, it excludes no choice.
+  const a = (modelKeyOf(job?.model) ?? job?.model ?? settings?.final_model ?? "turbo") as ModelKey;
   // #57e: B is a choice once there are three models. A variant that already ran (or runs) keeps its model;
-  // otherwise Parakeet for an English recording when it can run, else the other Whisper model.
+  // otherwise Cohere when it is downloaded (and A isn't Cohere), else Turbo (`defaultCompare`).
   const choices = useMemo(
     () => compareChoices(a, models, { language: job?.language ?? null, language_req: job?.language_req, task: job?.task }, arUsable),
     [a, models, job?.language, job?.language_req, job?.task, arUsable],
   );
   const [pick, setPick] = useState<ModelKey | null>(null);
-  const started = variants?.find((x) => x.model !== a && (x.status === "queued" || x.status === "running"))
-    ?? variants?.find((x) => x.model !== a && x.status === "done");
+  // An old variant of a retired model (Large-v3, Parakeet) has no MODELS entry: it is never B.
+  const started = variants?.find((x) => x.model !== a && MODELS[x.model] && (x.status === "queued" || x.status === "running"))
+    ?? variants?.find((x) => x.model !== a && MODELS[x.model] && x.status === "done");
   // A pick that left the list (#68: the worker stopped offering Turbo · Arabic dialects) falls back to the default.
-  const b: ModelKey = (pick && choices.some((c) => c.key === pick) ? pick : null) ?? started?.model ?? defaultCompare(a, choices);
-  const bWhy = choices.find((c) => c.key === b)?.why ?? null;
+  const b: ModelKey = (pick && choices.some((c) => c.key === pick) ? pick : null) ?? started?.model ?? defaultCompare(choices);
   const v = variants?.find((x) => x.model === b) ?? null;
   const running = v && (v.status === "queued" || v.status === "running");
 
@@ -112,7 +113,7 @@ export function ComparePanel({ jobId }: { jobId: string }) {
   // Started from the toolbar menu ("Compare models ▾"): run once on arrival.
   const [autoRan, setAutoRan] = useState(false);
   useEffect(() => {
-    if (autoRan || !variants || !job || v || !wantsRun() || !has(b) || !job.audio_available) return;
+    if (autoRan || !variants || !job || v || !wantsRun() || !choices.length || !has(b) || !job.audio_available) return;
     setAutoRan(true);
     // The `run=1` flag is one-shot (it came from the retired toolbar menu): drop it before starting, so a
     // remount, a reload or a shared link never starts a second comparison of the same recording.
@@ -175,7 +176,7 @@ export function ComparePanel({ jobId }: { jobId: string }) {
       <section className="card" aria-busy="true"><div className="tbox">Loading comparison…</div></section>
     );
 
-  const A = MODELS[a], B = MODELS[b];
+  const A = MODELS[a] ?? { ...MODELS.turbo, label: a, name: a }, B = MODELS[b];
   const done = v?.status === "done" && !!v.segments;
 
   return (
@@ -204,20 +205,18 @@ export function ComparePanel({ jobId }: { jobId: string }) {
               <button type="button" className="btn sm" disabled={busy === "cancel"} onClick={cancel}>Cancel</button>
             </div>
             <div className="pbar" role="progressbar" aria-label={`${B.label} transcription`} aria-valuenow={Math.round((v!.progress || 0) * 100)} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${Math.round((v!.progress || 0) * 100)}%` }} /></div>
-            <p className="muted">Your {A.label} transcript stays as it is until you choose. {B.label} runs at ~10–15× realtime{job.audio_sec ? `, about ${fmtDur(job.audio_sec / 12)} for this recording` : ""}.</p>
+            <p className="muted">Your {A.label} transcript stays as it is until you choose.</p>
           </div>
         ) : (
           <div className="cstart">
             {v?.status === "failed" && <p className="merr" role="alert">The {B.label} run failed: {v.error || "unknown error"}</p>}
             {!canCompare ? (
               <p>This worker picks its own model for every job, so a second model can't be run on this recording.</p>
+            ) : !choices.length ? (
+              // A Mac (Turbo only) or a worker without Cohere has no second model since Large-v3 was retired (28 Dec).
+              <p>This worker has no other model to compare with.</p>
             ) : !job.audio_available ? (
               <p>The audio for this recording was deleted (retention), so it can't be transcribed again.</p>
-            ) : bWhy && bWhy !== "not downloaded" ? (
-              <>
-                <ComparePick choices={choices} value={b} onChange={setPick} />
-                <p>{MODELS[b].label} can't be compared on this recording: {bWhy}.</p>
-              </>
             ) : !has(b) ? (
               <>
                 <ComparePick choices={choices} value={b} onChange={setPick} />
@@ -273,7 +272,7 @@ function Words({ toks, side }: { toks: Tok[]; side: "a" | "b" }) {
 }
 
 function CompareTable({ job, a, b, v, only, setOnly }: { job: JobDetail; a: ModelKey; b: ModelKey; v: Variant; only: boolean; setOnly: (v: boolean) => void }) {
-  const A = MODELS[a], B = MODELS[b];
+  const A = MODELS[a] ?? { ...MODELS.turbo, label: a, name: a }, B = MODELS[b];
   const rows = useMemo(() => alignRows(job.segments, v.segments ?? []), [job.segments, v.segments]);
   const sum = useMemo(() => summarize(rows), [rows]);
   const shown = only ? rows.filter((r) => !r.same) : rows;

@@ -33,17 +33,15 @@ const OUT = process.env.OUT || "/tmp/opencode";
 const WIDTHS = [2560, 1920, 1901, 1706, 1440, 1280, 960, 853, 701];
 const HEIGHT = 1200;
 
-// Both rows installed → the `installed` pill plus the Live / Final tags (the reported clipping).
-// Large-v3 missing → the Download action button sits in the same status column.
+// The mock is a Mac: one row, Turbo (Large-v3 retired, owner 28 Dec). Installed → the `installed` pill plus the
+// Live / Final tags (the reported clipping); missing → the Download action button; downloading → the progress.
 // `status` is what each row's `.mst` must render: a string matches a child's exact text, `{ cls }`
-// matches a class-name substring. Turbo is both the final and the live model in the mock, so its row
-// always carries the pill and both tags; Large-v3 changes with the state. If the fixture stops
-// rendering these, the layout assertions below would pass on empty `.mst` children — these fail loud.
-const TURBO_STATUS = ["installed", "Final transcripts", "Live"];
+// matches a class-name substring. If the fixture stops rendering these, the layout assertions below
+// would pass on empty `.mst` children — these fail loud.
 const STATES = [
-  { name: "", reset: "scenario=done&loaded=0&lv3=installed", status: [TURBO_STATUS, ["installed"]] },
-  { name: "-action", reset: "scenario=done&loaded=0", status: [TURBO_STATUS, ["Download"]] },
-  { name: "-download", reset: "scenario=done&loaded=0&dl=running&freeze=1", status: [TURBO_STATUS, [{ cls: "mdt" }, { cls: "pbar" }, "Cancel"]] },
+  { name: "", reset: "scenario=done&loaded=0", status: [["installed", "Final transcripts", "Live"]] },
+  { name: "-action", reset: "scenario=done&loaded=0&model=missing", status: [["Download"]] },
+  { name: "-download", reset: "scenario=done&loaded=0&model=downloading&freeze=1", status: [[{ cls: "mdt" }, { cls: "pbar" }, "Cancel"]] },
 ];
 
 function measure() {
@@ -112,7 +110,7 @@ function measure() {
       const errs = [];
       page.on("pageerror", (e) => errs.push(String(e)));
       await page.request.get(`${BASE}/__mock/reset?${st.reset}`);
-      await page.goto(`${BASE}/#/system?tab=workers`, { waitUntil: "load" });
+      await page.goto(`${BASE}/#/system?tab=models`, { waitUntil: "load" });
       await page.waitForSelector(".mrow .mst", { timeout: 10000 });
       await page.waitForTimeout(700);
       const m = await page.evaluate(measure);

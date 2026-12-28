@@ -59,7 +59,7 @@ describe("#68 jobs · POST /api/jobs", () => {
 
   it.each([
     [422, "language_unsupported", "Whisper Turbo · Arabic dialects only reads Arabic. Set the language to Arabic or Auto, or pick another model."],
-    [422, "task_unsupported", "Whisper Turbo · Arabic dialects can't translate. Pick Large-v3 to translate."],
+    [422, "task_unsupported", "Whisper Turbo · Arabic dialects can't translate. Pick another model to translate."],
     [422, "cloud_not_allowed", "Whisper Turbo · Arabic dialects runs on your own worker, not on a cloud worker. Pick a local worker."],
     [422, "model_unsupported", "This worker doesn't offer Whisper Turbo · Arabic dialects. Pick another worker or model."],
     [409, "model_not_installed", "Whisper Turbo · Arabic dialects isn't downloaded on this worker yet. Download it in System → Models, or pick another model."],
@@ -74,9 +74,9 @@ describe("#68 jobs · POST /api/jobs", () => {
 
   it("another model's refusal keeps the server's own words", async () => {
     vi.stubGlobal("XMLHttpRequest", FakeXhr);
-    FakeXhr.reply = { status: 422, body: { error: "[sample] Parakeet runs locally", code: "cloud_not_allowed" } };
-    await startUpload(blob(), "[sample].m4a", { language: "en", prompt: "", source: "upload", model: "parakeet-v2" });
-    expect(renderHook(() => useUpload()).result.current?.error).toBe("[sample] Parakeet runs locally");
+    FakeXhr.reply = { status: 422, body: { error: "[sample] Cohere runs locally", code: "cloud_not_allowed" } };
+    await startUpload(blob(), "[sample].m4a", { language: "en", prompt: "", source: "upload", model: "cohere" });
+    expect(renderHook(() => useUpload()).result.current?.error).toBe("[sample] Cohere runs locally");
     dismissUpload();
   });
 });

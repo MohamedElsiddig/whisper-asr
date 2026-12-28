@@ -253,7 +253,7 @@ describe("#72-1 the row opens in place", () => {
     expect(screen.getByRole("region", { name: "Dictation details" })).toHaveTextContent("not cleaned — timed out after 15 s");
   });
 
-  it("Re-transcribe…: inline row, Large-v3 by default, Clean up again ticked, local models with reasons", async () => {
+  it("Re-transcribe…: inline row, Turbo by default where the worker has no Cohere, Clean up again ticked", async () => {
     mount({ lists: [list([D3])] });
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.click(within(rows()[0]).getByRole("button", { name: D3.text.translated! }));
@@ -262,14 +262,10 @@ describe("#72-1 the row opens in place", () => {
     expect(open).toHaveAttribute("aria-expanded", "true");
     const group = screen.getByRole("group", { name: "Re-transcribe" });
     const sel = within(group).getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
-    expect(sel.value).toBe("large-v3");
+    expect(sel.value).toBe("turbo");
     expect(document.activeElement).toBe(sel);
     const opts = [...sel.options].map((o) => [o.textContent, o.disabled]);
-    expect(opts).toEqual([
-      ["Large-v3 · most accurate", false],
-      ["Turbo · fast", false],
-      ["Parakeet v2 · English only — English only — this take is Arabic", true],
-    ]);
+    expect(opts).toEqual([["Turbo · fast", false]]);
     expect(within(group).getByRole("checkbox", { name: /Clean up again \(light\)/ })).toBeChecked();
     expect(group).toHaveTextContent("Runs on this Mac from the kept audio. Nothing is pasted — the new text replaces this one, ready to copy.");
     // Esc closes it and returns focus
@@ -278,8 +274,8 @@ describe("#72-1 the row opens in place", () => {
     expect(document.activeElement).toBe(open);
   });
 
-  it("Re-transcribe sends the model and the clean-up, then the row says Re-transcribing (old text kept)", async () => {
-    const running: Dictation = { ...D1, status: "running", steps: { ...D1.steps, retranscribe: { status: "running", at: D1.created_at, model: "large-v3", job_id: "j2" } } };
+  it("Re-transcribe on the default model sends no model (the server picks, D2/D3) plus the clean-up, then the row says Re-transcribing (old text kept)", async () => {
+    const running: Dictation = { ...D1, status: "running", steps: { ...D1.steps, retranscribe: { status: "running", at: D1.created_at, model: "turbo", job_id: "j2" } } };
     const post = vi.spyOn(api, "retranscribeDictation").mockResolvedValue(running);
     mount({ lists: [list([D1])] });
     await waitFor(() => expect(rows()).toHaveLength(1));
@@ -288,10 +284,10 @@ describe("#72-1 the row opens in place", () => {
     await act(async () => {
       fireEvent.click(within(screen.getByRole("group", { name: "Re-transcribe" })).getByRole("button", { name: "Re-transcribe" }));
     });
-    expect(post).toHaveBeenCalledWith(D1.id, { model: "large-v3", cleanup: true, style: "light" });
+    expect(post).toHaveBeenCalledWith(D1.id, { cleanup: true, style: "light" });
     const r = rows()[0];
     expect(r.querySelector(".dk-stat")).toHaveTextContent("Re-transcribing");
-    expect(r.querySelector(".dk-stat small")).toHaveTextContent("on Large-v3 · This Mac");
+    expect(r.querySelector(".dk-stat small")).toHaveTextContent("on Turbo · This Mac");
     expect(r.querySelector(".dk-stat .schip")).toHaveClass("busy");
     expect(r).toHaveAttribute("aria-busy", "true");
     expect(within(r).getByRole("button", { name: D1.text.cleaned! })).toBeInTheDocument();
@@ -301,7 +297,27 @@ describe("#72-1 the row opens in place", () => {
     expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
   });
 
-  it("unticking Clean up again sends cleanup: false; picking Turbo sends turbo", async () => {
+  it("a picked non-default model is sent; with Cohere listed it is the default and is left out", async () => {
+    const post = vi.spyOn(api, "retranscribeDictation").mockResolvedValue(D1);
+    mount({ lists: [list([D1])] });
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    const row = (id: string) => ({ id, name: id, present: true, loaded: false, size_bytes: 1, default: false, downloadable: true });
+    act(() => setStateForTests({ health: { worker: { model_present: true, models: [{ key: "turbo", installed: true }] } } as never, workers: [{ id: "w", enabled: true, is_default: true, kind: "openai_compatible", models_capable: true, models: [row("large-v3-turbo"), row("cohere-transcribe-2")] }] as never }));
+    fireEvent.click(within(rows()[0]).getByRole("button", { name: D1.text.cleaned! }));
+    for (const [pick, sent] of [["turbo", { model: "turbo" }], ["cohere", {}]] as const) {
+      fireEvent.click(screen.getByRole("button", { name: "Re-transcribe…" }));
+      const group = screen.getByRole("group", { name: "Re-transcribe" });
+      const sel = within(group).getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
+      expect([...sel.options].map((o) => o.value)).toEqual(["cohere", "turbo"]);
+      fireEvent.change(sel, { target: { value: pick } });
+      await act(async () => {
+        fireEvent.click(within(group).getByRole("button", { name: "Re-transcribe" }));
+      });
+      expect(post).toHaveBeenLastCalledWith(D1.id, { ...sent, cleanup: true, style: "light" });
+    }
+  });
+
+  it("unticking Clean up again sends cleanup: false", async () => {
     const post = vi.spyOn(api, "retranscribeDictation").mockResolvedValue(D1);
     mount({ lists: [list([D1])] });
     await waitFor(() => expect(rows()).toHaveLength(1));
@@ -313,7 +329,7 @@ describe("#72-1 the row opens in place", () => {
     await act(async () => {
       fireEvent.click(within(group).getByRole("button", { name: "Re-transcribe" }));
     });
-    expect(post).toHaveBeenCalledWith(D1.id, { model: "turbo", cleanup: false });
+    expect(post).toHaveBeenCalledWith(D1.id, { cleanup: false });
   });
 
   it("clean-up off (and never run on this take): no Clean up again tick", async () => {

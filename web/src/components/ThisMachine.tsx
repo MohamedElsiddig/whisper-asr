@@ -145,7 +145,7 @@ function hostOnlyState(h: HostInfo, view: ReturnType<typeof hostView>, workers: 
 }
 
 /** This machine's one word: a running action first, then the worker truth (`workerState`), else the host's own view. */
-function machineState(host: HostInfo, live: HostActionRef | null, health: Parameters<typeof workerState>[0], workers: WorkerInfo[] | null, jobs: Parameters<typeof workerState>[3], settings: Parameters<typeof workerState>[4]): StateView {
+function machineState(host: HostInfo, live: HostActionRef | null, health: Parameters<typeof workerState>[0], workers: WorkerInfo[] | null, jobs: Parameters<typeof workerState>[3]): StateView {
   const view = hostView(host, live);
   if (view === "busy") {
     const cur = live ?? (host.action && RUNNING(host.action.status) ? host.action : null);
@@ -158,7 +158,7 @@ function machineState(host: HostInfo, live: HostActionRef | null, health: Parame
     const hv = hostOnlyState(host, view, workers);
     // A Mac whose worker still answers while the helper is offline keeps the worker's truth.
     if (view === "offline" && health) {
-      const ws = workerState(health, host, workers, jobs, settings);
+      const ws = workerState(health, host, workers, jobs);
       if (!ws.loading) return ws;
     }
     return hv;
@@ -166,7 +166,7 @@ function machineState(host: HostInfo, live: HostActionRef | null, health: Parame
   // A76: a stopped GPU container says so, instead of the worker row's generic "Offline".
   if (view === "linux" && host.worker.state === "stopped") return { tone: "off", word: "Stopped", sub: "GPU worker stopped" };
   if (!health) return hostOnlyState(host, view, workers);
-  const ws = workerState(health, host, workers, jobs, settings);
+  const ws = workerState(health, host, workers, jobs);
   return ws.loading ? hostOnlyState(host, view, workers) : ws;
 }
 
@@ -177,7 +177,6 @@ export function ThisMachineCard() {
   const workers = useStore((s) => s.workers);
   const health = useStore((s) => s.health);
   const jobs = useStore((s) => s.jobs);
-  const settings = useStore((s) => s.settings);
   const [act, setAct] = useState<HostAction | null>(null);
   const [actId, setActId] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -237,7 +236,7 @@ export function ThisMachineCard() {
   // #71-3: the Worker line's chip — the same `workerState` the Workers tile and the default row use. Before the
   // first health read it follows the host helper alone, so the card never waits on two sources.
   const live0 = act && !ENDED(act.status) ? act : null;
-  const chip: StateView | null = host ? machineState(host, live0, health, workers, jobs, settings) : null;
+  const chip: StateView | null = host ? machineState(host, live0, health, workers, jobs) : null;
   const report: TileReport =
     status === "absent" ? "hidden"
       : !host ? (status === "error" ? { tone: "bad", word: "Couldn't load" } : { loading: true })

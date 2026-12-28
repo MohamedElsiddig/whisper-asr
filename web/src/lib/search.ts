@@ -193,7 +193,7 @@ export function mergeHits(base: SearchHit[], extra: SearchHit[]): SearchHit[] {
 
 const LANG_LABEL: Record<string, string> = { ar: "Arabic", en: "English" };
 
-/** Group meta: `26 Oct · 14:02 · whisper-large-v3 · Arabic · 26:14`. */
+/** Group meta: `26 Oct · 14:02 · whisper-large-v3-turbo · Arabic · 26:14`. */
 export function hitMeta(h: { created_at: string; model: string | null; language: string | null; audio_sec: number | null }): string {
   const parts: string[] = [];
   const d = new Date(h.created_at);

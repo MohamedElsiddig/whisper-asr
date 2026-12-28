@@ -36,7 +36,7 @@ const job = (o: Partial<JobDetail> = {}): JobDetail =>
     processing_sec: 100,
     speed_x: 15.5,
     channels: 1,
-    model: "large-v3",
+    model: "turbo",
     segments: [
       { idx: 0, start: 0, end: 4, text: "Okay so before we start." },
       { idx: 1, start: 800, end: 820, text: "The budget for Q4 is approved." },
@@ -46,12 +46,12 @@ const job = (o: Partial<JobDetail> = {}): JobDetail =>
   }) as JobDetail;
 
 const HEALTH = {
-  worker: { online: true, device: "cuda", runtime: "faster-whisper", model: "large-v3", loaded_model: "large-v3", model_loaded: true },
+  worker: { online: true, device: "cuda", runtime: "faster-whisper", model: "large-v3-turbo", loaded_model: "large-v3-turbo", model_loaded: true },
   app: { uptime_sec: 3600 },
   queue: { waiting: 0 },
   limits: { max_upload_mb: 5000 },
 } as unknown as Health;
-const SETTINGS = { final_model: "large-v3", import_enabled: true } as unknown as Settings;
+const SETTINGS = { final_model: "turbo", import_enabled: true } as unknown as Settings;
 
 type Handler = (url: string, init?: RequestInit) => Response | Promise<Response>;
 function stub(handler: Handler = () => json({})) {

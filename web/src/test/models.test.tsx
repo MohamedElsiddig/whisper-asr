@@ -21,15 +21,15 @@ afterEach(() => {
   act(() => setStateForTests({ host: null, hostStatus: "absent" }));
 });
 
-const LV3 = "mlx-community/whisper-large-v3-mlx";
+const TURBO = "mlx-community/whisper-large-v3-turbo";
 const wk = (o: Partial<WorkerInfo> = {}): WorkerInfo => ({
   id: "wk_mac", name: "This Mac", kind: "native", url: "http://127.0.0.1:9001", has_token: true, token_hint: "••••3e9a", model: null,
   is_default: true, enabled: true, builtin: true, status: "ready", device: "Apple M5 Max", model_line: "Apple M5 Max · large-v3-turbo · MLX fp16",
   latency_ms: 12, last_seen_at: null, ...o,
 });
-const models = (lv3: Partial<WorkerModel> = {}): WorkerModel[] => [
-  { key: "turbo", model_id: "mlx-community/whisper-large-v3-turbo", size_bytes: 1.6e9, installed: true, download: null, live_delay_sec: 4.2 },
-  { key: "large-v3", model_id: LV3, size_bytes: 3.1e9, installed: false, download: null, live_delay_sec: null, ...lv3 },
+/** Large-v3 and Parakeet were retired (owner, 28 Dec): the Mac runs Turbo only. */
+const models = (t: Partial<WorkerModel> = {}): WorkerModel[] => [
+  { key: "turbo", model_id: TURBO, size_bytes: 1.6e9, installed: true, download: null, live_delay_sec: 4.2, ...t },
 ];
 const health = (w: Partial<Health["worker"]> = {}, extra: Partial<Health> = {}): Health =>
   ({ status: "healthy", error: null, limits: { max_upload_mb: 2048 }, decoding: "greedy", worker: { online: true, model_present: true, model_loaded: true, model_path: "/m", model_id: "mlx-community/whisper-large-v3-turbo", models: models(), lmstudio: true, models_dir: "~/.lmstudio/models/mlx-community/", ...w }, ...extra }) as unknown as Health;
@@ -47,155 +47,123 @@ const cuda = (o: Partial<WorkerInfo> = {}): WorkerInfo => ({
   model: null, is_default: true, enabled: true, builtin: false, status: "ready", device: "cuda", model_line: "cuda · large-v3-turbo",
   latency_ms: 8, last_seen_at: null, models_capable: true, ...o,
 });
-/** The CUDA worker's own model ids (1.6 / 3.1 GB, one resident at a time). */
-const cudaModels = (lv3: Partial<WorkerModel> = {}): WorkerModel[] => [
-  { key: "turbo", model_id: "large-v3-turbo", name: "whisper-large-v3-turbo", size_bytes: 1.621e9, installed: true, loaded: false, download: null, live_delay_sec: 4.2 },
-  { key: "large-v3", model_id: "large-v3", name: "whisper-large-v3", size_bytes: 3.090e9, installed: false, loaded: false, download: null, live_delay_sec: null, ...lv3 },
+/** The CUDA worker's Turbo row (health); Cohere comes from the worker's own `/api/workers` rows (`coRow`). */
+const cudaModels = (t: Partial<WorkerModel> = {}): WorkerModel[] => [
+  { key: "turbo", model_id: "large-v3-turbo", name: "whisper-large-v3-turbo", size_bytes: 1.621e9, installed: true, loaded: false, download: null, live_delay_sec: 4.2, ...t },
 ];
+const coRow = (present: boolean, o: Partial<NonNullable<WorkerInfo["models"]>[number]> = {}) =>
+  ({ id: "cohere-transcribe-2", name: "cohere-transcribe-2", present, loaded: false, size_bytes: 2.3e9, default: false, downloadable: true, ...o });
+const CO_DL = { status: "running" as const, bytes: 0.943e9, total: 2.3e9, error: null, model_id: "cohere-transcribe-2" };
 const cudaHealth = (w: Partial<Health["worker"]> = {}, extra: Partial<Health> = {}) =>
   health({ lmstudio: false, models_dir: "/models", models: cudaModels(), ...w }, extra);
 
 describe("models state", () => {
-  it("derives both models, also from a pre-P3.7 health", () => {
-    expect(workerModels(health()).map((m) => [m.key, m.installed])).toEqual([["turbo", true], ["large-v3", false]]);
+  it("derives Turbo, also from a pre-P3.7 health; no Large-v3 row", () => {
+    expect(workerModels(health()).map((m) => [m.key, m.installed])).toEqual([["turbo", true]]);
     const legacy = workerModels(health({ models: undefined, model_present: true }));
-    expect(legacy.map((m) => [m.key, m.installed])).toEqual([["turbo", true], ["large-v3", false]]);
+    expect(legacy.map((m) => [m.key, m.installed])).toEqual([["turbo", true]]);
   });
-  it("a Large-v3 download doesn't make the app look like its model is downloading", () => {
-    const h = health({ download: { status: "running", bytes: 1, total: 3, error: null, model_id: LV3 } });
+  it("another model's download doesn't make the app look like its model is downloading", () => {
+    const h = health({ download: { status: "running", bytes: 1, total: 3, error: null, model_id: "cohere-transcribe-2" } });
     expect(modelState(h).kind).toBe("ok");
     expect(healthView(h, null).label).toBe("Healthy");
   });
 });
 
 describe("System → Models", () => {
-  it("shows rows, folder, defaults disabled until installed, and downloads Large-v3 into the This Mac worker", async () => {
+  it("Mac: one Turbo row and Turbo-only radios; a missing Turbo downloads into the This Mac worker", async () => {
     act(() => setStateForTests({ host: hostInfo({ platform: "darwin", os: "macOS", gpu: null }), workers: [wk()], health: health(), settings: settings() }));
+    const { unmount } = render(<ModelsSection />);
+    expect(screen.getByText("~/.lmstudio/models/mlx-community/")).toBeInTheDocument();
+    expect(screen.getByText(/live ~4 s behind \(measured\)/)).toBeInTheDocument();
+    expect([...document.querySelectorAll(".mlist > .mrow code")].map((c) => c.textContent)).toEqual(["whisper-large-v3-turbo"]);
+    expect(within(screen.getByRole("group", { name: "Final transcripts:" })).getAllByRole("radio").map((r) => r.closest("label")!.textContent)).toEqual(["Turbo"]);
+    expect(within(screen.getByRole("group", { name: "Live:" })).getAllByRole("radio")).toHaveLength(1);
+    expect(screen.queryByText(/Large-v3/)).toBeNull();
+    unmount();
+    act(() => setStateForTests({ health: health({ models: models({ installed: false, live_delay_sec: null }) }) }));
     const dl = vi.spyOn(api, "downloadModel").mockResolvedValue({});
     vi.spyOn(api, "health").mockResolvedValue(health());
     render(<ModelsSection />);
-    expect(screen.getByText("~/.lmstudio/models/mlx-community/")).toBeInTheDocument();
-    expect(screen.getByText(/live ~4 s behind \(measured\)/)).toBeInTheDocument();
-    const finals = within(screen.getByRole("group", { name: "Final transcripts:" }));
-    expect(finals.getByRole("radio", { name: "Large-v3" })).toBeDisabled();
-    expect(within(screen.getByRole("group", { name: "Live:" })).getByRole("radio", { name: "Large-v3" })).toBeDisabled();
-    expect(screen.getAllByText("download Large-v3 first")).toHaveLength(2);
+    expect(screen.getAllByText("download Turbo first")).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: /^Download$/ }));
-    await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_mac", LV3));
+    await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_mac", TURBO));
   });
   it("download progress with Cancel; App models folder without LM Studio", async () => {
-    act(() => setStateForTests({ workers: [wk()], health: health({ lmstudio: false, models_dir: null, models: models({ download: { status: "running", bytes: 1.271e9, total: 3.1e9, error: null } }) }), settings: settings() }));
+    act(() => setStateForTests({ workers: [wk()], health: health({ lmstudio: false, models_dir: null, models: models({ installed: false, download: { status: "running", bytes: 0.656e9, total: 1.6e9, error: null } }) }), settings: settings() }));
     const cancel = vi.spyOn(api, "cancelDownload").mockResolvedValue({});
     vi.spyOn(api, "health").mockResolvedValue(health());
     render(<ModelsSection />);
     expect(screen.getByText(/App models folder:/)).toBeInTheDocument();
-    expect(screen.getByRole("progressbar", { name: "Large-v3 download" })).toHaveAttribute("aria-valuenow", "41");
+    expect(screen.getByRole("progressbar", { name: "Turbo download" })).toHaveAttribute("aria-valuenow", "41");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(cancel).toHaveBeenCalledWith("wk_mac"));
   });
-  it("with Large-v3 installed, both defaults can be set (Live is selectable too)", async () => {
-    act(() => setStateForTests({ workers: [wk()], health: health({ models: models({ installed: true, live_delay_sec: 8.6 }) }), settings: settings() }));
-    const save = vi.spyOn(api, "saveSettings").mockImplementation(async (p) => settings(p));
-    render(<ModelsSection />);
-    fireEvent.click(within(screen.getByRole("group", { name: "Live:" })).getByRole("radio", { name: "Large-v3" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith({ live_model: "large-v3" }));
-    fireEvent.click(within(screen.getByRole("group", { name: "Final transcripts:" })).getByRole("radio", { name: "Large-v3" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith({ final_model: "large-v3" }));
-    expect(screen.getByText(/live ~9 s behind/)).toBeInTheDocument();
-  });
-  it("Linux: lists both models, the worker cache path, and downloads through the CUDA worker", async () => {
-    act(() => setStateForTests({
-      host: hostInfo(), workers: [cuda()], settings: settings({ final_model: "large-v3", live_model: "turbo" }),
-      health: cudaHealth(),
-    }));
+  it("Linux: lists Turbo and Cohere, the worker cache path, and downloads Cohere through the CUDA worker", async () => {
+    act(() => setStateForTests({ host: hostInfo(), workers: [cuda({ models: [coRow(false)] })], settings: settings(), health: cudaHealth() }));
     const dl = vi.spyOn(api, "downloadModel").mockResolvedValue({});
     vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
     render(<ModelsSection />);
     expect(screen.getByText("Models")).toBeInTheDocument();
     expect(screen.getByText("worker/cuda/models")).toBeInTheDocument();
     expect(screen.getByText("/models")).toBeInTheDocument();
-    expect(screen.getByText("whisper-large-v3-turbo")).toBeInTheDocument();
-    expect(screen.getByText("whisper-large-v3")).toBeInTheDocument();
+    expect([...document.querySelectorAll(".mlist > .mrow code")].map((c) => c.textContent)).toEqual(["whisper-large-v3-turbo", "cohere-transcribe-2"]);
     expect(screen.getByText("1.6 GB")).toBeInTheDocument();
-    expect(screen.getByText("3.1 GB")).toBeInTheDocument();
-    expect(screen.getByText("Live")).toBeInTheDocument();
+    expect(screen.getByText("2.3 GB")).toBeInTheDocument();
+    expect(screen.getByText("Live · Final")).toBeInTheDocument();
     expect(screen.getByText("not downloaded")).toBeInTheDocument();
     expect(screen.getByText(/Only one model stays in VRAM/)).toBeInTheDocument();
     expect(screen.queryByText(/App models folder:|Saved to/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Download$/ }));
-    await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_cuda", "large-v3"));
+    await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_cuda", "cohere-transcribe-2"));
   });
-  it("Linux: download progress with Cancel, the in-VRAM chip, and a failure that offers Retry", async () => {
-    act(() => setStateForTests({
-      host: hostInfo(), workers: [cuda()], settings: settings({ final_model: "large-v3" }),
-      health: cudaHealth({ models: cudaModels({ download: { status: "running", bytes: 1.271e9, total: 3.1e9, error: null, model_id: "large-v3" } }) }),
-    }));
+  it("Linux: download progress with Cancel, and a failure that offers Retry", async () => {
+    act(() => setStateForTests({ host: hostInfo(), workers: [cuda({ models: [coRow(false)] })], settings: settings(), health: cudaHealth({ download: CO_DL }) }));
     const cancel = vi.spyOn(api, "cancelDownload").mockResolvedValue({});
     vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
     const { unmount } = render(<ModelsSection />);
-    expect(screen.getByRole("progressbar", { name: "Large-v3 download" })).toHaveAttribute("aria-valuenow", "41");
+    expect(screen.getByRole("progressbar", { name: "Cohere Transcribe 2 download" })).toHaveAttribute("aria-valuenow", "41");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(cancel).toHaveBeenCalledWith("wk_cuda"));
     unmount();
-    act(() => setStateForTests({ health: cudaHealth({ models: cudaModels({ download: { status: "failed", bytes: 1.9e9, total: 3.1e9, error: "connection reset", model_id: "large-v3" } }) }) }));
+    act(() => setStateForTests({ health: cudaHealth({ download: { ...CO_DL, status: "failed", error: "connection reset" } }) }));
     render(<ModelsSection />);
     expect(screen.getByText("Download failed: connection reset")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Retry download/ })).toBeInTheDocument();
   });
   it("Linux: the in-VRAM chip follows the worker, and only a real VRAM error gets the amber block", () => {
-    act(() => setStateForTests({
-      host: hostInfo(), workers: [cuda()], settings: settings({ final_model: "large-v3" }),
-      health: cudaHealth({ models: cudaModels({ installed: true, loaded: true }) }),
-    }));
+    act(() => setStateForTests({ host: hostInfo(), workers: [cuda({ models: [coRow(true, { loaded: true })] })], settings: settings(), health: cudaHealth() }));
     vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
     const { unmount } = render(<ModelsSection />);
     expect(screen.getByText("in VRAM")).toBeInTheDocument();
     unmount();
     act(() => setStateForTests({
-      health: cudaHealth({ models: cudaModels({ download: { status: "failed", bytes: 0, total: 3.1e9, error: "not enough VRAM: 4200 MB needed, 3050 MB free", model_id: "large-v3" } }) }),
+      workers: [cuda({ models: [coRow(false)] })],
+      health: cudaHealth({ download: { ...CO_DL, status: "failed", bytes: 0, error: "not enough VRAM: 4200 MB needed, 3050 MB free" } }),
     }));
     render(<ModelsSection />);
-    expect(screen.getByText(/Not enough VRAM to load Large-v3\./)).toBeInTheDocument();
+    expect(screen.getByText(/Not enough VRAM to load Cohere Transcribe 2\./)).toBeInTheDocument();
     expect(screen.getByText(/not enough VRAM: 4200 MB needed/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(screen.queryByText(/Download failed:/)).not.toBeInTheDocument();
   });
-  it("Linux: with Large-v3 installed both defaults can be set", async () => {
-    act(() => setStateForTests({
-      host: hostInfo(), workers: [cuda()], settings: settings({ final_model: "large-v3", live_model: "turbo" }),
-      health: cudaHealth({ models: cudaModels({ installed: true }) }),
-    }));
-    const save = vi.spyOn(api, "saveSettings").mockImplementation(async (p) => settings(p));
-    render(<ModelsSection />);
-    expect(screen.getByText("Final")).toBeInTheDocument();
-    fireEvent.click(within(screen.getByRole("group", { name: "Live:" })).getByRole("radio", { name: "Large-v3" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith({ live_model: "large-v3" }));
-  });
 });
 
 describe("Transcribe: Model select and Live model", () => {
-  it("Large-v3 is disabled until downloaded", () => {
-    act(() => setStateForTests({ health: health(), settings: settings() }));
-    const { rerender } = render(<ModelSelect value="" onChange={() => {}} />);
+  it("Mac: Default · Turbo and Turbo only (no Large-v3)", () => {
+    act(() => setStateForTests({ workers: [wk()], health: health(), settings: settings() }));
+    render(<ModelSelect value="" onChange={() => {}} />);
     const sel = screen.getByRole("combobox", { name: "Model" });
-    expect(within(sel).getByRole("option", { name: "Default · Turbo" })).toBeInTheDocument();
-    expect(within(sel).getByRole("option", { name: /Large-v3 \(more accurate\) · not downloaded/ })).toBeDisabled();
-    act(() => setStateForTests({ health: health({ models: models({ installed: true }) }) }));
-    rerender(<ModelSelect value="" onChange={() => {}} />);
-    expect(within(sel).getByRole("option", { name: "Large-v3 (more accurate)" })).not.toBeDisabled();
+    expect(within(sel).getAllByRole("option").map((o) => o.textContent)).toEqual(["Default · Turbo", "Turbo (fast)"]);
   });
   it("Linux: the Model select shows for a worker that manages models (CUDA), with the worker's own state", () => {
-    act(() => setStateForTests({
-      host: hostInfo(),
-      workers: [cuda()],
-      health: cudaHealth(), settings: settings({ final_model: "large-v3" }),
-    }));
+    act(() => setStateForTests({ host: hostInfo(), workers: [cuda()], health: cudaHealth(), settings: settings() }));
     render(<RecorderProvider confirmFn={() => true}><NewTranscription /></RecorderProvider>);
     fireEvent.click(screen.getByRole("button", { name: /^Options/ })); // 52d: settings are behind Options
     const model = screen.getByRole("combobox", { name: "Model" });
-    expect(within(model).getByRole("option", { name: "Default · Large-v3" })).toBeInTheDocument();
+    expect(within(model).getByRole("option", { name: "Default · Turbo" })).toBeInTheDocument();
     expect(within(model).getByRole("option", { name: "Turbo (fast)" })).not.toBeDisabled();
-    expect(within(model).getByRole("option", { name: /Large-v3 \(more accurate\) · not downloaded/ })).toBeDisabled();
+    expect(within(model).queryByRole("option", { name: /Large-v3/ })).toBeNull();
     expect(screen.getByRole("combobox", { name: "Worker" })).toHaveDisplayValue("Default · 4070 CUDA");
   });
   it("Linux: a plain OpenAI-compatible worker keeps the Model select hidden", () => {
@@ -209,37 +177,23 @@ describe("Transcribe: Model select and Live model", () => {
     expect(screen.queryByRole("combobox", { name: "Model" })).not.toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Worker" })).toBeInTheDocument();
   });
-  it("Live hint: measured delays, the words before any measurement, and a missing Large-v3", () => {
-    const withDelays = (turbo: number | null, large: number | null, installed = true) =>
-      workerModels(cudaHealth({ models: [
-        { key: "turbo", model_id: "large-v3-turbo", size_bytes: 1.621e9, installed, live_delay_sec: turbo },
-        { key: "large-v3", model_id: "large-v3", size_bytes: 3.090e9, installed, live_delay_sec: large },
-      ] }));
-    expect(liveModelHint(withDelays(4.2, 7))).toBe("Turbo ~4 s behind · Large-v3 ~7 s behind (measured)");
-    expect(liveModelHint(withDelays(null, null))).toBe("Turbo: shortest delay · Large-v3: better text, more delay");
-    expect(liveModelHint(withDelays(null, null, false))).toBe("Turbo: shortest delay · download Large-v3 (3.1 GB) in System → Models");
-    // a measured Turbo delay survives the download hint (it is real data, not a guess)
-    const missing = workerModels(cudaHealth({ models: [
-      { key: "turbo", model_id: "large-v3-turbo", size_bytes: 1.621e9, installed: true, live_delay_sec: 4.2 },
-      { key: "large-v3", model_id: "large-v3", size_bytes: 3.090e9, installed: false, live_delay_sec: null },
-    ] }));
-    expect(liveModelHint(missing)).toBe("Turbo ~4 s behind · download Large-v3 (3.1 GB) in System → Models");
+  it("Live hint: measured delays, else the words before any measurement", () => {
+    const withDelay = (turbo: number | null) => workerModels(cudaHealth({ models: cudaModels({ live_delay_sec: turbo }) }));
+    expect(liveModelHint(withDelay(4.2))).toBe("Turbo ~4 s behind (measured)");
+    expect(liveModelHint(withDelay(null))).toBe("Turbo: shortest delay");
   });
-  it("Live model row: Turbo / Large-v3, remembered", () => {
+  it("Live model row on a Mac: Turbo only, pressed", () => {
     localStorage.setItem("liveOn", "on");
-    act(() => setStateForTests({ health: health({ models: models({ installed: true }) }), settings: settings() }));
+    act(() => setStateForTests({ health: health(), settings: settings() }));
     render(<RecorderProvider confirmFn={() => true}><LiveModelSeg /></RecorderProvider>);
-    const lv = screen.getByRole("button", { name: "Large-v3" });
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Turbo"]);
     expect(screen.getByRole("button", { name: "Turbo" })).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(lv);
-    expect(lv).toHaveAttribute("aria-pressed", "true");
-    expect(localStorage.getItem("liveModel")).toBe("large-v3");
   });
   it("the live session sends the chosen model", async () => {
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({ session_id: "s1" }), { status: 201 })) as unknown as typeof fetch;
-    const s = new LiveSession({ channels: 1, language: "auto", prompt: "", workerId: null, model: "large-v3" }, () => 0, fetchFn);
+    const s = new LiveSession({ channels: 1, language: "auto", prompt: "", workerId: null, model: "cohere" }, () => 0, fetchFn);
     await s.start();
-    expect(JSON.parse((fetchFn as any).mock.calls[0][1].body)).toMatchObject({ model: "large-v3" });
+    expect(JSON.parse((fetchFn as any).mock.calls[0][1].body)).toMatchObject({ model: "cohere" });
     await s.end();
   });
 });
@@ -269,71 +223,21 @@ describe("setup missing and model missing", () => {
     expect(screen.getByText("Worker not set up on this Mac")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Copy command/ })).toBeInTheDocument();
   });
-  it("model-missing banner lists both models with Turbo recommended", async () => {
-    act(() => setStateForTests({ workers: [wk({ status: "model_missing" })], health: health({ model_present: false, models: models().map((m) => ({ ...m, installed: false })) }) }));
+  it("model-missing banner offers Turbo only (Large-v3 retired)", async () => {
+    act(() => setStateForTests({ workers: [wk({ status: "model_missing" })], health: health({ model_present: false, models: models({ installed: false }) }) }));
     const dl = vi.spyOn(api, "downloadModel").mockResolvedValue({});
     vi.spyOn(api, "health").mockResolvedValue(health());
     render(<ModelBanner />);
-    expect(screen.getByText("recommended")).toBeInTheDocument();
-    expect(screen.getByText("whisper-large-v3")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Download Large-v3" }));
-    await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_mac", LV3));
+    expect(screen.getByText("whisper-large-v3-turbo")).toBeInTheDocument();
+    expect(screen.queryByText(/Large-v3/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download Large-v3" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Download Turbo" }));
+    await waitFor(() => expect(dl.mock.calls[0]?.[0]).toBe("wk_mac"));
   });
-});
-
-describe("31d: missing Large-v3 on the CUDA worker", () => {
-  const linux = (w: Partial<Health["worker"]> = {}, s: Partial<Settings> = {}) =>
-    act(() => setStateForTests({
-      host: hostInfo(), workers: [cuda()], routing: { fallback: "next_ready" },
-      health: cudaHealth(w), settings: settings({ final_model: "large-v3", live_model: "turbo", ...s }),
-    }));
-
-  it("names the model that is missing and downloads it through the CUDA worker", async () => {
-    linux();
-    const dl = vi.spyOn(api, "downloadModel").mockResolvedValue({});
-    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
-    render(<ModelBanner />);
-    expect(screen.getByText("Large-v3 isn't downloaded on this machine")).toBeInTheDocument();
-    expect(screen.getByText("Turbo keeps working until it's here — 3.1 GB.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Download Large-v3" }));
-    await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_cuda", "large-v3"));
-  });
-  it("shows progress with Cancel while downloading", async () => {
-    linux({ models: cudaModels({ download: { status: "running", bytes: 1.271e9, total: 3.1e9, error: null, model_id: "large-v3" } }) });
-    const cancel = vi.spyOn(api, "cancelDownload").mockResolvedValue({});
-    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
-    render(<ModelBanner />);
-    expect(screen.getByText("Downloading Large-v3")).toBeInTheDocument();
-    expect(screen.getByRole("progressbar", { name: "Large-v3 download" })).toHaveAttribute("aria-valuenow", "41");
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(cancel).toHaveBeenCalledWith("wk_cuda"));
-  });
-  it("offers Retry after a failure and Download again after a cancel, and goes away once installed", () => {
-    linux({ models: cudaModels({ download: { status: "failed", bytes: 1.9e9, total: 3.1e9, error: "connection reset", model_id: "large-v3" } }) });
-    const { unmount } = render(<ModelBanner />);
-    expect(screen.getByText("Large-v3 download failed")).toBeInTheDocument();
-    expect(screen.getByText("connection reset. Turbo keeps working.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Retry download/ })).toBeInTheDocument();
-    unmount();
-    linux({ models: cudaModels({ download: { status: "cancelled", bytes: 0, total: 3.1e9, error: null, model_id: "large-v3" } }) });
-    render(<ModelBanner />);
-    expect(screen.getByText("Large-v3 download cancelled")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Download Large-v3 again" })).toBeInTheDocument();
-  });
-  it("stays away when Large-v3 is installed or nothing is configured to use it", () => {
-    linux({ models: cudaModels({ installed: true, loaded: true }) });
+  it("the CUDA worker never shows a missing-model banner (Models has its Download rows)", () => {
+    act(() => setStateForTests({ host: hostInfo(), workers: [cuda({ models: [coRow(false)] })], health: cudaHealth(), settings: settings({ final_model: "cohere" }) }));
     const { container } = render(<ModelBanner />);
     expect(container).toBeEmptyDOMElement();
-    linux({}, { final_model: "turbo", live_model: "turbo" });
-    const second = render(<ModelBanner />);
-    expect(second.container).toBeEmptyDOMElement();
-  });
-  it("appears inline under the CUDA worker row, and only there", () => {
-    linux();
-    render(<WorkersCard />);
-    expect(screen.getByText("Large-v3 isn't downloaded on this machine")).toBeInTheDocument();
-    expect(screen.getByText("Turbo keeps working · 3.1 GB")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Download Large-v3" })).toBeInTheDocument();
   });
 });
 
@@ -345,14 +249,14 @@ describe("31a–31d review fixes", () => {
     expect(modelWorker([mac(), cuda()])?.id).toBe("wk_cuda");
     expect(modelWorker([mac({ is_default: true }), cuda({ is_default: false })])?.id).toBe("wk_cuda");
     act(() => setStateForTests({
-      host: hostInfo(), workers: [mac(), cuda()], settings: settings({ final_model: "large-v3", live_model: "turbo" }),
+      host: hostInfo(), workers: [mac(), cuda({ models: [coRow(false)] })], settings: settings(),
       health: cudaHealth(),
     }));
     const dl = vi.spyOn(api, "downloadModel").mockResolvedValue({});
     vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
     render(<ModelsSection />);
     fireEvent.click(screen.getByRole("button", { name: /^Download$/ }));
-    await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_cuda", "large-v3"));
+    await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_cuda", "cohere-transcribe-2"));
   });
 
   it("the Mac keeps the builtin native worker as the download target", () => {
@@ -364,25 +268,13 @@ describe("31a–31d review fixes", () => {
     act(() => setStateForTests({
       host: hostInfo(), workers: [mac(), plain], routing: { fallback: "next_ready" },
       // a plain server lists no models: only its own model, and that one is present
-      health: health({ model_present: true, models: undefined }), settings: settings({ final_model: "large-v3" }),
+      health: health({ model_present: true, models: undefined }), settings: settings(),
     }));
     const { container } = render(<ModelBanner />);
     expect(container).toBeEmptyDOMElement();
     expect(screen.queryByText(/isn't downloaded on this machine/)).not.toBeInTheDocument();
     render(<WorkersCard />);
     expect(screen.queryByRole("button", { name: /Download/ })).not.toBeInTheDocument();
-  });
-
-  it("while the host helper hasn't answered ('unknown') the CUDA banner waits, then appears on Linux", () => {
-    act(() => setStateForTests({
-      host: hostInfo({ platform: "unknown", os: null, gpu: null }), workers: [mac(), cuda()],
-      settings: settings({ final_model: "large-v3", live_model: "turbo" }), health: cudaHealth(),
-    }));
-    const { container } = render(<ModelBanner />);
-    expect(container).toBeEmptyDOMElement();
-    expect(screen.queryByText(/isn't downloaded on this machine/)).not.toBeInTheDocument();
-    act(() => setStateForTests({ host: hostInfo() }));
-    expect(screen.getByText("Large-v3 isn't downloaded on this machine")).toBeInTheDocument();
   });
 
   it("Turbo used for both Live and Final reads Live · Final", () => {
@@ -412,14 +304,15 @@ describe("compare", () => {
     ({ id: "j1", filename: "conversation.m4a", status: "done", audio_sec: 60, speed_x: 38, processing_sec: 41, model: "turbo", language: "ar", audio_available: true,
       segments: [{ idx: 0, start: 0, end: 3, text: "Send it to Omer." }, { idx: 1, start: 3, end: 6, text: "طيب خلينا نبدأ بالأسعار." }], ...o }) as JobDetail;
   const variant = (o: Partial<Variant> = {}): Variant =>
-    ({ model: "large-v3", status: "done", progress: 1, eta_sec: null, processing_sec: 130, speed_x: 12, error: null,
+    ({ model: "cohere", status: "done", progress: 1, eta_sec: null, processing_sec: 130, speed_x: 12, error: null,
       segments: [{ idx: 0, start: 0, end: 3, text: "Send it to Omar." }, { idx: 1, start: 3, end: 6, text: "طيب خلينا نبدأ بالأسعار." }], ...o });
 
-  it("side by side with summary, Only differences, RTL, and Use Large-v3", async () => {
-    act(() => setStateForTests({ details: { j1: job() }, health: health({ models: models({ installed: true }) }), settings: settings() }));
+  const withCohere = { workers: [cuda({ models: [coRow(true)] })], health: cudaHealth(), settings: settings() };
+  it("side by side with summary, Only differences, RTL, and Use Cohere Transcribe 2", async () => {
+    act(() => setStateForTests({ details: { j1: job() }, ...withCohere }));
     vi.spyOn(api, "variants").mockResolvedValue({ variants: [variant()] });
-    const use = vi.spyOn(api, "useVariant").mockResolvedValue(job({ model: "large-v3" }));
-    vi.spyOn(api, "job").mockResolvedValue(job({ model: "large-v3" }));
+    const use = vi.spyOn(api, "useVariant").mockResolvedValue(job({ model: "cohere" }));
+    vi.spyOn(api, "job").mockResolvedValue(job({ model: "cohere" }));
     render(<ComparePanel jobId="j1" />);
     expect(await screen.findByText(/of words differ/)).toBeInTheDocument();
     expect(screen.getByText("2 min 10 s")).toBeInTheDocument();
@@ -433,20 +326,20 @@ describe("compare", () => {
     expect(screen.getAllByRole("row")).toHaveLength(2);
     expect(screen.getByText("Omer.").tagName).toBe("DEL");
     expect(screen.getByText("Omar.").tagName).toBe("INS");
-    fireEvent.click(screen.getByRole("button", { name: "Use Large-v3 transcript" }));
-    await waitFor(() => expect(use).toHaveBeenCalledWith("j1", "large-v3"));
+    fireEvent.click(screen.getByRole("button", { name: "Use Cohere Transcribe 2 transcript" }));
+    await waitFor(() => expect(use).toHaveBeenCalledWith("j1", "cohere"));
   });
   it("progress while the comparison runs, and Keep discards the variant", async () => {
-    act(() => setStateForTests({ details: { j1: job() }, health: health({ models: models({ installed: true }) }), settings: settings() }));
+    act(() => setStateForTests({ details: { j1: job() }, ...withCohere }));
     const list = vi.spyOn(api, "variants").mockResolvedValue({ variants: [variant({ status: "running", progress: 0.41, segments: undefined, eta_sec: 80 })] });
     render(<ComparePanel jobId="j1" />);
-    expect(await screen.findByText(/Transcribing with Large-v3/)).toBeInTheDocument();
+    expect(await screen.findByText(/Transcribing with Cohere Transcribe 2/)).toBeInTheDocument();
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "41");
     list.mockResolvedValue({ variants: [] });
     const del = vi.spyOn(api, "discardVariant").mockResolvedValue(undefined);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(del).toHaveBeenCalledWith("j1", "large-v3"));
-    expect(await screen.findByRole("button", { name: "Run Large-v3" })).toBeInTheDocument();
+    await waitFor(() => expect(del).toHaveBeenCalledWith("j1", "cohere"));
+    expect(await screen.findByRole("button", { name: "Run Cohere Transcribe 2" })).toBeInTheDocument();
   });
 });
 
@@ -463,24 +356,24 @@ describe("52c: Compare models is a tab of the transcript, not a toolbar menu (wa
     return render(<ComparePanel jobId="j1" />);
   };
 
-  it("on the CUDA worker (openai_compatible + models_capable) it offers the other model and runs it", async () => {
-    act(() => setStateForTests({ workers: [cuda()], health: cudaHealth({ models: cudaModels({ installed: true }) }), settings: settings() }));
-    const startSpy = vi.spyOn(api, "startVariant").mockResolvedValue({ model: "large-v3", status: "queued", progress: 0, segments: null, error: null } as never);
+  it("on the CUDA worker (openai_compatible + models_capable) it offers Cohere and runs it", async () => {
+    act(() => setStateForTests({ workers: [cuda({ models: [coRow(true)] })], health: cudaHealth(), settings: settings() }));
+    const startSpy = vi.spyOn(api, "startVariant").mockResolvedValue({ model: "cohere", status: "queued", progress: 0, segments: null, error: null } as never);
     panel(doneJob({ worker_id: "wk_cuda" }));
-    const run = await screen.findByRole("button", { name: /Run Large-v3/ });
+    const run = await screen.findByRole("button", { name: /Run Cohere Transcribe 2/ });
     fireEvent.click(run);
-    await waitFor(() => expect(startSpy).toHaveBeenCalledWith("j1", "large-v3"));
+    await waitFor(() => expect(startSpy).toHaveBeenCalledWith("j1", "cohere"));
   });
 
   it("run=1 starts exactly one comparison and is stripped, so a remount starts no second (52)", async () => {
-    act(() => setStateForTests({ workers: [cuda()], health: cudaHealth({ models: cudaModels({ installed: true }) }), settings: settings(), details: { j1: doneJob({ worker_id: "wk_cuda" }) } }));
-    const startSpy = vi.spyOn(api, "startVariant").mockResolvedValue({ model: "large-v3", status: "queued", progress: 0, segments: null, error: null } as never);
+    act(() => setStateForTests({ workers: [cuda({ models: [coRow(true)] })], health: cudaHealth(), settings: settings(), details: { j1: doneJob({ worker_id: "wk_cuda" }) } }));
+    const startSpy = vi.spyOn(api, "startVariant").mockResolvedValue({ model: "cohere", status: "queued", progress: 0, segments: null, error: null } as never);
     const listSpy = vi.spyOn(api, "variants").mockResolvedValue({ variants: [] });
     window.history.replaceState(null, "", "#/job/j1?tab=compare&run=1");
 
     const first = render(<ComparePanel jobId="j1" />);
     await waitFor(() => expect(startSpy).toHaveBeenCalledTimes(1));
-    expect(startSpy).toHaveBeenCalledWith("j1", "large-v3");
+    expect(startSpy).toHaveBeenCalledWith("j1", "cohere");
     // the flag is one-shot: the address bar keeps the tab, not the request
     expect(window.location.hash).toBe("#/job/j1?tab=compare");
     first.unmount();
@@ -498,14 +391,22 @@ describe("52c: Compare models is a tab of the transcript, not a toolbar menu (wa
     expect(screen.queryByRole("button", { name: /^Run / })).toBeNull();
   });
 
-  it("points at System → Models when Large-v3 isn't installed, and says why with no audio", async () => {
-    act(() => setStateForTests({ workers: [cuda()], health: cudaHealth(), settings: settings() }));
+  it("points at System → Models when Cohere isn't installed, and says why with no audio", async () => {
+    act(() => setStateForTests({ workers: [cuda({ models: [coRow(false)] })], health: cudaHealth(), settings: settings() }));
     const r = panel(doneJob({ worker_id: "wk_cuda" }));
     expect(await screen.findByRole("link", { name: "Open System → Models" })).toHaveAttribute("href", "#/system?tab=models");
     r.unmount();
-    act(() => setStateForTests({ health: cudaHealth({ models: cudaModels({ installed: true }) }) }));
+    act(() => setStateForTests({ workers: [cuda({ models: [coRow(true)] })] }));
     panel(doneJob({ worker_id: "wk_cuda", audio_available: false }));
     expect(await screen.findByText(/audio for this recording was deleted/)).toBeInTheDocument();
+  });
+
+  it("a worker with no second model (a Mac: Turbo only) says so and offers no Run", async () => {
+    vi.spyOn(api, "variants").mockResolvedValue({ variants: [] });
+    act(() => setStateForTests({ workers: [wk()], health: health(), settings: settings() }));
+    panel(doneJob({ worker_id: "wk_mac" }));
+    expect(await screen.findByText("This worker has no other model to compare with.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Run / })).toBeNull();
   });
 });
 
@@ -515,16 +416,15 @@ describe("52c: Compare models is a tab of the transcript, not a toolbar menu (wa
  * `remove_reason` (#48) — never an estimate, and never on the Mac (LM Studio owns those files).
  */
 describe("26 Oct: Unload and Remove from disk on the model rows", () => {
-  /** Two installed rows as the CUDA worker reports them, with #48's remove keys. */
-  const installedRows = (o: Partial<WorkerModel> = {}): WorkerModel[] => [
+  /** Turbo resident (health) and Cohere installed (the worker's own row), with #48's remove keys. */
+  const installedRows = (): WorkerModel[] => [
     { key: "turbo", model_id: "large-v3-turbo", name: "whisper-large-v3-turbo", size_bytes: 1.621e9, installed: true, loaded: true,
       download: null, live_delay_sec: 4.2, disk_mb: 1546, can_remove: false, remove_reason: "In use — it unloads after 5 minutes idle." },
-    { key: "large-v3", model_id: "large-v3", name: "whisper-large-v3", size_bytes: 3.09e9, installed: true, loaded: false,
-      download: null, live_delay_sec: null, disk_mb: 2948, can_remove: true, remove_reason: null, ...o },
   ];
-  const linux = (models: WorkerModel[], extra: Partial<Health["worker"]> = {}) =>
+  const co = (o: Parameters<typeof coRow>[1] = {}) => coRow(true, { size_bytes: 3.09e9, disk_mb: 2948, can_remove: true, remove_reason: null, ...o });
+  const linux = (models: WorkerModel[], extra: Partial<Health["worker"]> = {}, cohere = co()) =>
     act(() => setStateForTests({
-      host: hostInfo(), workers: [cuda()], settings: settings({ final_model: "turbo", live_model: "turbo" }),
+      host: hostInfo(), workers: [cuda({ models: cohere ? [cohere] : [] })], settings: settings({ final_model: "turbo", live_model: "turbo" }),
       health: cudaHealth({ models, ...extra }),
     }));
 
@@ -533,9 +433,9 @@ describe("26 Oct: Unload and Remove from disk on the model rows", () => {
     vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
     render(<ModelsSection />);
     expect(screen.getByRole("button", { name: "Unload Turbo" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove from disk — Large-v3" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove from disk — Cohere Transcribe 2" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remove from disk — Turbo" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Unload Large-v3" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Unload Cohere Transcribe 2" })).toBeNull();
   });
 
   it("Unload calls the worker's per-model route, then the row follows health", async () => {
@@ -556,22 +456,21 @@ describe("26 Oct: Unload and Remove from disk on the model rows", () => {
 
   it("Remove from disk confirms with the row's own size, then deletes through the worker and says what was freed", async () => {
     linux(installedRows());
-    const remove = vi.spyOn(api, "removeWorkerModel").mockResolvedValue({ ok: true, removed: "large-v3", freed_mb: 2948, freed_bytes: 3.09e9 });
-    vi.spyOn(api, "health").mockResolvedValue(cudaHealth({
-      models: installedRows({ installed: false, can_remove: false, remove_reason: null }),
-    }));
+    const remove = vi.spyOn(api, "removeWorkerModel").mockResolvedValue({ ok: true, removed: "cohere-transcribe-2", freed_mb: 2948, freed_bytes: 3.09e9 });
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth({ models: installedRows() }));
+    vi.spyOn(api, "workers").mockResolvedValue({ workers: [cuda({ models: [co({ present: false, can_remove: false })] })], routing: { fallback: "next_ready" } });
     render(<ModelsSection />);
-    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Large-v3" }));
-    const dialog = screen.getByRole("alertdialog", { name: "Remove whisper-large-v3 from disk?" });
+    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Cohere Transcribe 2" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Remove cohere-transcribe-2 from disk?" });
     expect(dialog).toHaveTextContent("Frees 3.1 GB. Recordings and transcripts are not touched.");
     expect(remove).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
-    await waitFor(() => expect(remove).toHaveBeenCalledWith("wk_cuda", "large-v3"));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("wk_cuda", "cohere-transcribe-2"));
     expect(await screen.findByText("Removed — 3.1 GB freed.")).toBeInTheDocument();
     // The row flips to not downloaded, with the Download button back.
     expect(await screen.findByText("not downloaded")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Download$/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Remove from disk — Large-v3" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove from disk — Cohere Transcribe 2" })).toBeNull();
   });
 
   it("Cancel (or Escape) closes the confirm and deletes nothing", () => {
@@ -579,21 +478,21 @@ describe("26 Oct: Unload and Remove from disk on the model rows", () => {
     vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
     const remove = vi.spyOn(api, "removeWorkerModel").mockResolvedValue({});
     render(<ModelsSection />);
-    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Large-v3" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Cohere Transcribe 2" }));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     // Keyboard: Escape closes it too, and still nothing is sent.
-    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Large-v3" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Cohere Transcribe 2" }));
     fireEvent.keyDown(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }), { key: "Escape" });
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(remove).not.toHaveBeenCalled();
   });
 
   it("a row the worker says cannot be removed is disabled and shows the worker's own reason", () => {
-    linux(installedRows({ can_remove: false, remove_reason: "The GPU is transcribing — models can't be removed until the job finishes." }));
+    linux(installedRows(), {}, co({ can_remove: false, remove_reason: "The GPU is transcribing — models can't be removed until the job finishes." }));
     vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
     render(<ModelsSection />);
-    expect(screen.getByRole("button", { name: "Remove from disk — Large-v3" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove from disk — Cohere Transcribe 2" })).toBeDisabled();
     expect(screen.getByText("The GPU is transcribing — models can't be removed until the job finishes.")).toBeInTheDocument();
   });
 
@@ -602,18 +501,17 @@ describe("26 Oct: Unload and Remove from disk on the model rows", () => {
     vi.spyOn(api, "removeWorkerModel").mockRejectedValue(new ApiError(409, "In use — it unloads after 5 minutes idle."));
     vi.spyOn(api, "health").mockResolvedValue(cudaHealth({ models: installedRows() }));
     render(<ModelsSection />);
-    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Large-v3" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Cohere Transcribe 2" }));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Remove" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("In use — it unloads after 5 minutes idle.");
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(screen.getByRole("button", { name: "Remove from disk — Large-v3" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove from disk — Cohere Transcribe 2" })).toBeInTheDocument();
   });
 
   it("while a row downloads there is only Cancel — no Unload, no Remove", () => {
     linux([
       { ...installedRows()[0], loaded: false, can_remove: false, download: { status: "running", bytes: 1, total: 2, error: null, model_id: "large-v3-turbo" } },
-      installedRows({ installed: false })[1],
-    ]);
+    ], {}, coRow(false));
     vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
     render(<ModelsSection />);
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
@@ -625,9 +523,9 @@ describe("26 Oct: Unload and Remove from disk on the model rows", () => {
     act(() => setStateForTests({
       host: hostInfo({ platform: "darwin", os: "macOS", gpu: null }),
       workers: [wk()], settings: settings(),
-      health: health({ models: models({ installed: true, loaded: true }) }),
+      health: health({ models: models({ loaded: true }) }),
     }));
-    vi.spyOn(api, "health").mockResolvedValue(health({ models: models({ installed: true, loaded: true }) }));
+    vi.spyOn(api, "health").mockResolvedValue(health({ models: models({ loaded: true }) }));
     render(<ModelsSection />);
     expect(screen.queryByRole("button", { name: /^Unload / })).toBeNull();
     expect(screen.queryByRole("button", { name: /Remove .* from disk/ })).toBeNull();
@@ -637,20 +535,19 @@ describe("26 Oct: Unload and Remove from disk on the model rows", () => {
 
 describe("#69 live updates: Models", () => {
   it("a models change (downloaded on another device) re-reads health + workers and the row turns installed", async () => {
-    act(() => setStateForTests({ host: hostInfo({ platform: "darwin", os: "macOS", gpu: null }), workers: [wk()], health: health(), settings: settings() }));
-    const h = vi.spyOn(api, "health").mockResolvedValue(health({ models: models({ installed: true }) }));
+    act(() => setStateForTests({ host: hostInfo({ platform: "darwin", os: "macOS", gpu: null }), workers: [wk()], health: health({ models: models({ installed: false }) }), settings: settings() }));
+    const h = vi.spyOn(api, "health").mockResolvedValue(health());
     const w = vi.spyOn(api, "workers").mockResolvedValue({ workers: [wk()], routing: { fallback: "next_ready" } });
     render(<ModelsSection />);
-    expect(within(screen.getByRole("group", { name: "Final transcripts:" })).getByRole("radio", { name: "Large-v3" })).toBeDisabled();
+    expect(within(screen.getByRole("group", { name: "Final transcripts:" })).getByRole("radio", { name: "Turbo" })).toBeDisabled();
     emitChange("models");
-    await waitFor(() => expect(within(screen.getByRole("group", { name: "Final transcripts:" })).getByRole("radio", { name: "Large-v3" })).not.toBeDisabled());
+    await waitFor(() => expect(within(screen.getByRole("group", { name: "Final transcripts:" })).getByRole("radio", { name: "Turbo" })).not.toBeDisabled());
     expect(h).toHaveBeenCalled();
     expect(w).toHaveBeenCalled();
   });
 });
 
 describe("#93: Cohere Transcribe 2", () => {
-  const coRow = (present: boolean) => ({ id: "cohere-transcribe-2", name: "cohere-transcribe-2", present, loaded: false, size_bytes: 2.3e9, default: false, downloadable: true });
   const linux = (rows: WorkerInfo["models"]) =>
     act(() => setStateForTests({ host: hostInfo(), workers: [cuda({ models: rows })], health: cudaHealth(), settings: settings() }));
 
@@ -684,7 +581,7 @@ describe("#93: Cohere Transcribe 2", () => {
     render(<ModelsSection />);
     const fin = within(screen.getByRole("group", { name: "Final transcripts:" }));
     expect(fin.getByRole("radio", { name: "Cohere Transcribe 2" })).toBeChecked();
-    expect(fin.getByRole("note")).toHaveTextContent("Dictation and the API use Turbo; clips under 4 s use Turbo, translations follow Translate with (System → Text & documents); Auto language needs Turbo downloaded, or jobs are refused.");
+    expect(fin.getByRole("note")).toHaveTextContent("Dictation and the API use Turbo; clips under 4 s use Turbo, translations use the text model (System → Text & documents); Auto language needs Turbo downloaded, or jobs are refused.");
     expect(within(screen.getByRole("group", { name: "Live:" })).queryByRole("note")).toBeNull();
   });
   it("Live offers Cohere when listed (greyed until downloaded); its note shows only for Live = Cohere", () => {
@@ -722,7 +619,7 @@ describe("#93: Cohere Transcribe 2", () => {
     render(<ModelSelect value="" onChange={() => {}} />);
     expect(screen.getByRole("option", { name: "Default · Cohere Transcribe 2" })).toBeInTheDocument();
   });
-  it("Final = Cohere: the names field is off only where the worker lists Cohere (elsewhere Large-v3 runs)", () => {
+  it("Final = Cohere: the names field is off only where the worker lists Cohere (elsewhere Turbo runs)", () => {
     act(() => setStateForTests({ host: hostInfo(), workers: [cuda({ models: [coRow(true)] })], health: cudaHealth(), settings: settings({ final_model: "cohere" }) }));
     const { unmount } = render(<RecorderProvider confirmFn={() => true}><NewTranscription /></RecorderProvider>);
     fireEvent.click(screen.getByRole("button", { name: /^Options/ }));

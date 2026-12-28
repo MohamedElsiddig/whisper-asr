@@ -252,7 +252,7 @@ export function CleanupGrid({
 }) {
   const shown = only ? rows.filter((r) => !r.same) : rows;
   const lang = arOf(job) ? "ar" : null;
-  const originalTag = job.model === "large-v3" ? "large-v3" : job.model ?? "Whisper";
+  const originalTag = job.model ?? "Whisper";
   const cleanedTag = copy?.model_label ?? copy?.model ?? "cleaned";
   const header = (
     <div className="crow hd" role="row">

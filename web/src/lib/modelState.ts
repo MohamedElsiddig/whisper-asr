@@ -12,7 +12,7 @@ export function modelState(h: Health | null): ModelState {
   if (!h) return { kind: "ok" };
   const w = h.worker;
   if (w.setup === "missing" || h.error === "worker_not_setup") return { kind: "ok" }; // the setup banner covers it
-  // P3.7: a download of another model (e.g. Large-v3 while Turbo is installed) isn't "the model is downloading".
+  // P3.7: a download of another model (e.g. Cohere while Turbo is installed) isn't "the model is downloading".
   const dRaw = w.download;
   const own = (id?: string | null) => !id || id === w.model_id || id === w.suggested?.model_id;
   const d = dRaw && own(dRaw.model_id) ? dRaw : null;

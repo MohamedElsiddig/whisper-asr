@@ -20,7 +20,6 @@ const host = (o: Partial<HostInfo> = {}, w: Partial<HostInfo["worker"]> = {}): H
   lmstudio: { found: true, path: "/Users/you/.lmstudio/models" },
   models: [
     { key: "turbo", model_id: "mlx-community/whisper-large-v3-turbo", size_bytes: 1, installed: true },
-    { key: "large-v3", model_id: "mlx-community/whisper-large-v3-mlx", size_bytes: 1, installed: true },
   ],
   existing_env: null,
   gpu: null,

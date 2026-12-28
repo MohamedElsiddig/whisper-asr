@@ -290,7 +290,7 @@ export function TurboArRow({ owner, offline, otherDownloading }: { owner: Worker
             }
           }}
         >
-          <p><b>Remove {TURBO_AR_ROW_NAME} from disk?</b> {`Frees ${frees}. Recordings and transcripts are not touched.${uses.length ? ` ${uses.join(" and ")} then answer${uses.length === 1 ? "s" : ""} with Large-v3 until you download it again.` : ""}`}</p>
+          <p><b>Remove {TURBO_AR_ROW_NAME} from disk?</b> {`Frees ${frees}. Recordings and transcripts are not touched.${uses.length ? ` ${uses.join(" and ")} then answer${uses.length === 1 ? "s" : ""} with Turbo until you download it again.` : ""}`}</p>
           <div className="cbtns">
             <button type="button" className="btn sm" autoFocus onClick={closeConfirm}>Cancel</button>
             <button type="button" className="btn sm dangerfill" disabled={busy === "remove"} onClick={() => void remove()}>{busy === "remove" ? "Removing…" : "Remove"}</button>

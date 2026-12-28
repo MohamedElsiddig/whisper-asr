@@ -7,7 +7,7 @@ import { api } from "../api/client";
 import { loadHealth, pollResidency, setSettings, useStore } from "../api/store";
 import type { Lang, ModelKey, Settings, WorkerInfo } from "../api/types";
 import { fmtLeft, fmtProgressBytes } from "../lib/format";
-import { ALL_MODEL_KEYS, COHERE, turboArJobUsable, fallbackOf, FALLBACK_KEYS, isEnglishOnly, isInstalled, isOffered, liveModelFor, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, managedWorker, PARAKEET, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type FallbackKey, type ModelView } from "../lib/models";
+import { COHERE, turboArJobUsable, isInstalled, isOffered, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, managedWorker, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type ModelView } from "../lib/models";
 import { useRecorderCtx } from "../lib/RecorderContext";
 import { CopyButton } from "./ExportBar";
 import { Icon } from "./Icons";
@@ -78,25 +78,9 @@ function delayText(m: ModelView): string | null {
   return d != null ? `live ~${Math.max(1, Math.round(d))} s behind (measured)` : null;
 }
 
-type ModelPatch = Pick<Settings, "final_model"> | Pick<Settings, "live_model"> | Pick<Settings, "parakeet_fallback_model">;
+type ModelPatch = Pick<Settings, "final_model"> | Pick<Settings, "live_model">;
 async function saveModelSetting(p: ModelPatch) {
   setSettings(await api.saveSettings(p));
-}
-
-/** #57a: `English only` — a neutral chip (never a warning colour); the title says what happens to the rest. */
-function EnglishOnlyChip() {
-  return <span className="ktag p57-en" title="Transcribes English only; other languages use Whisper">English only</span>;
-}
-
-/**
- * #57a + owner Q3 (1 Nov): where Parakeet runs is NOT a switch — one read-only line in the switch's place.
- * `auto` (the worker default): short clips (voice commands) on the processor, longer recordings on the card.
- */
-export function runsOnText(provider: ModelView["provider"]): string | null {
-  if (provider === "auto") return "Commands on the processor · recordings on the graphics card";
-  if (provider === "cpu") return "On the processor · no graphics memory";
-  if (provider === "cuda") return "On the graphics card";
-  return null;
 }
 
 /** One model row: name · size · speed · status/tags, plus the download error or the VRAM-short block. */
@@ -176,16 +160,11 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading, owner,
       {e ? "Retry download" : m.download?.status === "cancelled" ? "Download again" : "Download"}
     </button>
   );
-  const englishOnly = isEnglishOnly(m.key);
-  // QA S1: from the model worker's Parakeet row (`provider`), whatever the host platform is.
-  const runsOn = englishOnly ? runsOnText(m.provider) : null;
-  // Parakeet's `auto` copy may sit in RAM (a short clip ran on the processor), so "in VRAM" would be a guess.
-  const memWord = englishOnly && m.provider !== "cuda" ? "loaded" : "in VRAM";
   let status;
   if (offline) {
     status = <span className="wsdot off"><span className="dot" />not available</span>;
   } else if (!m.offered) {
-    // #57h: the model worker doesn't list Parakeet (an older CUDA worker): no Download that can't work.
+    // #57h: the model worker doesn't list it (an older CUDA worker): no Download that can't work.
     status = <span className="wsdot off"><span className="dot" />{`Not available on ${owner?.name ?? "this worker"} — update the worker`}</span>;
   } else if (noSetup) {
     status = <span className="wsdot warn"><span className="dot" />not set up</span>;
@@ -196,7 +175,7 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading, owner,
       <>
         <span className="wsdot ok"><span className="dot" />installed</span>
         {uses.map((u) => <span className="tag" key={u}>{u}</span>)}
-        {linux && m.loaded && <span className="mem"><span className="dot" />{memWord}</span>}
+        {linux && m.loaded && <span className="mem"><span className="dot" />in VRAM</span>}
         {manageable && m.loaded && (
           <button
             type="button"
@@ -233,7 +212,7 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading, owner,
   }
   return (
     <li className="mrow">
-      <div className="mid"><code>{m.meta.name}</code><span className="mnm">{m.meta.label}</span>{englishOnly && <EnglishOnlyChip />}</div>
+      <div className="mid"><code>{m.meta.name}</code><span className="mnm">{m.meta.label}</span></div>
       <span className="msz">{modelGb(m.size_bytes)}</span>
       <span className="mspd">
         {m.meta.speed}
@@ -241,15 +220,6 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading, owner,
         {m.meta.licence && <small className="p57-lic">{m.meta.licence}</small>}
       </span>
       <span className="mst">{status}</span>
-      {runsOn && m.offered && (
-        <div
-          className="p57-dev"
-          title={m.provider === "auto" && m.cpu_max_audio_s ? `Clips up to ${m.cpu_max_audio_s} s run on the processor (no graphics memory); longer ones on the graphics card` : undefined}
-        >
-          <b>Runs on</b>
-          <span>{runsOn}</span>
-        </div>
-      )}
       {confirming && (
         <div
           className="confirm mrm"
@@ -400,18 +370,15 @@ export function ModelsSection({ inCard = false }: { inCard?: boolean } = {}) {
         {models.map((m) => (
           <Fragment key={m.key}>
             <ModelRow m={m} linux={linux} offline={offline} noSetup={noSetup} uses={usesOf(m)} dl={dl} anyDownloading={anyDownloading} owner={owner} manageable={manageable} />
-            {/* 68a1: after Large-v3 and before Parakeet, so the Whisper rows stay together */}
-            {m.key === "large-v3" && ar.row && owner && <TurboArRow owner={owner} offline={offline} otherDownloading={models.some((x) => x.downloading)} />}
+            {/* 68a1: after Turbo, so the Whisper rows stay together */}
+            {m.key === "turbo" && ar.row && owner && <TurboArRow owner={owner} offline={offline} otherDownloading={models.some((x) => x.downloading)} />}
           </Fragment>
         ))}
       </ul>
       <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} extra={[COHERE]} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })}>
         {/* #93: Cohere as the Final default still hands these jobs to other models (backend routing). */}
         {finalM === COHERE && (
-          <span className="p57-fb" role="note">Dictation and the API use Turbo; clips under 4 s use Turbo, translations follow Translate with (System → Text & documents); Auto language needs Turbo downloaded, or jobs are refused.</span>
-        )}
-        {finalM === PARAKEET && isOffered(models, PARAKEET) && (
-          <FallbackPick value={fallbackOf(settings)} models={models} disabled={saving || noSetup} onChange={(v) => save({ parakeet_fallback_model: v })} />
+          <span className="p57-fb" role="note">Dictation and the API use Turbo; clips under 4 s use Turbo, translations use the text model (System → Text & documents); Auto language needs Turbo downloaded, or jobs are refused.</span>
         )}
       </DefaultRadios>
       <DefaultRadios legend="Live:" name={`${uid}-live`} value={liveM} models={models} extra={[COHERE]} disabled={saving || noSetup} onChange={(v) => save({ live_model: v })}>
@@ -427,19 +394,8 @@ export function ModelsSection({ inCard = false }: { inCard?: boolean } = {}) {
         </button>
       </div>
       <div className="mhow" id={`${uid}-how`} hidden={!how}>
-        <p className="mnote">
-          {linux
-            ? isOffered(models, PARAKEET)
-              ? "Only one Whisper model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
-              : "Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
-            : "Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record."}
-        </p>
+        {linux && <p className="mnote">Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds.</p>}
         {ar.row && <p className="mnote">{`${TURBO_AR_SHORT} is Arabic only: pick it per transcription (Model) or for Home Assistant's Arabic listeners — it isn't offered for Final or Live.`}</p>}
-        {isOffered(models, PARAKEET) && (finalM === PARAKEET || liveM === PARAKEET) && (
-          <p className="mnote">
-            {`Parakeet v2 is English only: Arabic, and anything Auto doesn't hear as English, uses the model you pick here. Live uses Parakeet only when you set the language to English.`}
-          </p>
-        )}
         {/* P6 (#67e, owner: A): cloud models are not listed here — nothing is downloaded, each cloud row sets its own. */}
         <p className="mnote cl-mnote">
           <CloudIcon />
@@ -453,47 +409,23 @@ export function ModelsSection({ inCard = false }: { inCard?: boolean } = {}) {
 }
 
 function DefaultRadios({ legend, name, value, models, extra = [], disabled, onChange, children }: { legend: string; name: string; value: ModelKey; models: ModelView[]; extra?: ModelKey[]; disabled: boolean; onChange: (v: ModelKey) => void; children?: React.ReactNode }) {
-  // Parakeet is opt-in: it never joins the "download … first" nag, its own radio says it in a title.
   const missing = MODEL_KEYS.filter((k) => !isInstalled(models, k));
-  const keys = [...ALL_MODEL_KEYS, ...extra].filter((k) => isOffered(models, k));
+  const keys = [...MODEL_KEYS, ...extra].filter((k) => isOffered(models, k));
   return (
     <fieldset className="mdef">
       <legend>{legend}</legend>
       {keys.map((k) => {
         const off = !isInstalled(models, k);
-        const en = isEnglishOnly(k);
         return (
-          <label className={`radio${off ? " off" : ""}`} key={k} title={off && en ? `Download ${MODELS[k].label} first` : undefined}>
+          <label className={`radio${off ? " off" : ""}`} key={k}>
             <input type="radio" name={name} checked={value === k} disabled={disabled || off} onChange={() => onChange(k)} />
-            <span>
-              {MODELS[k].label}
-              {en && <span className="muted"> (English)</span>}
-            </span>
+            <span>{MODELS[k].label}</span>
           </label>
         );
       })}
       {missing.length > 0 && <span className="muted">download {missing.map((k) => MODELS[k].label).join(" and ")} first</span>}
       {children}
     </fieldset>
-  );
-}
-
-/** #57d: with Parakeet as Final, `Other languages use [Large-v3 ▾]` (`parakeet_fallback_model`). */
-function FallbackPick({ value, models, disabled, onChange }: { value: FallbackKey; models: ModelView[]; disabled: boolean; onChange: (v: FallbackKey) => void }) {
-  const uid = useId();
-  return (
-    <span className="p57-fb">
-      <label htmlFor={`${uid}-fb`}>Other languages use</label>
-      <select id={`${uid}-fb`} className="sel" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value as FallbackKey)}>
-        {/* Cohere only where the worker offers it (never on a Mac), or when already saved so the select never lies. */}
-        {FALLBACK_KEYS.filter((k) => k !== COHERE || k === value || isOffered(models, k)).map((k) => (
-          <option key={k} value={k} disabled={!isInstalled(models, k) && k !== value}>
-            {k === COHERE ? "Cohere Transcribe 2 (best for Arabic)" : MODELS[k].label}{isInstalled(models, k) ? "" : " · not downloaded"}
-          </option>
-        ))}
-      </select>
-      <span>· Auto picks Parakeet only when it's clearly English</span>
-    </span>
   );
 }
 
@@ -530,10 +462,8 @@ export function ModelSelect({
   const whisperOptions = (
     <>
       <option value="turbo" disabled={!isInstalled(models, "turbo")}>Turbo (fast){isInstalled(models, "turbo") ? "" : " · not downloaded"}</option>
-      <option value="large-v3" disabled={!isInstalled(models, "large-v3")}>Large-v3 (more accurate){isInstalled(models, "large-v3") ? "" : " · not downloaded"}</option>
     </>
   );
-  const pk = isOffered(models, PARAKEET);
   const co = isOffered(models, COHERE);
   return (
     <label className={`wsel${wide ? " wide" : ""}`} htmlFor={`${uid}-m`}>
@@ -548,17 +478,10 @@ export function ModelSelect({
         onChange={(e) => onChange(e.target.value)}
       >
         <option value="">Default · {def.label}</option>
-        {pk || arOn || co ? (
+        {arOn || co ? (
           <>
             {/* #57c / #68: grouped by what each model can read; greyed options keep their reason in words */}
             <optgroup label="Any language">{whisperOptions}</optgroup>
-            {pk && (
-              <optgroup label="English only">
-                <option value={PARAKEET} disabled={!isInstalled(models, PARAKEET)}>
-                  Parakeet v2 (English only){isInstalled(models, PARAKEET) ? "" : " · not downloaded"}
-                </option>
-              </optgroup>
-            )}
             {arOn && (
               <optgroup label="Arabic only">
                 {/* a picked option stays selectable so the reason under it stays visible */}
@@ -585,32 +508,19 @@ export function ModelSelect({
   );
 }
 
-/**
- * Recorder options panel (change 25 layout): "Live model  [Turbo | Large-v3 | Parakeet v2 | Cohere]" with the measured
- * delay as hint. #57f: Parakeet is offered only when the worker has it, and only enabled with English — any
- * other language puts Live on Turbo (`liveModelFor`), so the pressed button is what will really run.
- */
-export function LiveModelSeg({ labelledBy, language = "auto", hintId }: { labelledBy?: string; language?: Lang; hintId?: string }) {
+/** Recorder options panel (change 25 layout): "Live model  [Turbo | Cohere]" with the measured delay as hint. */
+export function LiveModelSeg({ labelledBy }: { labelledBy?: string }) {
   const { liveOn, liveModel, setLiveModel, active } = useRecorderCtx();
   const models = useWorkerModels();
   if (!liveOn) return null;
-  const runs = liveModelFor(liveModel, language);
-  const keys = [...ALL_MODEL_KEYS, COHERE].filter((k) => isOffered(models, k));
+  const keys = [...MODEL_KEYS, COHERE].filter((k) => isOffered(models, k));
   return (
     <div className="seg sm" role="group" aria-labelledby={labelledBy} aria-label={labelledBy ? undefined : "Live model"}>
       {keys.map((k) => {
         const missing = !isInstalled(models, k);
-        const notEn = isEnglishOnly(k) && language !== "en";
-        const off = missing || notEn;
-        const title = missing
-          ? `Download ${MODELS[k].label} first (System → Models)`
-          : notEn
-            ? `Set the language to English to use ${MODELS[k].label} live`
-            : active
-              ? "Applies to the next recording"
-              : undefined;
+        const title = missing ? `Download ${MODELS[k].label} first (System → Models)` : active ? "Applies to the next recording" : undefined;
         return (
-          <button key={k} type="button" aria-pressed={runs === k} disabled={off || active} title={title} aria-describedby={notEn && !missing ? hintId : undefined} onClick={() => setLiveModel(k)}>
+          <button key={k} type="button" aria-pressed={liveModel === k} disabled={missing || active} title={title} onClick={() => setLiveModel(k)}>
             {MODELS[k].label}
           </button>
         );
@@ -619,28 +529,11 @@ export function LiveModelSeg({ labelledBy, language = "auto", hintId }: { labell
   );
 }
 
-/** #57f: the Parakeet line under the Live model hint (null when Parakeet isn't offered or can't run). */
-export function parakeetLiveHint(models: ModelView[], language: Lang, liveModel: ModelKey): string | null {
-  if (!isOffered(models, PARAKEET) || !isInstalled(models, PARAKEET)) return null;
-  if (language !== "en") return "Parakeet v2: set the language to English to use it live";
-  return liveModel === PARAKEET ? "Parakeet v2: English only, shortest delay · switching the language back to Auto or Arabic puts Live on Turbo" : null;
-}
-
 /**
  * 31b: hint under the Live model switch. Measured delays come from `saveLiveDelay` / the worker's
- * `live_delay_sec`; before anything is measured the words stay qualitative; a missing Large-v3 points at the
- * download instead of promising text it can't produce — keeping a measured Turbo number when there is one.
+ * `live_delay_sec`; before anything is measured the words stay qualitative.
  */
 export function liveModelHint(models: ModelView[]): string {
-  const large = models.find((m) => m.key === "large-v3");
-  const turbo = models.find((m) => m.key === "turbo");
-  const turboDelay = turbo ? readLiveDelay(turbo.key, turbo.live_delay_sec) : null;
-  if (!large?.installed) {
-    const tip = `download Large-v3 (${modelGb(large?.size_bytes ?? MODELS["large-v3"].size)}) in System → Models`;
-    return turboDelay != null
-      ? `Turbo ~${Math.max(1, Math.round(turboDelay))} s behind · ${tip}`
-      : `Turbo: shortest delay · ${tip}`;
-  }
   const measured = models
     .map((m) => {
       const d = readLiveDelay(m.key, m.live_delay_sec);
@@ -648,7 +541,7 @@ export function liveModelHint(models: ModelView[]): string {
     })
     .filter(Boolean) as string[];
   if (measured.length) return `${measured.join(" · ")} (measured)`;
-  return "Turbo: shortest delay · Large-v3: better text, more delay";
+  return "Turbo: shortest delay";
 }
 
 const SETUP_CMD = "make setup-worker && make up";

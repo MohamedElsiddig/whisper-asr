@@ -22,8 +22,6 @@ const arRow = (o: Partial<WorkerModelRow> = {}): WorkerModelRow => ({
 });
 const whisperRows = (): WorkerModelRow[] => [
   { id: "large-v3-turbo", name: "large-v3-turbo", present: true, loaded: false, size_bytes: 1.621e9, default: true, engine: "whisper" },
-  { id: "large-v3", name: "large-v3", present: true, loaded: false, size_bytes: 3.09e9, default: false, engine: "whisper" },
-  { id: "parakeet-tdt-0.6b-v2", name: "parakeet-tdt-0.6b-v2", present: true, loaded: false, size_bytes: 3.17e9, default: false, engine: "parakeet", languages: ["en"], provider: "auto" },
 ];
 const cuda = (o: Partial<WorkerInfo> = {}, rows: WorkerModelRow[] = [...whisperRows(), arRow()]): WorkerInfo => ({
   id: "w1", name: "gpu-laptop", kind: "openai_compatible", url: "http://host.docker.internal:9000/v1", has_token: false, token_hint: null,
@@ -39,28 +37,27 @@ const mac = (): WorkerInfo => ({
 const macAr = (o: Partial<WorkerModelRow> = {}, w: Partial<WorkerInfo> = {}): WorkerInfo => ({ ...mac(), models: [...mac().models!, arRow(o)], download: null, ...w });
 const cudaModels = (): WorkerModel[] => [
   { key: "turbo", model_id: "large-v3-turbo", name: "whisper-large-v3-turbo", size_bytes: 1.621e9, installed: true, loaded: false, download: null, live_delay_sec: null },
-  { key: "large-v3", model_id: "large-v3", name: "whisper-large-v3", size_bytes: 3.09e9, installed: true, loaded: false, download: null, live_delay_sec: null },
 ];
 const health = (w: Partial<Health["worker"]> = {}): Health =>
   ({ status: "healthy", error: null, limits: { max_upload_mb: 2048 }, decoding: "greedy",
     worker: { online: true, backend: "cuda", model_present: true, model_loaded: false, model_path: "/m", models: cudaModels(), lmstudio: false, models_dir: "/models", download: null, ...w } }) as unknown as Health;
 const settings = (): Settings =>
-  ({ audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "auto", final_model: "turbo", live_model: "turbo", parakeet_fallback_model: "large-v3" }) as Settings;
+  ({ audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "auto", final_model: "turbo", live_model: "turbo" }) as Settings;
 const linuxHost = { helper: { online: true, last_seen: null }, os: "Linux", chip: "x", memory_bytes: 32e9, platform: "linux", lmstudio: { found: false, path: null }, models: [], existing_env: null, gpu: { vendor: "nvidia", name: "[sample] GPU", docker_gpu: true }, mode: "app-only", worker: { state: "not_set_up", detail: "", worker_id: null }, action: null } as unknown as HostInfo;
 const macHost = { ...linuxHost, platform: "darwin" } as HostInfo;
 const dl = (o: Partial<DownloadState>): DownloadState => ({ status: "running", bytes: 0, total: 3_235_581_408, error: null, model_id: AR_ID, phase: "downloading", code: null, elapsed_s: null, ...o });
 
 const PRESETS: WyOverview["presets"] = [
-  { key: "assist_en", type: "stt", name: "Assist EN", port: 10310, language: "en", engine: "parakeet", model: "parakeet-v2", fallback_model: "turbo", voice: null, available: true },
+  { key: "assist_en", type: "stt", name: "Assist EN", port: 10310, language: "en", engine: "whisper", model: "turbo", voice: null, available: true },
   { key: "assist_ar", type: "stt", name: "Assist AR", port: 10312, language: "ar", engine: "whisper", model: "turbo-ar", voice: null, available: true },
 ];
 const overview = (o: Partial<WyOverview> = {}): WyOverview => ({
   bind: "127.0.0.1", ports: { from: 10310, to: 10319 }, published: true, peer_visible: true, platform: "linux", warnings: [],
-  limits: { max_listeners: 8 }, reserved_ports: [1234, 9000, 9001, 10320, 10400], presets: PRESETS, listeners: [], ar_switch: null, ...o,
+  limits: { max_listeners: 8 }, reserved_ports: [1234, 9000, 9001, 10320, 10400], presets: PRESETS, listeners: [], ...o,
 });
 const listener = (o: Partial<WyListener> = {}): WyListener => ({
   id: "l1", type: "stt", name: "Assist AR", enabled: true, port: 10312, language: "ar", engine: "whisper", model: "turbo-ar",
-  worker_id: null, fallback_model: null, voice: null, allow: ["192.168.1.60"], allow_any: false, keep_in_history: false,
+  worker_id: null, voice: null, allow: ["192.168.1.60"], allow_any: false, keep_in_history: false,
   vocabulary: true, state: "listening", reason: null, recent: [], engine_state: { ready: true, reason: null, fallback_ready: true }, denied: 0, last_denied: null, ...o,
 });
 const missing = { ready: false, reason: "not_downloaded" as const, fallback_ready: true };
@@ -133,12 +130,12 @@ describe("#68 lib", () => {
     expect(engineLabel(listener())).toBe("Whisper Turbo · Arabic dialects");
     expect(modelShort("turbo-ar")).toBe("Turbo · Arabic dialects");
     expect(modelShort(AR_ID)).toBe("Turbo · Arabic dialects");
-    expect(fallbackTag(rec({ model: "large-v3", fallback_reason: "not_downloaded" }))).toBe("fallback · not downloaded");
+    expect(fallbackTag(rec({ model: "large-v3-turbo", fallback_reason: "not_downloaded" }))).toBe("fallback · not downloaded");
     expect(listenerStatus(listener({ engine_state: missing }))).toEqual({ tone: "ok", icon: "dot", text: "Listening", strip: { tone: "amber", kind: "not_downloaded" } });
     expect(listenerStatus(listener({ engine_state: { ready: false, reason: "not_downloaded", fallback_ready: false } })).text).toBe("Engine missing");
     expect(listenerStatus(listener({ engine_state: { ready: false, reason: "offline", fallback_ready: false } })).text).toBe("Listening · worker offline");
     expect(stripText(listener({ engine_state: missing }), "not_downloaded", { workerName: "gpu-laptop", bind: "127.0.0.1" })).toEqual({
-      b: "Whisper Turbo · Arabic dialects isn't downloaded yet,", rest: " so Large-v3 answers Assist AR. 3.2 GB download, 1.6 GB on disk.",
+      b: "Whisper Turbo · Arabic dialects isn't downloaded yet,", rest: " so Turbo answers Assist AR. 3.2 GB download, 1.6 GB on disk.",
     });
     expect(languageHintLine(rec({ language_hint: "en", language_mismatch: true }), "ar")).toBe("Home Assistant asked for English · answered in Arabic");
     expect(languageHintLine(rec({ language_hint: "ar", language_mismatch: false }), "ar")).toBeNull();
@@ -164,12 +161,12 @@ describe("68a1/68a2 · the Models row", () => {
     expect(screen.queryByText(/Arabic dialects/)).toBeNull();
   });
 
-  it("not downloaded: placed after Large-v3, Arabic only, About line, not in the radios, the note; Download sends its id", async () => {
+  it("not downloaded: placed after Turbo, Arabic only, About line, not in the radios, the note; Download sends its id", async () => {
     linux();
     const start = vi.spyOn(api, "downloadModel").mockResolvedValue(undefined as never);
     render(<ModelsSection />);
     const rows = [...document.querySelectorAll(".mlist > .mrow code")].map((c) => c.textContent);
-    expect(rows).toEqual(["whisper-large-v3-turbo", "whisper-large-v3", "whisper-large-v3-turbo-ar", "parakeet-tdt-0.6b-v2"]);
+    expect(rows).toEqual(["whisper-large-v3-turbo", "whisper-large-v3-turbo-ar"]);
     const row = arRowEl();
     expect(within(row).getByText("Turbo · Arabic dialects")).toBeInTheDocument();
     expect(within(row).getByText("Arabic only")).toBeInTheDocument();
@@ -212,7 +209,7 @@ describe("68a1/68a2 · the Models row", () => {
     expect(bar).toHaveClass("p68-ind");
     expect(within(row).getByText(/Cancel keeps the download, so converting again takes a minute or so\./)).toBeInTheDocument();
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeEnabled();
-    // one download at a time: the Whisper rows have nothing to start, but Parakeet's Remove stays; no Download is enabled
+    // one download at a time: the Whisper rows have nothing to start; no Download is enabled
     screen.queryAllByRole("button", { name: /Download/ }).forEach((b) => expect(b).toBeDisabled());
   });
 
@@ -231,7 +228,7 @@ describe("68a1/68a2 · the Models row", () => {
     expect(await within(row).findByText("Assist AR")).toHaveClass("tag");
     fireEvent.click(within(row).getByRole("button", { name: "Remove from disk — Turbo · Arabic dialects" }));
     const dlg = within(row).getByRole("alertdialog");
-    expect(dlg.textContent).toMatch(/Assist AR then answers with Large-v3/);
+    expect(dlg.textContent).toMatch(/Assist AR then answers with Turbo/);
     fireEvent.click(within(dlg).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(rm).toHaveBeenCalledWith("w1", AR_ID));
     expect(await within(row).findByText(/Removed — 1\.6 GB freed\./)).toBeInTheDocument();
@@ -347,14 +344,13 @@ const arCard = () => within(eng()).getByRole("radio", { name: /Whisper Turbo · 
 describe("68b1/68b2/68b5 · the listener form", () => {
   beforeEach(() => linux());
 
-  it("68b2: an English listener shows the fourth card disabled with its reason; Large-v3 reworded", async () => {
+  it("68b2: an English listener shows the fourth card disabled with its reason", async () => {
     mockApi({ "GET /api/wyoming": () => json(overview()), "GET /api/tts/models": voices });
     render(<HomeAssistantCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Add listener" }));
     expect(arCard()).toBeDisabled();
     expect(within(eng()).getByText("Arabic only: set the language to Arabic")).toBeInTheDocument();
-    expect(within(eng()).getByText("most accurate · any language · GPU")).toBeInTheDocument();
-    expect(within(eng()).queryByText(/best for Arabic/)).toBeNull();
+    expect(within(eng()).queryByRole("radio", { name: /Large-v3/ })).toBeNull();
   });
 
   it("68b1: Arabic on a new listener picks it; the Dictionary box is disabled with the reason; it saves turbo-ar + ar", async () => {
@@ -384,29 +380,28 @@ describe("68b1/68b2/68b5 · the listener form", () => {
     expect(body).not.toHaveProperty("vocabulary");
   });
 
-  it("the Arabic preset opens on it; a preset that says large-v3 (worker can't run it) keeps Large-v3", async () => {
+  it("the Arabic preset opens on it; a preset that says turbo (worker can't run it) keeps Turbo", async () => {
     mockApi({ "GET /api/wyoming": () => json(overview()), "GET /api/tts/models": voices });
     const { unmount } = render(<HomeAssistantCard />);
     fireEvent.click(await screen.findByRole("button", { name: /Arabic · Whisper Turbo · Arabic dialects/ }));
     expect(arCard()).toBeChecked();
     unmount();
-    mockApi({ "GET /api/wyoming": () => json(overview({ presets: [PRESETS[0], { ...PRESETS[1], model: "large-v3" }] })), "GET /api/tts/models": voices });
+    mockApi({ "GET /api/wyoming": () => json(overview({ presets: [PRESETS[0], { ...PRESETS[1], model: "turbo" }] })), "GET /api/tts/models": voices });
     render(<HomeAssistantCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Add listener" }));
     fireEvent.click(within(form()).getByRole("button", { name: "Arabic" }));
-    expect(within(eng()).getByRole("radio", { name: /Whisper Large-v3/ })).toBeChecked();
+    expect(within(eng()).getByRole("radio", { name: /^Whisper Turbo\s*fast/ })).toBeChecked();
     expect(arCard()).not.toBeChecked();
   });
 
-  it("platform-dynamic: on a Mac worker there is no fourth card, Large-v3 keeps its words and Arabic picks Large-v3", async () => {
+  it("platform-dynamic: on a Mac worker there is no fourth card and Arabic picks Turbo", async () => {
     act(() => setStateForTests({ host: macHost, workers: [mac()] }));
-    mockApi({ "GET /api/wyoming": () => json(overview({ platform: "darwin", presets: [PRESETS[0], { ...PRESETS[1], model: "large-v3" }] })), "GET /api/tts/models": voices });
+    mockApi({ "GET /api/wyoming": () => json(overview({ platform: "darwin", presets: [PRESETS[0], { ...PRESETS[1], model: "turbo" }] })), "GET /api/tts/models": voices });
     render(<HomeAssistantCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Add listener" }));
     fireEvent.click(within(form()).getByRole("button", { name: "Arabic" }));
     expect(within(eng()).queryByRole("radio", { name: /Arabic dialects/ })).toBeNull();
-    expect(within(eng()).getByText("most accurate · best for Arabic · GPU")).toBeInTheDocument();
-    expect(within(eng()).getByRole("radio", { name: /Whisper Large-v3/ })).toBeChecked();
+    expect(within(eng()).getByRole("radio", { name: /^Whisper Turbo\s*fast/ })).toBeChecked();
     expect(screen.queryByText(/Arabic dialects/)).toBeNull();
   });
 
@@ -421,15 +416,15 @@ describe("68b1/68b2/68b5 · the listener form", () => {
     render(<HomeAssistantCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Edit Assist AR" }));
     expect(arCard()).toBeChecked();
-    const d = within(eng()).getByText("not downloaded · Large-v3 answers until it is");
+    const d = within(eng()).getByText("not downloaded · Turbo answers until it is");
     expect(d).toHaveClass("amb");
     const hint = within(form()).getByRole("note");
-    expect(hint).toHaveTextContent("Nothing downloads by itself. You can save now; Large-v3 answers until Turbo · Arabic dialects is downloaded (3.2 GB, then a minute or so to convert).");
+    expect(hint).toHaveTextContent("Nothing downloads by itself. You can save now; Turbo answers until Turbo · Arabic dialects is downloaded (3.2 GB, then a minute or so to convert).");
     const voc = within(form()).getByRole("checkbox", { name: /Use Dictionary terms/ });
     expect(voc).toBeDisabled();
     expect(voc).toBeChecked();
-    expect(within(form()).getByText("Only while Large-v3 answers. Turbo · Arabic dialects doesn't take a word list.")).toBeInTheDocument();
-    expect(within(form()).getByText("Large-v3 answers here until the download finishes.")).toBeInTheDocument();
+    expect(within(form()).getByText("Only while Turbo answers. Turbo · Arabic dialects doesn't take a word list.")).toBeInTheDocument();
+    expect(within(form()).getByText("Turbo answers here until the download finishes.")).toBeInTheDocument();
     // a PATCH never sends vocabulary (the stored value is untouched)
     fireEvent.change(within(form()).getByDisplayValue("Assist AR"), { target: { value: "Assist AR 2" } });
     fireEvent.click(within(form()).getByRole("button", { name: "Save" }));
@@ -459,8 +454,8 @@ describe("68b1/68b2/68b5 · the listener form", () => {
     expect(calls.find((c) => c.method === "PATCH")!.body).toMatchObject({ language: "en", model: "turbo" });
   });
 
-  it("picking the card on an existing Arabic Large-v3 listener sends model turbo-ar with language ar, never vocabulary", async () => {
-    const row = listener({ model: "large-v3", engine_state: null });
+  it("picking the card on an existing Arabic Turbo listener sends model turbo-ar with language ar, never vocabulary", async () => {
+    const row = listener({ model: "turbo", engine_state: null });
     mockApi({
       "GET /api/wyoming": () => json(overview({ listeners: [row] })),
       "GET /api/tts/models": voices,
@@ -519,28 +514,10 @@ describe("#93 · the listener form's Cohere card", () => {
   });
 });
 
-describe("68b3 · the one-time switch note", () => {
+describe("68b3 · Last request", () => {
   beforeEach(() => linux());
-  const sw = { at: "2026-11-07T10:00:00Z", listener_ids: ["l1"], worker_id: "w1", seen: false };
 
-  it("shows under the switched listener; Got it POSTs ar-switch/seen and hides it", async () => {
-    mockApi({
-      "GET /api/wyoming": () => json(overview({ listeners: [listener()], ar_switch: sw })),
-      "GET /api/tts/models": voices,
-      "POST /api/wyoming/ar-switch/seen": () => json({ ...sw, seen: true }),
-    });
-    render(<HomeAssistantCard />);
-    await screen.findByText("Assist AR", { selector: ".ha-nm b" });
-    expect(within(row()).getByText("Whisper Turbo · Arabic dialects")).toBeInTheDocument();
-    const note = within(subOf()!).getByRole("status");
-    expect(note).toHaveTextContent("Assist AR now uses Whisper Turbo · Arabic dialects. It keeps the dialect words Large-v3 turned into formal Arabic. To go back, Edit → Whisper Large-v3.");
-    expect(note).toHaveClass("p68-info");
-    fireEvent.click(within(note).getByRole("button", { name: "Got it" }));
-    await waitFor(() => expect(posts("/api/wyoming/ar-switch/seen").length).toBe(1));
-    await waitFor(() => expect(screen.queryByText(/now uses Whisper Turbo/)).toBeNull());
-  });
-
-  it("a ready listener's Last request doesn't repeat the model (only a fallback names Large-v3)", async () => {
+  it("a ready listener's Last request doesn't repeat the model (only a fallback names Turbo)", async () => {
     mockApi({ "GET /api/wyoming": () => json(overview({ listeners: [listener({ recent: [rec()] })] })), "GET /api/tts/models": voices });
     render(<HomeAssistantCard />);
     await screen.findByText("Assist AR", { selector: ".ha-nm b" });
@@ -548,28 +525,18 @@ describe("68b3 · the one-time switch note", () => {
     expect(cell.textContent).toMatch(/880 ms/);
     expect(cell.textContent).not.toMatch(/Arabic dialects|fallback/);
   });
-
-  it("no note when seen, when nothing moved, or with no switch", async () => {
-    for (const ar_switch of [{ ...sw, seen: true }, { ...sw, listener_ids: [] }, null]) {
-      mockApi({ "GET /api/wyoming": () => json(overview({ listeners: [listener()], ar_switch })), "GET /api/tts/models": voices });
-      const { unmount } = render(<HomeAssistantCard />);
-      await screen.findByText("Assist AR", { selector: ".ha-nm b" });
-      expect(screen.queryByText(/now uses Whisper Turbo/)).toBeNull();
-      unmount();
-    }
-  });
 });
 
-describe("68b4 · not downloaded yet: Large-v3 answers", () => {
+describe("68b4 · not downloaded yet: Turbo answers", () => {
   beforeEach(() => linux());
 
   it("green Listening, the amber engine line and strip; Download starts the worker's download; Last request tagged", async () => {
     const l = listener({
       engine_state: missing,
-      recent: [rec({ model: "large-v3", fallback_reason: "not_downloaded" })],
+      recent: [rec({ model: "large-v3-turbo", fallback_reason: "not_downloaded" })],
     });
     mockApi({
-      "GET /api/wyoming": () => json(overview({ listeners: [l], ar_switch: { at: "x", listener_ids: ["l1"], worker_id: "w1", seen: false } })),
+      "GET /api/wyoming": () => json(overview({ listeners: [l] })),
       "GET /api/tts/models": voices,
       "POST /api/workers/w1/download": () => json({ status: "running" }, 202),
       "GET /api/workers": () => json({ workers: [cuda()], routing: {} }),
@@ -577,15 +544,13 @@ describe("68b4 · not downloaded yet: Large-v3 answers", () => {
     render(<HomeAssistantCard />);
     await screen.findByText("Assist AR", { selector: ".ha-nm b" });
     expect(within(row()).getByText("Listening")).toBeInTheDocument();
-    expect(within(row()).getByText("Large-v3 answers until it's downloaded")).toHaveClass("p68-amb");
-    // the last request names Large-v3 and carries the fallback chip
-    expect(within(row()).getByText(/Large-v3/, { selector: "small" })).toBeInTheDocument();
+    expect(within(row()).getByText("Turbo answers until it's downloaded")).toHaveClass("p68-amb");
+    // the last request names Turbo and carries the fallback chip
+    expect((row().querySelector('td[data-l="Last request"]') as HTMLElement).textContent).toMatch(/· Turbo/);
     expect(within(row()).getByText("fallback")).toHaveAttribute("title", "fallback · not downloaded");
     const strip = within(subOf()!).getByRole("status");
     expect(strip).toHaveClass("amber");
-    expect(strip).toHaveTextContent("Whisper Turbo · Arabic dialects isn't downloaded yet, so Large-v3 answers Assist AR. 3.2 GB download, 1.6 GB on disk.");
-    // the one-time note waits until the download finishes (68b4 replaces it)
-    expect(screen.queryByText(/now uses Whisper Turbo/)).toBeNull();
+    expect(strip).toHaveTextContent("Whisper Turbo · Arabic dialects isn't downloaded yet, so Turbo answers Assist AR. 3.2 GB download, 1.6 GB on disk.");
     fireEvent.click(within(strip).getByRole("button", { name: "Download Whisper Turbo · Arabic dialects (3.2 GB)" }));
     await waitFor(() => expect(posts("/api/workers/w1/download")[0]?.body).toEqual({ model_id: AR_ID }));
   });
@@ -613,13 +578,13 @@ describe("68b4 · not downloaded yet: Large-v3 answers", () => {
   });
 
   it("Details → Last requests: the fallback · not downloaded tag", async () => {
-    const l = listener({ engine_state: missing, recent: [rec({ model: "large-v3", fallback_reason: "not_downloaded" })] });
+    const l = listener({ engine_state: missing, recent: [rec({ model: "large-v3-turbo", fallback_reason: "not_downloaded" })] });
     mockApi({ "GET /api/wyoming": () => json(overview({ listeners: [l] })), "GET /api/tts/models": voices });
     render(<HomeAssistantCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Details for Assist AR" }));
     const t = document.querySelector("table.ha-rq") as HTMLElement;
     expect(within(t).getByText("fallback · not downloaded")).toBeInTheDocument();
-    expect(within(t).getByText("Large-v3")).toBeInTheDocument();
+    expect(within(t).getByText("Turbo")).toBeInTheDocument();
   });
 });
 

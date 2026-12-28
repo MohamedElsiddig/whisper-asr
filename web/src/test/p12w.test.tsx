@@ -14,7 +14,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const job = (id: string, o: Partial<JobDetail> = {}) =>
   ({ id, filename: `${id}.m4a`, source: "upload", status: "done", audio_sec: 20, language: "en", language_req: "auto", audio_available: true,
     segment_count: 1, created_at: new Date().toISOString(), finished_at: new Date().toISOString(), processing_sec: 1, speed_x: 20, progress: 1,
-    segments: [{ idx: 0, start: 0, end: 2, text: "Sample line." }], documents: { status: "none", error: null, files: [] }, model: "whisper-large-v3", ...o }) as unknown as JobDetail;
+    segments: [{ idx: 0, start: 0, end: 2, text: "Sample line." }], documents: { status: "none", error: null, files: [] }, model: "whisper-large-v3-turbo", ...o }) as unknown as JobDetail;
 
 afterEach(() => {
   vi.unstubAllGlobals();

@@ -1,5 +1,5 @@
 /**
- * P6-5 review W7: a job sent to a cloud worker never carries a model (no Parakeet, no local Whisper choice) — the
+ * P6-5 review W7: a job sent to a cloud worker never carries a model (no Cohere, no local Whisper choice) — the
  * cloud row's own model runs it. [sample] workers only; the upload itself is mocked.
  */
 import { act, fireEvent, render, screen } from "@testing-library/react";
@@ -29,7 +29,7 @@ function drop() {
 
 describe("review W7: no model goes to a cloud worker", () => {
   it("a picked cloud worker: worker id sent, model null, even after a local model was chosen", () => {
-    act(() => setStateForTests({ workers: [mac, groq], health, settings: { final_model: "parakeet-v2", job_default_worker: null } as unknown as Settings }));
+    act(() => setStateForTests({ workers: [mac, groq], health, settings: { final_model: "cohere", job_default_worker: null } as unknown as Settings }));
     render(<RecorderProvider confirmFn={() => true}><NewTranscription /></RecorderProvider>);
     fireEvent.click(screen.getByRole("button", { name: /^Options/ }));
     fireEvent.change(screen.getByRole("combobox", { name: "Worker" }), { target: { value: "wk_groq" } });
@@ -37,7 +37,7 @@ describe("review W7: no model goes to a cloud worker", () => {
     expect(vi.mocked(startUpload).mock.calls[0][2]).toMatchObject({ workerId: "wk_groq", model: null });
   });
   it("the cloud default (nothing picked): no worker id (the server applies the default) and model null", () => {
-    act(() => setStateForTests({ workers: [mac, groq], health, settings: { final_model: "parakeet-v2", job_default_worker: "wk_groq" } as unknown as Settings }));
+    act(() => setStateForTests({ workers: [mac, groq], health, settings: { final_model: "cohere", job_default_worker: "wk_groq" } as unknown as Settings }));
     render(<RecorderProvider confirmFn={() => true}><NewTranscription /></RecorderProvider>);
     drop();
     expect(vi.mocked(startUpload).mock.calls[0][2]).toMatchObject({ workerId: null, model: null });

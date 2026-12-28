@@ -35,7 +35,6 @@ const arRow = (o: Partial<WorkerModelRow> = {}): WorkerModelRow => ({
 });
 const whisperRows = (): WorkerModelRow[] => [
   { id: "large-v3-turbo", name: "large-v3-turbo", present: true, loaded: false, size_bytes: 1.621e9, default: true, engine: "whisper" },
-  { id: "large-v3", name: "large-v3", present: true, loaded: false, size_bytes: 3.09e9, default: false, engine: "whisper" },
 ];
 const cuda = (o: Partial<WorkerInfo> = {}, rows: WorkerModelRow[] = [...whisperRows(), arRow()]): WorkerInfo => ({
   id: "wk_cuda", name: "gpu-laptop", kind: "openai_compatible", url: "http://host.docker.internal:9000/v1", has_token: false, token_hint: null,
@@ -54,23 +53,22 @@ const groq = (): WorkerInfo => ({
 } as WorkerInfo);
 const cudaModels = (): WorkerModel[] => [
   { key: "turbo", model_id: "large-v3-turbo", name: "whisper-large-v3-turbo", size_bytes: 1.621e9, installed: true, loaded: false, download: null, live_delay_sec: null },
-  { key: "large-v3", model_id: "large-v3", name: "whisper-large-v3", size_bytes: 3.09e9, installed: true, loaded: false, download: null, live_delay_sec: null },
 ];
 const health = (): Health =>
   ({ status: "healthy", error: null, limits: { max_upload_mb: 2048 }, decoding: "greedy",
     worker: { online: true, backend: "cuda", model_present: true, model_loaded: false, model_path: "/m", models: cudaModels(), lmstudio: false, models_dir: "/models", download: null } }) as unknown as Health;
 const settings = (): Settings =>
-  ({ audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "auto", final_model: "large-v3", live_model: "turbo", parakeet_fallback_model: "large-v3" }) as Settings;
+  ({ audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "auto", final_model: "turbo", live_model: "turbo" }) as Settings;
 const linuxHost = { helper: { online: true, last_seen: null }, os: "Linux", chip: "x", memory_bytes: 32e9, platform: "linux", lmstudio: { found: false, path: null }, models: [], existing_env: null, gpu: { vendor: "nvidia", name: "[sample] GPU", docker_gpu: true }, mode: "app-only", worker: { state: "not_set_up", detail: "", worker_id: null }, action: null } as unknown as HostInfo;
 
 const linux = (workers: WorkerInfo[] = [cuda()]) =>
   act(() => setStateForTests({ host: linuxHost, hostStatus: "ok", workers, health: health(), settings: settings() }));
 
 const job = (o: Partial<JobDetail> = {}): JobDetail =>
-  ({ id: "j1", filename: "[sample] call.m4a", status: "done", audio_sec: 95, speed_x: 25, processing_sec: 4, model: "large-v3", language: "ar", language_req: "auto",
+  ({ id: "j1", filename: "[sample] call.m4a", status: "done", audio_sec: 95, speed_x: 25, processing_sec: 4, model: "cohere", language: "ar", language_req: "auto",
     language_source: "detected", audio_available: true, segment_count: 2, created_at: new Date().toISOString(), finished_at: new Date().toISOString(),
     segments: [{ idx: 0, start: 0, end: 12.4, text: "[sample] السلام عليكم." }, { idx: 1, start: 12.4, end: 30, text: "[sample] كيف حالك؟" }],
-    documents: { status: "none", error: null, files: [] }, model_requested: null, fallback_reason: null, model_parts: null, vocab_skipped: null, ...o }) as JobDetail;
+    documents: { status: "none", error: null, files: [] }, vocab_skipped: null, ...o }) as JobDetail;
 
 const refusal = (status: number, code: string) => new ApiError(status, `[sample] server sentence ${code}`, null, { error: `[sample] ${code}`, code });
 
@@ -92,7 +90,7 @@ describe("#68 jobs · lib", () => {
     for (const id of ["turbo-ar", AR_ID, "oddadmix/whisper-large-v3-turbo-arabic-dialectal-v2"]) expect(modelKeyOf(id)).toBe("turbo-ar");
     expect(modelKeyOf("large-v3-turbo")).toBe("turbo");
     expect(workerModels(health(), [cuda()]).map((m) => m.key)).not.toContain("turbo-ar");
-    expect(jobModelLabel({ model: "turbo-ar", model_parts: null })).toBe("Whisper Turbo · Arabic dialects");
+    expect(jobModelLabel({ model: "turbo-ar" })).toBe("Whisper Turbo · Arabic dialects");
   });
 
   it("usable only when the worker lists the row and it is downloaded (a Mac too); never on cloud", () => {
@@ -116,7 +114,7 @@ describe("#68 jobs · lib", () => {
 
   it("every refusal code reads as a plain sentence (only for this model)", () => {
     expect(turboArRefusalText("language_unsupported")).toBe("Whisper Turbo · Arabic dialects only reads Arabic. Set the language to Arabic or Auto, or pick another model.");
-    expect(turboArRefusalText("task_unsupported")).toBe("Whisper Turbo · Arabic dialects can't translate. Pick Large-v3 to translate.");
+    expect(turboArRefusalText("task_unsupported")).toBe("Whisper Turbo · Arabic dialects can't translate. Pick another model to translate.");
     expect(turboArRefusalText("cloud_not_allowed")).toBe("Whisper Turbo · Arabic dialects runs on your own worker, not on a cloud worker. Pick a local worker.");
     expect(turboArRefusalText("model_unsupported")).toBe("This worker doesn't offer Whisper Turbo · Arabic dialects. Pick another worker or model.");
     expect(turboArRefusalText("model_not_installed")).toBe("Whisper Turbo · Arabic dialects isn't downloaded on this worker yet. Download it in System → Models, or pick another model.");
@@ -124,27 +122,27 @@ describe("#68 jobs · lib", () => {
     expect(turboArRefusalText("task_unsupported", "compare")).toBe("Whisper Turbo · Arabic dialects can't translate, so it can't be compared on a translation.");
     expect(turboArErrorText(refusal(422, "cloud_not_allowed"), "turbo-ar")).toMatch(/^Whisper Turbo · Arabic dialects runs on your own worker/);
     // another model's refusal keeps the server's own sentence; an unknown code too
-    expect(turboArErrorText(refusal(422, "cloud_not_allowed"), "parakeet-v2")).toBe("[sample] server sentence cloud_not_allowed");
+    expect(turboArErrorText(refusal(422, "cloud_not_allowed"), "cohere")).toBe("[sample] server sentence cloud_not_allowed");
     expect(turboArErrorText(refusal(500, "boom"), "turbo-ar")).toBe("[sample] server sentence boom");
   });
 
   it("Compare choices: only for an Arabic recording (asked or detected), never a translation, never greyed", () => {
     const models = workerModels(health(), [cuda()]);
-    const keys = (j: Parameters<typeof compareChoices>[2], ok = true) => compareChoices("large-v3", models, j, ok).map((c) => `${c.key}${c.why ? "×" : ""}`);
+    const keys = (j: Parameters<typeof compareChoices>[2], ok = true) => compareChoices("cohere", models, j, ok).map((c) => `${c.key}${c.why ? "×" : ""}`);
     expect(keys({ language: "ar" })).toEqual(["turbo", "turbo-ar"]);
     expect(keys({ language: null, language_req: "ar" })).toEqual(["turbo", "turbo-ar"]);
     expect(keys({ language: "en" })).toEqual(["turbo"]);
     expect(keys({ language: null, language_req: "auto" })).toEqual(["turbo"]);
     expect(keys({ language: "ar", task: "translate" })).toEqual(["turbo"]);
     expect(keys({ language: "ar" }, false)).toEqual(["turbo"]);
-    // a job that ran on it compares with the Whisper models
-    expect(compareChoices("turbo-ar", models, { language: "ar" }, true).map((c) => c.key)).toEqual(["turbo", "large-v3"]);
+    // a job that ran on it compares with Turbo (Cohere only where the worker lists it)
+    expect(compareChoices("turbo-ar", models, { language: "ar" }, true).map((c) => c.key)).toEqual(["turbo"]);
   });
 
   it("History: its own model filter; the job language says the model set it", () => {
     expect(MODEL_OPTIONS.find((o) => o.value === "turbo-ar")?.label).toBe("Turbo · Arabic dialects");
     expect(passesLocalFilters(job({ model: "turbo-ar" }), { model: "turbo-ar", source: "" })).toBe(true);
-    expect(passesLocalFilters(job({ model: "large-v3" }), { model: "turbo-ar", source: "" })).toBe(false);
+    expect(passesLocalFilters(job({ model: "turbo" }), { model: "turbo-ar", source: "" })).toBe(false);
     expect(jobLanguage({ language: "ar", language_source: "model", language_req: "ar", status: "done", segment_count: 3 })).toBe("Arabic (set by the model)");
   });
 });
@@ -203,7 +201,7 @@ describe("#68 jobs · Transcribe → Options", () => {
     const names = screen.getByPlaceholderText("Names & terms — no word list on this model");
     expect(names).toHaveAttribute("readonly");
     expect(names.closest("label")).toHaveClass("p57-off");
-    expect(screen.getByText(/Dictionary not used/).closest("p")).toHaveTextContent("Dictionary not used — no word list on this model. Pick Large-v3 or Turbo if names matter.");
+    expect(screen.getByText(/Dictionary not used/).closest("p")).toHaveTextContent("Dictionary not used — no word list on this model. Pick Turbo if names matter.");
     expect(document.querySelector(".sum")).toHaveTextContent("Whisper Turbo · Arabic dialects");
     drop();
     // Auto goes as `auto`: the backend stores it as Arabic (language_source "model")
@@ -301,7 +299,7 @@ describe("#68 jobs · Compare", () => {
 // ---------------------------------------------------------------- the job page
 describe("#68 jobs · the job page", () => {
   const arJob = (o: Partial<JobDetail> = {}) =>
-    job({ model: "turbo-ar", model_requested: "turbo-ar", language_req: "ar", language_source: "model", timestamps_approximate: true, ...o });
+    job({ model: "turbo-ar", language_req: "ar", language_source: "model", timestamps_approximate: true, ...o });
 
   it("the meta line names 'Turbo · Arabic dialects'; the timings note sits with the transcript", () => {
     linux();
@@ -318,7 +316,7 @@ describe("#68 jobs · the job page", () => {
     expect(screen.queryByText(/Line timings are estimated/)).toBeNull();
   });
 
-  it("vocab_skipped turbo_ar_no_prompt: the Dictionary note (Parakeet's pattern)", () => {
+  it("vocab_skipped turbo_ar_no_prompt: the Dictionary note (Cohere's pattern)", () => {
     render(<ModelNotes job={arJob({ vocab_skipped: "turbo_ar_no_prompt" })} />);
     expect(screen.getByRole("note")).toHaveTextContent("Dictionary not used — Whisper Turbo · Arabic dialects can't take a word list.");
   });

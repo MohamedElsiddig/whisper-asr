@@ -293,7 +293,7 @@ describe("the recording rows (52b/52f1)", () => {
     expect(heads).toEqual(["Date", "File", "Duration", "Language", "Model", "Source", "Speed", "Status", "Actions"]);
     const cells = [...container.querySelectorAll("table.dt tbody td")].map((td) => td.textContent);
     expect(cells).toContain("Call");
-    expect(cells).toContain("Large-v3");
+    expect(cells).toContain("large-v3"); // an old row of a retired model: the stored name
     expect(cells).toContain("Turbo");
     expect(cells).toContain("Upload");
   });
@@ -372,9 +372,9 @@ describe("a page-side filter that hides the query's matches (52 · D2)", () => {
     await searchThen("Source", "record");
   });
 
-  it("Model: the query has 3 recordings, Large-v3 hides the Turbo one and the search-only ones", async () => {
+  it("Model: the query has 3 recordings, Turbo · Arabic dialects hides the Turbo one and the search-only ones", async () => {
     stub(threeHits, [job({ id: "j1", filename: "weekly.m4a", model: "whisper-large-v3-turbo" })]);
-    await searchThen("Model", "large-v3");
+    await searchThen("Model", "turbo-ar");
   });
 
   it("Status: no failed recording, so the query's matches are all hidden by Status", async () => {

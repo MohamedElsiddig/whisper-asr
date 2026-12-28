@@ -88,8 +88,8 @@ describe("router: the History URL and ?t= (change 35, 52b)", () => {
       "#/history?q=budget&lang=ar&range=30d&filtered=1",
     );
     expect(historyHref({ q: "", range: "any", filtered: false })).toBe("#/history");
-    expect(historyHref({ q: "budget", model: "large-v3", source: "call", status: "done" })).toBe(
-      "#/history?q=budget&model=large-v3&source=call&status=done",
+    expect(historyHref({ q: "budget", model: "turbo-ar", source: "call", status: "done" })).toBe(
+      "#/history?q=budget&model=turbo-ar&source=call&status=done",
     );
     // 52c: a tab is a deep link; `?t=` survives it
     expect(hrefFor.jobTab("abc", "compare")).toBe("#/job/abc?tab=compare");

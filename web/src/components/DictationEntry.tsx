@@ -154,7 +154,7 @@ export function DictationEntry({
   const instrBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
-  // The model list arrives after the first render (workers / health): keep the pick valid, Large-v3 first.
+  // The model list arrives after the first render (workers / health): keep the pick valid, Cohere first.
   const choiceKey = choices.map((c) => `${c.key}:${c.why ?? ""}`).join("|");
   useEffect(() => {
     setModel((cur) => (choices.some((c) => c.key === cur && !c.why) ? cur : defaultRetxModel(choices)));
@@ -363,7 +363,8 @@ export function DictationEntry({
     setWork("retx");
     setErr(null);
     try {
-      const next = await api.retranscribeDictation(d.id, { model, cleanup: !!cleanStyle && cleanAgain, ...(cleanStyle && cleanAgain ? { style: cleanStyle } : {}) });
+      // D2/D3: the default pick is left to the server (implicit), so an out-of-14 take on Cohere runs Turbo with a note
+      const next = await api.retranscribeDictation(d.id, { ...(model !== defaultRetxModel(choices) ? { model } : {}), cleanup: !!cleanStyle && cleanAgain, ...(cleanStyle && cleanAgain ? { style: cleanStyle } : {}) });
       setRetx(false);
       onUpdate(next);
       retxBtn.current?.focus();

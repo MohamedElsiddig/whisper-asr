@@ -21,7 +21,7 @@ export const TURBO_AR_ROW_NAME = "whisper-large-v3-turbo-ar";
 /** On disk after the conversion (and on the card); the fp32 download is twice that and is deleted after converting. */
 export const TURBO_AR_SIZE = 1_617_884_929;
 export const TURBO_AR_DOWNLOAD = 3_235_581_408;
-export const TURBO_AR_SPEED = "spoken dialects · faster than Large-v3";
+export const TURBO_AR_SPEED = "spoken dialects · fast";
 export const TURBO_AR_ABOUT = "Turbo fine-tuned on 13 Arabic dialects incl. Sudanese · no word list · oddadmix · Apache-2.0";
 
 /** `turbo-ar`, the worker id or the repo id (the API accepts all three). */
@@ -105,7 +105,7 @@ export function languageHintLine(r: Pick<WyRecentStt, "language_hint" | "languag
   return `Home Assistant asked for ${hintLang(r.language_hint)} · answered in ${hintLang(listenerLang)}`;
 }
 
-/** A Turbo · Arabic dialects listener answered by Large-v3 while the model isn't downloaded (68b4 A). */
+/** A Turbo · Arabic dialects listener answered by Turbo while the model isn't downloaded (68b4 A). */
 export const onArFallback = (l: Pick<WyListener, "type" | "model" | "engine_state">) =>
   l.type === "stt" && isTurboAr(l.model) && l.engine_state?.reason === "not_downloaded" && l.engine_state.fallback_ready !== false;
 
@@ -154,7 +154,7 @@ export function turboArRefusalText(code: TurboArRefusal, where: "job" | "compare
     case "task_unsupported":
       return where === "compare"
         ? `${TURBO_AR_NAME} can't translate, so it can't be compared on a translation.`
-        : `${TURBO_AR_NAME} can't translate. Pick Large-v3 to translate.`;
+        : `${TURBO_AR_NAME} can't translate. Pick another model to translate.`;
     case "cloud_not_allowed":
       return `${TURBO_AR_NAME} runs on your own worker, not on a cloud worker. Pick a local worker.`;
     case "model_unsupported":

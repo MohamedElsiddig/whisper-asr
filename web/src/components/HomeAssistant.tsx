@@ -222,7 +222,7 @@ export function HomeAssistantCard({ active = true, proxySlot }: { active?: boole
   useChange("voices", loadVoices);
   const onPanel = useCallback((o: boolean) => setPanelOpen(o), []);
 
-  // P11 S1b: the native Mac worker sets Parakeet up with `make setup-parakeet`, so its copy differs.
+  // #68 Mac: a native worker needs a worker update for Turbo · Arabic dialects, so its copy differs.
   const workerKind = (id: string | null) => (id ? workers.find((x) => x.id === id) : workers.find((x) => x.is_default))?.kind ?? null;
   const workerName = (id: string | null) => {
     const w = id ? workers.find((x) => x.id === id) : workers.find((x) => x.is_default);
@@ -269,20 +269,6 @@ export function HomeAssistantCard({ active = true, proxySlot }: { active?: boole
     }
   }
 
-  /** #68b3: "Got it" on the one-time switch note, remembered on the server for every device. */
-  async function arSeen(lid: string) {
-    setArBusy(true);
-    setRowErr(null);
-    try {
-      const sw = await api.arSwitchSeen();
-      bump();
-      setOv((o) => (o ? { ...o, ar_switch: sw && typeof sw === "object" ? { ...sw, seen: true } : o.ar_switch ? { ...o.ar_switch, seen: true } : null } : o));
-    } catch (e) {
-      setRowErr({ id: lid, text: errInfo(e).text });
-    } finally {
-      setArBusy(false);
-    }
-  }
   /** #68b4: the amber strip's Download starts the listener's worker download (nothing downloads by itself). */
   async function arDownload(l: WyListener) {
     const w = listenerWorker(workers, l.worker_id);
@@ -461,7 +447,7 @@ export function HomeAssistantCard({ active = true, proxySlot }: { active?: boole
                           key={p.key}
                           className={`btn${p.type === "tts" ? " tts-speak" : ""}`}
                           disabled={panelOpen}
-                          onClick={() => openForm(null, { type: p.type, name: p.name, port: p.port, language: p.language, model: p.model, voice: p.voice, engine: p.engine, fallback_model: p.fallback_model ?? null })}
+                          onClick={() => openForm(null, { type: p.type, name: p.name, port: p.port, language: p.language, model: p.model, voice: p.voice, engine: p.engine })}
                         >
                           {presetLabel(p)} <small>:{p.port}</small>
                         </button>
@@ -469,13 +455,7 @@ export function HomeAssistantCard({ active = true, proxySlot }: { active?: boole
                     </div>
                   )}
                   <p className="hint2" style={{ marginTop: 10 }}>
-                    Presets fill in the form for your pipelines.
-                    {(() => {
-                      // #64i: the English preset on Parakeet names its fallback.
-                      const pk = presets.find((p) => p.type === "stt" && p.engine === "parakeet");
-                      return pk ? ` ${langLabel(pk.language)} falls back to ${engineLabel({ type: "stt", engine: "whisper", model: pk.fallback_model ?? "turbo" })}.` : "";
-                    })()}{" "}
-                    Speak gives Assist a voice.
+                    Presets fill in the form for your pipelines. Speak gives Assist a voice.
                   </p>
                 </div>
               )}
@@ -500,22 +480,6 @@ export function HomeAssistantCard({ active = true, proxySlot }: { active?: boole
                       const lanOpen = ov.warnings.includes(`lan_open:${l.id}`);
                       const strip = st.strip;
                       const subs: React.ReactNode[] = [];
-                      const arSw = ov.ar_switch;
-                      // #68b3 A: the one-time note under the first switched listener, until Got it (not while 68b4 shows).
-                      const arNote =
-                        !!arSw && !arSw.seen && arSw.listener_ids[0] != null && ls.find((x) => arSw.listener_ids.includes(x.id) && isTurboAr(x.model))?.id === l.id && strip?.kind !== "not_downloaded";
-                      if (arNote) {
-                        const names = ls.filter((x) => arSw!.listener_ids.includes(x.id) && isTurboAr(x.model)).map((x) => x.name);
-                        const who = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
-                        subs.push(
-                          <div key="arsw" className="ha-why p68-info" role="status">
-                            {I.info}
-                            <span><b>{`${who} now ${names.length > 1 ? "use" : "uses"} ${TURBO_AR_NAME}.`}</b> It keeps the dialect words Large-v3 turned into formal Arabic. To go back, Edit → Whisper Large-v3.</span>
-                            <span className="sp" />
-                            <button type="button" className="btn sm" disabled={arBusy} onClick={() => void arSeen(l.id)}>Got it</button>
-                          </div>,
-                        );
-                      }
                       if (strip?.kind === "not_downloaded") {
                         const tx = stripText(l, strip.kind, { workerName: workerName(l.worker_id), bind: view.bind, bindAll });
                         const w = listenerWorker(workers, l.worker_id);
@@ -557,8 +521,8 @@ export function HomeAssistantCard({ active = true, proxySlot }: { active?: boole
                               </>
                             )}
                             {(strip.kind === "port" || strip.kind === "bind") && <button type="button" className="btn sm" disabled={!!form} onClick={() => openForm(l, null, "port")}>Edit port</button>}
-                            {(strip.kind === "engine" || strip.kind === "fallback") &&
-                              ((l.engine === "parakeet" || isTurboAr(l.model)) && l.engine_state?.reason === "not_supported" ? (
+                            {strip.kind === "engine" &&
+                              (isTurboAr(l.model) && l.engine_state?.reason === "not_supported" ? (
                                 <button type="button" className="btn sm" disabled={!!form} onClick={() => openForm(l)}>Pick another worker</button>
                               ) : (
                                 <button type="button" className="btn sm" onClick={openWorkersModels}>Open Workers &amp; models</button>
@@ -602,7 +566,7 @@ export function HomeAssistantCard({ active = true, proxySlot }: { active?: boole
                           testing={!!t?.busy}
                           busy={rowBusy.has(l.id)}
                           engineSubText={engineSub(l, workerName)}
-                          engineNote={onArFallback(l) ? "Large-v3 answers until it's downloaded" : null}
+                          engineNote={onArFallback(l) ? "Turbo answers until it's downloaded" : null}
                           sub={hasSub ? <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{subs}</div> : null}
                           onToggle={() => void toggle(l)}
                           onTest={() => void test(l)}
@@ -629,7 +593,7 @@ export function HomeAssistantCard({ active = true, proxySlot }: { active?: boole
 function ListenerRows({
   l, st, last, mac, isOpen, testing, busy, engineSubText, engineNote, sub, editDisabled, onToggle, onTest, onEdit, onDetails,
 }: {
-  /** #68b4: the amber line under the engine while Large-v3 answers for Turbo · Arabic dialects. */
+  /** #68b4: the amber line under the engine while Turbo answers for Turbo · Arabic dialects. */
   engineNote?: string | null;
   editDisabled: boolean;
   l: WyListener;
@@ -648,11 +612,10 @@ function ListenerRows({
 }) {
   const tts = l.type === "tts";
   const lastSub = last ? (tts ? fmtMs((last as WyRecentTts).gen_ms) : fmtMs((last as WyRecentStt).latency_ms)) : null;
-  // #64l / P11 S5: a Parakeet listener's last request names the model that answered, tagged when it fell back.
-  // #68b4: so does a Turbo · Arabic dialects listener (Large-v3 answers while it isn't downloaded).
-  // Only when Large-v3 answered for it: the cell then names Large-v3 with the fallback chip (the mockup's 68b4).
+  // #68b4: a Turbo · Arabic dialects listener's last request names the model that answered when Turbo answered for
+  // it (while it isn't downloaded), with the fallback chip (the mockup's 68b4).
   const lastAny = !tts ? (last as WyRecentStt | undefined) : undefined;
-  const lastStt = l.engine === "parakeet" || (isTurboAr(l.model) && !!lastAny?.fallback_reason) ? lastAny : undefined;
+  const lastStt = isTurboAr(l.model) && !!lastAny?.fallback_reason ? lastAny : undefined;
   const lastTag = lastStt?.outcome === "ok" ? fallbackTag(lastStt) : undefined;
   return (
     <>
@@ -780,9 +743,6 @@ function Details({ l, host, lan }: { l: WyListener; host: string | null; lan: bo
               Settings → <b>Voice assistants</b> → <b>{langLabel(l.language)}</b> → {tts ? <>Text-to-speech: <b>{l.name}</b> · Voice: <b>{voiceShort(l.voice)}</b></> : <>Speech-to-text: <b>{l.name}</b></>}
             </span>
           </li>
-          {l.engine === "parakeet" && (
-            <li><span>Home Assistant lists <b>Parakeet v2 (English)</b> for this entry; the {modelShort(l.fallback_model ?? "turbo")} fallback isn't listed.</span></li>
-          )}
         </ol>
         <div className="hint">
           {tts

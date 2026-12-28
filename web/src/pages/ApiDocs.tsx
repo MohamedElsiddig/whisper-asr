@@ -106,11 +106,12 @@ export function ApiDocsPage() {
                     <td><code>model</code><span className="ty">string</span></td>
                     <td>
                       <span className="chip">{model}</span>
-                      {/* #57k (text only): the ids /v1/models lists, with Parakeet's limits */}
+                      {/* #57k (text only): the ids /v1/models lists */}
                       <ul className="p57-ids" aria-label="Model ids">
                         <li><code>large-v3-turbo</code> · any language · fast</li>
-                        <li><code>large-v3</code> · any language · more accurate</li>
-                        <li><code>parakeet-tdt-0.6b-v2</code> · English only · no prompt — other languages use the fallback Whisper model</li>
+                        <li><code>cohere-transcribe-2</code> · 14 languages incl. Arabic and English · no prompt</li>
+                        <li><code>large-v3-turbo-ar</code> · Arabic dialects only · no prompt</li>
+                        <li><code>large-v3</code>, <code>parakeet-*</code> · retired names: they run Cohere Transcribe 2 (Turbo, with a note, where it can't)</li>
                       </ul>
                     </td>
                   </tr>
@@ -170,7 +171,7 @@ export function ApiDocsPage() {
             <div>
               <pre><F>curl</F> {base}/models</pre>
               <div className="subh">Response</div>
-              <pre>{`{\n  "object": "list",\n  "data": [\n    { "id": "large-v3-turbo", "object": "model", "owned_by": "local" },\n    { "id": "large-v3", "object": "model", "owned_by": "local" },\n    { "id": "parakeet-tdt-0.6b-v2", "object": "model", "owned_by": "local" }\n  ]\n}`}</pre>
+              <pre>{`{\n  "object": "list",\n  "data": [\n    { "id": "large-v3-turbo", "object": "model", "owned_by": "local" },\n    { "id": "cohere-transcribe-2", "object": "model", "owned_by": "local" },\n    { "id": "large-v3-turbo-ar", "object": "model", "owned_by": "local" }\n  ]\n}`}</pre>
             </div>
           </div>
         </section>
@@ -179,7 +180,7 @@ export function ApiDocsPage() {
           <div className="ch"><span className="method post">POST</span><h2 id="h-groq" className="mono">/openai/v1/audio/transcriptions</h2><span className="note left">Groq layout · Hermes Agent</span></div>
           <div className="ep">
             <div>
-              <p className="lead">Same routes under <code>/openai/v1</code> for Groq clients. Any model name works (<span className="chip">whisper-large-v3-turbo</span><span className="chip">whisper-large-v3</span><span className="chip">whisper-1</span>) and maps to the local model; any bearer key is accepted on localhost.</p>
+              <p className="lead">Same routes under <code>/openai/v1</code> for Groq clients. Any model name works (<span className="chip">whisper-large-v3-turbo</span><span className="chip">whisper-1</span>) and maps to the local model; any bearer key is accepted on localhost.</p>
               <div className="urlrow" style={{ padding: 0 }}><span className="path">{groqBase}</span><CopyButton text={groqBase} label="Copy" /></div>
             </div>
             <div>

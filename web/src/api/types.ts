@@ -36,7 +36,7 @@ export interface CleanupCopy {
   sec: number | null;
   lines_changed: number;
   words_changed: number;
-  /** Change 46g: the transcript this copy was written from, when the backend knows it ("Large-v3"). */
+  /** Change 46g: the transcript this copy was written from, when the backend knows it ("Turbo"). */
   transcript_model?: string | null;
   /**
    * Change 46d (`notready`): the backend's own answer to "can this model still run here?"; absent/null =
@@ -212,7 +212,7 @@ export interface Job {
   channels?: 1 | 2;
   /** P3.5: owner-flagged moments. */
   marks?: { t: number; note: string }[];
-  /** P3.7: the local model that produced the transcript ("turbo" | "large-v3"). */
+  /** P3.7: the local model that produced the transcript ("turbo"; old rows may name a retired model). */
   model?: string | null;
   /** Change 27b: a 2-channel job whose mic (You) side had no real speech. */
   mic_note?: "no_speech" | null;
@@ -235,20 +235,14 @@ export interface Job {
   fetch_total?: number | null;
   /** P3.8 · S5 (change 38): the clean-up of this transcript, when one exists. */
   cleanup?: Cleanup | null;
-  /** P11 (#57b): the model the job asked for ("parakeet-v2") — `model` is the one that ran the most audio. */
-  model_requested?: string | null;
-  /** How a translation or a Parakeet fallback was served ("… is English only — transcribed with large-v3"). */
+  /** How the job was served when it differs from what was asked ("Too short for Cohere Transcribe 2 — transcribed with large-v3-turbo"). */
   model_note?: string | null;
-  /** P11: Parakeet was asked for and some audio ran on the fallback Whisper model (`timeout` is Home Assistant's). */
-  fallback_reason?: "not_english" | "timeout" | "unavailable" | null;
-  /** P11 (#57g): a vocabulary/prompt existed and a Parakeet chunk could not take it. */
-  vocab_skipped?: "parakeet_no_prompt" | "turbo_ar_no_prompt" | "cohere_no_prompt" | null;
+  /** P11 (#57g): a vocabulary/prompt existed and the model could not take it. */
+  vocab_skipped?: "turbo_ar_no_prompt" | "cohere_no_prompt" | null;
   /** #68: the line timings were spread over ~30 s blocks (true iff the transcript is Turbo · Arabic dialects'). */
   timestamps_approximate?: boolean;
   /** `translate` when the job translated to English (absent on an older backend = transcribe). */
   task?: "transcribe" | "translate" | null;
-  /** P11: what ran how much, in order of first use; only for a job that asked for Parakeet. `model` is a key. */
-  model_parts?: ModelPart[] | null;
   /** P6 (#67d): null / false on a job that ran locally. */
   cloud_provider?: CloudProviderId | null;
   cloud_model?: string | null;
@@ -367,13 +361,6 @@ export interface VoiceMatch {
   person: { id: string; name: string } | null;
 }
 
-/** P11: one model's share of a Parakeet-requested job. */
-export interface ModelPart {
-  model: string;
-  audio_sec: number;
-  chunks: number;
-}
-
 export interface Segment {
   idx: number;
   start: number;
@@ -428,10 +415,10 @@ export interface JobDetail extends Job {
 // ---- P3.7 (change 26): local model choice, A/B compare, fresh-Mac setup.
 // The backend is still landing; these mirror the planned shapes (see the mock) and degrade when absent.
 /**
- * P11: `parakeet-v2` is the English-only Parakeet TDT 0.6B v2 (CUDA worker only). #68: `turbo-ar` is Whisper Turbo ·
- * Arabic dialects (CUDA worker only, Arabic only) — per job and in Compare, never in Final / Live (settings refuse it).
+ * #68: `turbo-ar` is Whisper Turbo · Arabic dialects (CUDA worker only, Arabic only) — per job and in Compare, never in
+ * Final / Live (settings refuse it). Large-v3 and Parakeet were retired (owner, 28 Dec).
  */
-export type ModelKey = "turbo" | "large-v3" | "parakeet-v2" | "turbo-ar" | "cohere";
+export type ModelKey = "turbo" | "turbo-ar" | "cohere";
 export interface DownloadState {
   status: "idle" | "running" | "done" | "failed" | "cancelled";
   bytes: number;
@@ -448,8 +435,8 @@ export interface DownloadState {
 }
 export interface WorkerModel {
   key: ModelKey;
-  model_id: string; // "mlx-community/whisper-large-v3-mlx", "large-v3" (CUDA worker)
-  /** Display name (Mac and CUDA: "whisper-large-v3-turbo" / "whisper-large-v3"). */
+  model_id: string; // "mlx-community/whisper-large-v3-turbo", "large-v3-turbo" (CUDA worker)
+  /** Display name (Mac and CUDA: "whisper-large-v3-turbo"). */
   name?: string;
   size_bytes: number;
   installed: boolean;
@@ -469,20 +456,9 @@ export interface WorkerModel {
   /** The machine-readable half of that refusal: `in_use` | `transcribing` | `downloading`. */
   remove_blocked_reason?: string | null;
 }
-/** P11: the Parakeet row's extra keys from the CUDA worker (`/health` → `models[]`, echoed by `/api/workers`). */
-export interface ParakeetRowInfo {
-  /** "whisper" | "parakeet" on a worker that knows P11; absent on an older worker. */
-  engine?: string;
-  /** null = every language; ["en"] = English only. */
-  languages?: string[] | null;
-  licence?: string | null;
-  /** Where Parakeet runs: `auto` = short clips on the processor, longer ones on the graphics card; `mlx` = the Mac's GPU (P11 S1b). */
-  provider?: "cuda" | "cpu" | "auto" | "mlx" | null;
-  cpu_max_audio_s?: number | null;
-}
 /**
  * One model as a worker lists it in `/health` (`models`, also echoed by `/api/workers` → `models`).
- * Note the ids are the worker's own: the MLX repo on the Mac, "large-v3-turbo"/"large-v3" on the CUDA worker.
+ * Note the ids are the worker's own: the MLX repo on the Mac, "large-v3-turbo"/"cohere-transcribe-2" on the CUDA worker.
  */
 export interface WorkerModelRow {
   id: string;
@@ -502,12 +478,10 @@ export interface WorkerModelRow {
   can_remove?: boolean;
   remove_reason?: string | null;
   remove_blocked_reason?: string | null;
-  /** P11 (additive): engine / languages / licence on every row, provider on the Parakeet row. */
-  engine?: ParakeetRowInfo["engine"];
-  languages?: ParakeetRowInfo["languages"];
-  licence?: ParakeetRowInfo["licence"];
-  provider?: ParakeetRowInfo["provider"];
-  cpu_max_audio_s?: ParakeetRowInfo["cpu_max_audio_s"];
+  /** P11 (additive): "whisper" | "cohere"; languages null = every language. */
+  engine?: string;
+  languages?: string[] | null;
+  licence?: string | null;
   /** #68 (additive): takes a word list; made on the worker; a verified download is kept and only needs converting. */
   promptable?: boolean;
   converted?: boolean;
@@ -634,8 +608,7 @@ export interface TextModelState {
   /** Review W3: the `host:port` the token is bound to (it is only ever sent there), and whether that is the current LM Studio Base URL. */
   lmstudio_token_host?: string | null;
   lmstudio_token_applies?: boolean;
-  /** Translate with (13 Dec): Whisper speech translate, or the text model; `same` = the Text model above. Optional: an older backend has none. */
-  translate_engine?: "text" | "whisper";
+  /** Translate with (13 Dec): `same` = the Text model above. Optional: an older backend has none. */
   translate_source?: "same" | "lmstudio" | "ollama" | "cloud";
   /** Used when `translate_source` is not `same` ("" = not chosen yet). */
   translate_model?: string;
@@ -712,7 +685,6 @@ export interface TextModelPatch {
   builtin_n_ctx?: number;
   /** #56n4: write-only; `""` clears it. Never read back — the state says only `lmstudio_token_set`. */
   lmstudio_token?: string;
-  translate_engine?: TextModelState["translate_engine"];
   translate_source?: TextModelState["translate_source"];
   translate_model?: string;
 }
@@ -777,13 +749,9 @@ export interface Settings {
   /** P3.5 Live transcription defaults. */
   live_default?: boolean;
   live_latency?: "faster" | "balanced" | "accurate";
-  /** P3.7: default model for final transcripts and for Live. */
+  /** P3.7: default model for final transcripts and for Live (`turbo` | `cohere`). */
   final_model?: ModelKey;
   live_model?: ModelKey;
-  /** P11 (#57d): what runs when a recording asked for Parakeet is not English. Default "large-v3". */
-  parakeet_fallback_model?: "large-v3" | "turbo" | "cohere";
-  /** P11: read-only English bar (0.8) the routing uses; returned for the copy. */
-  parakeet_min_en_prob?: number;
   /** P3.8 · S2 (change 34): quiet/whispered speech boost. "auto" = only when the background is clean. */
   quiet_boost?: QuietMode;
   /** Target speech level the boost aims for (linear RMS 0–1; 0.1 = −20 dBFS). */
@@ -1602,10 +1570,10 @@ export interface WyRecentStt {
   /** The recognised text: memory only, never logged (owner decision 14 / #56i). */
   heard: string | null;
   gpu: unknown;
-  /** P11 S3: `model` is the model that answered; this is what the listener asked for (`parakeet-v2`). */
+  /** P11 S3: `model` is the model that answered; this is what the listener asked for (`turbo-ar`). */
   model_requested?: string | null;
-  /** P11 S3/S5: why the fallback answered (`not_english` only on entries from before the owner's 1 Nov decision). */
-  fallback_reason?: "timeout" | "unavailable" | "not_english" | string | null;
+  /** #68: why the fallback answered (`not_downloaded`: Turbo answered for Turbo · Arabic dialects). */
+  fallback_reason?: "not_downloaded" | string | null;
   /** The language check's score (3 decimals), null when none ran. */
   language_probability?: number | null;
   /** #68: Home Assistant's `transcribe` language (base code), null when none. The listener's language always wins. */
@@ -1650,9 +1618,9 @@ export interface WyRecentTts {
 
 export interface WyEngineState {
   ready: boolean;
-  /** P11 S3: a Parakeet (speech-to-text) row adds `addon_missing` (an older worker without Parakeet). */
+  /** `addon_missing` = an older worker without the row (Turbo · Arabic dialects). */
   reason: "model_missing" | "offline" | "not_supported" | "loading" | "addon_missing" | "not_downloaded" | null;
-  /** P11 S3, Parakeet rows only: false when the fallback model is known not to be installed. */
+  /** #68 Turbo · Arabic dialects rows: false when Turbo, its fallback, is known not to be installed. */
   fallback_ready?: boolean;
 }
 
@@ -1666,8 +1634,6 @@ export interface WyListener {
   engine: string;
   model: string | null;
   worker_id: string | null;
-  /** P11 S3: a Parakeet listener's fallback, `turbo` | `large-v3` (required); null for Whisper and text-to-speech. */
-  fallback_model: string | null;
   voice: string | null;
   allow: string[];
   allow_any: boolean;
@@ -1695,8 +1661,6 @@ export interface WyPreset {
   language: string;
   engine: string;
   model: string | null;
-  /** P11 S3: `assist_en` is Parakeet v2 with `turbo` as its fallback. */
-  fallback_model?: string | null;
   voice: string | null;
   available: boolean;
   /** null, or `console_update_pending` for a preset the console could not save yet (DR-1 gate, lifted by #65). */
@@ -1727,16 +1691,6 @@ export interface WyOverview {
   engines?: { tts?: WyTtsEngines };
   /** Clean-up batch (#70): the far-field boost the STT listeners use now (global); `from: "default"` = the env default. */
   farfield?: { enhance: boolean; from: "default" | "saved" };
-  /** #68: the one-time Large-v3 -> Turbo · Arabic dialects switch, or null when it never ran. */
-  ar_switch?: WyArSwitch | null;
-}
-
-/** #68 (68b3 A): what the one-time switch moved; `seen` is the server-side "Got it" (one dismissal for every device). */
-export interface WyArSwitch {
-  at: string;
-  listener_ids: string[];
-  worker_id: string | null;
-  seen: boolean;
 }
 
 export interface WyListenerBody {
@@ -1748,8 +1702,6 @@ export interface WyListenerBody {
   engine?: string;
   model?: string | null;
   worker_id?: string | null;
-  /** P11 S3: required with engine `parakeet` (turbo | large-v3), null otherwise. */
-  fallback_model?: string | null;
   voice?: string | null;
   allow?: string[];
   allow_any?: boolean;

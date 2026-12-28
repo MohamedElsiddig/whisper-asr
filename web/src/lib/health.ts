@@ -1,7 +1,7 @@
-import type { Health, HostActionRef, HostInfo, Job, Settings, WorkerInfo } from "../api/types";
+import type { Health, HostActionRef, HostInfo, Job, WorkerInfo } from "../api/types";
 import { cloudState } from "./cloud";
 import { fmtGB } from "./format";
-import { missingModel, setupMissing, workerModels } from "./models";
+import { setupMissing } from "./models";
 import { modelState } from "./modelState";
 import { isLinux, machineNoun, type HostPlatform } from "./platform";
 
@@ -145,7 +145,7 @@ function isLocal(def: WorkerInfo | null, host: HostInfo | null): boolean {
  * The host helper describes this machine only: a remote default (another machine's OpenAI-compatible worker) is
  * judged by health and its own row, never by this machine's host view.
  *   3  Busy — "Downloading N %", or "Busy" with the running file as sub
- *   4  Model missing (warn) — modelState on the Mac, missingModel on Linux (needs `settings`), or the row status
+ *   4  Model missing (warn) — modelState on the Mac, or the row status
  *   5  Ready (ok) — sub "model loaded" / "model unloaded · loads on the next job"
  */
 export function workerState(
@@ -153,7 +153,6 @@ export function workerState(
   host: HostInfo | null,
   workers: WorkerInfo[] | null,
   jobs: Job[] = [],
-  settings: Settings | null = null,
 ): StateView {
   if (!h) return { tone: "off", word: "Checking…", loading: true };
   const platform: HostPlatform = host?.platform ?? "unknown";
@@ -188,15 +187,13 @@ export function workerState(
   // 3 · Busy
   const ms = modelState(h);
   if (ms.kind === "downloading") return { tone: "busy", word: `Downloading ${ms.pct} %` };
-  const need = linux && settings ? missingModel(workerModels(h, workers), settings) : null;
-  if (need?.kind === "downloading") return { tone: "busy", word: `Downloading ${need.pct} %` };
   if (h.worker.busy || def?.status === "busy") {
     const run = jobs.find((j) => j.status === "running" && (!j.worker_id || !def || j.worker_id === def.id));
     return { tone: "busy", word: "Busy", sub: run?.filename ?? null };
   }
 
   // 4 · Model missing
-  if ((!linux && ms.kind === "missing") || (need && need.kind !== "none") || def?.status === "model_missing")
+  if ((!linux && ms.kind === "missing") || def?.status === "model_missing")
     return { tone: "warn", word: "Model missing" };
 
   // 5 · Ready

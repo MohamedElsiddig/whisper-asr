@@ -27,7 +27,7 @@ import {
 
 const PRESETS: WyOverview["presets"] = [
   { key: "assist_en", type: "stt", name: "Assist EN", port: 10310, language: "en", engine: "whisper", model: "turbo", voice: null, available: true },
-  { key: "assist_ar", type: "stt", name: "Assist AR", port: 10312, language: "ar", engine: "whisper", model: "large-v3", voice: null, available: true },
+  { key: "assist_ar", type: "stt", name: "Assist AR", port: 10312, language: "ar", engine: "whisper", model: "turbo", voice: null, available: true },
   { key: "speak_en", type: "tts", name: "Speak EN", port: 10314, language: "en", engine: "paradee", model: "paradee-8m-v1.2", voice: "af_heart", available: true },
   { key: "speak_ar", type: "tts", name: "Speak AR", port: 10316, language: "ar", engine: "supertonic", model: "supertonic-3", voice: "ar_female", available: true },
 ];
@@ -49,7 +49,7 @@ const overview = (o: Partial<WyOverview> = {}): WyOverview => ({
 
 const listener = (o: Partial<WyListener> = {}): WyListener => ({
   id: "l1", type: "stt", name: "Assist EN", enabled: true, port: 10310, language: "en", engine: "whisper", model: "turbo",
-  worker_id: null, fallback_model: null, voice: null, allow: ["192.168.1.60"], allow_any: false, keep_in_history: false,
+  worker_id: null, voice: null, allow: ["192.168.1.60"], allow_any: false, keep_in_history: false,
   vocabulary: true, state: "listening", reason: null, recent: [], engine_state: null, denied: 0, last_denied: null, ...o,
 });
 const speak = (o: Partial<WyListener> = {}) =>
@@ -173,7 +173,7 @@ describe("Home Assistant card — empty, presets and the form", () => {
     expect(screen.getByRole("heading", { name: "Home Assistant (Wyoming)" })).toBeInTheDocument();
     expect(screen.getByText("speech-to-text and text-to-speech for Assist")).toBeInTheDocument();
     const pres = screen.getAllByRole("button", { name: /:\d{5}$/ }).map((b) => b.textContent);
-    expect(pres).toEqual(["English · Whisper Turbo :10310", "Arabic · Whisper Large-v3 :10312", "Speak · English · Paradee (Heart) :10314", "Speak · Arabic · Supertonic 3 (Female) :10316"]);
+    expect(pres).toEqual(["English · Whisper Turbo :10310", "Arabic · Whisper Turbo :10312", "Speak · English · Paradee (Heart) :10314", "Speak · Arabic · Supertonic 3 (Female) :10316"]);
     // KPI-free card; the proxy card follows it (#64). Without /api/lm-proxy it says so and can't be switched on.
     expect(screen.getByRole("heading", { name: "LM Studio proxy" })).toBeInTheDocument();
     expect(await screen.findByText(/to use the LM Studio proxy/)).toBeInTheDocument();
@@ -201,7 +201,7 @@ describe("Home Assistant card — empty, presets and the form", () => {
     expect(post.body).toEqual({ type: "stt", name: "Assist EN", port: 10310, language: "en", engine: "whisper", allow: ["192.168.1.60"], allow_any: false, model: "turbo", worker_id: null, vocabulary: true, keep_in_history: false });
   });
 
-  it("56e: Arabic keeps the English-only engines off and moves to Large-v3", async () => {
+  it("56e: Arabic on a worker without Turbo · Arabic dialects or Cohere stays on Turbo", async () => {
     mockApi({ "GET /api/wyoming": () => json(overview()), "GET /api/tts/models": () => json({ models: [PARADEE, SUPERTONIC], sample: { en: "", ar: "" } }) });
     render(<HomeAssistantCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Add listener" }));
@@ -209,11 +209,9 @@ describe("Home Assistant card — empty, presets and the form", () => {
     const eng = within(form).getByRole("radiogroup", { name: "Engine" });
     expect(within(eng).getByRole("radio", { name: /Whisper Turbo/ })).toBeChecked();
     fireEvent.click(within(form).getByRole("button", { name: "Arabic" }));
-    expect(within(eng).getByRole("radio", { name: /Whisper Large-v3/ })).toBeChecked();
-    expect(within(eng).getByRole("radio", { name: /Parakeet v2/ })).toBeDisabled();
+    expect(within(eng).getByRole("radio", { name: /Whisper Turbo/ })).toBeChecked();
     expect(within(eng).queryByRole("radio", { name: /LFM3-Audio/ })).toBeNull(); // Supertonic S5: LFM3 retired
-    expect(within(eng).getAllByRole("radio")).toHaveLength(3);
-    expect(within(eng).getAllByText("English only: pick Whisper for Arabic")).toHaveLength(1);
+    expect(within(eng).getAllByRole("radio")).toHaveLength(1);
   });
 
   it("56d: client validation marks the fields in red; a server 422 lands on its field", async () => {
@@ -1108,7 +1106,7 @@ describe("MU56 final review (W1, W2, S1, S4, S5, S6, S11)", () => {
 });
 
 describe("#69 live updates: the Home Assistant card", () => {
-  const twoListeners = () => overview({ listeners: [listener(), listener({ id: "l2", name: "Assist AR", port: 10312, language: "ar", model: "large-v3" })] });
+  const twoListeners = () => overview({ listeners: [listener(), listener({ id: "l2", name: "Assist AR", port: 10312, language: "ar", model: "turbo" })] });
 
   it("a wyoming change re-reads the listeners and shows the new one (no 5 s poll)", async () => {
     let ov = overview({ listeners: [listener()] });

@@ -23,7 +23,7 @@ import { useLineEditor } from "./LineEdit";
 import { SpeakersStrip, useSpeakerUi } from "./Speakers";
 import { useMeetingNames } from "./MeetingNames";
 import { speakersError } from "../lib/speakers";
-import { fallbackNote, modelKeyOf, MODELS } from "../lib/models";
+import { modelKeyOf, MODELS } from "../lib/models";
 import { isTurboAr, TURBO_AR_NAME, TURBO_AR_TIMINGS, turboArErrorText } from "../lib/turboAr";
 import { quietChip } from "../lib/quiet";
 import { QuietChip } from "./Quiet";
@@ -69,9 +69,9 @@ function JobHeader({ job, children }: { job: JobDetail; children?: React.ReactNo
     if (cloudP) parts.push(`on ${cloudP}${job.cloud_model ? ` · ${job.cloud_model}` : ""}`);
     else if (job.worker_label && job.status !== "queued") parts.push(`on ${job.worker_label}`);
   }
-  // P3.7: which local model produced it ("· turbo" / "· large-v3"). A cloud model is named above instead.
-  const mk = cloudP ? null : modelKeyOf(job.model);
-  if (mk) parts.push(MODELS[mk].short);
+  // P3.7: which local model produced it ("· turbo"; an old row of a retired model shows its stored name). A cloud model is named above instead.
+  const mk = modelKeyOf(job.model);
+  if (!cloudP && job.model) parts.push(mk ? MODELS[mk].short : job.model);
   // P3.8 · S2 (change 34c): what the quiet-speech boost did — its own line, so the meta line stays uncrowded.
   const qchip = job.status === "done" ? quietChip(job.quiet) : null;
   // Change 18: the status leads the meta line instead of a separate badge (text + colour, never colour alone).
@@ -107,34 +107,18 @@ function JobHeader({ job, children }: { job: JobDetail; children?: React.ReactNo
 }
 
 /**
- * P11 (#57b + #57g + owner Q2): one neutral strip between the job header and the tabs — why the model in the meta
- * line is not the one asked for, and that Parakeet skipped the Dictionary. Not a warning: nothing went wrong.
+ * P11 (#57g): one neutral strip between the job header and the tabs — the backend's model note, and that the model
+ * skipped the Dictionary. Not a warning: nothing went wrong.
  */
 export function ModelNotes({ job }: { job: Job }) {
-  const fb = fallbackNote(job);
-  const skipped = job.vocab_skipped === "parakeet_no_prompt";
   // #68: Turbo · Arabic dialects takes no prompt (owner, 7 Nov), so a job with names/terms says it skipped them.
   const arSkipped = job.vocab_skipped === "turbo_ar_no_prompt";
   const coSkipped = job.vocab_skipped === "cohere_no_prompt";
-  // #93: the backend's note, as-is; skipped when the timings note (by the transcript) or the Parakeet strip says it.
-  const note = job.timestamps_approximate || fb ? null : job.model_note;
-  if (!fb && !skipped && !arSkipped && !coSkipped && !note) return null;
+  // #93: the backend's note, as-is; skipped when the timings note (by the transcript) says it.
+  const note = job.timestamps_approximate ? null : job.model_note;
+  if (!arSkipped && !coSkipped && !note) return null;
   return (
     <>
-      {fb && (
-        <div className="p57-strip" role="note">
-          <Icon name="alert" />
-          <span>
-            <b>{fb.asked}</b> <span className="p57-sep">·</span> {fb.why} <span className="p57-sep">·</span> {fb.ran}
-          </span>
-        </div>
-      )}
-      {skipped && (
-        <div className="p57-strip" role="note">
-          <Icon name="alert" />
-          <span><b>Dictionary not used</b> — {MODELS["parakeet-v2"].label} can't take a word list.</span>
-        </div>
-      )}
       {arSkipped && (
         <div className="p57-strip" role="note">
           <Icon name="alert" />

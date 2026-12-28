@@ -19,7 +19,6 @@ import {
   historyFiltersFromRoute,
   historyHref,
   isFiltered,
-  modelFallbackOf,
   modelLabelOf,
   hiddenByDefault,
   jobSourceQuery,
@@ -806,8 +805,6 @@ function JobRow({ j, matches, onDeleted, retention }: { j: Job; matches: number;
       <td>{jobLanguage(j)}</td>
       <td className="muted">
         {modelLabelOf(j)}
-        {/* #57i: asked for Parakeet, every part ran on Whisper */}
-        {modelFallbackOf(j) && <small className="p57-hfb">{modelFallbackOf(j)}</small>}
       </td>
       <td className="muted">{SOURCE_LABEL[sourceOf(j)]}</td>
       <td className="num"><b>{j.status === "done" ? fmtSpeed(j.speed_x) : "—"}</b></td>

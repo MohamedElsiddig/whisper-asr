@@ -25,7 +25,7 @@ function App() {
 
 /** Sample data only. */
 const HEALTH = {
-  worker: { online: true, device: "cuda", runtime: "faster-whisper", model: "large-v3", loaded_model: null, model_loaded: false },
+  worker: { online: true, device: "cuda", runtime: "faster-whisper", model: "large-v3-turbo", loaded_model: null, model_loaded: false },
   app: { uptime_sec: 60 },
   queue: { waiting: 0 },
   limits: { max_upload_mb: 5000 },

@@ -15,8 +15,8 @@ import { MicPicker } from "./MicPicker";
 import { defaultWorker, jobDefaultCloud, WorkerSelect } from "./Workers";
 import { PrivacyNote } from "./Cloud";
 import { cloudOptionNote, cloudUsable, fmtUsdHour, isCloud, providerLabel, providerOf, useCloudCatalogue } from "../lib/cloud";
-import { LiveModelSeg, liveModelHint, ModelSelect, parakeetLiveHint } from "./Models";
-import { COHERE, COHERE_ID, fallbackOf, isEnglishOnly, isInstalled, isOffered, MODELS, setupMissing, turboArJobUsable, useWorkerModels } from "../lib/models";
+import { LiveModelSeg, liveModelHint, ModelSelect } from "./Models";
+import { COHERE, COHERE_ID, isInstalled, MODELS, setupMissing, turboArJobUsable, useWorkerModels } from "../lib/models";
 import { TURBO_AR, TURBO_AR_NAME, TURBO_AR_NO_WORDS, turboArPick, turboArRefusalText } from "../lib/turboAr";
 import { dropNoteTarget, hrefFor, useRoute } from "../lib/router";
 import { dirOf, useNote } from "./NoteBar";
@@ -315,19 +315,13 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const finalKey = (MODELS[settings?.final_model as ModelKey] ? settings?.final_model : "turbo") as ModelKey;
   // #57c: what the job will ask for — the picked model, else the default for final transcripts.
   const asked: ModelKey | null = showModel ? ((modelOut as ModelKey | null) ?? finalKey) : null;
-  const pk = !!asked && isEnglishOnly(asked) && isOffered(models, asked);
-  const fb = MODELS[fallbackOf(settings)].label;
-  /** English-only routing in words: Auto → "Parakeet v2, else Large-v3", Arabic → the fallback, English → Parakeet. */
-  const routed = (k: ModelKey) => (!pk ? MODELS[k].label : lang === "en" ? MODELS[k].label : lang === "auto" ? `${MODELS[k].label}, else ${fb}` : fb);
-  const modelLabel = cloud ? cloud.model ?? "Worker's model" : showModel ? (modelOut && MODELS[modelOut as ModelKey] ? routed(modelOut as ModelKey) : `Default · ${routed(finalKey)}`) : "Worker's model";
-  // #57g: with English + Parakeet no chunk takes a word list, so the names field says so instead of pretending.
-  // #93: Cohere takes no word list; a Final-default Cohere only runs where the worker lists it (a Mac runs Large-v3).
+  const modelLabel = cloud ? cloud.model ?? "Worker's model" : showModel ? (modelOut && MODELS[modelOut as ModelKey] ? MODELS[modelOut as ModelKey].label : `Default · ${MODELS[finalKey].label}`) : "Worker's model";
+  // #93: Cohere takes no word list; a Final-default Cohere only runs where the worker lists it (a Mac runs Turbo).
   const coPicked = modelOut === COHERE || (asked === COHERE && !!target?.models?.some((r) => r.id === COHERE_ID));
-  const namesOff = (pk && lang === "en") || arPicked || coPicked;
+  const namesOff = arPicked || coPicked;
   /** #68: the model has no word list (owner, 7 Nov: Dictionary prompt off for it). */
-  const namesWhy = arPicked ? `${TURBO_AR_NAME} can't take a word list` : pk || coPicked ? `${MODELS[asked!].label} can't take a word list` : "";
+  const namesWhy = arPicked ? `${TURBO_AR_NAME} can't take a word list` : coPicked ? `${MODELS[asked!].label} can't take a word list` : "";
   const sourceLabel = mode === "call" && CALL_OK ? "Mic + call audio" : "Mic only";
-  const pkLive = parakeetLiveHint(models, lang, recCtx.liveModel);
   const liveLabel = recCtx.liveOn ? "Live on" : "Live off";
 
   // The controls behind Options. The same block is inline on a desktop and inside the phone's sheet.
@@ -361,7 +355,7 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
             <output className="cl-ro" aria-labelledby={mlId} title={`Set on the ${cloud.name} worker (System → Workers)`}>{cloud.model}</output>
           </span>
         )}
-        <label className={`field${namesOff ? " p57-off" : ""}`} title={namesOff ? (arPicked ? `Dictionary off: ${TURBO_AR_NO_WORDS}. Pick Large-v3 or Turbo to use names and terms.` : `${namesWhy}. Pick a Whisper model to use names and terms.`) : undefined}>
+        <label className={`field${namesOff ? " p57-off" : ""}`} title={namesOff ? (arPicked ? `Dictionary off: ${TURBO_AR_NO_WORDS}. Pick Turbo to use names and terms.` : `${namesWhy}. Pick a Whisper model to use names and terms.`) : undefined}>
           <Icon name="tag" />
           <span className="sr">Names and terms</span>
           <input
@@ -398,20 +392,6 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
           }
         />
       )}
-      {pk && lang === "auto" && (
-        <p className="p57-note" role="note">
-          <Icon name="alert" />
-          <span>
-            <b>Auto:</b> English → {MODELS[asked!].label} · anything else → {fb}. <a className="p57-a" href={hrefFor.systemTab("models")}>Change</a>
-          </span>
-        </p>
-      )}
-      {pk && lang === "ar" && (
-        <p className="p57-note" role="note">
-          <Icon name="alert" />
-          <span><b>Arabic uses {fb}</b> — {MODELS[asked!].label} is English only.</span>
-        </p>
-      )}
       {arPicked && arState.hint && (
         <p className="p57-note" role="note">
           <Icon name="alert" />
@@ -428,7 +408,7 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
         <p className="p57-note" role="note">
           <Icon name="alert" />
           <span id="p57-nn">
-            <b>Dictionary not used</b> — {arPicked ? `${TURBO_AR_NO_WORDS}. Pick Large-v3 or Turbo if names matter.` : `${namesWhy}. Pick a Whisper model if names matter.`}
+            <b>Dictionary not used</b> — {arPicked ? `${TURBO_AR_NO_WORDS}. Pick Turbo if names matter.` : `${namesWhy}. Pick a Whisper model if names matter.`}
           </span>
         </p>
       )}
@@ -471,10 +451,9 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
         {recCtx.liveOn && (
           <div className="orow sub">
             <span className="olab" id="opt-lmodel">Live model</span>
-            <span className="octl"><LiveModelSeg labelledBy="opt-lmodel" language={lang} hintId="p57-lh" /></span>
+            <span className="octl"><LiveModelSeg labelledBy="opt-lmodel" /></span>
             <span className="ohint">
               {liveModelHint(models)}
-              {pkLive && <span className="p57-lh" id="p57-lh">{pkLive}</span>}
             </span>
           </div>
         )}

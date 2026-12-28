@@ -119,7 +119,7 @@ describe("workers", () => {
   });
   it("tests an unsaved worker and fills the model from the result", async () => {
     act(() => setStateForTests({ workers: list, routing: { fallback: "next_ready" } }));
-    const t = vi.spyOn(api, "testWorkerDraft").mockResolvedValue({ ok: true, latency_ms: 38, models: ["large-v3-turbo", "large-v3"] });
+    const t = vi.spyOn(api, "testWorkerDraft").mockResolvedValue({ ok: true, latency_ms: 38, models: ["large-v3-turbo", "cohere-transcribe-2"] });
     const add = vi.spyOn(api, "addWorker").mockResolvedValue(wk({ id: "wk_new", name: "Studio PC", builtin: false, is_default: false }));
     vi.spyOn(api, "workers").mockResolvedValue({ workers: list, routing: { fallback: "next_ready" } });
     render(<WorkersCard />);
@@ -291,11 +291,11 @@ describe("loaded model in the header pill and the worker card", () => {
       setStateForTests({
         host: linuxHost,
         hostStatus: "ok",
-        health: healthFull({ loaded_model: "large-v3", model: "large-v3-turbo", model_loaded: true, online: true, device: "cuda", runtime: "cuda", dtype: "float16" }),
+        health: healthFull({ loaded_model: "cohere-transcribe-2", model: "large-v3-turbo", model_loaded: true, online: true, device: "cuda", runtime: "cuda", dtype: "float16" }),
       }),
     );
     render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
-    expect(screen.getByText("large-v3 · cuda")).toBeInTheDocument();
+    expect(screen.getByText("cohere-transcribe-2 · cuda")).toBeInTheDocument();
     expect(screen.queryByText(/large-v3-turbo/)).toBeNull();
   });
 
@@ -304,12 +304,12 @@ describe("loaded model in the header pill and the worker card", () => {
       setStateForTests({
         host: linuxHost,
         hostStatus: "ok",
-        health: healthFull({ loaded_model: "large-v3", model: "large-v3-turbo", model_loaded: true, online: true, device: "cuda", runtime: "cuda", dtype: "float16" }),
+        health: healthFull({ loaded_model: "cohere-transcribe-2", model: "large-v3-turbo", model_loaded: true, online: true, device: "cuda", runtime: "cuda", dtype: "float16" }),
       }),
     );
     renderSystem();
     const row = modelRow();
-    expect(row).toHaveTextContent("large-v3 · cuda · float16");
+    expect(row).toHaveTextContent("cohere-transcribe-2 · cuda · float16");
     expect(row).not.toHaveTextContent("large-v3-turbo");
     expect(within(row).queryByText("idle")).toBeNull();
   });
@@ -406,7 +406,7 @@ describe("26 Oct: the resident model in the top bar, and Unload", () => {
     token_hint: null, model: null, is_default: true, enabled: true, builtin: false, status: "ready", device: "cuda",
     model_line: "cuda · large-v3-turbo", latency_ms: 8, last_seen_at: null, models_capable: true,
     models: [{ id: "large-v3-turbo", name: "whisper-large-v3-turbo", present: true, loaded: false, size_bytes: 1.621e9, default: true },
-             { id: "large-v3", name: "whisper-large-v3", present: true, loaded: false, size_bytes: 3.09e9, default: false }],
+             { id: "cohere-transcribe-2", name: "cohere-transcribe-2", present: true, loaded: false, size_bytes: 2.3e9, default: false }],
     ...o,
   });
   /** `GET /api/textmodel` → `builtin`, in the card's normalised shape (only what the top bar reads matters). */
@@ -443,10 +443,10 @@ describe("26 Oct: the resident model in the top bar, and Unload", () => {
   afterEach(() => act(() => setStateForTests({ workers: null })));
 
   it("Whisper resident: the pill names it and Unload is offered for it", () => {
-    top({ loaded: "large-v3" });
+    top({ loaded: "cohere-transcribe-2" });
     render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
-    expect(screen.getByText("large-v3 · cuda")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Unload large-v3" })).toBeInTheDocument();
+    expect(screen.getByText("cohere-transcribe-2 · cuda")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unload cohere-transcribe-2" })).toBeInTheDocument();
   });
 
   it("only the clean-up model resident: the pill says so instead of model idle", () => {
@@ -472,13 +472,13 @@ describe("26 Oct: the resident model in the top bar, and Unload", () => {
   });
 
   it("Unload on a Whisper pill calls that worker's per-model route and reports what was freed", async () => {
-    top({ loaded: "large-v3" });
-    const unload = vi.spyOn(api, "unloadWorkerModel").mockResolvedValue({ ok: true, unloaded: "large-v3", was_loaded: true, freed_mb: 3212 });
+    top({ loaded: "cohere-transcribe-2" });
+    const unload = vi.spyOn(api, "unloadWorkerModel").mockResolvedValue({ ok: true, unloaded: "cohere-transcribe-2", was_loaded: true, freed_mb: 3212 });
     vi.spyOn(api, "health").mockResolvedValue(idle());
     vi.spyOn(api, "textModel").mockResolvedValue({ builtin: { loaded: null } } as never);
     render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Unload large-v3" }));
-    await waitFor(() => expect(unload).toHaveBeenCalledWith("wk_cuda", "large-v3"));
+    fireEvent.click(screen.getByRole("button", { name: "Unload cohere-transcribe-2" }));
+    await waitFor(() => expect(unload).toHaveBeenCalledWith("wk_cuda", "cohere-transcribe-2"));
     expect(await screen.findByText("Unloaded — 3.1 GB freed.")).toBeInTheDocument();
   });
 
@@ -494,11 +494,11 @@ describe("26 Oct: the resident model in the top bar, and Unload", () => {
   });
 
   it("a refused unload is the backend's sentence, next to the pill", async () => {
-    top({ loaded: "large-v3" });
+    top({ loaded: "cohere-transcribe-2" });
     vi.spyOn(api, "unloadWorkerModel").mockRejectedValue(new Error("The GPU is transcribing right now; unload it when the job finishes"));
     vi.spyOn(api, "health").mockResolvedValue(idle());
     render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Unload large-v3" }));
+    fireEvent.click(screen.getByRole("button", { name: "Unload cohere-transcribe-2" }));
     expect(await screen.findByText(/Couldn't unload: The GPU is transcribing right now/)).toBeInTheDocument();
   });
 
@@ -560,9 +560,9 @@ describe("26 Oct: the resident model in the top bar, and Unload", () => {
     });
 
     it("the worker's own idle unload reaches the pill as 'model idle'", async () => {
-      top({ loaded: "large-v3" });
+      top({ loaded: "cohere-transcribe-2" });
       render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
-      expect(screen.getByText("large-v3 · cuda")).toBeInTheDocument();
+      expect(screen.getByText("cohere-transcribe-2 · cuda")).toBeInTheDocument();
 
       vi.spyOn(api, "health").mockResolvedValue(idle());
       vi.spyOn(api, "textModel").mockResolvedValue({ builtin: { loaded: null, models: [] } } as never);

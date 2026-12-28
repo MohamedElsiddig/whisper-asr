@@ -69,7 +69,7 @@ const workerRow = (o: Partial<WorkerInfo> = {}): WorkerInfo => ({
   url: "http://192.168.1.60:9001/v1",
   has_token: true,
   token_hint: "••••3e9a",
-  model: "large-v3",
+  model: "large-v3-turbo",
   is_default: true,
   enabled: true,
   builtin: false,
